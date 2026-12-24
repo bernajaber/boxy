@@ -1,0 +1,201 @@
+name: Boxy CI
+
+# The upstream ci.yml on GitHub's standard runners, which are free for public repositories.
+# ci.yml stays as it is, disabled in this repository, so syncs from werk don't conflict.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Supersede stale PR checks, but keep a result for every push to main.
+concurrency:
+  group: boxy-ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: node --test scripts/release*.test.mjs
+      - run: pnpm lint
+      - run: pnpm boundaries
+      - name: Cache Turborepo outputs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .turbo/cache
+          key: turbo-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-
+      - name: Typecheck and build workspaces
+        env:
+          NODE_OPTIONS: --max-old-space-size=5120
+        run: pnpm turbo run typecheck build
+
+  test-host-shard:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          workspace: '@n8n-werk/host'
+      - &ripgrep
+        name: Use the host's bundled ripgrep for search tests
+        working-directory: packages/host
+        run: node -p "require('node:path').dirname(require('@vscode/ripgrep').rgPath)" >> "$GITHUB_PATH"
+      - name: Run host tests (shard ${{ matrix.shard }}/3)
+        working-directory: packages/host
+        run: node --import tsx --import ./raw-loader.mjs --test --test-shard=${{ matrix.shard }}/3 'test/**/*.test.ts'
+
+  test-host:
+    needs: test-host-shard
+    if: always() && !cancelled()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require all host test shards to pass
+        env:
+          SHARDS_RESULT: ${{ needs.test-host-shard.result }}
+        run: test "$SHARDS_RESULT" = "success"
+
+  test-core-shard:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup
+      - *ripgrep
+      - name: Run core tests (shard ${{ matrix.shard }}/2)
+        working-directory: packages/core
+        run: node --import tsx --test --test-shard=${{ matrix.shard }}/2 'test/**/*.test.ts'
+
+  test-workspaces-rest:
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup
+      - *ripgrep
+      - run: pnpm --filter './packages/*' --filter './apps/*' --filter '!@n8n-werk/host' --filter '!@n8n-werk/sandbox' --filter '!@n8n-werk/core' -r --if-present --no-sort --workspace-concurrency=4 test
+
+  test-workspaces:
+    needs: [test-core-shard, test-workspaces-rest]
+    if: always() && !cancelled()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require all workspace test shards to pass
+        env:
+          CORE_RESULT: ${{ needs.test-core-shard.result }}
+          REST_RESULT: ${{ needs.test-workspaces-rest.result }}
+        run: test "$CORE_RESULT" = "success" && test "$REST_RESULT" = "success"
+
+  macos-tests:
+    runs-on: macos-26
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup
+        with:
+          workspace: '@n8n-werk/desktop'
+      - name: Run macOS Seatbelt sandbox tests
+        working-directory: packages/sandbox
+        run: node --import tsx --test test/seatbelt.test.ts
+      - name: Run macOS case-insensitive concurrency tests
+        working-directory: packages/core
+        run: node --import tsx --test test/session/tool-concurrency.test.ts
+      - name: Run macOS-specific desktop tests
+        working-directory: apps/desktop
+        run: node --import tsx --import @n8n-werk/host/raw-loader --experimental-test-module-mocks --test test/updater.test.ts test/keep-awake.test.ts test/terminal-appearance.test.ts
+
+  linux-appimage:
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup
+        with:
+          workspace: '@n8n-werk/desktop'
+      - uses: ./.github/actions/appimage
+        with:
+          upload: 'false'
+
+  linux-sandbox:
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup
+        with:
+          workspace: '@n8n-werk/sandbox'
+      - name: Install Bubblewrap
+        run: |
+          sudo apt-get update && sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Run sandbox test suite with Bubblewrap isolation
+        run: pnpm --filter @n8n-werk/sandbox test
+
+  workflow-lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - name: Lint workflows with actionlint and ShellCheck
+        uses: docker://rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+
+  cli-package:
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup
+        with:
+          workspace: '@n8n-werk/cli'
+      - run: pnpm --filter @n8n-werk/cli package
+      - name: Install the tarball outside the checkout
+        run: npm install -g --prefix "$RUNNER_TEMP/werk" apps/cli/out/werk-cli-*.tgz
+      - name: Smoke-test the installed werk (help, -p, the Terminal-Bench invocation, search, page check, attach over host.sock)
+        working-directory: apps/cli
+        run: node --import tsx --import @n8n-werk/host/raw-loader scripts/smoke.mjs "$RUNNER_TEMP/werk/bin/werk"
+      - name: Benchmark installed headless CLI (offline)
+        run: WERK_BENCH_BIN="$RUNNER_TEMP/werk/bin/werk" node --import tsx scripts/bench-one-shot.mjs
+
+  postgres:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:af0fdbc877fc571fd90e131fc083cd84b6ab35e2123a34192592c016cffb8428
+        env:
+          POSTGRES_USER: loop
+          POSTGRES_PASSWORD: loop
+          POSTGRES_DB: loop
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U loop -d loop"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup
+        with:
+          workspace: '@n8n-werk/server'
+      # Migration 9 replaces shared memory_api views even when the test schemas differ.
+      - name: Storage contract and multi-host tests against Postgres
+        env: &postgres-env
+          LOOP_TEST_PG_URL: postgres://loop:loop@127.0.0.1:5432/loop
+        run: pnpm --filter @n8n-werk/host exec node --import tsx --import ./raw-loader.mjs --test --test-concurrency=1 test/storage-contract.test.ts test/pg-multi-host.test.ts
+      - name: Server tests against Postgres
+        env: *postgres-env
+        run: pnpm --filter @n8n-werk/server test
