@@ -115,7 +115,7 @@ test('a desktop preparation requires reviewed notes and cannot dispatch to GitHu
 test('the on-demand command targets main, previews safely and cannot include cloud changes', t => {
   const run = fixture(t);
   const command =
-    'gh workflow run release.yml --repo n8n-io/werk --ref main -f operation=release';
+    'gh workflow run release.yml --repo bernajaber/boxy --ref main -f operation=release';
 
   const preview = run('release', ['--now', '--dry-run']);
   assert.equal(preview.status, 0, preview.stderr);
@@ -140,7 +140,7 @@ test('the on-demand command targets main, previews safely and cannot include clo
 test('cloud-only dispatches the Werk main workflow without a version', t => {
   const run = fixture(t);
   const command =
-    'gh workflow run release.yml --repo n8n-io/werk --ref main -f operation=cloud';
+    'gh workflow run release.yml --repo bernajaber/boxy --ref main -f operation=cloud';
 
   const dry = run('release', [
     '--cloud-only',
