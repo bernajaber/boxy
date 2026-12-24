@@ -277,8 +277,7 @@ export function AgentTab({
           <SettingsRow
             title="Approval policy"
             description={
-              current?.detail ??
-              'Decide how much n8n Werk can do without asking.'
+              current?.detail ?? 'Decide how much Boxy can do without asking.'
             }
           >
             <SettingsSelect
@@ -444,7 +443,7 @@ export function AgentTab({
 
       <SettingsSection
         title="Git"
-        hint="How commits created from n8n Werk are attributed."
+        hint="How commits created from Boxy are attributed."
       >
         <SettingsCard>
           <SettingsRow

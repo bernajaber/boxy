@@ -23,7 +23,7 @@ function defaultDataDir(): string {
         ? (process.env.APPDATA ?? join(homedir(), 'AppData', 'Roaming'))
         : (process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'));
 
-  const werk = join(base, 'n8n Werk');
+  const werk = join(base, 'Boxy');
 
   return existsSync(werk) ? werk : join(base, 'n8n Loop');
 }

@@ -1,11 +1,7 @@
 import type {TelemetryEnvironment} from './events.ts';
 
-/**
- * Public write-only PostHog project ingestion key for n8n Werk (EU Cloud, project 393382).
- * Override via POSTHOG_API_KEY / VITE_POSTHOG_KEY if pointing at a different project.
- */
-export const DEFAULT_POSTHOG_KEY =
-  'phc_oxjmmCXSEfADNpCyuUsRYJg7XMH7qfetqsqf6F7dpb2q';
+/** Boxy sends no telemetry: without a key it stays off. POSTHOG_API_KEY / VITE_POSTHOG_KEY turns it on for your own project. */
+export const DEFAULT_POSTHOG_KEY: string = '';
 
 export const DEFAULT_POSTHOG_HOST = 'https://eu.i.posthog.com';
 

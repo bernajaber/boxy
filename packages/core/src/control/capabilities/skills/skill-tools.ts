@@ -102,7 +102,7 @@ export interface RemoteSkillSource {
 }
 
 const LEARNED_BODY = [
-  `Skills you learned for this project are listed as (learned): n8n Werk keeps them, not the repository. Use ${WRITE_SKILL} to improve them as you work:`,
+  `Skills you learned for this project are listed as (learned): Boxy keeps them, not the repository. Use ${WRITE_SKILL} to improve them as you work:`,
   `- note: after verifying a workaround, record what failed, what worked and how you checked it in one or two sentences. Works on any listed skill.`,
   `- update: fold a repeatable fix into a learned skill when verified across uses, or when the user asks. Say why in reason.`,
   `- create: when you finished a multi-step procedure for this project that will come up again, especially one with a script that took work to get right. A single fact goes to ${APP_TOOLS.memory} instead; a procedure goes here.`,

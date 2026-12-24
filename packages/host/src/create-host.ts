@@ -214,7 +214,7 @@ const CATALOG_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const EXPECTED_RPC_ERROR_PATTERNS = [
   /sign-in (?:was cancel(?:ed|led)|timed out|didn['’]t finish)/i,
   /sign-in (?:request has expired|callback is invalid)/i,
-  /Allow n8n Werk to use your ChatGPT plan/i,
+  /Allow Boxy to use your ChatGPT plan/i,
   /OpenAI didn['’]t approve this connection/i,
   /Subscription sign-in is only available|sign-in requires the desktop app/i,
   /^Enter the key again\b/i,

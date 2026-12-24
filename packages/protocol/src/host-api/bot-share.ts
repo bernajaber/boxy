@@ -119,7 +119,7 @@ export function parseBotShare(text: string): ParseResult {
 
   if (!isObject(raw)) return {ok: false, error: 'Expected a JSON object.'};
   if (raw.format !== BOT_SHARE_FORMAT && raw.format !== LEGACY_BOT_SHARE_FORMAT)
-    return {ok: false, error: 'Not an n8n Werk bot file (invalid format).'};
+    return {ok: false, error: 'Not a Boxy bot file (invalid format).'};
   if (raw.version !== BOT_SHARE_VERSION)
     return {
       ok: false,

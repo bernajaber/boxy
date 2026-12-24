@@ -76,7 +76,7 @@ const pick = (...names: ToolName[]): Tools =>
   Object.fromEntries(names.map(n => [n, tools[n]]));
 
 const SUBAGENT_INTRO =
-  "You are an n8n Werk subagent: the main agent handed you a task and is waiting for your report. You can't see its conversation or ask the user anything; all you know about the task is in the message you get.";
+  "You are a Boxy subagent: the main agent handed you a task and is waiting for your report. You can't see its conversation or ask the user anything; all you know about the task is in the message you get.";
 
 const GENERAL_AGENT = 'general';
 export const DEFAULT_SUBAGENT_MAX_STEPS = 200;

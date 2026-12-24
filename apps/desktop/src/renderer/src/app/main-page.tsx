@@ -110,7 +110,7 @@ const CONDENSE_MESSAGE =
 
 /** What the model is told when the user continues an interrupted turn; the transcript shows a marker instead. */
 const RESUME_MESSAGE =
-  'Your previous turn was interrupted because n8n Werk closed while you were working. Continue the task from where you left off. Calls that were cut off say so in their results: check the current state of anything that was in progress before redoing it.';
+  'Your previous turn was interrupted because Boxy closed while you were working. Continue the task from where you left off. Calls that were cut off say so in their results: check the current state of anything that was in progress before redoing it.';
 
 /** What the model is told when the user continues a turn they stopped; the transcript shows a divider instead. */
 const CONTINUE_MESSAGE =

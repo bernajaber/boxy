@@ -16,7 +16,7 @@ import {basename, dirname, join, relative, resolve, sep} from 'node:path';
 import {promisify} from 'node:util';
 
 import {tryLockDataDir} from '@n8n-werk/host/desktop';
-import {APP_DATA_DIR, LEGACY_APP_DATA_DIR} from '@n8n-werk/protocol/constants';
+import {APP_DATA_DIR} from '@n8n-werk/protocol/constants';
 import type {FactoryResetWorktree} from '@n8n-werk/protocol/host-api/ipc';
 
 const run = promisify(execFile);
@@ -140,15 +140,9 @@ export function resetFolders(opts: {
   const {dataDir, appData, env = process.env, home = homedir()} = opts;
   const set = env.N8N_WERK_HOME || env.N8N_LOOP_HOME || env.ROKURA_HOME;
 
-  const homes = set
-    ? [set]
-    : appData
-      ? [APP_DATA_DIR, LEGACY_APP_DATA_DIR, '.rokura'].map(n => join(home, n))
-      : [];
+  const homes = set ? [set] : appData ? [join(home, APP_DATA_DIR)] : [];
 
-  const old = appData
-    ? ['n8n Werk', 'n8n Loop', 'Rokura'].map(n => join(appData, n))
-    : [];
+  const old = appData ? [join(appData, 'Boxy')] : [];
 
   return [...homes, ...old].filter(
     dir => !contains(dir, home) && !contains(dir, dataDir),

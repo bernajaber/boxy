@@ -29,7 +29,7 @@ import {cn} from '@/lib/utils';
 import {formatRelativeUpdated} from './date-filters';
 
 const SOURCE_LABELS: Record<TodoSourceId, string> = {
-  local: 'n8n Werk',
+  local: 'Boxy',
   linear: 'Linear',
   notion: 'Notion',
   todoist: 'Todoist',
@@ -46,7 +46,7 @@ const THREAD_STATE_LABEL: Record<
   'needs-input': 'Needs your input',
   review: 'Ready for review',
   failed: 'Needs attention',
-  running: 'Running in n8n Werk',
+  running: 'Running in Boxy',
   done: 'Finished',
 };
 
@@ -313,14 +313,14 @@ function TodoRightSidebarBody({
       showNotice({
         id: 'todo-run',
         tone: 'done',
-        title: 'Started in n8n Werk',
+        title: 'Started in Boxy',
         duration: 2500,
       });
     } catch (err) {
       showNotice({
         id: 'todo-run-err',
         tone: 'error',
-        title: 'Could not start in n8n Werk',
+        title: 'Could not start in Boxy',
         lines: [err instanceof Error ? err.message : String(err)],
       });
     } finally {
@@ -360,9 +360,7 @@ function TodoRightSidebarBody({
       showNotice({
         id: 'todo-dismiss',
         tone: 'done',
-        title: nextDismissed
-          ? 'Dismissed from n8n Werk'
-          : 'Restored to n8n Werk',
+        title: nextDismissed ? 'Dismissed from Boxy' : 'Restored to Boxy',
         duration: 4000,
         actions: [
           {
@@ -529,7 +527,7 @@ function TodoRightSidebarBody({
         </SidebarSection>
 
         {/* 3. Planning (Loop only) */}
-        <SidebarSection title="Planning" hint="n8n Werk only">
+        <SidebarSection title="Planning" hint="Boxy only">
           <div className="flex flex-col gap-1.5">
             <DetailRow label="When">
               <div className="inline-flex rounded-[6px] border border-line bg-surface-1 p-0.5">
@@ -681,7 +679,7 @@ function TodoRightSidebarBody({
         </SidebarSection>
 
         {/* 4. Loop Thread */}
-        <SidebarSection title="n8n Werk thread">
+        <SidebarSection title="Boxy thread">
           {task.thread ? (
             <div className="flex flex-col gap-2.5">
               <div className="flex items-center justify-between gap-2">
@@ -746,7 +744,7 @@ function TodoRightSidebarBody({
                 className="h-7 shrink-0 gap-1.5 px-2.5 text-[11.5px]"
               >
                 {running ? <SpinnerIcon size={11} /> : <PlayIcon size={11} />}
-                {running ? 'Starting…' : 'Run in n8n Werk'}
+                {running ? 'Starting…' : 'Run in Boxy'}
               </Button>
             </div>
           )}
@@ -775,10 +773,10 @@ function TodoRightSidebarBody({
             {task.dismissed ? (
               <>
                 <RotateCcwIcon size={12} />
-                Restore to n8n Werk
+                Restore to Boxy
               </>
             ) : (
-              'Dismiss from n8n Werk'
+              'Dismiss from Boxy'
             )}
           </button>
         )}

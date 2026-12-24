@@ -1,13 +1,13 @@
 ---
 name: verify-werk
-description: Prove a change to n8n Werk works by driving the real desktop app (dev build, its own data folder, a scripted fake model) through the user's path with werkctl, and leave evidence (screenshots, accessibility snapshots, side effects, a verdict). Use after changing anything a user can see or trigger in apps/desktop, and to reproduce a bug before fixing it.
+description: Prove a change to Boxy works by driving the real desktop app (dev build, its own data folder, a scripted fake model) through the user's path with werkctl, and leave evidence (screenshots, accessibility snapshots, side effects, a verdict). Use after changing anything a user can see or trigger in apps/desktop, and to reproduce a bug before fixing it.
 ---
 
-# Verifying n8n Werk in the running app
+# Verifying Boxy in the running app
 
 `werkctl` launches a dev build of this checkout on its own data folder, drives it through real mouse and key events
 over the Chrome DevTools Protocol, and plays a scripted fake model so every run is repeatable and free. Your own
-n8n Werk and `~/.n8n-loop` are never touched.
+Boxy and `~/.n8n-loop` are never touched.
 
 Every command prints one JSON object (`{"ok": true, ...}` or `{"ok": false, "error", "near"}`) and exits 0 or 1.
 Pass `--task <name>` to every command of a run: steps, screenshots and snapshots go to `.n8n-loop/evidence/<name>/`.

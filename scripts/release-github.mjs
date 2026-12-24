@@ -2,7 +2,7 @@
 // during the first release, without forwarding Werk's workflow token.
 import {createReadStream, statSync} from 'node:fs';
 
-export const repository = 'n8n-io/werk';
+export const repository = 'bernajaber/boxy';
 export const legacyRepository = 'n8n-io/werk-releases';
 
 export function github(repo, token, request = fetch) {

@@ -1471,7 +1471,7 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
           kind: 'notice',
           id: localId(),
           tone: 'info',
-          text: 'Interrupted: n8n Werk closed while the agent was working. Its work up to the last finished step was saved.',
+          text: 'Interrupted: Boxy closed while the agent was working. Its work up to the last finished step was saved.',
           resumable: true,
         });
       }

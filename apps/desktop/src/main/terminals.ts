@@ -267,7 +267,7 @@ function shellEnv(extra?: TerminalShellEnvVar[]): Record<string, string> {
     }
   }
 
-  env.TERM_PROGRAM = 'n8n Werk';
+  env.TERM_PROGRAM = 'Boxy';
 
   return env;
 }

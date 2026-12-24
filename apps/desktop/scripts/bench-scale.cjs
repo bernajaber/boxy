@@ -19,7 +19,7 @@ const label = process.env.BENCH_LABEL || 'scale';
 const scale = Number(process.env.BENCH_SCALE || 1);
 const only = (process.env.BENCH_ONLY || '').split(',').filter(Boolean);
 const root = path.resolve(__dirname, '..');
-const werkData = path.join(app.getPath('appData'), 'n8n Werk');
+const werkData = path.join(app.getPath('appData'), 'Boxy');
 const realData = fs.existsSync(werkData)
   ? werkData
   : path.join(app.getPath('appData'), 'n8n Loop');

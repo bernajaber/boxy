@@ -454,7 +454,7 @@ test('a supplied Linux alias must already match, and can never redirect a write'
 test('both packaged apps need the native anonymous GitHub provider', async t => {
   const {dir, write} = await fixture(t);
   const file = join(dir, 'app-update.yml');
-  const feed = {provider: 'github', owner: 'n8n-io', repo: 'werk'};
+  const feed = {provider: 'github', owner: 'bernajaber', repo: 'boxy'};
   write('app-update.yml', stringify(feed));
   await verifyPackagedFeed(file);
 

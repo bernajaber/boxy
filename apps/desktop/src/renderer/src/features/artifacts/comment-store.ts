@@ -9,7 +9,7 @@ import {ipcErrorMessage} from '@/lib/ipc-error';
 import {notify} from '@/lib/notify';
 
 /** What the agent is called on pins and buttons. */
-export const AGENT_NAME = 'n8n Werk';
+export const AGENT_NAME = 'Boxy';
 
 // ---------- a thread's comments, shared by its tabs and cards ----------
 

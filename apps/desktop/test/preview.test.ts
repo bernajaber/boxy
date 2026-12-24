@@ -142,7 +142,7 @@ test('previewPages groups iterations by their group, or else their title', () =>
 test('loading the tool keeps the pages folder out of git', async () => {
   const {project, sections} = await setup();
   assert.equal(
-    readFileSync(path.join(project, '.n8n-werk/pages/.gitignore'), 'utf8')
+    readFileSync(path.join(project, '.boxy/pages/.gitignore'), 'utf8')
       .split('\n')
       .at(-2),
     '*',
@@ -150,7 +150,7 @@ test('loading the tool keeps the pages folder out of git', async () => {
 
   assert.match(
     sections?.[0]?.context ?? '',
-    /pages folder: `\.n8n-werk\/pages\/0d84a5f2-[^`]+\/`/,
+    /pages folder: `\.boxy\/pages\/0d84a5f2-[^`]+\/`/,
   );
 });
 
@@ -307,7 +307,7 @@ test('an app mockup sent as a canvas is turned away to the prototype skill', asy
   const result = await run({title: 'Settings', html});
   assert.equal(result.ok, false);
   assert.match(result.output, /prototype skill/);
-  assert.match(result.output, /\.n8n-werk\/pages\//);
+  assert.match(result.output, /\.boxy\/pages\//);
 });
 
 test('a built page is loaded out of sight, and what broke comes back with its text', async () => {
@@ -476,12 +476,12 @@ test("previews only come from the thread's own folder", async () => {
   assert.equal(outside.ok, false);
   assert.match(
     outside.output,
-    /this thread's pages folder, \.n8n-werk\/pages\/0d84a5f2/,
+    /this thread's pages folder, \.boxy\/pages\/0d84a5f2/,
   );
 
   const other = path.join(
     project,
-    '.n8n-werk/pages/11111111-1111-1111-1111-111111111111/x',
+    '.boxy/pages/11111111-1111-1111-1111-111111111111/x',
   );
 
   mkdirSync(other, {recursive: true});

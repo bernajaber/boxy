@@ -1,4 +1,4 @@
-"""Host-side and in-container n8n Werk agents for Harbor 0.28.0."""
+"""Host-side and in-container Boxy agents for Harbor 0.28.0."""
 
 import asyncio
 import json
@@ -135,7 +135,7 @@ class LoopAgent(BaseAgent):
 
     async def _check_isolation(self, environment: BaseEnvironment) -> None:
         if type(environment) is not DockerEnvironment:
-            raise RuntimeError("n8n Werk requires Harbor's Docker environment")
+            raise RuntimeError("Boxy requires Harbor's Docker environment")
         # Use Harbor's own project and Compose files, exactly as exec() does.
         ps = await environment._run_docker_compose_command(
             ["ps", "-q"], timeout_sec=10
@@ -164,18 +164,18 @@ class LoopAgent(BaseAgent):
                 await proc.stdin.drain()
                 line = await proc.stdout.readline()
                 if not line:
-                    raise RuntimeError("n8n Werk exited without a done message")
+                    raise RuntimeError("Boxy exited without a done message")
                 message = json.loads(line)
                 if not isinstance(message, dict):
-                    raise ValueError("Invalid n8n Werk message")
+                    raise ValueError("Invalid Boxy message")
                 if message.get("done") is True and len(message) == 1:
                     proc.stdin.close()
                     if await asyncio.wait_for(proc.wait(), timeout=5):
-                        raise RuntimeError("n8n Werk failed during shutdown")
+                        raise RuntimeError("Boxy failed during shutdown")
                     return
                 command = message.get("command")
                 if not isinstance(command, str) or len(message) != 1:
-                    raise ValueError("Expected a single n8n Werk command")
+                    raise ValueError("Expected a single Boxy command")
                 await self._check_isolation(environment)
                 try:
                     result = await environment.exec(command=command, timeout_sec=120)
@@ -195,7 +195,7 @@ class LoopAgent(BaseAgent):
 
 
 class LoopCliAgent(BaseAgent):
-    """In-container n8n Werk CLI agent talking to a host-side metered Vertex proxy."""
+    """In-container Boxy CLI agent talking to a host-side metered Vertex proxy."""
 
     @staticmethod
     def name() -> str:
@@ -229,7 +229,7 @@ class LoopCliAgent(BaseAgent):
             timeout_sec=600,
         )
         if install.return_code != 0:
-            raise RuntimeError(f"Failed to install the n8n Werk CLI: {_output(install)}")
+            raise RuntimeError(f"Failed to install the Boxy CLI: {_output(install)}")
 
     async def run(
         self, instruction: str, environment: BaseEnvironment, context: AgentContext
@@ -303,7 +303,7 @@ class LoopCliAgent(BaseAgent):
             if result.return_code != 0:
                 detail = (result.stderr or "").strip() or (result.stdout or "")[-500:].strip()
                 raise RuntimeError(
-                    f"n8n Werk CLI exited with status {result.return_code}: {detail[:500]}"
+                    f"Boxy CLI exited with status {result.return_code}: {detail[:500]}"
                 )
         finally:
             with suppress(ProcessLookupError):

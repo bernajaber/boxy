@@ -115,7 +115,7 @@ const node = (nodeId, parentId, role, name, extra = {}) => ({
 
 function tree() {
   const nodes = [
-    node(1, null, 'RootWebArea', 'n8n Werk'),
+    node(1, null, 'RootWebArea', 'Boxy'),
     node(2, 1, 'button', 'Inbox 1'),
     node(3, 1, 'button', 'Settings'),
     node(4, 1, 'DisclosureTriangle', 'Worked for 1s', {

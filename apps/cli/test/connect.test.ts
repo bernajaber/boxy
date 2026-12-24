@@ -46,70 +46,32 @@ test('the data folder: flag, then LOOP_DATA_DIR, then the app’s', () => {
 
   assert.equal(
     resolveDataDir({env: {}, platform: 'darwin', home}),
-    '/home/me/Library/Application Support/n8n Werk',
+    '/home/me/Library/Application Support/Boxy',
   );
 
   assert.equal(
     resolveDataDir({env: {}, platform: 'linux', home}),
-    '/home/me/.local/share/n8n-werk',
+    '/home/me/.local/share/boxy',
   );
 
   assert.equal(
     resolveDataDir({env: {XDG_DATA_HOME: '/xdg'}, platform: 'linux', home}),
-    '/xdg/n8n-werk',
+    '/xdg/boxy',
   );
 
-  // Existing n8n Loop installs stay in place when n8n Werk does not exist yet.
-  const existingHome = tempDir();
-  mkdirSync(join(existingHome, 'Library', 'Application Support', 'n8n Loop'), {
-    recursive: true,
-  });
+  // n8n Werk's and n8n Loop's data belong to those apps.
+  const others = tempDir();
+
+  for (const name of ['n8n Werk', 'n8n Loop']) {
+    const dir = join(others, 'Library', 'Application Support', name);
+    mkdirSync(dir, {recursive: true});
+    writeFileSync(join(dir, 'workspace.json'), '{}');
+  }
 
   assert.equal(
-    resolveDataDir({env: {}, platform: 'darwin', home: existingHome}),
-    join(existingHome, 'Library', 'Application Support', 'n8n Loop'),
+    resolveDataDir({env: {}, platform: 'darwin', home: others}),
+    join(others, 'Library', 'Application Support', 'Boxy'),
   );
-
-  // An empty/stub n8n Werk dir does not shadow a populated n8n Loop dir.
-  const stubHome = tempDir();
-  mkdirSync(
-    join(stubHome, 'Library', 'Application Support', 'n8n Werk', 'Cache'),
-    {recursive: true},
-  );
-
-  mkdirSync(join(stubHome, 'Library', 'Application Support', 'n8n Loop'), {
-    recursive: true,
-  });
-
-  writeFileSync(
-    join(
-      stubHome,
-      'Library',
-      'Application Support',
-      'n8n Loop',
-      'workspace.json',
-    ),
-    '{}',
-  );
-
-  assert.equal(
-    resolveDataDir({env: {}, platform: 'darwin', home: stubHome}),
-    join(stubHome, 'Library', 'Application Support', 'n8n Loop'),
-  );
-});
-
-test('a saved terminal command survives an empty Werk profile', () => {
-  const home = tempDir();
-  const base = join(home, '.local', 'share');
-  const legacy = join(base, 'n8n-loop');
-  mkdirSync(legacy, {recursive: true});
-  mkdirSync(join(base, 'n8n-werk'));
-  writeFileSync(
-    join(legacy, 'terminal-config.json'),
-    JSON.stringify({startupCommand: 'source ~/.config/loop.zsh'}),
-  );
-
-  assert.equal(resolveDataDir({env, platform: 'linux', home}), legacy);
 });
 
 test('the account: the app’s plain session once synced, else the one loop login saves', () => {

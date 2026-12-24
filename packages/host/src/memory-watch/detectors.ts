@@ -92,7 +92,7 @@ const describe = (a: PendingAction): string | undefined =>
         ? `call ${a.server}/${a.tool}`
         : a.kind === 'external'
           ? `reach ${a.directory}`
-          : // Questions and changes to n8n Werk itself aren't the agent's work going wrong.
+          : // Questions and changes to Boxy itself aren't the agent's work going wrong.
             undefined;
 
 const review = (note: string) =>

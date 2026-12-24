@@ -208,7 +208,7 @@ test('skills are listed per root, by name, once each, with broken ones as proble
   assert.deepEqual(
     withApp.map(r => [r.scope, r.label]),
     [
-      ['app', 'n8n Werk'],
+      ['app', 'Boxy'],
       ['global', '~/.agents/skills'],
       ['project', '.agents/skills'],
     ],
@@ -224,7 +224,7 @@ test('skills are listed per root, by name, once each, with broken ones as proble
 test("the skills shipped with the app parse, so they're listed", async () => {
   const shipped = path.resolve(import.meta.dirname, '../../../host/skills');
   const view = await listSkills(null, [
-    {dir: shipped, scope: 'app', label: 'n8n Werk'},
+    {dir: shipped, scope: 'app', label: 'Boxy'},
   ]);
 
   assert.deepEqual(view.problems, []);

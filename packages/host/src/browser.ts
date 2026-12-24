@@ -773,7 +773,7 @@ export function browserTools({
       {
         slot: 'app',
         title: 'Browser',
-        body: `n8n Werk has a built-in browser the user sees in a tab of this thread, with persistent sign-ins. Drive it with the 4 tools in the tool catalog's ${NAMESPACE} namespace (\`browser_open\`, \`browser_read\`, \`browser_run\`, \`browser_screenshot\`):
+        body: `Boxy has a built-in browser the user sees in a tab of this thread, with persistent sign-ins. Drive it with the 4 tools in the tool catalog's ${NAMESPACE} namespace (\`browser_open\`, \`browser_read\`, \`browser_run\`, \`browser_screenshot\`):
 - Prefer \`browser_run\` to batch multi-step flows into as few calls as possible. Combine \`page.open(url)\`, form fills, clicks, pagination loops, modal confirmations, waits, and DOM extraction in one script instead of splitting them across turns. Always pass a short \`title\`.
 - Wait on real DOM signals with \`page.waitFor\`, \`page.waitForText\`, or \`page.waitForFunction\` instead of \`page.sleep()\`; avoid fixed sleeps.
 - Use \`browser_open\` when you need to inspect an unknown page first before deciding what to do, and \`browser_read\` (returns only changes on the same URL unless \`full: true\`, with optional \`selector\`) to re-read without re-opening. Go straight to a direct URL when you know it.

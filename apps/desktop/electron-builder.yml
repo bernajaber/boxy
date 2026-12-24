@@ -1,10 +1,10 @@
 # Packages the electron-vite build in out/ into installers under dist/. Run with `pnpm dist`.
-appId: com.riqwan.rokura
-productName: n8n Werk
+appId: com.bernajaber.boxy
+productName: Boxy
 protocols:
-  - name: Open in n8n Werk
-    schemes: [werk, loop]
-copyright: Copyright © 2026 n8n GmbH
+  - name: Open in Boxy
+    schemes: [boxy]
+copyright: Copyright © 2026 n8n GmbH and Boxy contributors
 directories:
   output: dist
   buildResources: resources
@@ -64,30 +64,30 @@ mac:
     # The zip is what installed apps download to update themselves; the DMG is for first installs.
     - target: zip
       arch: [arm64]
-  artifactName: n8n-Werk-${version}-mac.${ext}
+  artifactName: Boxy-${version}-mac.${ext}
   minimumSystemVersion: '12.0'
   hardenedRuntime: true
   entitlements: resources/entitlements.mac.plist
   entitlementsInherit: resources/entitlements.mac.plist
   extendInfo:
-    NSMicrophoneUsageDescription: n8n Werk uses your microphone for realtime voice control.
+    NSMicrophoneUsageDescription: Boxy uses your microphone for realtime voice control.
   # Notarizes when APPLE_KEYCHAIN_PROFILE (or APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID) is set; skipped otherwise.
   # The release workflow signs and notarizes the app and DMG.
   notarize: true
 dmg:
-  artifactName: n8n-Werk-${version}-mac.dmg
-  title: n8n Werk ${version}
+  artifactName: Boxy-${version}-mac.dmg
+  title: Boxy ${version}
   # Sign the DMG itself too, so `spctl -t install` accepts it (scripts/release-mac.mjs notarizes it).
   sign: true
 win:
   icon: resources/icon.png
   target: nsis
 nsis:
-  artifactName: n8n-Werk-${version}-setup.exe
+  artifactName: Boxy-${version}-setup.exe
   oneClick: false
   allowToChangeInstallationDirectory: true
 linux:
-  executableName: n8n-werk
+  executableName: boxy
   syncDesktopName: true
   icon: resources/icon.png
   category: Development
@@ -99,10 +99,10 @@ linux:
     - from: scripts/AppRun
       to: AppRun
 appImage:
-  artifactName: n8n-Werk-${version}-linux-${arch}.AppImage
+  artifactName: Boxy-${version}-linux-${arch}.AppImage
 # Both platforms embed this feed. Keep Settings in src/main/updater.ts in sync.
 publish:
   provider: github
-  owner: n8n-io
-  repo: werk
+  owner: bernajaber
+  repo: boxy
   releaseType: release

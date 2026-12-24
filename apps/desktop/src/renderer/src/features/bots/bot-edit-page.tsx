@@ -1209,7 +1209,7 @@ export function BotEditPage({
 
         <SettingsSection
           title="Automations"
-          hint="Runs while n8n Werk is open. When you return, it checks for missed events where the app supports it."
+          hint="Runs while Boxy is open. When you return, it checks for missed events where the app supports it."
         >
           <SettingsCard>
             {!d.routines.length && !d.triggers.length && (

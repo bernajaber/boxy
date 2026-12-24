@@ -68,9 +68,9 @@ export function liveServer(name, config) {
 }
 
 const REAL_DATA = existsSync(
-  join(homedir(), 'Library', 'Application Support', 'n8n Werk'),
+  join(homedir(), 'Library', 'Application Support', 'Boxy'),
 )
-  ? join(homedir(), 'Library', 'Application Support', 'n8n Werk')
+  ? join(homedir(), 'Library', 'Application Support', 'Boxy')
   : join(homedir(), 'Library', 'Application Support', 'n8n Loop');
 
 // oxlint-disable-next-line no-control-regex

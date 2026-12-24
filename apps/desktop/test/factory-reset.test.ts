@@ -120,23 +120,17 @@ test('lists only the worktrees with uncommitted changes', async t => {
   ]);
 });
 
-test('takes the old folder names along, and never the real ones from a test data folder', () => {
+test('takes the Boxy home folder along, never the n8n Werk one, and never the real one from a test data folder', () => {
   const home = join('/', 'u');
   const appData = join(home, 'app');
   const standard = resetFolders({
-    dataDir: join(appData, 'n8n Werk'),
+    dataDir: join(appData, 'Boxy'),
     appData,
     env: {},
     home,
   });
 
-  assert.deepEqual(standard, [
-    join(home, '.n8n-werk'),
-    join(home, '.n8n-loop'),
-    join(home, '.rokura'),
-    join(appData, 'n8n Loop'),
-    join(appData, 'Rokura'),
-  ]);
+  assert.deepEqual(standard, [join(home, '.boxy')]);
 
   const dataDir = join('/', 'tmp', 'data');
   assert.deepEqual(resetFolders({dataDir, env: {}, home}), []);

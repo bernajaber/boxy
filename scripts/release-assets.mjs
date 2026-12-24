@@ -46,19 +46,19 @@ export async function mapLimit(items, concurrency, fn) {
 
 export function filenames(version) {
   assert(versionOf(`v${version}`), 'Invalid asset version.');
-  const mac = `n8n-Werk-${version}-mac`;
+  const mac = `Boxy-${version}-mac`;
 
   return {
     dmg: `${mac}.dmg`,
-    installer: 'n8n-Werk-mac.dmg',
+    installer: 'Boxy-mac.dmg',
     loop: 'Loop-mac.dmg',
     zip: `${mac}.zip`,
     map: `${mac}.zip.blockmap`,
     macFeed: 'latest-mac.yml',
     cli: `werk-cli-${version}.tgz`,
     loopCli: `loop-cli-${version}.tgz`,
-    linux: `n8n-Werk-${version}-linux-x86_64.AppImage`,
-    appImage: 'n8n-Werk-linux-x86_64.AppImage',
+    linux: `Boxy-${version}-linux-x86_64.AppImage`,
+    appImage: 'Boxy-linux-x86_64.AppImage',
     linuxFeed: 'latest-linux.yml',
   };
 }

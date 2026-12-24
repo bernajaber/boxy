@@ -1,5 +1,4 @@
 import {API_ROUTES} from '@n8n-werk/protocol/constants';
-import type {AppSettings} from '@n8n-werk/protocol/host-api/types';
 import {
   CommandIcon,
   CornerDownLeftIcon,
@@ -59,8 +58,6 @@ import {cn} from '@/lib/utils';
 import {setVimMode, useVimMode} from '@/lib/vim-mode';
 import {markExplicitWebSignOut} from '@/lib/web-session';
 
-import type {Save} from './agent-tab';
-
 const options = [
   {value: 'system', label: 'System', icon: <MonitorIcon size={12} />},
   {value: 'light', label: 'Light', icon: <SunIcon size={12} />},
@@ -69,8 +66,8 @@ const options = [
 
 const linkOptions = [
   {value: 'system', label: 'System browser'},
-  {value: 'tab', label: 'n8n Werk - new tab'},
-  {value: 'side', label: 'n8n Werk - side by side'},
+  {value: 'tab', label: 'Boxy - new tab'},
+  {value: 'side', label: 'Boxy - side by side'},
 ];
 
 const sendKeyOptions = () => {
@@ -182,7 +179,7 @@ function ThemePicker() {
   const tiles = [
     {
       id: BUILT_IN_THEME,
-      name: 'n8n',
+      name: 'Boxy',
       swatch: N8N_SWATCH[n8nMode],
       dark: n8nMode === 'dark',
     },
@@ -234,7 +231,7 @@ function ThemePicker() {
         {canAdd && (
           <button
             type="button"
-            title="Opens ~/.n8n-werk/themes"
+            title="Opens ~/.boxy/themes"
             onClick={() => void openThemesFolder()}
             className={cn(
               tile,
@@ -252,9 +249,8 @@ function ThemePicker() {
       </div>
       {canAdd && (
         <div className="type-small text-muted-ink">
-          Your themes live in{' '}
-          <code className="text-ink">~/.n8n-werk/themes</code>. Drop one in, or
-          ask the agent to make one.
+          Your themes live in <code className="text-ink">~/.boxy/themes</code>.
+          Drop one in, or ask the agent to make one.
         </div>
       )}
     </div>
@@ -355,7 +351,7 @@ function FileIconThemePicker() {
         {canAdd && (
           <button
             type="button"
-            title="Opens ~/.n8n-werk/icon-themes"
+            title="Opens ~/.boxy/icon-themes"
             onClick={() => void openIconThemesFolder()}
             className={cn(
               tile,
@@ -374,8 +370,8 @@ function FileIconThemePicker() {
       {canAdd && (
         <div className="type-small text-muted-ink">
           Your icon themes live in{' '}
-          <code className="text-ink">~/.n8n-werk/icon-themes</code>. Drop one
-          in, or ask the agent to make one.
+          <code className="text-ink">~/.boxy/icon-themes</code>. Drop one in, or
+          ask the agent to make one.
         </div>
       )}
     </div>
@@ -595,15 +591,7 @@ function WebAccountSection() {
   );
 }
 
-export function EditorTab({
-  settings,
-  blurb,
-  onSave,
-}: {
-  settings: AppSettings;
-  blurb: string;
-  onSave: Save;
-}) {
+export function EditorTab({blurb}: {blurb: string}) {
   const theme = useSyncExternalStore(subscribeTheme, getThemePreference);
   const themeId = useSyncExternalStore(subscribeTheme, getThemeId);
   const themes = useSyncExternalStore(subscribeTheme, getUserThemes);
@@ -784,26 +772,6 @@ export function EditorTab({
           </SettingsCard>
         </SettingsSection>
       )}
-
-      <SettingsSection
-        title="Privacy"
-        hint="Control anonymous usage and error reporting."
-      >
-        <SettingsCard>
-          <SettingsRow
-            title="Share anonymous usage & crash reports"
-            description="Helps us understand feature usage and fix crashes. Never includes prompts, code, file paths, or secrets."
-          >
-            <Switch
-              aria-label="Share anonymous usage & crash reports"
-              checked={settings.telemetryEnabled}
-              onCheckedChange={checked => {
-                void onSave({telemetryEnabled: checked});
-              }}
-            />
-          </SettingsRow>
-        </SettingsCard>
-      </SettingsSection>
     </>
   );
 }

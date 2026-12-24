@@ -63,7 +63,7 @@ export function exporterApp(app: {version: string; os: string}): string {
   const os =
     {darwin: 'macOS', win32: 'Windows', linux: 'Linux'}[app.os] ?? app.os;
 
-  return `n8n Werk ${app.version} on ${os}`;
+  return `Boxy ${app.version} on ${os}`;
 }
 
 interface Repo {

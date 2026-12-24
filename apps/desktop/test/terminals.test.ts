@@ -187,9 +187,9 @@ test('configured shell, env vars, and startup command are applied on spawn', asy
 
   try {
     const deadline = Date.now() + 10_000;
-    while (!out.includes('boot:hello-hook:n8n Werk') && Date.now() < deadline)
+    while (!out.includes('boot:hello-hook:Boxy') && Date.now() < deadline)
       await new Promise(r => setTimeout(r, 50));
-    assert.match(out, /boot:hello-hook:n8n Werk/);
+    assert.match(out, /boot:hello-hook:Boxy/);
   } finally {
     terminals.shutdown();
   }

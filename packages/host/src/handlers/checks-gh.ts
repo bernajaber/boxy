@@ -238,15 +238,15 @@ export function parsePrComments(json: string): PrComment[] {
   }));
 }
 
-/** Subtle footer appended to GitHub pull request descriptions created from n8n Werk. */
+/** Subtle footer appended to GitHub pull request descriptions created from Boxy. */
 export const PR_FOOTER =
-  '<sub><a href="https://github.com/n8n-io/werk"><img src="https://guidelines.n8n.design/downloads/logo/symbol/n8n-symbol-accent.svg" height="10" alt="n8n Werk" /></a>&nbsp; Made with [**n8n Werk**](https://github.com/n8n-io/werk)</sub>';
+  '<sub>Made with [**Boxy**](https://github.com/bernajaber/boxy)</sub>';
 
-/** Appends the n8n Werk footer to a PR description unless it is already present. */
+/** Appends the Boxy footer to a PR description unless it is already present. */
 export function appendPrFooter(body: string): string {
   if (
-    body.includes('Made with [**n8n Werk**]') ||
-    body.includes('Made with **n8n Werk**') ||
+    body.includes('Made with [**Boxy**]') ||
+    body.includes('Made with **Boxy**') ||
     body.includes('Made with **n8n Loop**')
   )
     return body;

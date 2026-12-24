@@ -62,13 +62,7 @@ export function SettingsPage({
           <SettingsHeader title={current.label} description={current.blurb} />
         )}
 
-        {tab === 'editor' && (
-          <EditorTab
-            settings={settings}
-            blurb={current.blurb}
-            onSave={onSave}
-          />
-        )}
+        {tab === 'editor' && <EditorTab blurb={current.blurb} />}
         {tab === 'accessibility' && <AccessibilityTab blurb={current.blurb} />}
         {tab === 'terminal' && <TerminalTab blurb={current.blurb} />}
         {tab === 'shortcuts' && <ShortcutsTab blurb={current.blurb} />}

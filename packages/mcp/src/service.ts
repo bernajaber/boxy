@@ -524,7 +524,7 @@ export class McpService {
         ) {
           await this.sync(project, this.autoStart);
           throw new Error(
-            "Signed out here, but Google access couldn't be revoked. Remove n8n Werk at https://myaccount.google.com/connections.",
+            "Signed out here, but Google access couldn't be revoked. Remove Boxy at https://myaccount.google.com/connections.",
           );
         }
 
@@ -536,7 +536,7 @@ export class McpService {
         if (proxy && tokens && !(await revokeGithubSignIn(proxy, tokens))) {
           await this.sync(project, this.autoStart);
           throw new Error(
-            "Signed out here, but GitHub access couldn't be revoked. Remove n8n Werk at https://github.com/settings/apps/authorizations.",
+            "Signed out here, but GitHub access couldn't be revoked. Remove Boxy at https://github.com/settings/apps/authorizations.",
           );
         }
 
@@ -1304,7 +1304,7 @@ export class McpService {
             server,
             key,
             blocked: {
-              error: `The saved ${unreadable.map(m => `\${${m}}`).join(', ')} couldn't be decrypted on this computer, perhaps because another build of n8n Werk saved it. Save it again.`,
+              error: `The saved ${unreadable.map(m => `\${${m}}`).join(', ')} couldn't be decrypted on this computer, perhaps because another build of Boxy saved it. Save it again.`,
               missingSecrets: unreadable,
             },
           };

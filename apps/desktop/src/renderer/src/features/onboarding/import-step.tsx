@@ -390,7 +390,7 @@ export function ImportPicker({
   if (useful.size === 0)
     hint =
       appsWithItems(scan).size > 0
-        ? 'Everything found is already in n8n Werk.'
+        ? 'Everything found is already in Boxy.'
         : 'Nothing found that can be imported.';
 
   let primaryLabel = onSkip ? 'Continue' : 'Import';

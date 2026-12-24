@@ -379,7 +379,7 @@ Available views & functions (SELECT / WITH only):
 1. memories(id text, scope_key text, topic text, text text, visibility text, author_id text, source_url text, occurred_at bigint, occurred_iso text, superseded_by text, updated_at bigint, search_tsv tsvector)
    Curated durable facts and preferences.
 2. events(id text, source_type text, container_id text, turn_num int, seq int, role text, title text, body text, author_id text, project_id text, team text, visibility text, source_url text, occurred_at bigint, occurred_iso text, search_tsv tsvector)
-   Unified event log: n8n Werk thread messages (source_type = 'thread', container_id = thread_id, turn_num = 1-based user turn), per-session chronological summaries (source_type = 'session_summary', container_id = thread_id), and any other recorded events.
+   Unified event log: Boxy thread messages (source_type = 'thread', container_id = thread_id, turn_num = 1-based user turn), per-session chronological summaries (source_type = 'session_summary', container_id = thread_id), and any other recorded events.
 3. search_events(p_query text, p_source_type text default null, p_since_ms bigint default null, p_until_ms bigint default null, p_limit int default 20)
    Fast indexed FTS function returning matching events (same columns as \`events\` minus \`search_tsv\`), ordered by relevance first and recency (\`occurred_at DESC\`) second. Prefer \`SELECT id, source_type, container_id, turn_num, left(body, 200), occurred_iso FROM search_events('...')\` for full-text searches over \`events\`; add \`ORDER BY occurred_at DESC, turn_num DESC\` when you need the latest value.
 

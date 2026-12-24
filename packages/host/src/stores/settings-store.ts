@@ -1183,7 +1183,7 @@ export class SettingsStore {
 
     if (input.providerId === 'anthropic' && apiKey?.startsWith('sk-ant-oat')) {
       throw new Error(
-        'n8n Werk does not use Claude setup tokens. Connect your Claude subscription instead, or paste an Anthropic API key.',
+        'Boxy does not use Claude setup tokens. Connect your Claude subscription instead, or paste an Anthropic API key.',
       );
     }
 
@@ -1654,7 +1654,7 @@ export class SettingsStore {
       trimmedApiKey.startsWith('sk-ant-oat')
     ) {
       throw new Error(
-        'n8n Werk does not use Claude setup tokens. Connect your Claude subscription instead, or paste an Anthropic API key.',
+        'Boxy does not use Claude setup tokens. Connect your Claude subscription instead, or paste an Anthropic API key.',
       );
     }
 

@@ -78,7 +78,7 @@ export class ServerProcess {
     this.lastStartError = undefined;
 
     const child = utilityProcess.fork(SERVER_ENTRY, [], {
-      serviceName: 'n8n Werk Server',
+      serviceName: 'Boxy Server',
       stdio: 'inherit',
       env: process.env,
     });

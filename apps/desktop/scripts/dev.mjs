@@ -18,7 +18,7 @@ if (process.platform === 'darwin') {
 
     for (const key of ['CFBundleName', 'CFBundleDisplayName']) {
       try {
-        execFileSync('plutil', ['-replace', key, '-string', 'n8n Werk', plist]);
+        execFileSync('plutil', ['-replace', key, '-string', 'Boxy', plist]);
       } catch {}
     }
   } catch {}
@@ -71,10 +71,7 @@ function devPgDirFor(product) {
 }
 
 function defaultDevPgDir() {
-  const werkDir = devPgDirFor('n8n Werk Dev');
-  const legacyDir = devPgDirFor('n8n Loop Dev');
-
-  return !existsSync(werkDir) && existsSync(legacyDir) ? legacyDir : werkDir;
+  return devPgDirFor('Boxy Dev');
 }
 
 function clearStalePid(pgDir) {

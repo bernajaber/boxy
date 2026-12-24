@@ -1220,7 +1220,7 @@ export function worktreeService(ctx: AppContext) {
 
           if (!branch) {
             warnings.push(
-              `${basename(path)}: It isn't a worktree outside n8n Werk any more.`,
+              `${basename(path)}: It isn't a worktree outside Boxy any more.`,
             );
 
             continue;
@@ -1850,7 +1850,7 @@ export function worktreeService(ctx: AppContext) {
         const removed = await closeWorktree(projectId, worktreeId, input);
         const main = placement === 'cloud' ? 'Cloud' : 'Local';
         const done = w.adopted
-          ? 'Removed the worktree from n8n Werk'
+          ? 'Removed the worktree from Boxy'
           : 'Removed the worktree';
 
         return result(

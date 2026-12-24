@@ -3127,8 +3127,8 @@ function ResumeNotice({resumed}: {resumed: boolean}) {
       action={onResume && {label: 'Continue', onClick: onResume}}
     >
       {resumed
-        ? 'n8n Werk closed mid-turn. The agent continued from the last finished step.'
-        : `n8n Werk closed mid-turn. Work up to the last finished step is saved${onResume ? ', and Continue picks up from there.' : '.'}`}
+        ? 'Boxy closed mid-turn. The agent continued from the last finished step.'
+        : `Boxy closed mid-turn. Work up to the last finished step is saved${onResume ? ', and Continue picks up from there.' : '.'}`}
     </TranscriptNotice>
   );
 }

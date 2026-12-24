@@ -269,9 +269,7 @@ function AppWindowCanvas(keyProps: KeyProps) {
             <span className="size-2 rounded-full border border-hairline-strong bg-floor" />
             <span className="size-2 rounded-full border border-hairline-strong bg-floor" />
             <span className="size-2 rounded-full border border-hairline-strong bg-floor" />
-            <span className="ml-2 text-[10.5px] text-muted-ink/75">
-              n8n Werk
-            </span>
+            <span className="ml-2 text-[10.5px] text-muted-ink/75">Boxy</span>
           </div>
           <SlotKeycap slotId="windowbar-pill" compact {...keyProps} />
         </div>
@@ -360,9 +358,7 @@ function AppWindowCanvas(keyProps: KeyProps) {
               />
 
               <div className="flex flex-col gap-2.5 rounded-[6px] border border-hairline bg-surface/55 p-2.5">
-                <span className="text-[11px] text-muted-ink/80">
-                  Ask n8n Werk…
-                </span>
+                <span className="text-[11px] text-muted-ink/80">Ask Boxy…</span>
                 <div className="flex items-center justify-between gap-1">
                   <SlotKeycap slotId="composer-pill" compact {...keyProps} />
                   <span className="text-[10.5px] text-muted-ink">↵</span>

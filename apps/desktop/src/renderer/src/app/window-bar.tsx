@@ -1,4 +1,4 @@
-import {BugIcon, MicIcon, PanelBottomIcon} from 'lucide-react';
+import {MicIcon, PanelBottomIcon} from 'lucide-react';
 import {
   type ComponentProps,
   createContext,
@@ -20,7 +20,6 @@ import {
   TooltipShortcut,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import {openFeedback} from '@/features/feedback';
 import {ModStatusPills} from '@/features/mods';
 import {useLatest} from '@/lib/hooks';
 import {local} from '@/lib/host';
@@ -149,7 +148,6 @@ export function WindowBar({
       <div className="flex min-w-0 flex-1 items-center pl-2">{children}</div>
       <div className="flex h-full shrink-0 items-center gap-0.5">
         <ModStatusPills slot="windowbar" className="mr-1" />
-        <FeedbackButton />
         {onToggleVoice ? (
           <Tooltip>
             <TooltipTrigger
@@ -235,31 +233,6 @@ export function WindowBar({
         </Tooltip>
       </div>
     </header>
-  );
-}
-
-/** Opens the Send feedback modal directly to report a bug or suggest an idea. */
-function FeedbackButton() {
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => openFeedback('bug')}
-            aria-label="Send feedback"
-            className="mr-1 h-7 gap-1.5 rounded-md border border-hairline bg-surface/90 px-2.5 text-xs font-medium text-ink shadow-2xs hover:border-line hover:bg-surface-hover"
-          >
-            <BugIcon size={13} className="shrink-0 text-cta" />
-            <span>Feedback</span>
-          </Button>
-        }
-      />
-      <TooltipContent side="bottom" align="end">
-        Send feedback
-      </TooltipContent>
-    </Tooltip>
   );
 }
 

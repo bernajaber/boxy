@@ -2,23 +2,23 @@
 set -eu
 
 fail() {
-  printf 'n8n Werk: %s\n' "$1" >&2
+  printf 'Boxy: %s\n' "$1" >&2
   if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
     if command -v zenity >/dev/null; then
-      zenity --error --title='n8n Werk' --text="$1" || :
+      zenity --error --title='Boxy' --text="$1" || :
     elif command -v kdialog >/dev/null; then
-      kdialog --title 'n8n Werk' --error "$1" || :
+      kdialog --title 'Boxy' --error "$1" || :
     fi
   fi
   exit 1
 }
 
 # AppImages cannot use Chromium's setuid helper. Never fall back to an unsandboxed renderer.
-[ "$(id -u)" != 0 ] || fail 'Run n8n Werk as a regular user, not root.'
+[ "$(id -u)" != 0 ] || fail 'Run Boxy as a regular user, not root.'
 command -v unshare >/dev/null || fail 'Install util-linux (unshare) to check Chromium sandbox support.'
 if ! unshare -Ur true 2>/dev/null; then
   if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
-    fail "The Chromium sandbox requires unprivileged user namespaces, which AppArmor restricts for ${APPIMAGE:-this AppImage}. To allow them for n8n Werk only, see https://github.com/n8n-io/werk#ubuntu-2404-and-later"
+    fail "The Chromium sandbox requires unprivileged user namespaces, which AppArmor restricts for ${APPIMAGE:-this AppImage}. To allow them for Boxy only, see https://github.com/n8n-io/werk#ubuntu-2404-and-later"
   fi
   fail 'The Chromium sandbox requires unprivileged user namespaces. Ask your administrator to check kernel restrictions for this AppImage.'
 fi
@@ -45,4 +45,4 @@ export LOOP_BWRAP
 export PATH="$APPDIR:$APPDIR/usr/sbin:$PATH"
 export XDG_DATA_DIRS="$APPDIR/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 export LD_LIBRARY_PATH="$APPDIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-exec "$APPDIR/n8n-werk" "$@"
+exec "$APPDIR/boxy" "$@"

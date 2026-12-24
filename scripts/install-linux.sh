@@ -1,12 +1,12 @@
 #!/bin/sh
 set -eu
 
-REPO="n8n-io/werk"
-APPIMAGE_URL="https://github.com/$REPO/releases/latest/download/n8n-Werk-linux-x86_64.AppImage"
+REPO="bernajaber/boxy"
+APPIMAGE_URL="https://github.com/$REPO/releases/latest/download/Boxy-linux-x86_64.AppImage"
 ICON_URL="https://raw.githubusercontent.com/$REPO/main/apps/desktop/resources/icon.png"
 
 fail() {
-  printf 'n8n Werk installer: %s\n' "$1" >&2
+  printf 'Boxy installer: %s\n' "$1" >&2
   exit 1
 }
 
@@ -23,7 +23,7 @@ download() {
   elif command -v wget >/dev/null 2>&1; then
     wget -qO "$2" "$1"
   else
-    fail "Install curl or wget to download n8n Werk."
+    fail "Install curl or wget to download Boxy."
   fi
 }
 
@@ -60,7 +60,7 @@ setup_apparmor() {
   # AppArmor matches the resolved path, so follow symlinks such as a linked home directory.
   PROFILE_PATH=$(readlink -f "$TARGET")
   # Name the profile after its path, so installs by other users or in other folders keep theirs.
-  PROFILE_NAME="n8n-werk-$(printf '%s' "$PROFILE_PATH" | cksum | cut -d' ' -f1)"
+  PROFILE_NAME="boxy-$(printf '%s' "$PROFILE_PATH" | cksum | cut -d' ' -f1)"
   APPARMOR_PROFILE="/etc/apparmor.d/$PROFILE_NAME"
   if [ -f "$APPARMOR_PROFILE" ] && [ "$(cat "$APPARMOR_PROFILE")" = "$(apparmor_profile)" ]; then
     return 0
@@ -80,7 +80,7 @@ setup_apparmor() {
     no) printf 'Skipped. See %s\n' "$APPARMOR_DOCS"; return 0 ;;
     *)
       if ! ask 'Install the AppArmor profile now (uses sudo)?'; then
-        printf 'Skipped. n8n Werk will not start until the profile is installed. See %s\n' "$APPARMOR_DOCS"
+        printf 'Skipped. Boxy will not start until the profile is installed. See %s\n' "$APPARMOR_DOCS"
         return 0
       fi
       ;;
@@ -88,7 +88,7 @@ setup_apparmor() {
 
   if apparmor_profile | sudo tee "$APPARMOR_PROFILE" >/dev/null &&
     sudo apparmor_parser -r "$APPARMOR_PROFILE"; then
-    printf 'Installed the AppArmor profile %s for n8n Werk.\n' "$APPARMOR_PROFILE"
+    printf 'Installed the AppArmor profile %s for Boxy.\n' "$APPARMOR_PROFILE"
   else
     printf 'Could not install the AppArmor profile. See %s\n' "$APPARMOR_DOCS" >&2
   fi
@@ -99,11 +99,11 @@ INSTALL_DIR="${N8N_WERK_INSTALL_DIR:-$HOME/.local/bin}"
 XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 DESKTOP_DIR="$XDG_DATA_HOME/applications"
 ICON_DIR="$XDG_DATA_HOME/icons/hicolor/512x512/apps"
-TARGET="$INSTALL_DIR/n8n-werk"
+TARGET="$INSTALL_DIR/boxy"
 
 mkdir -p "$INSTALL_DIR" "$DESKTOP_DIR" "$ICON_DIR"
 
-TMP_FILE="$(mktemp "$INSTALL_DIR/.n8n-werk.XXXXXX")"
+TMP_FILE="$(mktemp "$INSTALL_DIR/.boxy.XXXXXX")"
 cleanup() {
   rm -f "$TMP_FILE"
 }
@@ -113,21 +113,21 @@ if [ -n "${N8N_WERK_APPIMAGE:-}" ]; then
   # Install a local build instead of the latest release, as CI does.
   cp "$N8N_WERK_APPIMAGE" "$TMP_FILE"
 else
-  printf 'Downloading n8n Werk...\n'
+  printf 'Downloading Boxy...\n'
   download "$APPIMAGE_URL" "$TMP_FILE"
 fi
 chmod 755 "$TMP_FILE"
 mv -f "$TMP_FILE" "$TARGET"
 trap - EXIT INT TERM
 
-download "$ICON_URL" "$ICON_DIR/n8n-werk.png" 2>/dev/null || true
+download "$ICON_URL" "$ICON_DIR/boxy.png" 2>/dev/null || true
 
-cat > "$DESKTOP_DIR/n8n-werk.desktop" <<EOF
+cat > "$DESKTOP_DIR/boxy.desktop" <<EOF
 [Desktop Entry]
-Name=n8n Werk
+Name=Boxy
 Comment=An open-source agent workspace for work
 Exec="$TARGET" %U
-Icon=n8n-werk
+Icon=boxy
 Terminal=false
 Type=Application
 Categories=Development;
@@ -139,12 +139,12 @@ fi
 
 setup_apparmor
 
-printf 'Installed n8n Werk to %s\n' "$TARGET"
+printf 'Installed Boxy to %s\n' "$TARGET"
 case ":${PATH:-}:" in
   *":$INSTALL_DIR:"*)
-    printf 'Run "n8n-werk" or open n8n Werk from your app launcher.\n'
+    printf 'Run "boxy" or open Boxy from your app launcher.\n'
     ;;
   *)
-    printf 'Open n8n Werk from your app launcher, or run: %s\n' "$TARGET"
+    printf 'Open Boxy from your app launcher, or run: %s\n' "$TARGET"
     ;;
 esac

@@ -39,7 +39,7 @@ export function useInterviewPrompt({
         id: INTERVIEW_NOTICE_ID,
         sticky: true,
         tone: 'info',
-        title: 'Help us improve n8n Werk',
+        title: 'Help us improve Boxy',
         lines: ["We'd love to do a user interview with you."],
         actions: [
           {

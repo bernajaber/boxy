@@ -127,7 +127,7 @@ function ImportContent({
             {ago === 'now' ? 'just now' : `${ago} ago`}
             {!conveyor && ` from ${exporterApp(preview.app)}`}.{' '}
             {conveyor
-              ? 'It opens as a new thread in n8n Werk. Nothing runs automatically.'
+              ? 'It opens as a new thread in Boxy. Nothing runs automatically.'
               : 'It opens as a thread of yours that you can read, fork and continue.'}
           </DialogDescription>
         </DialogHeader>

@@ -1,12 +1,5 @@
 import {createHash} from 'node:crypto';
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  realpathSync,
-  renameSync,
-  symlinkSync,
-} from 'node:fs';
+import {mkdirSync, realpathSync} from 'node:fs';
 import {rm} from 'node:fs/promises';
 import path from 'node:path';
 
@@ -49,40 +42,9 @@ type ProjectHandlers = Pick<
   | 'saveWorkspaceGroup'
 >;
 
-/**
- * Where the Personal project lives: `~/n8n Werk/Personal`. An existing `~/n8n Loop/Personal` moves there once and
- * leaves a backward symlink `~/n8n Loop/Personal -> ~/n8n Werk/Personal`; on rename failure it stays in place.
- */
-const personalFolder = (homeDir: string) => {
-  const werk = path.join(homeDir, 'n8n Werk', 'Personal');
-  if (existsSync(werk)) return werk;
-  const legacy = path.join(homeDir, 'n8n Loop', 'Personal');
-
-  try {
-    const stat = lstatSync(legacy);
-
-    if (stat.isDirectory() && !stat.isSymbolicLink()) {
-      mkdirSync(path.dirname(werk), {recursive: true});
-      renameSync(legacy, werk);
-
-      try {
-        symlinkSync(
-          werk,
-          legacy,
-          process.platform === 'win32' ? 'junction' : 'dir',
-        );
-      } catch {
-        // Best-effort backward symlink.
-      }
-
-      return werk;
-    }
-  } catch {
-    if (existsSync(legacy)) return legacy;
-  }
-
-  return werk;
-};
+/** Where the Personal project lives: `~/Boxy/Personal`. */
+const personalFolder = (homeDir: string) =>
+  path.join(homeDir, 'Boxy', 'Personal');
 
 /**
  * Projects need a folder or a repository: it is where shell commands run. A cloud-only host has no folders of its own
@@ -262,31 +224,9 @@ export function projectHandlers(ctx: AppContext): ProjectHandlers {
         );
       const folder = personalFolder(ctx.env.homeDir);
       mkdirSync(folder, {recursive: true});
-      const legacyFolder = path.join(ctx.env.homeDir, 'n8n Loop', 'Personal');
       const existing = store.projects.find(p =>
-        p.sources.some(
-          a =>
-            a.kind === 'folder' &&
-            (a.path === folder || a.path === legacyFolder),
-        ),
+        p.sources.some(a => a.kind === 'folder' && a.path === folder),
       );
-
-      if (
-        existing &&
-        folder !== legacyFolder &&
-        existing.sources.some(
-          a => a.kind === 'folder' && a.path === legacyFolder,
-        )
-      ) {
-        store.updateProject(existing.id, {
-          name: existing.name,
-          sources: existing.sources.map(a =>
-            a.kind === 'folder' && a.path === legacyFolder
-              ? {...a, path: folder}
-              : a,
-          ),
-        });
-      }
 
       const project =
         existing ??

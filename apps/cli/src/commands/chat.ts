@@ -74,7 +74,7 @@ export async function chat(
   } else {
     const project = await ensureProject(client, options.cwd);
     projectId = project.id;
-    write(`n8n Werk in ${project.name}. /help for help.\n`);
+    write(`Boxy in ${project.name}. /help for help.\n`);
   }
 
   let closed = false;
@@ -156,8 +156,8 @@ export async function chat(
     io.notify?.({
       title:
         card.action.kind === 'question'
-          ? 'n8n Werk has a question'
-          : 'n8n Werk needs your OK',
+          ? 'Boxy has a question'
+          : 'Boxy needs your OK',
       body: 'Answer in the terminal.',
     });
 
@@ -229,8 +229,8 @@ export async function chat(
         io.notify?.({
           title:
             finished.status === 'completed'
-              ? 'n8n Werk finished'
-              : `n8n Werk stopped (${finished.status})`,
+              ? 'Boxy finished'
+              : `Boxy stopped (${finished.status})`,
           body: text.slice(0, 120),
         });
     } finally {

@@ -19,7 +19,7 @@ export const API_VERSION_HEADER = 'x-n8n-loop-api';
 
 /** What the host answers a client that is too old (HTTP 426 Upgrade Required). */
 export const OUTDATED_CLIENT_MESSAGE =
-  'This version of n8n Werk is too old for the host. Update the app to keep going.';
+  'This version of Boxy is too old for the host. Update the app to keep going.';
 
 /** Why the host refuses a client's contract version, or null when it serves it. */
 export function refuseClientVersion(

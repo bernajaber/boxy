@@ -100,16 +100,16 @@ function unansweredNote(call: CallRef, why: Unanswered): string {
     const stopped =
       why === 'cancelled'
         ? 'The user stopped this subagent before it finished.'
-        : 'n8n Werk stopped while this subagent was working.';
+        : 'Boxy stopped while this subagent was working.';
 
     return `${stopped} Its progress was saved: call ${SPAWN_AGENT} with resume: "${id}" to continue it, or to get its report if it had finished.`;
   }
 
   switch (why) {
     case 'interrupted':
-      return 'Interrupted: n8n Werk stopped while this call was running, so whether it took effect is unknown. Check the current state (e.g. read the file, or run a read-only command) before retrying it.';
+      return 'Interrupted: Boxy stopped while this call was running, so whether it took effect is unknown. Check the current state (e.g. read the file, or run a read-only command) before retrying it.';
     case 'not-run':
-      return 'Not run: n8n Werk stopped before this call ran.';
+      return 'Not run: Boxy stopped before this call ran.';
     case 'cancelled':
       return 'Cancelled: the user stopped the agent before this call finished. Whether it took effect is unknown.';
   }

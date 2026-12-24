@@ -43,7 +43,7 @@ export function UsageCard({
       title={
         entries
           ? `Usage: ${usdCents(today)} today, ${usdCents(recent)} in ${DAYS} days${recentPlanNote ? `. ${recentPlanNote}` : ''}`
-          : "Usage: what n8n Werk's model calls cost, day by day"
+          : "Usage: what Boxy's model calls cost, day by day"
       }
       className={cn(
         'flex h-[30px] w-full cursor-pointer items-center gap-2 rounded-(--radius-sm) px-2 text-left type-small font-medium text-body-strong',

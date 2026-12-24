@@ -134,7 +134,7 @@ export function worktreeMenu({
         if (worktree.adopted) {
           if (
             confirm(
-              `Remove ${worktree.name} from n8n Werk?\n${own.length ? `${threads}. ` : ''}Its folder and the ${branch} branch stay on disk.`,
+              `Remove ${worktree.name} from Boxy?\n${own.length ? `${threads}. ` : ''}Its folder and the ${branch} branch stay on disk.`,
             )
           )
             onRemove(false);
@@ -160,7 +160,7 @@ export function worktreeMenu({
       }}
     >
       <TrashIcon size={13} />
-      {worktree.adopted ? 'Remove from n8n Werk…' : 'Remove worktree…'}
+      {worktree.adopted ? 'Remove from Boxy…' : 'Remove worktree…'}
     </DropdownMenuItem>
   );
 

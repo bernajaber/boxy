@@ -122,7 +122,7 @@ test('Settings reads only stable native release notes and omits the build receip
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(
     fetch.mock.calls[0]?.arguments[0],
-    'https://api.github.com/repos/n8n-io/werk/releases?per_page=10',
+    'https://api.github.com/repos/bernajaber/boxy/releases?per_page=10',
   );
 
   assert.deepEqual((await updater.handlers().updateState()).releases, [

@@ -27,7 +27,7 @@ export function useUpdateNotice(
         id: 'update-ready',
         sticky: true,
         tone: 'info',
-        title: `n8n Werk ${s.next} is ready`,
+        title: `Boxy ${s.next} is ready`,
         lines: ['Restart to install the update.'],
         actions: [
           {

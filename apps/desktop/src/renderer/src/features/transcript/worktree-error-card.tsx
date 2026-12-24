@@ -52,7 +52,7 @@ export function WorktreeErrorCard({
     : `${worktree.name} can’t be used`;
 
   const why = missing
-    ? 'It was deleted outside n8n Werk'
+    ? 'It was deleted outside Boxy'
     : (worktree.problem ?? 'Its checkout can’t be opened');
 
   const actions = (
@@ -126,7 +126,7 @@ export function WorktreeErrorCard({
             {title}
             <span className="text-muted-ink">
               {' '}
-              · {missing ? 'deleted outside n8n Werk' : why}
+              · {missing ? 'deleted outside Boxy' : why}
             </span>
           </>
         )}

@@ -25,7 +25,7 @@ export class DataInUseError extends Error {
  * build's are "Electron Helper". (macOS's pgrep doesn't list the app's own main process.)
  */
 export function stableAppRunning(
-  product: string | readonly string[] = ['n8n Werk', 'n8n Loop'],
+  product: string | readonly string[] = 'Boxy',
 ): boolean {
   if (process.platform === 'win32') return false;
   const products = typeof product === 'string' ? [product] : product;

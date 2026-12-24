@@ -239,7 +239,7 @@ test('a turn that dies mid-step keeps its finished steps and is marked interrupt
 
   assert.match(
     results,
-    /Interrupted: n8n Werk stopped while this call was running/,
+    /Interrupted: Boxy stopped while this call was running/,
   );
 
   const last = after.events.at(-1);
@@ -410,7 +410,7 @@ test('a call still waiting for approval is recorded as not run, and a torn last 
   assert.equal(data.history.length, 3);
   assert.match(
     JSON.stringify(data.history[2]),
-    /Not run: n8n Werk stopped before this call ran/,
+    /Not run: Boxy stopped before this call ran/,
   );
 
   assert.deepEqual(

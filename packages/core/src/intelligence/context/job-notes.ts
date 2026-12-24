@@ -20,7 +20,7 @@ export function jobNotes(jobs: Jobs): NoteSource {
         ),
         ...lost.map(
           j =>
-            `- ${j.id} (\`${j.command}\`) ended when n8n Werk closed; how it would have ended isn't known.${j.logFile ? ` What it printed is in ${j.logFile}.` : ''}`,
+            `- ${j.id} (\`${j.command}\`) ended when Boxy closed; how it would have ended isn't known.${j.logFile ? ` What it printed is in ${j.logFile}.` : ''}`,
         ),
       ];
 
