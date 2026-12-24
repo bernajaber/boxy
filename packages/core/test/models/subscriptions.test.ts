@@ -16,6 +16,7 @@ import test from 'node:test';
 import {generateText, wrapLanguageModel} from 'ai';
 import {MockLanguageModelV4} from 'ai/test';
 
+import {decideModelRetry} from '../../src/control/loop/model-retry.ts';
 import {
   chatgptRefresh,
   chatgptSignIn,
@@ -2332,6 +2333,66 @@ fetch(process.env.ANTHROPIC_BASE_URL + '/v1/messages', {
     const body = await response.text();
     assert.match(body, /delayed/);
     assert.match(body, /message_stop/);
+  } finally {
+    upstream.close();
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('createClaudeCodeFetch keeps the network error behind a dropped upstream connection, so the call is retried', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'loop-claude-dropped-'));
+  const upstream = createServer(req => req.socket.destroy());
+
+  await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  const port = (upstream.address() as {port: number}).port;
+  const scriptPath = join(dir, 'claude-dropped');
+
+  writeFileSync(
+    scriptPath,
+    `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args.includes('--version')) { console.log('2.1.280 (Claude Code)'); process.exit(0); }
+if (args[0] === 'auth' && args[1] === 'status') {
+  console.log(JSON.stringify({loggedIn: true, authMethod: 'claude.ai', email: 'user@example.com'}));
+  process.exit(0);
+}
+fetch(process.env.ANTHROPIC_BASE_URL + '/v1/messages', {
+  method: 'POST',
+  headers: {'content-type': 'application/json'},
+  body: JSON.stringify({model: 'claude-sonnet-4-6', stream: true, messages: [{role: 'user', content: [{type: 'text', text: 'hi'}]}]}),
+}).then(() => process.exit(1));
+`,
+    {mode: 0o755},
+  );
+
+  try {
+    const claudeFetch = createClaudeCodeFetch({
+      command: scriptPath,
+      upstream: `http://127.0.0.1:${port}`,
+    });
+
+    const error: unknown = await claudeFetch(
+      'https://api.anthropic.com/v1/messages',
+      {
+        method: 'POST',
+        headers: {'content-type': 'application/json'},
+        body: JSON.stringify({
+          model: 'claude-sonnet-4-6',
+          stream: true,
+          messages: [{role: 'user', content: 'hi'}],
+        }),
+      },
+    ).then(
+      () => undefined,
+      (reason: unknown) => reason,
+    );
+
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /Claude upstream request failed/);
+    assert.equal(
+      decideModelRetry(error, {tries: 1, attemptMs: 100, elapsedMs: 100}).retry,
+      true,
+    );
   } finally {
     upstream.close();
     rmSync(dir, {recursive: true, force: true});
