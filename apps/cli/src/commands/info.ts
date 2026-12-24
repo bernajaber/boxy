@@ -14,7 +14,7 @@ import {projectFor} from '../host/project.ts';
 
 type Write = (text: string) => void;
 
-/** How many threads `werk threads` lists. */
+/** How many threads `boxy threads` lists. */
 const RECENT = 20;
 
 const json = (write: Write, value: unknown) =>
@@ -40,7 +40,7 @@ function listedThreads(
     .toSorted((a, b) => b.updatedAt - a.updatedAt);
 }
 
-/** `werk threads`: the recent threads of the folder's project, or of every project with `--all`. */
+/** `boxy threads`: the recent threads of the folder's project, or of every project with `--all`. */
 export async function threads(
   client: HostClient,
   options: CliOptions,
@@ -53,7 +53,7 @@ export async function threads(
 
   if (!options.all && !project) {
     write(
-      `No project has ${options.cwd} yet; run werk there to start one, or werk threads --all.\n`,
+      `No project has ${options.cwd} yet; run boxy there to start one, or boxy threads --all.\n`,
     );
 
     return 0;
@@ -82,7 +82,7 @@ export async function threads(
   return 0;
 }
 
-/** `werk bots`. */
+/** `boxy bots`. */
 export async function bots(
   client: HostClient,
   options: CliOptions,
@@ -106,10 +106,10 @@ export async function bots(
   return 0;
 }
 
-/** How long `werk mcp sign-in` waits for the user to finish in the browser. */
+/** How long `boxy mcp sign-in` waits for the user to finish in the browser. */
 const SIGN_IN_WAIT_MS = 3 * 60 * 1000;
 
-/** `werk mcp`, `werk mcp add <name> <url|command> [args…]`, `werk mcp sign-in <name>`. */
+/** `boxy mcp`, `boxy mcp add <name> <url|command> [args…]`, `boxy mcp sign-in <name>`. */
 export async function mcp(
   client: HostClient,
   options: CliOptions,
@@ -120,7 +120,7 @@ export async function mcp(
 
   if (action === 'add') {
     if (!name || !target)
-      throw new Error('Usage: werk mcp add <name> <url|command> [args...]');
+      throw new Error('Usage: boxy mcp add <name> <url|command> [args...]');
     const config: McpServerConfig = /^https?:\/\//.test(target)
       ? {url: target}
       : {command: target, ...(rest.length && {args: rest})};
@@ -132,7 +132,7 @@ export async function mcp(
   }
 
   if (action === 'sign-in') {
-    if (!name) throw new Error('Usage: werk mcp sign-in <name>');
+    if (!name) throw new Error('Usage: boxy mcp sign-in <name>');
 
     return signIn(client, name, write, env);
   }
@@ -272,7 +272,7 @@ function typed(raw: string): unknown {
 const camel = (key: string) =>
   key.replace(/-(\w)/g, (_, c: string) => c.toUpperCase());
 
-/** `werk settings` and `werk settings set <key> <value>`, through the host's settings calls. */
+/** `boxy settings` and `boxy settings set <key> <value>`, through the host's settings calls. */
 export async function settings(
   client: HostClient,
   options: CliOptions,
@@ -283,7 +283,7 @@ export async function settings(
 
   if (action === 'set') {
     const raw = values.join(' ');
-    if (!key || !raw) throw new Error('Usage: werk settings set <key> <value>');
+    if (!key || !raw) throw new Error('Usage: boxy settings set <key> <value>');
     const model = current.models.find(m => m.id === current.defaultModelId);
 
     switch (key) {

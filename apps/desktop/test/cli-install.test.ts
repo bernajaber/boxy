@@ -34,7 +34,7 @@ const cliInstall = (env: Env) => mod.cliInstall(env);
 /** A fake machine: the app's launcher and a `bin` folder in a temp folder, with an admin runner that runs as this user. */
 function machine(overrides: Partial<Env> = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'cli-install-')));
-  const launcher = join(root, 'Boxy.app/Contents/Resources/bin/werk');
+  const launcher = join(root, 'Boxy.app/Contents/Resources/bin/boxy');
   mkdirSync(join(launcher, '..'), {recursive: true});
   writeFileSync(launcher, '#!/bin/sh\necho app\n', {mode: 0o755});
   const bin = join(root, 'usr/local/bin');
@@ -45,11 +45,11 @@ function machine(overrides: Partial<Env> = {}) {
     isPackaged: true,
     inApplications: true,
     launcher,
-    target: join(bin, 'werk'),
+    target: join(bin, 'boxy'),
     searchPath: () => bin,
     runAsAdmin: async (script, args) => {
       admin.push(args);
-      await promisify(execFile)('/bin/sh', ['-c', script, 'werk', ...args]);
+      await promisify(execFile)('/bin/sh', ['-c', script, 'boxy', ...args]);
     },
     ...overrides,
   };
@@ -149,14 +149,14 @@ test('a link to another app is other, with where it points', () => {
   const m = machine();
   mkdirSync(m.bin, {recursive: true});
   symlinkSync(
-    '/Applications/Old Werk.app/Contents/Resources/bin/werk',
+    '/Applications/Old Werk.app/Contents/Resources/bin/boxy',
     m.target,
   );
 
   assert.deepEqual(cliInstall(m.env).status(), {
     state: 'other',
     path: m.target,
-    target: '/Applications/Old Werk.app/Contents/Resources/bin/werk',
+    target: '/Applications/Old Werk.app/Contents/Resources/bin/boxy',
   });
 });
 
@@ -218,15 +218,15 @@ test('a folder at the target is never replaced', async () => {
   assert.ok(lstatSync(m.target).isDirectory());
 });
 
-test('installed names an earlier werk on PATH that a new terminal runs instead', async () => {
+test('installed names an earlier boxy on PATH that a new terminal runs instead', async () => {
   const m = machine();
   const npm = join(m.root, 'npm/bin');
   mkdirSync(npm, {recursive: true});
-  writeFileSync(join(npm, 'werk'), '#!/bin/sh\n', {mode: 0o755});
+  writeFileSync(join(npm, 'boxy'), '#!/bin/sh\n', {mode: 0o755});
   const plain = join(m.root, 'plain');
   mkdirSync(plain);
   // Not executable, so a shell skips it.
-  writeFileSync(join(plain, 'werk'), 'text');
+  writeFileSync(join(plain, 'boxy'), 'text');
 
   const command = cliInstall({
     ...m.env,
@@ -236,10 +236,10 @@ test('installed names an earlier werk on PATH that a new terminal runs instead',
   assert.deepEqual(await command.install(false), {
     state: 'installed',
     path: m.target,
-    shadowedBy: join(npm, 'werk'),
+    shadowedBy: join(npm, 'boxy'),
   });
 
-  // After the target on PATH, another werk doesn't shadow it.
+  // After the target on PATH, another boxy doesn't shadow it.
   const after = cliInstall({
     ...m.env,
     searchPath: () => [m.bin, npm].join(':'),

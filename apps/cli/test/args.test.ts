@@ -187,7 +187,7 @@ test('parseCliArgs rejects invalid flag values', () => {
   );
 });
 
-test('werk --version prints the release version and exits without a host', async () => {
+test('boxy --version prints the release version and exits without a host', async () => {
   const {main} = await import('../src/main.ts');
   const out: string[] = [];
   const sink = new Writable({

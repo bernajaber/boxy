@@ -145,7 +145,7 @@ const TerminalSample = deferred(() =>
   import('./terminal-sample').then(m => m.TerminalSample),
 );
 
-/** Why this app can't put `werk` on PATH, by `CliInstallStatus` reason. */
+/** Why this app can't put `boxy` on PATH, by `CliInstallStatus` reason. */
 const CLI_UNAVAILABLE: Record<
   Extract<CliInstallStatus, {state: 'unavailable'}>['reason'],
   string
@@ -155,7 +155,7 @@ const CLI_UNAVAILABLE: Record<
   'not-in-applications': 'Move Boxy to Applications to install it.',
 };
 
-/** What the Werk CLI row says for `status`. */
+/** What the Boxy CLI row says for `status`. */
 function cliDescription(status: CliInstallStatus | null): string {
   switch (status?.state) {
     case 'unavailable':
@@ -169,11 +169,11 @@ function cliDescription(status: CliInstallStatus | null): string {
         ? `${status.path} points to ${status.target}.`
         : `${status.path} belongs to something else.`;
     default:
-      return 'Run Boxy from any terminal as werk.';
+      return 'Run Boxy from any terminal as boxy.';
   }
 }
 
-/** Puts `werk` on PATH as this app's agent CLI, or takes it off; read again when the window regains focus. */
+/** Puts `boxy` on PATH as this app's agent CLI, or takes it off; read again when the window regains focus. */
 function CliInstallRow({
   api,
 }: {
@@ -224,7 +224,7 @@ function CliInstallRow({
     if (
       replace &&
       !confirm(
-        `Replace ${status.path}? It isn't Boxy's. Boxy puts its own werk command there instead.`,
+        `Replace ${status.path}? It isn't this app's. Boxy puts its own command there instead.`,
       )
     )
       return;
@@ -235,7 +235,7 @@ function CliInstallRow({
   return (
     // After the Environment list, which isn't a row, so the rows' own divider doesn't apply.
     <SettingsRow
-      title="Werk CLI"
+      title="Boxy CLI"
       className="border-t border-hairline-soft"
       description={
         <>
@@ -706,7 +706,7 @@ export function TerminalTab({blurb}: {blurb: string}): ReactElement {
                   setStartupCommand(next);
                   updateShellConfig({startupCommand: next});
                 }}
-                placeholder="source ~/.config/werk.zsh"
+                placeholder="source ~/.config/boxy.zsh"
                 className="w-60 font-mono text-xs"
               />
             </SettingsRow>

@@ -262,7 +262,7 @@ class LoopCliAgent(BaseAgent):
             base_url = f"http://host.docker.internal:{port}/v1"
             model = _cli_setting("MODEL", "anthropic/claude-opus-5-5")
             effort = _cli_setting("EFFORT", "max")
-            # Older CLI tarballs only provide the loop binary.
+            # Older CLI tarballs provide the werk or loop binary.
             cli = 'TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 WERK_TEST=1 PATH=/opt/loop/node/bin:$PATH "$cli_bin"'
             data = "--data-dir /opt/loop/data"
             setup = (
@@ -271,7 +271,7 @@ class LoopCliAgent(BaseAgent):
                 else ""
             )
 
-            select_cli = 'cli_bin=/opt/loop/bin/werk; if [ ! -x "$cli_bin" ]; then cli_bin=/opt/loop/bin/loop; fi; '
+            select_cli = 'cli_bin=/opt/loop/bin/boxy; if [ ! -x "$cli_bin" ]; then cli_bin=/opt/loop/bin/werk; fi; if [ ! -x "$cli_bin" ]; then cli_bin=/opt/loop/bin/loop; fi; '
             cmd = select_cli + setup + " ".join(
                 [
                     cli,

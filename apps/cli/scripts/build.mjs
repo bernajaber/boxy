@@ -15,7 +15,7 @@ import {build} from 'esbuild';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const outfile = resolve(root, 'dist/werk.mjs');
 
-/** The release's version, which the desktop app carries (scripts/release.mjs): `werk --version` prints it. */
+/** The release's version, which the desktop app carries (scripts/release.mjs): `boxy --version` prints it. */
 export const {version} = JSON.parse(
   readFileSync(resolve(root, '../desktop/package.json'), 'utf8'),
 );
@@ -118,7 +118,7 @@ cpSync(
 );
 
 /**
- * The desktop app ships this build in `Resources/cli` and runs it with its own binary (apps/desktop/resources/bin/werk),
+ * The desktop app ships this build in `Resources/cli` and runs it with its own binary (apps/desktop/resources/bin/boxy),
  * which loads this hook first. There's no `node_modules` beside the bundle: the hook resolves the packages it can't
  * bundle from the app's `app.asar`, which holds them with every dependency they have. The npm tarball leaves it out
  * (scripts/package.mjs).

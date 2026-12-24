@@ -1,11 +1,11 @@
 # RFC: One unattended n8n Werk turn for CI
 
-Existing scripts can still use the `loop` command and legacy `LOOP_*` variables. New examples use `werk` and `WERK_*`.
+The command is `boxy`. Environment variables keep their `WERK_*` names, and legacy `LOOP_*` variables still work.
 
-**Proposal:** extend the shared host’s existing `werk -p` command. Conveyor can ask a pre-flight question without standing up a server. A longer [cat-bot job](https://github.com/n8n-io/cat-bot/pull/207) can also keep a desktop-importable thread and a cost ledger without a save dialog. No separate runner or HTTP API.
+**Proposal:** extend the shared host’s existing `boxy -p` command. Conveyor can ask a pre-flight question without standing up a server. A longer [cat-bot job](https://github.com/n8n-io/cat-bot/pull/207) can also keep a desktop-importable thread and a cost ledger without a save dialog. No separate runner or HTTP API.
 
 ```sh
-werk --ephemeral --cwd ./checkout \
+boxy --ephemeral --cwd ./checkout \
   --model bifrost/vertex/claude-opus-5-5 --effort high --policy read-only \
   --max-steps 30 --output json \
   --export-session run.loopthread --usage-file calls.jsonl < prompt.txt
@@ -18,7 +18,7 @@ For code reviews, add `--review-profile` to `--ephemeral --policy read-only`. Ot
 Use `--enable-model <provider/model>` once per additional model. Only `--ephemeral` accepts it. `--model` (or `WERK_MODEL`) sets the parent model. Supply both in `provider/model` form. Before the first turn, n8n Werk enables each distinct model in the private host. `spawn_agent` can request any of them by name or ID. Without a request, it still inherits the parent model.
 
 ```sh
-werk --ephemeral --model bifrost/anthropic/claude-opus-5-5 \
+boxy --ephemeral --model bifrost/anthropic/claude-opus-5-5 \
   --enable-model bifrost/openai/gpt-6.3-astra --base-url "$MODEL_ENDPOINT" \
   --policy read-only --output json < prompt.txt
 ```
@@ -37,7 +37,7 @@ With `--local --one-shot`, a newly booted host uses the `on-demand` catalog poli
 
 ```sh
 # Supply WERK_MCP_ISSUES and the model credential through the runner's environment.
-werk --ephemeral --mcp-config /run/werk/issues.json --policy read-only \
+boxy --ephemeral --mcp-config /run/werk/issues.json --policy read-only \
   --model "$WERK_MODEL" --base-url "$MODEL_ENDPOINT" --output json \
   --export-session run.loopthread --usage-file calls.jsonl < prompt.txt
 ```
@@ -72,7 +72,7 @@ werk --ephemeral --mcp-config /run/werk/issues.json --policy read-only \
 Stage a trusted, pinned bundle outside the checkout, with one `<name>/SKILL.md` directory per skill and its supporting files. Pass Conveyor's `runner.skills` JSON directly, independently of `--mcp-config`:
 
 ```sh
-werk --ephemeral --skills-dir "$HARNESS/skills" \
+boxy --ephemeral --skills-dir "$HARNESS/skills" \
   --skills '[{"name":"triage","required":true},{"name":"review"}]' \
   --output json < prompt.txt
 ```

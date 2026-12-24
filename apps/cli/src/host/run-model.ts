@@ -49,7 +49,7 @@ export async function modelForRun(
   let credentialId: string | undefined;
 
   if (baseUrl) {
-    const name = `werk --base-url ${baseUrl}`;
+    const name = `boxy --base-url ${baseUrl}`;
     const legacyName = `loop --base-url ${baseUrl}`;
     credentialId =
       settings.credentials.find(c => c.name === name)?.id ??

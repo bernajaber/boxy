@@ -531,7 +531,7 @@ async function ephemeral(prompt: string, usage: string, ...args: string[]) {
   return {result: JSON.parse(stdout.text), rows};
 }
 
-test('werk reuses a saved loop --base-url connection and its model', async () => {
+test('boxy reuses a saved loop --base-url connection and its model', async () => {
   const host = await connectHost({ephemeral: true, env, loadCatalog: false});
 
   try {
@@ -926,7 +926,7 @@ test('local one-shot uses bundled Bifrost rates, keeps cached prices and looks u
   assert.equal(attempts, 1);
 });
 
-test('werk -p on a fresh --data-dir runs --model <provider>/<model> at --base-url, as Terminal-Bench calls it', async () => {
+test('boxy -p on a fresh --data-dir runs --model <provider>/<model> at --base-url, as Terminal-Bench calls it', async () => {
   const fresh = realpathSync(mkdtempSync(join(tmpdir(), 'loop-cli-tb-')));
   // Sessions the old harness left: pointed to once.
   mkdirSync(join(home, '.n8n-loop', 'cli', 'sessions'), {recursive: true});
@@ -1002,7 +1002,7 @@ test('werk -p on a fresh --data-dir runs --model <provider>/<model> at --base-ur
     assert.equal(settings.credentials.length, 1);
     assert.equal(
       settings.credentials[0]?.name,
-      `werk --base-url ${fakeUrl}/v1`,
+      `boxy --base-url ${fakeUrl}/v1`,
     );
 
     assert.deepEqual(

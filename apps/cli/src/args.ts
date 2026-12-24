@@ -4,7 +4,7 @@ import {parseArgs} from 'node:util';
 export type OutputFormat = 'text' | 'json' | 'stream-json';
 type CliPolicy = 'yolo' | 'auto' | 'ask' | 'read-only';
 
-/** What `werk` was asked to do: `run` is `-p`, `chat` the interactive prompt, the rest subcommands. */
+/** What `boxy` was asked to do: `run` is `-p`, `chat` the interactive prompt, the rest subcommands. */
 type CliCommand =
   | 'run'
   | 'chat'
@@ -45,7 +45,7 @@ export interface CliOptions {
   help: boolean;
   version: boolean;
   command: CliCommand;
-  /** What follows the subcommand, e.g. `set model x` for `werk settings set model x`. */
+  /** What follows the subcommand, e.g. `set model x` for `boxy settings set model x`. */
   args: string[];
   prompt?: string;
   cwd: string;
@@ -70,9 +70,9 @@ export interface CliOptions {
   dataDir?: string;
   /** Keep this run's data in the data folder even when signed in. */
   local: boolean;
-  /** `werk threads --all`: every project's threads. */
+  /** `boxy threads --all`: every project's threads. */
   all: boolean;
-  /** `werk login --server`: the account server; the app's when absent. */
+  /** `boxy login --server`: the account server; the app's when absent. */
   server?: string;
   /** `-p`: the endpoint `--model <provider>/<model>` is reached at, e.g. a proxy (Terminal-Bench). */
   baseUrl?: string;
@@ -88,9 +88,9 @@ const VALID_EFFORTS = new Set<string>([
   'max',
 ]);
 
-export const HELP_TEXT = `Usage: werk [options]                 Chat in this folder's project
-       werk -p "<prompt>" [options]    One run, then exit with its result
-       werk <command> [options]
+export const HELP_TEXT = `Usage: boxy [options]                 Chat in this folder's project
+       boxy -p "<prompt>" [options]    One run, then exit with its result
+       boxy <command> [options]
 
 Boxy in the terminal: the app's host, threads, settings and account.
 
