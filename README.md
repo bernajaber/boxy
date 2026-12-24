@@ -3,46 +3,72 @@
 
   <h1>Boxy</h1>
 
-  <p>An open-source agent workspace for work.</p>
+  <p>A desktop app for working with AI agents on your code and your everyday tasks.</p>
 </div>
 
-Boxy is a fork of [n8n Werk](https://github.com/n8n-io/werk), the agent workspace by n8n Labs. It is not made or supported by n8n.
+![A Boxy thread where the agent added a page to a project](docs/assets/readme-app.png)
 
-## What is different from n8n Werk
+You describe what you need in a thread. The agent reads your files, makes the change, and shows you what it did so you can review it before you commit. Threads, settings and project data stay on your computer; what an agent needs for its work goes to the model provider you choose.
 
-- **Its own data.** Boxy keeps everything in its own `Boxy` folder and `~/.boxy`. It never reads or moves n8n Werk's data, so both apps can be installed side by side.
-- **No telemetry.** Usage data, crash reports and feedback are not sent to n8n.
-- **Its own updates.** Boxy looks for updates in this repository's releases.
+Boxy is a personal fork of [n8n Werk](https://github.com/n8n-io/werk), by n8n Labs. It is not made or supported by n8n.
 
-## Features
+> [!NOTE]
+> Boxy is at an early stage. There is no download yet, so you run it from source.
 
-- **Any model, any provider.** Anthropic (plan or API), OpenAI (plan or API), Gemini, local models or 1000s of providers or models from our catalog.
-- **Visual way of building.** Agents render interactive diagrams, architecture maps, and clickable prototypes from your real components right in the thread, so you make product decisions by looking at the work, not reading walls of text.
-- **Work with the context.** Drop comments straight into prototypes, diagrams, or files and the agent updates them in place.
-- **Code review guide.** Package and review changes as a structured walkthrough instead of raw git hunks, or have an agent check a branch before you commit.
-- **Worktree management.** Worktrees are first-class citizens in Boxy. You can create threads and subthreads under each and keep work organized.
-- **Autonomous bots.** Bots can run on triggers or routines, communicate with other bots or communicate with your threads.
-- **Memory.** Long threads are observed and compressed so agents don't lose the plot, while long-term memory keeps your preferences, project conventions, and searchable past threads across sessions.
-- **Connected to your stack.** Plug in MCP servers (Linear, Slack, Notion, Google Workspace, and more), and turn repeatable multi-step workflows into reusable skills.
-- **First-class tasks.** Integrate your Linear, Notion, or Todoist tasks, work on them in threads, and build automations.
+## What you can do
 
-## Install
+- **Choose your model.** Use Anthropic, OpenAI, Gemini, other providers or a local model.
+- **Review the work.** See the changed files, get a guided walkthrough, or ask an agent to check a branch.
+- **See ideas, not just text.** Agents can show diagrams and clickable prototypes in the thread, and you can comment directly on them.
+- **Run work side by side.** Give each task its own git worktree so changes do not get mixed up.
+- **Automate routines.** Create bots that run on a schedule or when something happens, while Boxy is open.
+- **Keep context.** Save preferences and project facts, and search past threads.
+- **Extend it.** Connect tools through MCP, write reusable skills, or add your own panels with mods.
 
-There are no releases yet. Run it from source with Node 20 or later and [pnpm](https://pnpm.io):
+Some features are still experimental and off by default, such as tasks, the board and voice control. Turn them on in **Settings > Feature flags**.
+
+## Run it
+
+You need [Git](https://git-scm.com), [Node.js](https://nodejs.org) 24 or later and [pnpm](https://pnpm.io/installation) 12. Development happens on a Mac with Apple silicon.
 
 ```sh
+git clone https://github.com/bernajaber/boxy.git
+cd boxy
 pnpm install
-pnpm dev
+pnpm desktop
 ```
 
-## Taking changes from n8n Werk
+When the app opens, connect a model and choose a project folder.
 
-Merge upstream's `main`, then put the name back where new text says "n8n Werk":
+## How it differs from n8n Werk
+
+- **Separate data.** Boxy has its own data folders, so you can keep both apps installed. It starts empty and does not import your n8n Werk threads.
+- **No usage data sent to n8n.** Telemetry and the feedback form are off.
+- **Its own updates.** Boxy looks for new versions in this repository, not in n8n's.
+
+Two parts still depend on n8n's servers:
+
+- Signing in to some MCP tools, including Google, Slack and GitHub, goes through n8n's sign-in service. Google and Slack only accept n8n accounts there.
+- Cloud mode, which is off by default, still points to n8n's service. Leave it off.
+
+## Work on Boxy
+
+Make each change on its own branch and open a pull request. Run the main checks first:
+
+```sh
+pnpm lint
+pnpm typecheck
+pnpm test
+```
+
+To bring in new work from n8n Werk, start from a clean branch, merge it, then restore the Boxy name in any new text:
 
 ```sh
 git pull --no-rebase https://github.com/n8n-io/werk main
 node scripts/brand.mjs
 ```
+
+Resolve any merge conflicts before you run the second command. Many internal names still say `n8n-werk` on purpose, because renaming them would make these merges harder.
 
 ## License
 
