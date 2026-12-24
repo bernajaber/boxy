@@ -2154,7 +2154,13 @@ function startRelay(input: {
           }
         }
 
-        fail(new Error(`Claude upstream request failed: ${message}`));
+        // Keep the original error: its code is what tells a retryable network drop apart.
+        fail(
+          new Error(`Claude upstream request failed: ${message}`, {
+            cause: error,
+          }),
+        );
+
         respondNative(
           res,
           502,
