@@ -415,6 +415,7 @@ function CreatePrForm({
       title: title.trim(),
       body,
       ...(normalizedBase ? {base: normalizedBase} : {}),
+      ...(threadId ? {threadId} : {}),
     };
 
     try {

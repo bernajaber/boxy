@@ -7,6 +7,7 @@ import {test} from 'node:test';
 
 import {listProviders, snapshotCatalog} from '@n8n-werk/core';
 
+import {sessionTools} from '../src/composition/tools.ts';
 import {createHost} from '../src/index.ts';
 import {testEnv} from './host-env.ts';
 
@@ -188,6 +189,41 @@ test('trailers the suggestCommitMessage handler appends carry self + assisted la
 
     assert.match(out, /Co-Authored-By: Self Model \(high\)/);
     assert.match(out, /Assisted-By: Helper \(low\)/);
+  } finally {
+    await host.dispose(0);
+  }
+});
+
+test('the agent is told the pull request footer for the model its thread is on now', async () => {
+  const {host, id, projectId} = await setup();
+
+  try {
+    const {settings, store} = host.context;
+    const {sections} = await sessionTools(host.context)(projectId, id);
+    const footer = sections?.find(s => s.title === 'Pull request footer');
+    const first = settings.modelFor(store.thread(id)?.modelId)!;
+    assert.equal(
+      await footer?.refreshContext?.(),
+      `---\n<sub>Made with [**Boxy**](https://github.com/bernajaber/boxy) · ${first.providerName} · Self Model</sub>`,
+    );
+
+    const [other] = settings.addModels(
+      [
+        {
+          kind: 'custom',
+          name: 'Other Model',
+          modelId: 'other-model',
+          credentialId: first.credentialId!,
+          contextWindow: 8000,
+          reasoning: [],
+        },
+      ],
+      snapshotCatalog(),
+    );
+
+    await host.handlers.selectModel(other!);
+    assert.match((await footer?.refreshContext?.()) ?? '', /· Other Model</);
+    assert.doesNotMatch(host.context.prFooterFor(), /·/);
   } finally {
     await host.dispose(0);
   }

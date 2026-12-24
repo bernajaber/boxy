@@ -329,7 +329,7 @@ export function checksHandlers(ctx: AppContext): ChecksHandlers {
           '--title',
           input.title,
           '--body',
-          appendPrFooter(input.body),
+          appendPrFooter(input.body, ctx.prFooterFor(input.threadId)),
           ...(input.base ? ['--base', input.base] : []),
         ],
         r.dir,
