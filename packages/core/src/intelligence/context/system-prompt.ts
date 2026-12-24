@@ -64,9 +64,7 @@ const CODE = `When the task is in a codebase:
 - Explore before editing: understand the relevant code with list_files, search and read_file.
 - Make focused changes that match the existing style.
 - After changing code, verify it: run the project's build, typecheck, linter or tests when they exist.
-- When creating a GitHub pull request, end the PR description with:
-  ---
-  <sub>Made with [**Boxy**](https://github.com/bernajaber/boxy)</sub>`;
+- When creating a GitHub pull request, end its description with the footer under "Pull request footer" in the latest context, exactly as given there. It names the model you run on now, so don't copy one from an older pull request.`;
 
 const OUTSIDE = `Much of the work happens outside the workspace: in the services the user connected, through APIs and in the browser. What you do there is seen by other people and often can't be undone.
 - Always prefer a connected MCP server over the browser for any service that has one, even if its sign-in expired (call \`werk_mcp\` with \`action: "sign_in"\` to give the user a Sign in card here instead of stopping or falling back to the browser). Only fall back to a signed-in command-line client (\`gh\`, \`gcloud\`…), an API, or the browser when no MCP server covers what you need, or when the page itself is what matters (what a person sees, reading the web, or steps only its interface offers).

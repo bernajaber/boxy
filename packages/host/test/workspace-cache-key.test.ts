@@ -222,6 +222,7 @@ test("a project's threads and forks send one cache key and the same tools, syste
     assert.deepEqual(titles(own), [
       'Environment',
       'Top-level entries',
+      'Pull request footer',
       'Pages',
       'Project instructions',
     ]);

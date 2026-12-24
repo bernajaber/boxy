@@ -74,6 +74,7 @@ import {GitLocks} from './git/git-locks';
 import {GitQueue, type GitPlace} from './git/git-queue';
 import {localThreadRepos} from './git/thread-repos';
 import {createGithubWriteGate} from './github-write-gate';
+import {prFooter} from './handlers/checks-gh';
 import {readThemes, themesDir} from './handlers/theme-handlers';
 import {refreshLinearAfterProgress} from './issues/linear-cache';
 import {createLinearTriggers} from './issues/linear-triggers';
@@ -317,6 +318,13 @@ export class AppContext {
     }
 
     return tracker;
+  }
+
+  /** The footer for a pull request made from a thread, naming the model the thread is on now. */
+  prFooterFor(threadId?: string): string {
+    const thread = threadId ? this.store.thread(threadId) : undefined;
+
+    return prFooter(thread && this.settings.modelFor(thread.modelId));
   }
 
   /** Resolves the tool or action name for a pending approval request, for telemetry. */
