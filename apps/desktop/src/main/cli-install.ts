@@ -17,11 +17,11 @@ import type {Handlers} from '@n8n-werk/host';
 import type {CliInstallStatus} from '@n8n-werk/protocol/host-api/ipc';
 import {app} from 'electron';
 
-/** Where `werk` goes: on every Mac's PATH through `/etc/paths`, as VS Code's `code` does. */
-const CLI_LINK_PATH = '/usr/local/bin/werk';
+/** Where `boxy` goes: on every Mac's PATH through `/etc/paths`, as VS Code's `code` does. */
+const CLI_LINK_PATH = '/usr/local/bin/boxy';
 
-/** The app's launcher for its agent CLI, inside the bundle (`resources/bin/werk`, shipped by electron-builder.yml). */
-const LAUNCHER = 'bin/werk';
+/** The app's launcher for its agent CLI, inside the bundle (`resources/bin/boxy`, shipped by electron-builder.yml). */
+const LAUNCHER = 'bin/boxy';
 
 /**
  * Runs as root, with the paths as `$1`… so no path is ever pasted into the script. `-n` replaces a link to a folder
@@ -53,7 +53,7 @@ export interface CliInstallEnv {
   runAsAdmin: (script: string, args: string[]) => Promise<void>;
 }
 
-/** `werk` on PATH: what's there, and putting this app's link there or taking it off. */
+/** `boxy` on PATH: what's there, and putting this app's link there or taking it off. */
 interface CliInstall {
   status(): CliInstallStatus;
   /** Rejects, with nothing written, when something else is there and `replace` is false. */
@@ -79,7 +79,7 @@ function isExecutableFile(path: string): boolean {
 }
 
 /**
- * Puts `werk` on PATH as a link to this app's launcher, so it runs the agent CLI that ships in the app and follows it
+ * Puts `boxy` on PATH as a link to this app's launcher, so it runs the agent CLI that ships in the app and follows it
  * through updates. Every call ends by reading the disk again, so callers show what's there, not what was meant.
  */
 export function cliInstall(env: CliInstallEnv): CliInstall {
@@ -97,7 +97,7 @@ export function cliInstall(env: CliInstallEnv): CliInstall {
     return undefined;
   }
 
-  /** The first `werk` a new terminal finds before the target, when it isn't the target. */
+  /** The first `boxy` a new terminal finds before the target, when it isn't the target. */
   function shadowedBy(): string | undefined {
     const commandName = basename(target);
 
@@ -147,7 +147,7 @@ export function cliInstall(env: CliInstallEnv): CliInstall {
     }
   }
 
-  /** `ln -sfn` as this user: a new link beside the target, renamed over it, so `werk` is never missing midway. */
+  /** `ln -sfn` as this user: a new link beside the target, renamed over it, so `boxy` is never missing midway. */
   function link(): void {
     const temp = `${target}.${process.pid}.tmp`;
     mkdirSync(dirname(target), {recursive: true});
@@ -217,7 +217,7 @@ export function cliInstall(env: CliInstallEnv): CliInstall {
 function runAsAdmin(script: string, args: string[]): Promise<void> {
   const apple = [
     'on run argv',
-    'set cmd to "/bin/sh -c " & quoted form of item 1 of argv & " werk"',
+    'set cmd to "/bin/sh -c " & quoted form of item 1 of argv & " boxy"',
     'repeat with arg in rest of argv',
     'set cmd to cmd & " " & quoted form of arg',
     'end repeat',

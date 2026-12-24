@@ -15,7 +15,7 @@ files:
   - '!out/**/*.map'
   - '!**/node_modules/**/*.map'
   - resources/**
-  # The `werk` launcher ships once, as a plain file in Resources/bin (mac.extraResources).
+  # The `boxy` launcher ships once, as a plain file in Resources/bin (mac.extraResources).
   - '!resources/bin/**'
   - package.json
 # The skills shipped with the app (canvas, prototype…), as plain files the agent's shell can read: Resources/skills.
@@ -49,8 +49,8 @@ npmRebuild: true
 electronLanguages: [en]
 mac:
   category: public.app-category.developer-tools
-  # `werk` in a terminal (Settings › Terminal › Shell): the agent CLI's build (apps/cli/scripts/build.mjs) in
-  # Resources/cli, and the launcher /usr/local/bin/werk links to (src/main/cli-install.ts) in Resources/bin.
+  # `boxy` in a terminal (Settings › Terminal › Shell): the agent CLI's build (apps/cli/scripts/build.mjs) in
+  # Resources/cli, and the launcher /usr/local/bin/boxy links to (src/main/cli-install.ts) in Resources/bin.
   extraResources:
     - from: ../cli/dist
       to: cli

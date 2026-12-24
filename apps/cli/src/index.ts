@@ -1,6 +1,6 @@
 import {main} from './main.ts';
 
-// The app's launcher (apps/desktop/resources/bin/werk) runs `werk` with the app's binary as Node. Shells and tools
+// The app's launcher (apps/desktop/resources/bin/boxy) runs `boxy` with the app's binary as Node. Shells and tools
 // started from here mustn't inherit that, or every Electron app they open (VS Code, the app itself) starts as Node.
 delete process.env.ELECTRON_RUN_AS_NODE;
 
@@ -33,6 +33,6 @@ try {
 } finally {
   process.off('SIGINT', onSignal);
   process.off('SIGTERM', onSignal);
-  // What the host leaves running (MCP servers, timers) mustn't keep `werk` from exiting once it's done.
+  // What the host leaves running (MCP servers, timers) mustn't keep `boxy` from exiting once it's done.
   setTimeout(() => process.exit(), 2000).unref();
 }

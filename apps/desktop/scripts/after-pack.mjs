@@ -436,10 +436,10 @@ const STEPS = [
     },
   },
   {
-    name: 'chmod-werk-launcher',
+    name: 'chmod-boxy-launcher',
     platforms: ['darwin'],
     run({resources}) {
-      return ensureExecutable(join(resources, 'bin', 'werk')) ? 1 : 0;
+      return ensureExecutable(join(resources, 'bin', 'boxy')) ? 1 : 0;
     },
   },
 ];

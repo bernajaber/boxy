@@ -3,8 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "bin": {
-    "loop": "./dist/werk.mjs",
-    "werk": "./dist/werk.mjs"
+    "boxy": "./dist/werk.mjs"
   },
   "type": "module",
   "scripts": {

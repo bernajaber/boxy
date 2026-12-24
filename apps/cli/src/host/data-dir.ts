@@ -57,10 +57,10 @@ const usable = (s: Session | undefined) =>
     : undefined;
 
 /**
- * The account the data folder is signed in to, if `werk` can read it. The app's `account-session.json` keeps the
+ * The account the data folder is signed in to, if `boxy` can read it. The app's `account-session.json` keeps the
  * session encrypted with Electron's `safeStorage` (the OS keychain), which only the app can open; only its `plain`
  * copy (saved where safeStorage isn't available) is read, and only once its first sync is done, as the app does.
- * Otherwise `cli-session.json` (`{serverUrl, token}`), which `werk login` writes.
+ * Otherwise `cli-session.json` (`{serverUrl, token}`), which `boxy login` writes.
  */
 export function signedInAccount(
   dataDir: string,

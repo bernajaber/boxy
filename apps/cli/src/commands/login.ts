@@ -22,7 +22,7 @@ const SIGN_IN_TIMEOUT_MS = 3 * 60 * 1000;
 
 const SESSION_FILE = 'cli-session.json';
 
-/** What `werk login` keeps in `<dataDir>/cli-session.json`: what `signedInAccount` reads, and who it is. */
+/** What `boxy login` keeps in `<dataDir>/cli-session.json`: what `signedInAccount` reads, and who it is. */
 interface CliSession {
   serverUrl: string;
   token: string;
@@ -138,7 +138,7 @@ function readSession(dataDir: string): Partial<CliSession> | undefined {
 }
 
 /**
- * `werk login`: signs in to the account the way the app does (a PKCE sign-in in the browser, back to 127.0.0.1, then
+ * `boxy login`: signs in to the account the way the app does (a PKCE sign-in in the browser, back to 127.0.0.1, then
  * `/auth/token`) and saves the session in `<dataDir>/cli-session.json`, readable only by the user.
  */
 export async function login(
@@ -214,7 +214,7 @@ export async function login(
   return 0;
 }
 
-/** `werk logout`: ends the session `werk login` saved, on the server too when it's reachable. */
+/** `boxy logout`: ends the session `boxy login` saved, on the server too when it's reachable. */
 export async function logout(
   dataDir: string,
   {write, fetch: fetchFn = fetch}: LoginIo,
@@ -222,7 +222,7 @@ export async function logout(
   const session = readSession(dataDir);
 
   if (!session?.token || !session.serverUrl) {
-    write('Not signed in with werk login.\n');
+    write('Not signed in with boxy login.\n');
 
     return 0;
   }

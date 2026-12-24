@@ -229,14 +229,13 @@ jobs:
           N8N_WERK_RELEASE_BUILD: '1'
           N8N_LOOP_RELEASE_BUILD: '1'
         run: pnpm --filter @n8n-werk/cli package
-      - name: Install the staged CLI outside the checkout and exercise both commands
+      - name: Install the staged CLI outside the checkout and exercise it
         working-directory: apps/cli
         env:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           npm install -g --prefix "$RUNNER_TEMP/werk" "./out/werk-cli-$VERSION.tgz"
-          "$RUNNER_TEMP/werk/bin/loop" --help
-          node --import tsx --import @n8n-werk/host/raw-loader scripts/smoke.mjs "$RUNNER_TEMP/werk/bin/werk"
+          node --import tsx --import @n8n-werk/host/raw-loader scripts/smoke.mjs "$RUNNER_TEMP/werk/bin/boxy"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: desktop-cli
