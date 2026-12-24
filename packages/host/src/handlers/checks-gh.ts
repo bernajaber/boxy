@@ -1,3 +1,4 @@
+import {formatAttributionLabel} from '@n8n-werk/core';
 import {
   CheckRun,
   type PrComment,
@@ -238,21 +239,24 @@ export function parsePrComments(json: string): PrComment[] {
   }));
 }
 
-/** Subtle footer appended to GitHub pull request descriptions created from Boxy. */
-export const PR_FOOTER =
-  '<sub>Made with [**Boxy**](https://github.com/bernajaber/boxy)</sub>';
+/** Subtle footer for GitHub pull request descriptions, naming the provider and model that did the work when known. */
+export function prFooter(
+  model?: {providerName: string; name: string} | null,
+): string {
+  const parts = [
+    'Made with [**Boxy**](https://github.com/bernajaber/boxy)',
+    ...(model ? [model.providerName, formatAttributionLabel(model.name)] : []),
+  ];
 
-/** Appends the Boxy footer to a PR description unless it is already present. */
-export function appendPrFooter(body: string): string {
-  if (
-    body.includes('Made with [**Boxy**]') ||
-    body.includes('Made with **Boxy**') ||
-    body.includes('Made with **n8n Loop**')
-  )
-    return body;
+  return `<sub>${parts.join(' · ')}</sub>`;
+}
+
+/** Appends the footer to a PR description unless it already has one, whichever model it names. */
+export function appendPrFooter(body: string, footer = prFooter()): string {
+  if (/<sub>Made with \[?\*\*(?:Boxy|n8n Loop)\*\*/.test(body)) return body;
   const trimmed = body.trimEnd();
 
-  return trimmed ? `${trimmed}\n\n---\n${PR_FOOTER}` : PR_FOOTER;
+  return trimmed ? `${trimmed}\n\n---\n${footer}` : footer;
 }
 
 /** Arguments for `gh pr comment`, posting a top-level comment on the pull request at this URL. */
