@@ -45,8 +45,8 @@ function sanitizeName(value: string): string {
 }
 
 /**
- * Parses and validates a `werk://mcp/install?name=<slug>&url=<encodedServerUrl>`
- * (or legacy `loop://mcp/install`) deep link. Only `http:` and `https:` server
+ * Parses and validates a `boxy://mcp/install?name=<slug>&url=<encodedServerUrl>`
+ * (or `werk://` and legacy `loop://`) deep link. Only `http:` and `https:` server
  * URLs without embedded credentials are accepted; invalid links return `null`.
  */
 export function parseMcpInstallLink(link: string): McpInstallRequest | null {
@@ -60,7 +60,6 @@ export function parseMcpInstallLink(link: string): McpInstallRequest | null {
     return null;
   }
 
-  if (parsed.protocol !== 'werk:' && parsed.protocol !== 'loop:') return null;
   if (parsed.hostname.toLowerCase() !== 'mcp') return null;
   if (parsed.pathname !== '/install' && parsed.pathname !== '/install/')
     return null;
