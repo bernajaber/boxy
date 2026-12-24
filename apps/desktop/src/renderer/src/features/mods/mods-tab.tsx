@@ -522,7 +522,7 @@ export function ModsTab({
   function startNewMod(prompt: string) {
     const clean = prompt.trim();
     if (!clean) return;
-    const dir = view?.userDir ?? '~/.n8n-werk/mods';
+    const dir = view?.userDir ?? '~/.boxy/mods';
     const slotContext = newModSlot
       ? ` Use the "${newModSlot.label}" slot (${newModSlot.apiBadge}).`
       : '';
@@ -531,7 +531,7 @@ export function ModsTab({
     setNewModPrompt('');
     setNewModSlot(null);
     onAskLoop(
-      `Create a new n8n Werk mod in ${dir}/<mod-id>/ with a mod.json manifest and host.ts entrypoint, then tell me to refresh Settings → Mods.${slotContext} What I want it to do: ${clean}`,
+      `Create a new Boxy mod in ${dir}/<mod-id>/ with a mod.json manifest and host.ts entrypoint, then tell me to refresh Settings → Mods.${slotContext} What I want it to do: ${clean}`,
     );
   }
 
@@ -609,10 +609,10 @@ export function ModsTab({
               <Button
                 size="sm"
                 variant="outline"
-                aria-label={`Ask n8n Werk to fix ${mod.name}`}
+                aria-label={`Ask Boxy to fix ${mod.name}`}
                 onClick={() =>
                   onAskLoop(
-                    `My n8n Werk mod "${mod.name}" (${mod.id}) stopped working with this error: ${mod.error ?? 'unknown error'}. Please inspect it and fix it.`,
+                    `My Boxy mod "${mod.name}" (${mod.id}) stopped working with this error: ${mod.error ?? 'unknown error'}. Please inspect it and fix it.`,
                   )
                 }
               >
@@ -912,7 +912,7 @@ export function ModsTab({
                   <p className="mt-1 max-w-sm type-small text-muted-ink">
                     {selectedSlot
                       ? `Build a mod for ${selectedSlot.label}, or drop a folder into your mods directory.`
-                      : 'Ask n8n Werk to build a mod — like a Telegram bridge or a custom notification — or drop a folder into your mods directory.'}
+                      : 'Ask Boxy to build a mod — like a Telegram bridge or a custom notification — or drop a folder into your mods directory.'}
                   </p>
                   <div className="mt-4 flex items-center gap-2">
                     <Button
@@ -923,7 +923,7 @@ export function ModsTab({
                       <PlusIcon className="size-3.5" />
                       {selectedSlot
                         ? `Build a mod for ${selectedSlot.label}`
-                        : 'Ask n8n Werk to build a mod'}
+                        : 'Ask Boxy to build a mod'}
                     </Button>
                   </div>
                 </div>
@@ -1045,16 +1045,16 @@ export function ModsTab({
             <DialogTitle>
               {newModSlot
                 ? `Build a mod for ${newModSlot.label}`
-                : 'Ask n8n Werk to build a mod'}
+                : 'Ask Boxy to build a mod'}
             </DialogTitle>
             <DialogDescription>
               {newModSlot ? (
                 <>
-                  Describe what you want this mod to do. n8n Werk will scaffold
-                  it and wire up <code>{newModSlot.apiBadge}</code>.
+                  Describe what you want this mod to do. Boxy will scaffold it
+                  and wire up <code>{newModSlot.apiBadge}</code>.
                 </>
               ) : (
-                'Describe what you want n8n Werk to automate or connect. n8n Werk will create the mod folder for you.'
+                'Describe what you want Boxy to automate or connect. Boxy will create the mod folder for you.'
               )}
             </DialogDescription>
           </DialogHeader>
@@ -1116,7 +1116,7 @@ export function ModsTab({
               onClick={() => startNewMod(newModPrompt)}
             >
               <SparklesIcon className="size-3.5" />
-              Build with n8n Werk
+              Build with Boxy
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -666,9 +666,16 @@ describe('Browser telemetry', () => {
   });
 
   it('honors DO_NOT_TRACK and N8N_LOOP_TELEMETRY opt-out env vars', () => {
+    const key = {POSTHOG_API_KEY: 'phc_test'};
+
+    assert.equal(
+      resolveNodeTelemetryConfig({isProduction: true, env: {}}).enabled,
+      false,
+    );
+
     const base = resolveNodeTelemetryConfig({
       isProduction: true,
-      env: {},
+      env: {...key},
     });
 
     assert.equal(base.enabled, true);
@@ -676,7 +683,7 @@ describe('Browser telemetry', () => {
     assert.equal(
       resolveNodeTelemetryConfig({
         isProduction: true,
-        env: {DO_NOT_TRACK: '1'},
+        env: {...key, DO_NOT_TRACK: '1'},
       }).enabled,
       false,
     );
@@ -684,7 +691,7 @@ describe('Browser telemetry', () => {
     assert.equal(
       resolveNodeTelemetryConfig({
         isProduction: true,
-        env: {N8N_LOOP_TELEMETRY: '0'},
+        env: {...key, N8N_LOOP_TELEMETRY: '0'},
       }).enabled,
       false,
     );
@@ -692,14 +699,14 @@ describe('Browser telemetry', () => {
     assert.equal(
       resolveNodeTelemetryConfig({
         isProduction: true,
-        env: {N8N_LOOP_TELEMETRY: 'off'},
+        env: {...key, N8N_LOOP_TELEMETRY: 'off'},
       }).enabled,
       false,
     );
 
     const ciConfig = resolveNodeTelemetryConfig({
       isProduction: true,
-      env: {CI: 'true'},
+      env: {...key, CI: 'true'},
     });
 
     assert.equal(ciConfig.enabled, false);
@@ -708,7 +715,7 @@ describe('Browser telemetry', () => {
     assert.equal(
       resolveNodeTelemetryConfig({
         isProduction: true,
-        env: {N8N_WERK_TELEMETRY: '', N8N_LOOP_TELEMETRY: '0'},
+        env: {...key, N8N_WERK_TELEMETRY: '', N8N_LOOP_TELEMETRY: '0'},
       }).enabled,
       false,
     );

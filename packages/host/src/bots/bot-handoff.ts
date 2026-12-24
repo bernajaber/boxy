@@ -424,7 +424,7 @@ export function cardAsks(action: PendingAction): string {
     case 'question':
       return `answer "${action.questions[0]!.prompt.slice(0, 200)}"`;
     case 'app':
-      return 'change n8n Werk’s setup';
+      return 'change Boxy’s setup';
   }
 }
 

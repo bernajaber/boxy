@@ -186,7 +186,7 @@ export function appBreakdown(scan: ImportScan, id: ImportAppId): string {
     return unreadable === 'settings'
       ? "Couldn't read its settings file. Check it for mistakes"
       : "Couldn't read its data";
-  if (parts.length === 0) parts.push('Already in n8n Werk');
+  if (parts.length === 0) parts.push('Already in Boxy');
   if (unreadable === 'settings')
     parts.push('check its settings file for mistakes');
   else if (unreadable) parts.push("some data couldn't be read");
@@ -246,7 +246,7 @@ export function kindPreview(
   fresh: number,
   existing: number,
 ): string {
-  if (fresh === 0) return 'Already in n8n Werk';
+  if (fresh === 0) return 'Already in Boxy';
   const names = namesPreview(chosen);
 
   return existing > 0 ? `${names} · ${existing} already added` : names;

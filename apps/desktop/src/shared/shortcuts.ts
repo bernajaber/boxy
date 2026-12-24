@@ -662,7 +662,7 @@ const SHORTCUT_DEFS = {
     category: 'voice',
     label: 'Wake & toggle voice',
     description:
-      'System-wide shortcut to focus n8n Werk and toggle realtime voice control.',
+      'System-wide shortcut to focus Boxy and toggle realtime voice control.',
     icon: 'mic',
     keys: cmd(at('Space'), ['shift']),
     flag: 'voiceControl',
@@ -670,7 +670,7 @@ const SHORTCUT_DEFS = {
   'voice-toggle': {
     category: 'voice',
     label: 'Toggle voice control',
-    description: 'Start or stop realtime voice control inside n8n Werk.',
+    description: 'Start or stop realtime voice control inside Boxy.',
     icon: 'mic',
     keys: {
       mac: [{mods: ['meta', 'shift'], optional: ['ctrl'], ...letter('v')}],

@@ -59,7 +59,7 @@ function findJob(
   const lost = jobs.lost(id);
   if (lost)
     throw new Error(
-      `${id} (\`${lost.command}\`) ended when n8n Werk closed.${lost.logFile ? ` What it printed is in ${lost.logFile}.` : ''}`,
+      `${id} (\`${lost.command}\`) ended when Boxy closed.${lost.logFile ? ` What it printed is in ${lost.logFile}.` : ''}`,
     );
 
   throw new Error(

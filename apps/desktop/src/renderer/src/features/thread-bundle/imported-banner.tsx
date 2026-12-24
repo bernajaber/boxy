@@ -113,7 +113,7 @@ export function ImportedBanner({
               <p className="text-[12.5px] leading-snug text-ink">
                 The first{' '}
                 {imported.turns === 1 ? 'turn' : `${imported.turns} turns`} ran
-                in {agentName}. New turns continue here in n8n Werk.
+                in {agentName}. New turns continue here in Boxy.
               </p>
               <p className="text-[11.5px] text-muted-soft">
                 {[repoLabel, agoLabel].filter(Boolean).join(' · ')}

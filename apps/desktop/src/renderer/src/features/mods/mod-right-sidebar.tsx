@@ -44,7 +44,7 @@ const PERMISSION_LABELS: Record<ModPermission, string> = {
   'bots.read': 'See your bots',
   'bots.events': 'React when bots change',
   'bots.prompt': 'Add instructions to bots',
-  'ui.slots': 'Add panels, pages, badges, and commands to n8n Werk',
+  'ui.slots': 'Add panels, pages, badges, and commands to Boxy',
   'browser.open':
     'Open local URLs in your signed-in Werk browser without another prompt',
   'workspace.read': 'Read workspace and thread metadata',
@@ -200,7 +200,7 @@ export function ModRightSidebar({
               className="mt-0.5 type-caption text-pretty text-muted-ink"
             >
               {broken
-                ? `${retry === 'failed' ? 'Tried again, but it still fails. ' : ''}n8n Werk can find out why and repair it.`
+                ? `${retry === 'failed' ? 'Tried again, but it still fails. ' : ''}Boxy can find out why and repair it.`
                 : 'It stays off until you approve it. Check what it can do first.'}
             </p>
             {broken && mod.error && (
@@ -230,7 +230,7 @@ export function ModRightSidebar({
                     }
                   >
                     <SparklesIcon className="size-3.5" />
-                    Fix with n8n Werk
+                    Fix with Boxy
                   </Button>
                   <Button
                     size="sm"
@@ -456,7 +456,7 @@ export function ModRightSidebar({
             }
           >
             <SparklesIcon className="size-3.5" />
-            Ask n8n Werk to change it
+            Ask Boxy to change it
           </Button>
         </div>
       )}

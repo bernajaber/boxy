@@ -1,10 +1,5 @@
 import type {ThreadExportSummary} from '@n8n-werk/protocol/host-api/thread-bundle';
-import {
-  BugIcon,
-  CheckIcon,
-  CircleAlertIcon,
-  TriangleAlertIcon,
-} from 'lucide-react';
+import {CheckIcon, CircleAlertIcon, TriangleAlertIcon} from 'lucide-react';
 import {useEffect, useState} from 'react';
 
 import {SpinnerIcon} from '@/components/icons';
@@ -20,7 +15,6 @@ import {
 } from '@/components/ui/dialog';
 import {Label} from '@/components/ui/label';
 import {Textarea} from '@/components/ui/textarea';
-import {openFeedback} from '@/features/feedback';
 import {formatSyncBytes as formatBytes} from '@/lib/account';
 import {host, local} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
@@ -101,21 +95,6 @@ function ExportContent({threadId}: {threadId: string}) {
             Saves this thread as one file on your computer. Nothing is uploaded.
           </DialogDescription>
         </DialogHeader>
-
-        <div className="flex items-center justify-between gap-2 rounded-(--radius-control) border border-hairline-soft bg-surface-card px-2.5 py-2 type-caption text-muted-ink">
-          <span>Want to send a bug report instead?</span>
-          <button
-            type="button"
-            onClick={() => {
-              closeExport();
-              openFeedback('bug');
-            }}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1 font-medium text-ink hover:underline"
-          >
-            <BugIcon size={12} />
-            Report a bug
-          </button>
-        </div>
 
         <div className="grid gap-1.5">
           <Label

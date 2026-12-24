@@ -6,6 +6,7 @@ out/
 .turbo/
 .rokura/
 .n8n-loop/
+.boxy/
 .env
 .env.local
 .env.cloud-test

@@ -524,7 +524,7 @@ test('refresh hot-reloads edited mods, recovers fixed errored mods, and prunes .
 
   // Temp stripped .mjs file is cleaned up immediately after import (no leftover cache files).
   const leftovers = readdirSync(modDir).filter(f =>
-    f.startsWith('.n8n-werk-mod-cache-'),
+    f.startsWith('.boxy-mod-cache-'),
   );
 
   assert.equal(leftovers.length, 0);
@@ -667,7 +667,7 @@ test('workspace mod does not inherit user mod approval and cache pruning avoids 
 
   // Neither mod leaves temp stripped cache files behind in its folder.
   assert.equal(
-    readdirSync(userFooBar).some(f => f.startsWith('.n8n-werk-mod-cache-')),
+    readdirSync(userFooBar).some(f => f.startsWith('.boxy-mod-cache-')),
     false,
   );
 
@@ -1430,7 +1430,7 @@ test('retry starts a failed mod once, asks for approval after an edit, and leave
   assert.equal(counter.__modRetryStarts, 0);
 
   // A repaired workspace mod needs approval again, and says so.
-  const shared = join(wsRoot, '.n8n-werk', 'mods', 'shared');
+  const shared = join(wsRoot, '.boxy', 'mods', 'shared');
   write(shared, 'shared', "throw new Error('three');");
   await h.manager.refresh();
   await h.manager.approve('shared');

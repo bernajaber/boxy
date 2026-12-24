@@ -557,7 +557,7 @@ function Explorer({
     b.estimated &&
       'Some tokens have no listed price (cache tokens on some models, hour-long cache writes), so they are counted at the nearest rate and the total is a lower bound.',
     b.approximate &&
-      'Calls from before n8n Werk recorded each one are priced at their thread’s model now, and may be dated by their thread.',
+      'Calls from before Boxy recorded each one are priced at their thread’s model now, and may be dated by their thread.',
   ].filter(Boolean) as string[];
 
   const k = kind ? kindInfo(kind) : null;

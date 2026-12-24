@@ -111,7 +111,7 @@ export function loadAccountState(dataDir: string): LoadedAccountState {
     state.session = null;
     state.hasUnreadableSession = true;
     state.loadError =
-      'Your saved session could not be unlocked from the system keychain (for example, after upgrading from n8n Loop to n8n Werk). Sign in once to reconnect your cloud account.';
+      'Your saved session could not be unlocked from the system keychain (for example, after upgrading from n8n Loop to Boxy). Sign in once to reconnect your cloud account.';
   }
 
   return state;

@@ -33,7 +33,7 @@ function describe(s: UpdateState): string {
   switch (s.status) {
     case 'disabled':
       return s.disabledReason === 'not-in-applications'
-        ? 'Move n8n Werk to Applications to enable automatic updates.'
+        ? 'Move Boxy to Applications to enable automatic updates.'
         : 'The dev build doesn’t update itself.';
     case 'checking':
       return 'Checking for updates…';

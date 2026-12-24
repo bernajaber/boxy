@@ -75,7 +75,7 @@ export const threadPagesRoot = (
 
 /** What the pages folder's .gitignore says. */
 export const PAGES_GITIGNORE =
-  "# Pages n8n Werk's agent builds: scratch files, never committed.\n*\n";
+  "# Pages Boxy's agent builds: scratch files, never committed.\n*\n";
 
 /** Keeps the pages folder out of git: its .gitignore ignores everything in it, itself included. */
 export function ensurePagesIgnored(projectDir: string): void {

@@ -5,8 +5,7 @@ export const PROJECT_TABS = [
     id: 'general',
     label: 'General',
     icon: SettingsIcon,
-    blurb:
-      "The workspace's name, and the folders n8n Werk can read and change.",
+    blurb: "The workspace's name, and the folders Boxy can read and change.",
   },
 ] as const;
 

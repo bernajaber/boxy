@@ -34,7 +34,7 @@ const cliInstall = (env: Env) => mod.cliInstall(env);
 /** A fake machine: the app's launcher and a `bin` folder in a temp folder, with an admin runner that runs as this user. */
 function machine(overrides: Partial<Env> = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'cli-install-')));
-  const launcher = join(root, 'n8n Werk.app/Contents/Resources/bin/werk');
+  const launcher = join(root, 'Boxy.app/Contents/Resources/bin/werk');
   mkdirSync(join(launcher, '..'), {recursive: true});
   writeFileSync(launcher, '#!/bin/sh\necho app\n', {mode: 0o755});
   const bin = join(root, 'usr/local/bin');
@@ -102,7 +102,7 @@ test("uninstall removes only this app's link", async () => {
 
   // Someone else's file stays, and so does a link to another app.
   writeFileSync(m.target, 'other');
-  await assert.rejects(command.uninstall(), /isn't n8n Werk's/);
+  await assert.rejects(command.uninstall(), /isn't Boxy's/);
   assert.equal(onDisk(m.target), 'file: other');
 });
 

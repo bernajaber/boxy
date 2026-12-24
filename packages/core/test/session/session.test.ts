@@ -926,10 +926,7 @@ test('a session resumes from saved history and tells the model a cut-off call wa
 
   const prompt = JSON.stringify(model.doStreamCalls[0]?.prompt);
   assert.match(prompt, /Hi!/);
-  assert.match(
-    prompt,
-    /Interrupted: n8n Werk stopped while this call was running/,
-  );
+  assert.match(prompt, /Interrupted: Boxy stopped while this call was running/);
 
   assert.equal(
     events[0]?.type === 'turn.started' && events[0].text,

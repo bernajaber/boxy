@@ -119,7 +119,7 @@ function SessionContextMenu({
         </DropdownMenuItem>
         {canImport && onImport && (
           <DropdownMenuItem onClick={() => onImport(session)}>
-            Continue in n8n Werk
+            Continue in Boxy
           </DropdownMenuItem>
         )}
         {command && (
@@ -230,8 +230,8 @@ function SessionRow({
             <button
               type="button"
               disabled={importing}
-              title="Continue in n8n Werk"
-              aria-label="Continue in n8n Werk"
+              title="Continue in Boxy"
+              aria-label="Continue in Boxy"
               onClick={e => {
                 e.stopPropagation();
                 onImport(session);

@@ -35,7 +35,7 @@ type BundleHandlers = Pick<
 /** How many prepared exports or opened imports are held at once; older ones are dropped. */
 const HELD = 4;
 
-const FILTER = {name: 'n8n Werk thread', extensions: [BUNDLE_EXTENSION]};
+const FILTER = {name: 'Boxy thread', extensions: [BUNDLE_EXTENSION]};
 
 async function pickBundle(desktop: DesktopShell): Promise<Uint8Array | null> {
   if (!desktop.pickOpenFile)

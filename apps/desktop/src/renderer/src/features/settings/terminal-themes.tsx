@@ -89,7 +89,7 @@ function themeGroups(
       label: 'Automatic',
       icon: autoPalette ? <Swatch theme={autoPalette} /> : undefined,
     },
-    {value: 'loop', label: 'Match n8n Werk'},
+    {value: 'loop', label: 'Match Boxy'},
   ];
 
   const dark: SearchSelectOption[] = [];
@@ -138,7 +138,7 @@ export function TerminalThemes(): ReactElement {
   const syncOptions = useMemo<SettingsOption[]>(() => {
     const autoDescription = catalog.recommended
       ? `Matched ${catalog.recommended}`
-      : 'No local terminal detected; using n8n Werk';
+      : 'No local terminal detected; using Boxy';
 
     const options: SettingsOption[] = [
       {
@@ -174,7 +174,7 @@ export function TerminalThemes(): ReactElement {
     options.push({
       value: 'none',
       label: 'None',
-      description: 'Use n8n Werk defaults without syncing external configs',
+      description: 'Use Boxy defaults without syncing external configs',
     });
 
     return options;
@@ -195,7 +195,7 @@ export function TerminalThemes(): ReactElement {
       return `Synced from ${source} (light & dark)`;
     if (source && colors) return `Synced from ${source}`;
 
-    return "Matching n8n Werk's theme";
+    return "Matching Boxy's theme";
   })();
 
   const handleRefresh = () => {
@@ -268,7 +268,7 @@ export function TerminalThemes(): ReactElement {
         description={
           theme === 'auto' && lightColors && !lightTheme
             ? `Automatically using ${source}'s light palette in light mode.`
-            : 'Override the palette when n8n Werk is in light mode.'
+            : 'Override the palette when Boxy is in light mode.'
         }
       >
         {lightTheme && picker(lightTheme, true)}

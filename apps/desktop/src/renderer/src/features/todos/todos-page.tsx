@@ -139,7 +139,7 @@ function threadMarkLabel(
     case 'needs-input':
       return 'Needs your input';
     case 'running':
-      return 'Running in n8n Werk';
+      return 'Running in Boxy';
     case 'failed':
       return 'Needs attention';
     case 'review':
@@ -331,8 +331,8 @@ function TasksEmptyState({
         <InboxIcon size={22} className="mb-3 text-muted-soft" />
         <p className="text-[13.5px] font-medium text-ink">No tasks yet</p>
         <p className="mt-1 max-w-[340px] text-[12px] leading-relaxed text-muted-ink">
-          Create a task in n8n Werk, or connect Linear, Notion, Todoist, or
-          GitHub to bring your work here.
+          Create a task in Boxy, or connect Linear, Notion, Todoist, or GitHub
+          to bring your work here.
         </p>
         <div className="mt-4 flex items-center gap-2">
           <Button size="sm" onClick={onNewTask} className="h-7 gap-1.5 px-3">
@@ -373,7 +373,7 @@ function TasksEmptyState({
     action = {label: 'Show active tasks', onClick: onShowActive};
   } else if (filter === 'with-loop') {
     icon = <PlayIcon size={20} className="mb-2.5 text-muted-soft" />;
-    title = 'No tasks running in n8n Werk';
+    title = 'No tasks running in Boxy';
     detail = 'Pick any task and click Run to hand it to an agent thread.';
     action = {label: 'Show active tasks', onClick: onShowActive};
   } else if (view === 'today') {
@@ -485,7 +485,7 @@ function NewTaskDialog({
         <DialogHeader>
           <DialogTitle>New task</DialogTitle>
           <DialogDescription>
-            Add a task to your list or hand it straight to n8n Werk.
+            Add a task to your list or hand it straight to Boxy.
           </DialogDescription>
         </DialogHeader>
 
@@ -539,7 +539,7 @@ function NewTaskDialog({
                 small
                 label={
                   creatableSources.find(s => s.id === effectiveSource)?.label ??
-                  'n8n Werk (local)'
+                  'Boxy (local)'
                 }
                 value={effectiveSource}
                 onValueChange={v => setSource(v as TodoSourceId)}
@@ -581,7 +581,7 @@ function NewTaskDialog({
             ) : (
               <PlayIcon size={12} />
             )}
-            {submitting === 'run' ? 'Starting…' : 'Run in n8n Werk'}
+            {submitting === 'run' ? 'Starting…' : 'Run in Boxy'}
           </Button>
           <Button
             type="button"
@@ -643,7 +643,7 @@ export function TodosPage({
 
   const creatableSources = useMemo(() => {
     const out: Array<{id: TodoSourceId; label: string}> = [
-      {id: 'local', label: 'n8n Werk (local)'},
+      {id: 'local', label: 'Boxy (local)'},
     ];
 
     for (const s of sources) {
@@ -771,7 +771,7 @@ export function TodosPage({
     if (view === 'all') {
       return {
         title: 'All tasks',
-        detail: 'Tasks across n8n Werk and your connected sources',
+        detail: 'Tasks across Boxy and your connected sources',
       };
     }
 
@@ -847,14 +847,14 @@ export function TodosPage({
       showNotice({
         id: 'todo-run',
         tone: 'done',
-        title: 'Started in n8n Werk',
+        title: 'Started in Boxy',
         duration: 2500,
       });
     } catch (err) {
       showNotice({
         id: 'todo-run-err',
         tone: 'error',
-        title: 'Could not start in n8n Werk',
+        title: 'Could not start in Boxy',
         lines: [err instanceof Error ? err.message : String(err)],
       });
     } finally {
@@ -886,7 +886,7 @@ export function TodosPage({
       showNotice({
         id: 'todo-create',
         tone: 'done',
-        title: 'Task created and started in n8n Werk',
+        title: 'Task created and started in Boxy',
         duration: 2500,
       });
     } else {
@@ -977,14 +977,14 @@ export function TodosPage({
                 filter === 'active'
                   ? 'Active'
                   : filter === 'with-loop'
-                    ? 'With n8n Werk'
+                    ? 'With Boxy'
                     : 'Completed'
               }
               value={filter}
               onValueChange={v => setFilter(v as StatusFilter)}
               options={[
                 {value: 'active', label: 'Active'},
-                {value: 'with-loop', label: 'With n8n Werk'},
+                {value: 'with-loop', label: 'With Boxy'},
                 {value: 'completed', label: 'Completed'},
               ]}
               aria-label="Status filter"

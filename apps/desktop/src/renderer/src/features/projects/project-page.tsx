@@ -119,7 +119,7 @@ function worktreePlaces(at: WorktreeLocation | null, repo: string) {
       value: 'appdata',
       label: 'App data',
       icon: <HardDriveIcon size={12} />,
-      hint: '~/Library/Application Support/n8n Werk/worktrees/…',
+      hint: '~/Library/Application Support/Boxy/worktrees/…',
     },
     {
       value: 'repo',
@@ -399,7 +399,7 @@ function ProjectEditor({
             title="New workspace"
             description={
               onLaptop
-                ? 'n8n Werk reads and changes files only inside the folders you add.'
+                ? 'Boxy reads and changes files only inside the folders you add.'
                 : 'Each thread clones these repositories into its own cloud sandbox.'
             }
           />
@@ -532,7 +532,7 @@ function ProjectEditor({
                 </SettingsGroupTitle>
                 <SettingsGroupHint>
                   {onLaptop
-                    ? 'n8n Werk reads and changes files only inside these. Commands run in the first one.'
+                    ? 'Boxy reads and changes files only inside these. Commands run in the first one.'
                     : 'Each thread clones these into its own cloud sandbox.'}
                 </SettingsGroupHint>
               </div>
@@ -606,7 +606,7 @@ function ProjectEditor({
                         . Existing worktrees don't move.
                       </>
                     ) : (
-                      "Where n8n Werk makes new worktrees. Existing ones don't move."
+                      "Where Boxy makes new worktrees. Existing ones don't move."
                     )
                   }
                 >

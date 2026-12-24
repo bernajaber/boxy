@@ -34,7 +34,7 @@ const fromLoop = values['from-loop'];
 const from = values['from-zip'];
 const to = values['to-zip'];
 assert(Boolean(from) === Boolean(to), 'Provide both --from-zip and --to-zip.');
-const oldProductName = fromLoop ? 'n8n Loop' : 'n8n Werk';
+const oldProductName = fromLoop ? 'n8n Loop' : 'Boxy';
 const root = fileURLToPath(new URL('../apps/desktop/', import.meta.url));
 const work = mkdtempSync(join(tmpdir(), 'werk-e2e-'));
 const runDir = join(work, 'run');
@@ -67,7 +67,7 @@ const run = (cmd, args) =>
 function packageVersion(v) {
   const isOldLoop = fromLoop && v === OLD;
   step(
-    `Packaging ${v} as ${isOldLoop ? 'n8n Loop' : 'n8n Werk'} (signed, not notarized)`,
+    `Packaging ${v} as ${isOldLoop ? 'n8n Loop' : 'Boxy'} (signed, not notarized)`,
   );
 
   run('pnpm', [
@@ -100,7 +100,7 @@ if (from) {
   const check = join(work, 'candidate');
   run('ditto', ['-x', '-k', resolve(from), runDir]);
   run('ditto', ['-x', '-k', resolve(to), check]);
-  const candidate = join(check, 'n8n Werk.app');
+  const candidate = join(check, 'Boxy.app');
   OLD = signedMacVersion(app);
   NEW = signedMacVersion(candidate);
   assert(compareVersions(NEW, OLD) > 0, 'The update must be newer.');

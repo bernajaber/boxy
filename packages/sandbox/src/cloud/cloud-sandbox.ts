@@ -801,7 +801,7 @@ export class CloudSandbox implements Sandbox {
           dir,
         ).catch(() => '');
     } else if (branch) await run(['checkout', '-B', branch], dir);
-    await run(['config', 'user.name', 'n8n Werk'], dir);
+    await run(['config', 'user.name', 'Boxy'], dir);
     await run(['config', 'user.email', 'agent@n8n-werk.local'], dir);
   }
 

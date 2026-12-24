@@ -83,7 +83,7 @@ export function describe(s: McpServerStatus): {
           : s.signedIn
             ? 'Sign-in expired'
             : 'Needs sign-in',
-        hint: s.error ?? `n8n Werk needs your permission to use ${s.name}`,
+        hint: s.error ?? `Boxy needs your permission to use ${s.name}`,
       };
     case 'authorizing':
       return {

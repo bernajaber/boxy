@@ -682,8 +682,7 @@ export function PlaceTree({
               }
               tooltip={[
                 `${w.name} · ${isBoardWorktree ? 'board worktree' : 'worktree'}`,
-                finishedLine ??
-                  'A separate folder n8n Werk keeps for its threads.',
+                finishedLine ?? 'A separate folder Boxy keeps for its threads.',
                 ...(ws?.repos
                   ? ws.repos.map(
                       r =>
@@ -1156,7 +1155,7 @@ export function PlaceTree({
         <button
           type="button"
           onClick={shared.onImportWorktrees}
-          title="Worktrees of this repository made outside n8n Werk"
+          title="Worktrees of this repository made outside Boxy"
           className="group flex h-[26px] w-full cursor-pointer items-center gap-1.5 rounded-(--radius-sm) px-2 text-left type-caption text-muted-soft outline-none transition-colors duration-(--duration-fast) hover:bg-floor-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-focus-ring"
         >
           <span className="flex h-5 w-4 shrink-0 items-center justify-center text-muted-soft/80 transition-colors duration-(--duration-fast) group-hover:text-ink">

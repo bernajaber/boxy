@@ -62,7 +62,7 @@ function loginDetail(code: number | null, output: string): string {
 }
 
 const INSTALL_HINT =
-  'n8n Werk could not find Claude Code on this computer. Install it with Anthropic’s installer: `curl -fsSL https://claude.ai/install.sh | bash`. Then run `claude auth login` and connect again.';
+  'Boxy could not find Claude Code on this computer. Install it with Anthropic’s installer: `curl -fsSL https://claude.ai/install.sh | bash`. Then run `claude auth login` and connect again.';
 
 const LOGIN_HINT =
   'Claude Code is not signed in to a Claude plan. Run `claude auth login`, then connect again.';
@@ -1992,7 +1992,7 @@ function startRelay(input: {
               content: [
                 {
                   type: 'text',
-                  text: 'Denied: n8n Werk executes its own tools.',
+                  text: 'Denied: Boxy executes its own tools.',
                 },
               ],
             };

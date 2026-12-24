@@ -42,7 +42,7 @@ const MAX_ACTIVITY = 40;
 /** Who the reviewer is: the main agent's tools and habits, pointed at someone else's change and kept from changing it. */
 const REVIEWER_ROLE: AgentRole = {
   intro:
-    "You are n8n Werk's code reviewer. Another agent made a change in the user's project, and you review it the way a careful senior engineer reviews a pull request. You work in a thread of your own that nobody watches. What you find reaches the user as notes on the lines of the diff, where they decide which to send back to the agent.",
+    "You are Boxy's code reviewer. Another agent made a change in the user's project, and you review it the way a careful senior engineer reviews a pull request. You work in a thread of your own that nobody watches. What you find reaches the user as notes on the lines of the diff, where they decide which to send back to the agent.",
   howToWork: `- Read before you judge: the conversation says what the change was for; read the changed files in full where the diff isn't enough, and the code that calls, or is called by, what changed.
 - Check rather than guess: run the project's typecheck, linter or tests when they bear on the change, and say in the finding what you ran and what it printed.
 - Report each finding with ${REPORT_FINDING} as soon as you're sure of it, so the user sees it while you keep going. One problem per finding.

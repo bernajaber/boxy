@@ -150,9 +150,9 @@ const CLI_UNAVAILABLE: Record<
   Extract<CliInstallStatus, {state: 'unavailable'}>['reason'],
   string
 > = {
-  'not-mac': 'Available in n8n Werk for macOS.',
+  'not-mac': 'Available in Boxy for macOS.',
   'not-packaged': 'Available in the installed app, not in a dev build.',
-  'not-in-applications': 'Move n8n Werk to Applications to install it.',
+  'not-in-applications': 'Move Boxy to Applications to install it.',
 };
 
 /** What the Werk CLI row says for `status`. */
@@ -169,7 +169,7 @@ function cliDescription(status: CliInstallStatus | null): string {
         ? `${status.path} points to ${status.target}.`
         : `${status.path} belongs to something else.`;
     default:
-      return 'Run n8n Werk from any terminal as werk.';
+      return 'Run Boxy from any terminal as werk.';
   }
 }
 
@@ -224,7 +224,7 @@ function CliInstallRow({
     if (
       replace &&
       !confirm(
-        `Replace ${status.path}? It isn't n8n Werk's. n8n Werk puts its own werk command there instead.`,
+        `Replace ${status.path}? It isn't Boxy's. Boxy puts its own werk command there instead.`,
       )
     )
       return;
@@ -636,7 +636,7 @@ export function TerminalTab({blurb}: {blurb: string}): ReactElement {
       {localApi && shellLoaded && (
         <SettingsSection
           title="Shell"
-          hint="Used when opening new local tabs. Shells always receive TERM_PROGRAM=n8n Werk."
+          hint="Used when opening new local tabs. Shells always receive TERM_PROGRAM=Boxy."
         >
           <SettingsCard>
             <SettingsRow

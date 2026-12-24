@@ -79,7 +79,7 @@ export async function openImport(source?: 'devhub'): Promise<void> {
     const message = ipcErrorMessage(err);
     notify(
       source === 'devhub'
-        ? `${message} Go back to the original DevHub page and click Open in n8n Werk again.`
+        ? `${message} Go back to the original DevHub page and click Open in Boxy again.`
         : `Couldn't open that file: ${message}`,
       'error',
     );

@@ -396,7 +396,7 @@ function DesktopAccountSection() {
     const displayName =
       status.account?.name || status.account?.email || 'Signed in';
 
-    let subline = 'Signed in to n8n Werk Cloud';
+    let subline = 'Signed in to Boxy Cloud';
 
     if (signingOut) {
       subline = status.syncProgress

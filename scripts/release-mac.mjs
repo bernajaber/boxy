@@ -112,9 +112,9 @@ run('pnpm', ['--filter', '@n8n-werk/cli', 'package']);
 const cli = join(repoRoot, 'apps/cli/out', `werk-cli-${version}.tgz`);
 
 const dist = join(root, 'dist');
-const dmg = join(dist, `n8n-Werk-${version}-mac.dmg`);
-const zip = join(dist, `n8n-Werk-${version}-mac.zip`);
-const app = join(dist, 'mac-arm64', 'n8n Werk.app');
+const dmg = join(dist, `Boxy-${version}-mac.dmg`);
+const zip = join(dist, `Boxy-${version}-mac.zip`);
+const app = join(dist, 'mac-arm64', 'Boxy.app');
 
 // Builds, signs and notarizes the app, then signs the DMG (dmg.sign in electron-builder.yml) and writes the zip and
 // latest-mac.yml that installed apps update from. Uploading is done below, once the DMG is notarized too.
@@ -208,8 +208,8 @@ run('xcrun', ['stapler', 'validate', dmg]);
 run('spctl', ['-a', '-vv', '-t', 'exec', app]);
 run('spctl', ['-a', '-vv', '-t', 'install', dmg]);
 
-// Copies under fixed names so /releases/latest/download/n8n-Werk-mac.dmg (and legacy Loop-mac.dmg links) always point at the newest one.
-const latestDmg = join(dist, 'n8n-Werk-mac.dmg');
+// Copies under fixed names so /releases/latest/download/Boxy-mac.dmg (and legacy Loop-mac.dmg links) always point at the newest one.
+const latestDmg = join(dist, 'Boxy-mac.dmg');
 const legacyLatestDmg = join(dist, 'Loop-mac.dmg');
 copyFileSync(dmg, latestDmg);
 copyFileSync(dmg, legacyLatestDmg);

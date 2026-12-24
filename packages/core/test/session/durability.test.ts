@@ -251,7 +251,7 @@ test('closing unanswered calls adds to the tool message already there, and an in
   assert.equal(history.length, 3);
   const text = JSON.stringify(history[2]);
   assert.match(text, /call spawn_agent with resume: \\"c2\\"/);
-  assert.match(text, /Not run: n8n Werk stopped before this call ran/);
+  assert.match(text, /Not run: Boxy stopped before this call ran/);
   assert.equal(
     closeUnansweredCalls(history, () => 'interrupted'),
     -1,

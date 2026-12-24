@@ -191,7 +191,7 @@ function GuideReference({
         aria-label={`Guidance for lines ${reference.startLine} to ${reference.endLine}`}
       >
         <div className="code-guide-comment-label">
-          n8n Werk{' '}
+          Boxy{' '}
           <span>
             · Lines {reference.startLine}–{reference.endLine}
           </span>

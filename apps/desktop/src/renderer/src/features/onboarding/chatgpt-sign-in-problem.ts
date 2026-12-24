@@ -8,7 +8,7 @@ export function chatGptSignInProblem(
     return {
       title: 'ChatGPT sign-in timed out',
       description:
-        'n8n Werk stopped waiting after 10 minutes. Try again and finish signing in through your browser.',
+        'Boxy stopped waiting after 10 minutes. Try again and finish signing in through your browser.',
     };
   }
 
@@ -22,7 +22,7 @@ export function chatGptSignInProblem(
 
   if (error.includes('Could not open browser for ChatGPT sign-in:')) {
     return {
-      title: 'n8n Werk couldn’t open your browser',
+      title: 'Boxy couldn’t open your browser',
       description: 'Check that you have a default browser set, then try again.',
     };
   }

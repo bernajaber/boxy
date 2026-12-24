@@ -70,7 +70,7 @@ pnpm werkctl wait-settle --task t
 printf '# Notes\n\n- Keep **bold** and `code`.' | cmp - <(LC_ALL=en_US.UTF-8 pbpaste)
 ```
 
-`cmp` exits 0 for an exact match. Check the system clipboard, not `navigator.clipboard.readText()`: n8n Werk permits
+`cmp` exits 0 for an exact match. Check the system clipboard, not `navigator.clipboard.readText()`: Boxy permits
 writes but not reads.
 
 Right-click a link in a reply and copy its address (`scripts/markdown-link.json`). This replaces the system clipboard.
@@ -91,7 +91,7 @@ and no Quote/Comment/Copy pill; then "Copied link" and the URL on the clipboard.
 right-click; without the link menu the pill's Copy copied that text.) `click link Ana --right` (a mailto link) shows
 only `Copy email address`.
 
-Open a web link in n8n Werk's browser from its menu (same script):
+Open a web link in Boxy's browser from its menu (same script):
 
 ```sh
 pnpm werkctl click link "release notes" --right --task t

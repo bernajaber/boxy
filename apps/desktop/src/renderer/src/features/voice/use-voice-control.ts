@@ -491,7 +491,7 @@ export function useVoiceControl(
           const activeBridge = bridgeRef.current;
 
           if (!activeBridge) {
-            return {ok: false, summary: 'n8n Werk is not ready'};
+            return {ok: false, summary: 'Boxy is not ready'};
           }
 
           if (sessionTelemetryRef.current?.gen === gen) {

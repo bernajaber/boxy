@@ -250,7 +250,7 @@ export function IssueLinkDialog({
           </div>
 
           <div className="flex items-center justify-between border-t border-hairline-soft px-3 py-2 text-[11px] text-muted-soft">
-            <span>Only updates n8n Werk&apos;s link</span>
+            <span>Only updates Boxy&apos;s link</span>
             <span className="font-mono">↵ Link</span>
           </div>
         </form>

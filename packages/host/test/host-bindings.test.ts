@@ -359,13 +359,13 @@ test('BindingBackend heals duplicate folder sources on load and rebinds orphaned
 });
 
 test('normalizeLegacyDataPath rewrites n8n Loop and Rokura managed subdirs cross-platform and leaves user folders untouched', () => {
-  const macData = '/Users/me/Library/Application Support/n8n Werk';
+  const macData = '/Users/me/Library/Application Support/Boxy';
   assert.equal(
     normalizeLegacyDataPath(
       '/Users/me/Library/Application Support/n8n Loop/worktrees/p1/w1/api',
       macData,
     ),
-    '/Users/me/Library/Application Support/n8n Werk/worktrees/p1/w1/api',
+    '/Users/me/Library/Application Support/Boxy/worktrees/p1/w1/api',
   );
 
   assert.equal(
@@ -373,7 +373,7 @@ test('normalizeLegacyDataPath rewrites n8n Loop and Rokura managed subdirs cross
       '/Users/me/Library/Application Support/n8n Loop/bots/bot-1',
       macData,
     ),
-    '/Users/me/Library/Application Support/n8n Werk/bots/bot-1',
+    '/Users/me/Library/Application Support/Boxy/bots/bot-1',
   );
 
   assert.equal(
@@ -381,7 +381,7 @@ test('normalizeLegacyDataPath rewrites n8n Loop and Rokura managed subdirs cross
       '/Users/me/Library/Application Support/Rokura/worktrees/p1/w1/api',
       macData,
     ),
-    '/Users/me/Library/Application Support/n8n Werk/worktrees/p1/w1/api',
+    '/Users/me/Library/Application Support/Boxy/worktrees/p1/w1/api',
   );
 
   // User folders and adopted worktrees outside managed subdirs stay untouched
@@ -409,25 +409,25 @@ test('normalizeLegacyDataPath rewrites n8n Loop and Rokura managed subdirs cross
   );
 
   // Windows paths normalize cleanly even when run on macOS/Linux
-  const winData = 'C:\\Users\\me\\AppData\\Roaming\\n8n Werk';
+  const winData = 'C:\\Users\\me\\AppData\\Roaming\\Boxy';
   assert.equal(
     normalizeLegacyDataPath(
       'C:\\Users\\me\\AppData\\Roaming\\n8n Loop\\worktrees\\p1\\w1\\api',
       winData,
     ),
-    'C:\\Users\\me\\AppData\\Roaming\\n8n Werk\\worktrees\\p1\\w1\\api',
+    'C:\\Users\\me\\AppData\\Roaming\\Boxy\\worktrees\\p1\\w1\\api',
   );
 
   assert.equal(
     resolveStoredDataPath('$data/bots/b1', winData),
-    'C:\\Users\\me\\AppData\\Roaming\\n8n Werk\\bots\\b1',
+    'C:\\Users\\me\\AppData\\Roaming\\Boxy\\bots\\b1',
   );
 });
 
 test('BindingBackend normalizes legacy n8n Loop worktree and bot paths on load and persists them only for this host', async () => {
   const rows = new MemoryBackend();
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'werk-bindings-')));
-  const werkData = join(base, 'n8n Werk');
+  const werkData = join(base, 'Boxy');
   const loopData = join(base, 'n8n Loop');
   mkdirSync(werkData, {recursive: true});
 
@@ -541,7 +541,7 @@ test('BindingBackend retries persisting normalized legacy bindings after a trans
     mkdtempSync(join(tmpdir(), 'werk-bindings-retry-')),
   );
 
-  const werkData = join(base, 'n8n Werk');
+  const werkData = join(base, 'Boxy');
   const loopData = join(base, 'n8n Loop');
   mkdirSync(werkData, {recursive: true});
 
@@ -620,7 +620,7 @@ test('BindingBackend retries persisting normalized legacy bindings after a trans
 test('git.removeWorktree removes a repaired worktree when given a symlinked legacy n8n Loop path', async () => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'werk-git-rm-')));
   const repo = join(base, 'repo');
-  const werkData = join(base, 'n8n Werk');
+  const werkData = join(base, 'Boxy');
   const loopData = join(base, 'n8n Loop');
 
   try {

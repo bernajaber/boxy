@@ -205,7 +205,7 @@ describe('coding-ledger deterministic reducer', () => {
             toolName: 'edit_file',
             output: {
               type: 'text',
-              value: 'Not run: n8n Werk stopped before this call ran.',
+              value: 'Not run: Boxy stopped before this call ran.',
             },
           },
           {
@@ -223,8 +223,7 @@ describe('coding-ledger deterministic reducer', () => {
             toolName: 'run_command',
             output: {
               type: 'text',
-              value:
-                'Interrupted: n8n Werk stopped while this call was running.',
+              value: 'Interrupted: Boxy stopped while this call was running.',
             },
           },
         ],

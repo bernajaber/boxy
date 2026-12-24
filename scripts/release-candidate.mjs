@@ -140,8 +140,8 @@ function previousSource(cwd, head, {native, previous}) {
 function automaticNotes(cwd, source, previous, version, base) {
   if (previous.repository === legacyRepository)
     return [
-      `n8n Werk ${version} for Apple Silicon Macs and x86_64 Linux.`,
-      'Future desktop updates and release notes come from [Werk](https://github.com/n8n-io/werk/releases).',
+      `Boxy ${version} for Apple Silicon Macs and x86_64 Linux.`,
+      'Future desktop updates and release notes come from [Boxy](https://github.com/bernajaber/boxy/releases).',
       cliUpgrade(version),
     ].join('\n\n');
 
@@ -178,7 +178,7 @@ function automaticNotes(cwd, source, previous, version, base) {
 
   return changes.length
     ? `### What's new\n\n${changes.join('\n')}`
-    : `n8n Werk ${version}.`;
+    : `Boxy ${version}.`;
 }
 
 function generatedRelease(cwd, source, previous, base) {

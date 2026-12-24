@@ -136,8 +136,8 @@ export function InterviewForm({
 
       <div className="grid gap-4">
         <p className="type-small text-body">
-          Tell us what&apos;s working for you in n8n Werk and what isn&apos;t.
-          Leave your details and we&apos;ll email you to find a time.
+          Tell us what&apos;s working for you in Boxy and what isn&apos;t. Leave
+          your details and we&apos;ll email you to find a time.
         </p>
         <div className="grid gap-1.5">
           <Label htmlFor="interview-name">Name</Label>

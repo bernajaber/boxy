@@ -21,7 +21,7 @@ export function viewTools({
       [SHOW_VIEW]: toolFromDef({
         description: [
           "Show information as a native card in the reply, in the app's look: flights, places, weather, issues, a day's calendar, an order, tracking, a comparison, numbers, a question to pick from, a draft to edit. Its buttons answer back. Much faster than show_page.",
-          'The card has a header (icon, title, meta, right or status), a panel of bands and a footer (source, buttons). spec is a flat tree: {root: "<key>", elements: {"<key>": {type, props, children?: ["<key>"], on?: {press: {action, params}}}}}. Make the root a Stack: each child is one band (usually Rows, Headline, Stats, Days, Events, Fields, Text), and trailing Buttons become the footer. Use a Tabs root to switch between dates or ranges. Actions: reply {text} sends text as the user\'s next message; open {url} opens a link, or a thread in n8n Werk when url is werk://thread/<id>.',
+          'The card has a header (icon, title, meta, right or status), a panel of bands and a footer (source, buttons). spec is a flat tree: {root: "<key>", elements: {"<key>": {type, props, children?: ["<key>"], on?: {press: {action, params}}}}}. Make the root a Stack: each child is one band (usually Rows, Headline, Stats, Days, Events, Fields, Text), and trailing Buttons become the footer. Use a Tabs root to switch between dates or ranges. Actions: reply {text} sends text as the user\'s next message; open {url} opens a link, or a thread in Boxy when url is werk://thread/<id>.',
           "Keep it to what the user asked: a handful of rows, real values, no filler. Put details behind a Row's children rather than in more rows.",
           components,
         ].join('\n\n'),

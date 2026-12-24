@@ -1347,7 +1347,7 @@ export function ShowcaseStage({id}: {id: FeatureId}) {
                       </div>
                       <div className="text-[11px] text-muted-soft">
                         {browserMode === 'agent'
-                          ? 'n8n Werk filtered unpaid invoices and selected the one due Friday'
+                          ? 'Boxy filtered unpaid invoices and selected the one due Friday'
                           : 'You are in control. Click any invoice row to inspect it.'}
                       </div>
                     </div>
@@ -1368,7 +1368,7 @@ export function ShowcaseStage({id}: {id: FeatureId}) {
                       <HandIcon className="size-3" />
                       {browserMode === 'agent'
                         ? 'Take over'
-                        : 'Hand back to n8n Werk'}
+                        : 'Hand back to Boxy'}
                     </button>
                   </div>
 
@@ -1601,7 +1601,7 @@ export function ShowcaseStage({id}: {id: FeatureId}) {
                 <MessageSquareIcon className="size-3.5 shrink-0 text-muted-soft" />
                 <span>
                   Pin annotations on code diffs, prototypes, or pages to point
-                  n8n Werk to exact changes.
+                  Boxy to exact changes.
                 </span>
               </div>
             </div>

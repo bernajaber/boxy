@@ -22,7 +22,7 @@ const SEND_MS = 16;
 const TERMINAL_ENV = {
   TERM: 'xterm-256color',
   COLORTERM: 'truecolor',
-  TERM_PROGRAM: 'n8n Werk',
+  TERM_PROGRAM: 'Boxy',
 };
 
 export interface HostPlace {

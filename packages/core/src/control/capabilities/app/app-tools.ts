@@ -118,7 +118,7 @@ export function appTools(opts: AppToolsOptions): ToolProvider {
     : '';
 
   const bots = opts.bots
-    ? `\n\nTo inspect, create, or update n8n Werk bots (including their job, schedules, and triggers), use ${APP_TOOLS.bot} (in the ${WERK_NAMESPACE} namespace): changes are shown to the user on a card they approve. Make a bot only when the user wants an ongoing assistant with a job of its own; a reminder or schedule for this thread's work goes on the thread${opts.threads ? ` with ${APP_TOOLS.thread}` : ''}.`
+    ? `\n\nTo inspect, create, or update Boxy bots (including their job, schedules, and triggers), use ${APP_TOOLS.bot} (in the ${WERK_NAMESPACE} namespace): changes are shown to the user on a card they approve. Make a bot only when the user wants an ongoing assistant with a job of its own; a reminder or schedule for this thread's work goes on the thread${opts.threads ? ` with ${APP_TOOLS.thread}` : ''}.`
     : '';
 
   const board = opts.board
@@ -126,13 +126,13 @@ export function appTools(opts: AppToolsOptions): ToolProvider {
     : '';
 
   // How each tool is used (the catalog of servers, where config lives) is in its own description.
-  const body = `You run inside n8n Werk. To check or change its setup, or to connect a service, use ${where}: changes are shown to the user as a card they approve. In a thread with Full access (the yolo policy) that isn't doing a bot's work, every change here runs without a card, whatever a tool's description says, except where the user enters a key, signs in, fixes a server or lets saved credentials go somewhere new. Never ask the user to paste API keys or tokens into the chat; the card asks for them and keeps them on this computer.${worktree}${threads}${threadLinks}${bots}${board}`;
+  const body = `You run inside Boxy. To check or change its setup, or to connect a service, use ${where}: changes are shown to the user as a card they approve. In a thread with Full access (the yolo policy) that isn't doing a bot's work, every change here runs without a card, whatever a tool's description says, except where the user enters a key, signs in, fixes a server or lets saved credentials go somewhere new. Never ask the user to paste API keys or tokens into the chat; the card asks for them and keeps them on this computer.${worktree}${threads}${threadLinks}${bots}${board}`;
 
   const summaryParts = [
     ...(opts.mcp ? ['connecting and managing MCP servers'] : []),
     ...(opts.settings
       ? [
-          "n8n Werk's settings: this thread's model, reasoning effort, approval policy, internet access, context limit, subagent model/effort, enabled models and API keys",
+          "Boxy's settings: this thread's model, reasoning effort, approval policy, internet access, context limit, subagent model/effort, enabled models and API keys",
         ]
       : []),
     ...(opts.worktree
@@ -173,7 +173,7 @@ export function appTools(opts: AppToolsOptions): ToolProvider {
   return {
     tools: {},
     deferred: [namespace],
-    sections: [{slot: 'app', title: "n8n Werk's own setup", body}],
+    sections: [{slot: 'app', title: "Boxy's own setup", body}],
     ...(opts.project && {notes: [otherPlaceNotes(opts.project)]}),
   };
 }

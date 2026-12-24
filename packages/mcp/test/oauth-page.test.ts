@@ -6,7 +6,7 @@ import {oauthCallbackPage} from '../src/oauth-page.ts';
 test('oauthCallbackPage renders success state with service name and cleans URL query params', () => {
   const html = oauthCallbackPage({ok: true, service: 'Gmail'});
   assert.match(html, /Signed in to Gmail/);
-  assert.match(html, /You can close this tab and return to n8n Werk\./);
+  assert.match(html, /You can close this tab and return to Boxy\./);
   assert.match(html, /history\.replaceState/);
   assert.match(html, /rel="icon"/);
 });

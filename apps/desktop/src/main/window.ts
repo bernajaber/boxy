@@ -146,7 +146,7 @@ export class MainWindow {
       ...(saved?.bounds ?? {width: 1280, height: 820}),
       minWidth: 800,
       minHeight: 480,
-      title: 'n8n Werk',
+      title: 'Boxy',
       // macOS gets a glass shell: native vibrancy behind a transparent page, with the floor tinted in CSS (base.css).
       // EXPERIMENT: glass shell off, to test whether the transparent window costs text its font smoothing.
       ...(process.platform === 'darwin' &&
