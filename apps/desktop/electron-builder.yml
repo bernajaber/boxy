@@ -3,7 +3,7 @@ appId: com.bernajaber.boxy
 productName: Boxy
 protocols:
   - name: Open in Boxy
-    schemes: [boxy]
+    schemes: [boxy, werk]
 copyright: Copyright © 2026 n8n GmbH and Boxy contributors
 directories:
   output: dist

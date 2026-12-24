@@ -664,6 +664,7 @@ app.whenReady().then(async () => {
   // electron-builder declares the scheme in the macOS bundle and Linux desktop entry. NSIS needs this at runtime.
   if (app.isPackaged && process.platform === 'win32') {
     app.setAsDefaultProtocolClient('boxy');
+    app.setAsDefaultProtocolClient('werk');
   }
 
   if (process.platform === 'darwin' && existsSync(APP_ICON))

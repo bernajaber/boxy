@@ -12,7 +12,14 @@ import {
 
 const app = () => new EventEmitter() as App;
 
-test('parseMcpInstallLink parses valid werk:// and loop:// install deep links', () => {
+test('parseMcpInstallLink parses valid boxy://, werk:// and loop:// install deep links', () => {
+  assert.deepEqual(
+    parseMcpInstallLink(
+      'boxy://mcp/install?name=n8n&url=https%3A%2F%2Fexample.com%2Fmcp-server%2Fhttp',
+    ),
+    {name: 'n8n', url: 'https://example.com/mcp-server/http'},
+  );
+
   assert.deepEqual(
     parseMcpInstallLink(
       'werk://mcp/install?name=n8n&url=https%3A%2F%2Fexample.com%2Fmcp-server%2Fhttp',
