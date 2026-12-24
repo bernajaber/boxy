@@ -183,6 +183,22 @@ export function localBoxes(root: string): CloudProvider & {
 const TTY_MARK = '\x1b]7798;loop-tty=';
 
 /**
+ * Runs its argument in a terminal and exits with its code. The Python 3.9 that comes with Apple's tools keeps waiting
+ * for input after the shell has ended, so the end of the shell's output is raised as the error `pty.spawn` stops at.
+ */
+const PTY_SPAWN = `
+import os, pty, sys
+
+def read(fd):
+    data = os.read(fd, 1024)
+    if not data:
+        raise OSError("the shell ended")
+    return data
+
+sys.exit(pty.spawn(["/bin/sh", "-c", sys.argv[1]], read) >> 8)
+`;
+
+/**
  * A shell given a real terminal without a native module (the server's image has no node-pty): Linux's `script`, or on
  * macOS, whose `script` insists its own input is a terminal, Python's `pty`. Neither passes on size changes, so the
  * shell first names its terminal (behind TTY_MARK) and resizes set that terminal's size with `stty`, which also tells
@@ -202,14 +218,7 @@ function localPty(opts: BoxPtyOptions): BoxPty {
 
   const [program, args] =
     process.platform === 'darwin'
-      ? [
-          'python3',
-          [
-            '-c',
-            'import pty,sys; sys.exit(pty.spawn(["/bin/sh","-c",sys.argv[1]]) >> 8)',
-            inner,
-          ],
-        ]
+      ? ['python3', ['-c', PTY_SPAWN, inner]]
       : ['script', ['-qfec', `/bin/sh -c ${shq(inner)}`, '/dev/null']];
 
   const child = spawn(program, args, {
