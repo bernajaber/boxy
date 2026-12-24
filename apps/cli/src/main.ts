@@ -45,14 +45,14 @@ const connectHost = async (options: ConnectOptions) =>
 
 /**
  * Points once per data folder to the JSONL sessions `loop` kept before it ran on the host
- * (`~/.n8n-loop/cli/sessions`): they aren't threads, so `werk threads` and the app don't list them.
+ * (`~/.n8n-loop/cli/sessions`): they aren't threads, so `boxy threads` and the app don't list them.
  */
 function noticeOldSessions(dataDir: string, err: (text: string) => void): void {
   const old = join(homedir(), '.n8n-loop', 'cli', 'sessions');
   const told = join(dataDir, 'cli-old-sessions-noticed');
   if (!existsSync(old) || existsSync(told)) return;
 
-  err(`werk: older CLI sessions are in ${old}; they weren't imported.\n`);
+  err(`boxy: older CLI sessions are in ${old}; they weren't imported.\n`);
 
   try {
     mkdirSync(dataDir, {recursive: true});
@@ -64,10 +64,10 @@ function noticeOldSessions(dataDir: string, err: (text: string) => void): void {
 
 declare const __WERK_VERSION__: string | undefined;
 
-/** The release this `werk` ships with, the desktop app's version, which scripts/build.mjs injects; `dev` from source. */
+/** The release this `boxy` ships with, the desktop app's version, which scripts/build.mjs injects; `dev` from source. */
 const VERSION = typeof __WERK_VERSION__ === 'string' ? __WERK_VERSION__ : 'dev';
 
-/** Runs `werk` with `argv` (without node and the script); resolves to the exit code. */
+/** Runs `boxy` with `argv` (without node and the script); resolves to the exit code. */
 export async function main(
   argv: readonly string[],
   io: MainIo,
@@ -120,7 +120,7 @@ export async function main(
     loginTarget !== 'openai'
   ) {
     throw new Error(
-      `Unknown login target "${options.args[0]}". Usage: werk login [claude|chatgpt] [--server <url>]`,
+      `Unknown login target "${options.args[0]}". Usage: boxy login [claude|chatgpt] [--server <url>]`,
     );
   }
 
@@ -213,7 +213,7 @@ export async function main(
 
       case 'resume': {
         const threadId = options.args[0];
-        if (!threadId) throw new Error('Usage: werk resume <thread id>');
+        if (!threadId) throw new Error('Usage: boxy resume <thread id>');
 
         return await chat(client, options, {...chatIo, threadId});
       }

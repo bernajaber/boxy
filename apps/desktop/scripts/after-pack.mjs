@@ -330,8 +330,8 @@ export default async function afterPack(context) {
     }
   }
 
-  // 4. Ensure the `werk` launcher (Resources/bin/werk, electron-builder.yml) is executable before signing.
-  if (mac && ensureExecutable(join(resources, 'bin', 'werk'))) {
+  // 4. Ensure the `boxy` launcher (Resources/bin/boxy, electron-builder.yml) is executable before signing.
+  if (mac && ensureExecutable(join(resources, 'bin', 'boxy'))) {
     chmodCount += 1;
   }
 

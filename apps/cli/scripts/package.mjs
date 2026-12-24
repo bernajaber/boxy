@@ -1,10 +1,8 @@
-// Packs `werk` (and its legacy `loop` alias) into one installable tarball, out/werk-cli-<version>.tgz: the bundle and
-// the files beside it, with the packages it can't bundle as real dependencies, so npm installs their platform binaries on
-// the machine it lands on. Upgrading globally from `@n8n-loop/cli` requires uninstalling the old package first so npm
-// does not hit EEXIST on the shared `loop` bin:
+// Packs `boxy` into one installable tarball, out/werk-cli-<version>.tgz: the bundle and the files beside it, with the
+// packages it can't bundle as real dependencies, so npm installs their platform binaries on the machine it lands on:
 //
 //   pnpm --filter @n8n-werk/cli package
-//   npm uninstall -g @n8n-loop/cli && npm install -g apps/cli/out/werk-cli-<version>.tgz
+//   npm install -g apps/cli/out/werk-cli-<version>.tgz
 import {execFileSync} from 'node:child_process';
 import {
   cpSync,
@@ -47,7 +45,7 @@ writeFileSync(
       private: true,
       description: 'Boxy in the terminal',
       type: 'module',
-      bin: {werk: 'dist/werk.mjs', loop: 'dist/werk.mjs'},
+      bin: {boxy: 'dist/werk.mjs'},
       engines: {node: '>=24'},
       // The versions this checkout built and tested with.
       dependencies: Object.fromEntries(

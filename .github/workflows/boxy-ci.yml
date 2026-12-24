@@ -163,12 +163,12 @@ jobs:
           workspace: '@n8n-werk/cli'
       - run: pnpm --filter @n8n-werk/cli package
       - name: Install the tarball outside the checkout
-        run: npm install -g --prefix "$RUNNER_TEMP/werk" apps/cli/out/werk-cli-*.tgz
-      - name: Smoke-test the installed werk (help, -p, the Terminal-Bench invocation, search, page check, attach over host.sock)
+        run: npm install -g --prefix "$RUNNER_TEMP/boxy" apps/cli/out/werk-cli-*.tgz
+      - name: Smoke-test the installed boxy (help, -p, the Terminal-Bench invocation, search, page check, attach over host.sock)
         working-directory: apps/cli
-        run: node --import tsx --import @n8n-werk/host/raw-loader scripts/smoke.mjs "$RUNNER_TEMP/werk/bin/werk"
+        run: node --import tsx --import @n8n-werk/host/raw-loader scripts/smoke.mjs "$RUNNER_TEMP/boxy/bin/boxy"
       - name: Benchmark installed headless CLI (offline)
-        run: WERK_BENCH_BIN="$RUNNER_TEMP/werk/bin/werk" node --import tsx scripts/bench-one-shot.mjs
+        run: WERK_BENCH_BIN="$RUNNER_TEMP/boxy/bin/boxy" node --import tsx scripts/bench-one-shot.mjs
 
   postgres:
     runs-on: ubuntu-24.04

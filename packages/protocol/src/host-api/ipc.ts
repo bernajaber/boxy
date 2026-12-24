@@ -1489,11 +1489,11 @@ export const invokes = {
   fullDiskAccessStatus: returns<boolean>()(none),
   /** macOS only: opens System Settings to Privacy & Security > Full Disk Access. */
   openFullDiskAccessSettings: returns()(none),
-  /** macOS only: whether `werk` is on PATH as a link to this app's agent CLI (`CliInstallStatus`). */
+  /** macOS only: whether `boxy` is on PATH as a link to this app's agent CLI (`CliInstallStatus`). */
   cliInstallStatus: returns<CliInstallStatus>()(none),
-  /** macOS only: links `werk` on PATH to this app's agent CLI, asking for an admin password when needed. Replaces another `werk` there only with `true`. */
+  /** macOS only: links `boxy` on PATH to this app's agent CLI, asking for an admin password when needed. Replaces another `boxy` there only with `true`. */
   installCli: returns<CliInstallStatus>()(z.tuple([z.boolean()])),
-  /** macOS only: removes `werk` from PATH when it's this app's link; anything else there stays. */
+  /** macOS only: removes `boxy` from PATH when it's this app's link; anything else there stays. */
   uninstallCli: returns<CliInstallStatus>()(none),
   /** The worktrees with work that a factory reset would delete. */
   factoryResetWorktrees: returns<FactoryResetWorktree[]>()(none),
@@ -2003,7 +2003,7 @@ export interface KeepAwakeState {
 }
 
 /**
- * Whether `werk` is on PATH as this app's agent CLI: `installed` is a link at `path` to this app's launcher,
+ * Whether `boxy` is on PATH as this app's agent CLI: `installed` is a link at `path` to this app's launcher,
  * `other` is anything else there (`target` when it's a link), and `unavailable` says why this app can't install it.
  */
 export type CliInstallStatus =
@@ -2012,7 +2012,7 @@ export type CliInstallStatus =
       reason: 'not-mac' | 'not-packaged' | 'not-in-applications';
     }
   | {state: 'missing'; path: string}
-  /** `shadowedBy`: another `werk` earlier on the login shell's PATH, which a new terminal runs instead. */
+  /** `shadowedBy`: another `boxy` earlier on the login shell's PATH, which a new terminal runs instead. */
   | {state: 'installed'; path: string; shadowedBy?: string}
   | {state: 'other'; path: string; target?: string};
 

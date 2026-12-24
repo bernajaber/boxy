@@ -15,7 +15,7 @@ import {createRenderer, lastTurns} from '../render.ts';
 export interface ChatIo {
   input: NodeJS.ReadableStream;
   output: NodeJS.WritableStream;
-  /** `werk resume <id>`: carry on this thread instead of starting one. */
+  /** `boxy resume <id>`: carry on this thread instead of starting one. */
   threadId?: string;
   /** The host's data folder, to say where pages the agent shows are saved. */
   dataDir?: string;
@@ -36,7 +36,7 @@ const HISTORY_TURNS = 3;
 const NOTIFY_AFTER_MS = 15_000;
 
 /**
- * `werk` and `werk resume <id>`: a prompt in the terminal, sending each message to the thread (the first one starts
+ * `boxy` and `boxy resume <id>`: a prompt in the terminal, sending each message to the thread (the first one starts
  * it) and streaming what the agent does. Cards (approvals, `ask_user` questions, MCP and memory changes) are answered
  * at the prompt; a sign-in page an MCP server needs is printed to open.
  */
