@@ -9,7 +9,7 @@ import {terminalOptions} from '@/features/terminal/xterm-style';
 import {subscribeTerminalSettings} from '@/lib/terminal-settings';
 import {subscribeTheme} from '@/lib/theme';
 
-const PROMPT = '\x1b[34m~/Projects/werk \x1b[32m\ue0a0 main \x1b[35m❯\x1b[0m ';
+const PROMPT = '\x1b[34m~/Projects/boxy \x1b[32m\ue0a0 main \x1b[35m❯\x1b[0m ';
 const SAMPLE_ROWS = 3;
 
 /** Show the live terminal font, padding, cursor, and colors without starting a shell. */
