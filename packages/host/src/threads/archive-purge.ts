@@ -7,6 +7,8 @@ import type {AppContext} from '../app-context';
 import {stagedDir} from '../canvas/preview';
 import {deleteThreadBlobs} from '../data/blob-sync';
 import {sweepOrphanPreviewAssets} from '../data/optimize-storage';
+import {PgOrgEventStore} from '../data/pg/pg-org-events';
+import {isPgStorage} from '../data/pg/pg-storage';
 import type {DocumentStore} from '../data/storage';
 import {localRepos} from '../git/git';
 import {VIEW_STATE_DOC} from '../view-state';
@@ -522,6 +524,12 @@ async function sweepOrphanDbThreadLogs(
       await ctx.storage.threadLog.remove(id);
       removed++;
     }
+
+    if (isPgStorage(ctx.storage))
+      await new PgOrgEventStore(
+        ctx.storage.sql,
+        ctx.storage.accountId,
+      ).removeOrphanSummaries();
   } catch (err) {
     console.warn('Orphaned thread_logs DB sweep skipped:', err);
   }
@@ -568,7 +576,7 @@ async function writeStorageGcState(
  * - Unreferenced `worktrees/<projectId>/<worktreeId>` directories
  * - Stale `staged/` preview files (> 24h)
  * - Deleted threads' cloud `BlobStore` prefixes under `threads/<uuid>*`
- * - Deleted threads' `thread_logs` / `thread_messages` / `thread_events` DB rows
+ * - Deleted threads' `thread_logs` / `thread_messages` / `thread_events` DB rows, and summaries in `org_events`
  */
 export async function sweepOrphanedStorage(
   ctx: AppContext,
