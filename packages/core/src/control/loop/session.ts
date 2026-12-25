@@ -805,6 +805,8 @@ export class Session {
         ? await userContent(text, attachments, read, inputs)
         : text;
 
+      abort.signal.throwIfAborted();
+
       // Dated, so observations can say when things happened.
       // A message the app wrote (commit, continue) is marked, so memory never reads its wording as the user's.
       this.messages.push(
@@ -812,7 +814,6 @@ export class Session {
       );
 
       this.checkpoint();
-      abort.signal.throwIfAborted();
       const systemPrompt = await this.loadTools();
       const toolParts = toolSizes(specsOf(this.tools));
       this.budget.toolChars =

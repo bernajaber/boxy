@@ -1527,7 +1527,11 @@ export class ThreadRegistry {
 
   /** Loads `t.history` from storage the first time a viewed thread actually needs its model history. */
   private async ensureHistory(id: string, t: LiveThread): Promise<History> {
-    if (t.history === null) t.history = await this.deps.store.peekHistory(id);
+    if (t.history === null) {
+      const saved = await this.deps.store.peekHistory(id);
+      // Another caller may have read it first, and a turn have added to it.
+      t.history ??= saved;
+    }
 
     return t.history;
   }
