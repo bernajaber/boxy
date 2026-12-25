@@ -1,4 +1,4 @@
-import {existsSync, realpathSync} from 'node:fs';
+import {existsSync, readFileSync, realpathSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 
@@ -100,6 +100,18 @@ export function resolveRealPath(p: string): string {
   }
 }
 
+/** The folder that a `.git` file names, as a submodule's does: it can be in another folder of the project. */
+function namedGitFolder(dotGit: string): string | undefined {
+  try {
+    const name = /^gitdir: (.+)$/m.exec(readFileSync(dotGit, 'utf8'))?.[1];
+
+    return name && resolveRealPath(path.resolve(path.dirname(dotGit), name));
+  } catch {
+    // A folder, or nothing at all.
+    return undefined;
+  }
+}
+
 /**
  * Keeps commands from choosing what git runs in a folder. The app and the user run git there without the sandbox, and
  * git starts the programs that its `config` and `hooks` name. `commondir` names the folder that both are read from, and
@@ -107,7 +119,7 @@ export function resolveRealPath(p: string): string {
  */
 function gitRules(folder: string): string[] {
   const dotGit = path.join(folder, '.git');
-  const dir = worktreeMetadata(folder) ?? dotGit;
+  const dir = worktreeMetadata(folder) ?? namedGitFolder(dotGit) ?? dotGit;
   const worktrees = `^${dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/worktrees`;
 
   const fixed = [

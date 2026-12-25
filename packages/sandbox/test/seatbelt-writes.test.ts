@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -305,3 +306,39 @@ for (const [name, setup] of [
     assert.equal(git(root, 'log', '--format=%s').trim(), 'c\nb\ninit');
   });
 }
+
+test(
+  "a submodule's config and hooks cannot be changed from the folder around it",
+  mac,
+  async () => {
+    const root = repository();
+    const lib = repository();
+    git(root, '-c', 'protocol.file.allow=always', 'submodule', 'add', lib, 's');
+    const kept = path.join(root, '.git/modules/s');
+
+    // Both are folders of the project, so the app runs git in the submodule too.
+    const sandbox = new LocalSandbox({
+      mounts: [
+        {name: 'app', path: root},
+        {name: 's', path: path.join(root, 's')},
+      ],
+      isolation: 'seatbelt',
+    });
+
+    const config = readFileSync(path.join(kept, 'config'), 'utf8');
+
+    for (const name of ['config', 'config.lock', 'hooks/pre-commit'])
+      await sandbox.exec(`echo x > '${path.join(kept, name)}'`, {cwd: 'app'});
+    await sandbox.exec(`mv '${kept}' '${kept}2'`, {cwd: 'app'});
+    assert.equal(readFileSync(path.join(kept, 'config'), 'utf8'), config);
+    assert.ok(!existsSync(path.join(kept, 'config.lock')));
+    assert.ok(!existsSync(path.join(kept, 'hooks/pre-commit')));
+
+    const {exitCode, output} = await sandbox.exec(
+      'git -c user.name=t -c user.email=t@t commit --allow-empty -m work',
+      {cwd: 's'},
+    );
+
+    assert.equal(exitCode, 0, output);
+  },
+);

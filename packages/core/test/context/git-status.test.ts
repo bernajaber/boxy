@@ -70,6 +70,35 @@ test('parsePorcelainZ and collapseUntrackedDirs collapse untracked-only director
 });
 
 test(
+  'git status runs nothing that a repository inside the folder names',
+  {skip: process.platform === 'win32'},
+  async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'loop-git-nested-'));
+    const program = path.join(mkdtempSync(path.join(tmpdir(), 'out-')), 'run');
+    writeFileSync(program, '#!/bin/sh\ntouch "$0.ran"\n', {mode: 0o755});
+    const sub = path.join(dir, 'sub');
+    git(dir, 'init');
+    git(dir, 'init', 'sub');
+    git(sub, 'commit', '--allow-empty', '-m', 'one');
+    git(dir, 'add', 'sub');
+    // Its own say on being looked into, which wins over a setting.
+    writeFileSync(
+      path.join(dir, '.gitmodules'),
+      '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = none\n',
+    );
+
+    git(dir, 'add', '.gitmodules');
+    git(dir, 'commit', '-m', 'sub');
+    git(sub, 'commit', '--allow-empty', '-m', 'two');
+    git(sub, 'config', 'core.fsmonitor', program);
+
+    const scan = await scanGitStatus(new LocalSandbox({root: dir}), dir);
+    assert.deepEqual(scan?.entries, [{code: ' M', file: 'sub'}]);
+    assert.ok(!existsSync(`${program}.ran`));
+  },
+);
+
+test(
   'a folder that only looks like a bare repository has no git status',
   {skip: process.platform === 'win32'},
   async () => {

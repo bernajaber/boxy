@@ -4,7 +4,9 @@ import {mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
+import {setTimeout as delay} from 'node:timers/promises';
 
+import {GitLocks} from '../src/git/git-locks.ts';
 import {createHost} from '../src/index.ts';
 import {testEnv} from './host-env.ts';
 
@@ -220,6 +222,33 @@ test('pullChanges fast-forwards from the upstream', async () => {
   assert.deepEqual(after?.upstream, {ahead: 0, behind: 0});
   assert.equal(git(app, 'log', '-1', '--format=%s'), 'from elsewhere');
 
+  await host.dispose(0);
+});
+
+test('pullChanges waits for other git work on the same checkout', async () => {
+  const {host, dir, origin, app, id} = await setup();
+  pushFromElsewhere(dir, origin, 'b.txt', 'b\n');
+  const before = git(app, 'rev-parse', 'HEAD');
+  const locks = host.context.gitLocks as unknown as {
+    repo: GitLocks['repo'];
+    users: Map<string, number>;
+  };
+
+  let pulling: Promise<unknown> | undefined;
+
+  await locks.repo(app, async () => {
+    pulling = Promise.resolve(host.handlers.pullChanges(id, []));
+    // It is in line for the checkout, or it didn't wait and moved the branch.
+    while (
+      locks.users.get(GitLocks.repo(app)) !== 2 &&
+      git(app, 'rev-parse', 'HEAD') === before
+    )
+      await delay(5);
+    assert.equal(git(app, 'rev-parse', 'HEAD'), before);
+  });
+
+  await pulling;
+  assert.notEqual(git(app, 'rev-parse', 'HEAD'), before);
   await host.dispose(0);
 });
 

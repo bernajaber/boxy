@@ -1599,21 +1599,41 @@ export function worktreeService(ctx: AppContext) {
 
               tried++;
               const before = await m.g.headCommit(root);
+              let sha: string | null = null;
+
+              const putBack = async () => {
+                if (!sha) return;
+                if (await m.g.stashApply(root, sha))
+                  return m.g.stashDrop(root, sha);
+                const clashing = await m.g.unmergedFiles(root);
+                conflicts.push(...clashing.map(f => `${name}/${f}`));
+                warnings.push(
+                  clashing.length
+                    ? `Your uncommitted changes in ${name} clash with what was pulled. A copy from before the pull is in the stash list (git stash list).`
+                    : `Your uncommitted changes in ${name} couldn't be put back, so they were kept in the stash list (git stash list).`,
+                );
+              };
 
               try {
+                sha = await m.g.stash(root, `Boxy: pulling ${name}`, false);
                 // Unpushed local commits are replayed on top of the remote's, so a diverged branch never needs a merge
                 // commit; uncommitted changes are stashed for the pull and put back after.
-                await m.g.git(root, ['pull', '--rebase', '--autostash']);
+                await m.g.git(root, ['pull', '--rebase']);
               } catch (err) {
                 // A rebase that stopped on conflicts is left in progress, for them to be resolved like a sync's.
                 const files = await m.g.unmergedFiles(root);
 
                 if (files.length) {
                   conflicts.push(...files.map(f => `${name}/${f}`));
+                  if (sha)
+                    warnings.push(
+                      `Your uncommitted work in ${name} is in the stash list (git stash list) until the conflicts are resolved.`,
+                    );
                   pulled++;
                   continue;
                 }
 
+                await putBack();
                 const message =
                   err instanceof Error ? err.message : String(err);
 
@@ -1628,16 +1648,7 @@ export function worktreeService(ctx: AppContext) {
               }
 
               if ((await m.g.headCommit(root)) !== before) pulled++;
-
-              // Git calls the pull a success even when the uncommitted changes don't fit back on top of it.
-              const clashing = await m.g.unmergedFiles(root);
-
-              if (clashing.length) {
-                conflicts.push(...clashing.map(f => `${name}/${f}`));
-                warnings.push(
-                  `Your uncommitted changes in ${name} clash with what was pulled. A copy from before the pull is in the stash list (git stash list).`,
-                );
-              }
+              await putBack();
             }
           } finally {
             changed(threadsIn(projectId, null, effective).map(t => t.id));

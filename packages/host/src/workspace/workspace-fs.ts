@@ -310,6 +310,14 @@ function gitIgnored(dir: string, names: string[]): Promise<Set<string>> {
       }
     };
 
+    // The folder may be in a repository that an agent made, whose config names a program here.
+    const checkIgnore = [
+      '-c',
+      'core.fsmonitor=false',
+      'check-ignore',
+      '--stdin',
+    ];
+
     const wsl = process.platform === 'win32' ? parseWslUncPath(dir) : null;
     const git = spawn(
       wsl ? 'wsl.exe' : 'git',
@@ -321,11 +329,9 @@ function gitIgnored(dir: string, names: string[]): Promise<Set<string>> {
             'git',
             '-C',
             wsl.linuxPath,
-            'check-ignore',
-            '--stdin',
+            ...checkIgnore,
           ]
-        : // The folder may be in a repository that an agent made, whose config names a program here.
-          ['-c', 'core.fsmonitor=false', 'check-ignore', '--stdin'],
+        : checkIgnore,
       {
         ...(wsl ? {} : {cwd: dir}),
         stdio: ['pipe', 'pipe', 'ignore'],

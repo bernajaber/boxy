@@ -32,7 +32,7 @@ async function isCleanCheckout(path: string, g: Git): Promise<boolean> {
     if ((sparse ? /^[a-z] /m : /^[a-zS] /m).test(files)) return false;
 
     // Git refuses to remove these without force: a locked worktree, and one that has or had a submodule checked out,
-    // whose own commits are deleted with it. It lists a submodule that isn't checked out with a `-`.
+    // whose own commits are deleted with it.
     const [locked, modules] = (
       await g.git(path, [
         'rev-parse',
@@ -47,7 +47,7 @@ async function isCleanCheckout(path: string, g: Git): Promise<boolean> {
       .split('\n');
 
     if ((await g.exists(locked!)) || (await g.exists(modules!))) return false;
-    if (/^[^-]/m.test(await g.git(path, ['submodule', 'status']))) return false;
+    if (await g.hasNestedRepository(path)) return false;
 
     // Worktrees made in an ignored folder of this one, which its status doesn't show.
     for (const other of await g.listWorktrees(path))

@@ -4,9 +4,11 @@ import {mkdirSync, mkdtempSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
+import {setTimeout as delay} from 'node:timers/promises';
 
 import {localBoxes} from '@n8n-werk/sandbox';
 
+import {GitLocks} from '../src/git/git-locks.ts';
 import {createHost} from '../src/index.ts';
 import {testEnv} from './host-env.ts';
 
@@ -151,7 +153,26 @@ test('Cloud mirrors Local end to end: setup, branches, worktrees, secrets, movin
     'cloud commit',
   ]);
 
-  const back = await h.openCloudWorktreeLocally(projectId, sent.worktreeId!);
+  const before = git(lwPath, 'rev-parse', 'HEAD');
+  const locks = ctx.gitLocks as unknown as {
+    repo: GitLocks['repo'];
+    users: Map<string, number>;
+  };
+
+  let bringing: ReturnType<typeof h.openCloudWorktreeLocally> | undefined;
+
+  // They wait for other git work on the checkout they go to.
+  await locks.repo(lwPath, async () => {
+    bringing = h.openCloudWorktreeLocally(projectId, sent.worktreeId!);
+    while (
+      locks.users.get(GitLocks.repo(lwPath)) !== 2 &&
+      git(lwPath, 'rev-parse', 'HEAD') === before
+    )
+      await delay(5);
+    assert.equal(git(lwPath, 'rev-parse', 'HEAD'), before);
+  });
+
+  const back = await bringing!;
   assert.match(back.message, /Brought \d+ commit/);
   assert.match(git(lwPath, 'log', '--oneline', '-3'), /cloud commit/);
 

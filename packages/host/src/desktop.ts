@@ -15,6 +15,7 @@ export {HostEvents} from './events.ts';
 export type {BrowserControl, DesktopShell, HostEnv} from './env.ts';
 export type {TerminalHandlers} from './handlers/terminal-handlers.ts';
 export type {PageInspector} from './canvas/canvas-check.ts';
+export {localRepos} from './git/git.ts';
 export {servePort, type PortClient} from './port-server.ts';
 export {serveHostSocket, type HostSocket} from './host-socket.ts';
 export {hostId} from './host-id.ts';

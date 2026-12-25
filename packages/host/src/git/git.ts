@@ -1,6 +1,6 @@
 import {basename, isAbsolute, join} from 'node:path';
 
-import {type GitHost, localGit} from './git-host';
+import {type GitHost, localGit, subcommandAt} from './git-host';
 import {porcelainCounts, porcelainV2Summary, UNMERGED_CODES} from './parse';
 import {byRefs, readLocalBranch, readLocalIntegration} from './ref-cache';
 
@@ -61,19 +61,6 @@ export function isRefLockError(message: string): boolean {
   );
 }
 
-/** The git subcommand in a list of arguments, past any leading `-c key=value` and other options. */
-function subcommand(args: readonly string[]): string | undefined {
-  let skip = false;
-
-  for (const a of args) {
-    if (skip) skip = false;
-    else if (a === '-c' || a === '-C') skip = true;
-    else if (!a.startsWith('-')) return a;
-  }
-
-  return undefined;
-}
-
 /**
  * Commands retried when another process held a ref lock. Both only fail that way in their fetch step, before anything
  * in the checkout changes; nothing else is retried, so no half-done command ever runs twice.
@@ -94,7 +81,7 @@ export class Git {
     args: string[],
     env?: Record<string, string>,
   ): Promise<string> {
-    const retried = RETRIED_ON_REF_LOCK.has(subcommand(args) ?? '');
+    const retried = RETRIED_ON_REF_LOCK.has(args[subcommandAt(args)] ?? '');
 
     for (let attempt = 0; ; attempt++) {
       try {
@@ -274,6 +261,21 @@ export class Git {
     return [...((await ok) ? CACHED_STATUS : PLAIN_STATUS)];
   }
 
+  /**
+   * Whether a submodule or another repository is checked out in here. Uncommitted work inside one isn't a changed file:
+   * git isn't run there, as a command may have set what that would start.
+   */
+  async hasNestedRepository(cwd: string): Promise<boolean> {
+    const links = (await this.git(cwd, ['ls-files', '-s', '-z']))
+      .split('\0')
+      .filter(entry => entry.startsWith('160000 '))
+      .map(entry => join(cwd, entry.slice(entry.indexOf('\t') + 1), '.git'));
+
+    return (
+      await Promise.all(links.map(path => this.host.exists(path)))
+    ).includes(true);
+  }
+
   /** Files with uncommitted changes, untracked ones included. */
   async changedFiles(cwd: string): Promise<string[]> {
     const out = await this.git(cwd, [
@@ -402,30 +404,29 @@ export class Git {
   }
 
   /**
-   * Stashes every change, untracked files included, and returns the stash's commit, or null when there was nothing.
-   * Stashes are shared by a repository's worktrees, so the commit is how it is found again.
+   * Stashes every change, untracked files included unless told otherwise, and returns the stash's commit, or null when
+   * there was nothing. Stashes are shared by a repository's worktrees, so the commit is how it is found again.
    */
-  async stash(cwd: string, message: string): Promise<string | null> {
+  async stash(
+    cwd: string,
+    message: string,
+    untracked = true,
+  ): Promise<string | null> {
     const before = await this.stashTip(cwd);
+    const args = [
+      'stash',
+      'push',
+      ...(untracked ? ['--include-untracked'] : []),
+      '-m',
+      message,
+    ];
 
     try {
-      await this.git(cwd, [
-        'stash',
-        'push',
-        '--include-untracked',
-        '-m',
-        message,
-      ]);
+      await this.git(cwd, args);
     } catch {
       // Another git process, such as an editor refreshing its status, can hold the index for a moment.
       await new Promise(resolve => setTimeout(resolve, 400));
-      await this.git(cwd, [
-        'stash',
-        'push',
-        '--include-untracked',
-        '-m',
-        message,
-      ]);
+      await this.git(cwd, args);
     }
 
     const after = await this.stashTip(cwd);
@@ -435,7 +436,8 @@ export class Git {
 
   /** Applies a stash made by `stash`; false when it conflicts, in which case the stash is kept either way. */
   stashApply(cwd: string, sha: string) {
-    return this.ok(cwd, ['stash', 'apply', sha]);
+    // Not quiet, it ends with a `git status`, which looks inside nested repositories.
+    return this.ok(cwd, ['stash', 'apply', '--quiet', sha]);
   }
 
   /**

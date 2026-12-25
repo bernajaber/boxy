@@ -386,7 +386,9 @@ export function cloudHandlers(ctx: AppContext): CloudHandlers {
                 : `origin/${r.baseBranch ?? 'HEAD'}`,
             ]);
 
-        commits += await fetchCheckout(machine, r.path, l.path, since);
+        commits += await ctx.gitLocks.repo(l.path, () =>
+          fetchCheckout(machine, r.path, l.path, since),
+        );
       }
 
       ctx.broadcastWorkspace();

@@ -94,6 +94,8 @@ async function runScan(
               'status',
             ]
           : ['status', '--untracked-files=all']),
+        // Git would run what the config of a repository in here names, which a command can write.
+        '--ignore-submodules=dirty',
         '--porcelain=v1',
         '-z',
         '--branch',

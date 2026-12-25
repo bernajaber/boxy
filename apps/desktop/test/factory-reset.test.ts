@@ -120,6 +120,28 @@ test('lists only the worktrees with uncommitted changes', async t => {
   ]);
 });
 
+test('lists a worktree with a submodule checked out, without running what the submodule names', async t => {
+  const root = tempDir(t);
+  const dataDir = join(root, 'data');
+  const {paths} = repoWithWorktrees(root, dataDir, ['feat/one']);
+  const sub = join(paths[0]!, 'sub');
+  mkdirSync(sub);
+  git(sub, 'init', '-q');
+  git(sub, 'commit', '-q', '--allow-empty', '-m', 'inside');
+  git(paths[0]!, 'add', 'sub');
+  git(paths[0]!, 'commit', '-q', '-m', 'sub');
+
+  const program = join(root, 'run.sh');
+  writeFileSync(program, '#!/bin/sh\ntouch "$0.ran"\n', {mode: 0o755});
+  git(sub, 'config', 'core.fsmonitor', program);
+
+  assert.deepEqual(await worktreesAtRisk(dataDir), [
+    {name: 'relay/feat/one', files: null},
+  ]);
+
+  assert.ok(!existsSync(`${program}.ran`));
+});
+
 test('takes the Boxy home folder along, never the n8n Werk one, and never the real one from a test data folder', () => {
   const home = join('/', 'u');
   const appData = join(home, 'app');

@@ -437,6 +437,100 @@ test('a pull whose changes clash with uncommitted work reports the conflicts and
   host.dispose();
 });
 
+test('a pull replays local commits under uncommitted work, which waits in the stash list when they conflict', async () => {
+  const {dir, origin, h, projectId, work, host} = await setup();
+  const other = join(dir, 'other');
+  git(dir, 'clone', '-q', origin, other);
+  commit(other, 'remote.txt', 'from origin\n');
+  git(other, 'push', '-q');
+  commit(work, 'mine.txt', 'mine\n');
+  writeFileSync(join(work, 'a.txt'), 'unsaved\n');
+  writeFileSync(join(work, 'new.txt'), 'untracked\n');
+
+  const pulled = await h.pullCurrent(projectId);
+  assert.equal(pulled.message, 'Pulled the latest changes.');
+  assert.deepEqual(pulled.warnings, []);
+  assert.ok(existsSync(join(work, 'remote.txt')));
+  assert.equal(git(work, 'status', '--porcelain'), 'M a.txt\n?? new.txt');
+  assert.equal(git(work, 'stash', 'list'), '');
+
+  commit(other, 'mine.txt', 'theirs\n');
+  git(other, 'push', '-q');
+  const stopped = await h.pullCurrent(projectId);
+  assert.deepEqual(stopped.conflicts, ['app/mine.txt']);
+  assert.match(
+    stopped.warnings.join(),
+    /uncommitted work in app is in the stash list/,
+  );
+
+  assert.equal(git(work, 'show', 'stash@{0}:a.txt'), 'unsaved');
+  assert.ok(existsSync(join(work, 'new.txt')));
+
+  host.dispose();
+});
+
+test('a pull says so when uncommitted work cannot be put back', async () => {
+  const {dir, origin, h, projectId, work, host} = await setup();
+  const other = join(dir, 'other');
+  git(dir, 'clone', '-q', origin, other);
+  commit(other, 'remote.txt', 'from origin\n');
+  git(other, 'push', '-q');
+  writeFileSync(join(work, 'new.txt'), 'mine\n');
+  git(work, 'add', 'new.txt');
+  writeFileSync(
+    join(work, '.git', 'hooks', 'post-merge'),
+    '#!/bin/sh\necho theirs > new.txt\n',
+    {mode: 0o755},
+  );
+
+  const pulled = await h.pullCurrent(projectId);
+  assert.ok(existsSync(join(work, 'remote.txt')));
+  assert.deepEqual(pulled.conflicts, []);
+  assert.match(pulled.warnings.join(), /app .*stash list/);
+  assert.equal(git(work, 'show', 'stash@{0}:new.txt'), 'mine');
+
+  host.dispose();
+});
+
+test('a repository whose work cannot be set aside does not keep the others from a pull', async () => {
+  const {dir, origin, h, ctx, work, host} = await setup();
+  const second = join(dir, 'second');
+  git(dir, 'clone', '-q', origin, second);
+  const other = join(dir, 'other');
+  git(dir, 'clone', '-q', origin, other);
+  commit(other, 'remote.txt', 'from origin\n');
+  git(other, 'push', '-q');
+  await h.createProject({
+    name: 'Both',
+    sources: [
+      {kind: 'folder', path: work},
+      {kind: 'folder', path: second},
+    ],
+  });
+
+  writeFileSync(join(work, 'a.txt'), 'unsaved\n');
+  writeFileSync(join(work, '.git', 'index.lock'), '');
+  const pulled = await h.pullCurrent(ctx.store.activeProjectId!);
+  assert.match(pulled.warnings.join(), /^app: /);
+  assert.ok(existsSync(join(second, 'remote.txt')));
+  assert.equal(readFileSync(join(work, 'a.txt'), 'utf8'), 'unsaved\n');
+
+  host.dispose();
+});
+
+test('a pull that cannot start leaves uncommitted work where it was', async () => {
+  const {origin, h, projectId, work, host} = await setup();
+  writeFileSync(join(work, 'a.txt'), 'unsaved\n');
+  renameSync(origin, `${origin}.gone`);
+
+  const {warnings} = await h.pullCurrent(projectId);
+  assert.match(warnings.join(), /app: /);
+  assert.equal(git(work, 'status', '--porcelain'), 'M a.txt');
+  assert.equal(git(work, 'stash', 'list'), '');
+
+  host.dispose();
+});
+
 test('pulling waits for a merge or rebase in progress, and says so', async () => {
   const {h, projectId, work, host} = await setup();
 
