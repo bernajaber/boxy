@@ -85,6 +85,7 @@ test('a cloud thread works, commits and pushes in its box, never in the laptop c
   assert.deepEqual(state.uncommittedPaths, ['README.md']);
   const diff = await handlers.getFileDiff(threadId, 'README.md');
   assert.equal(diff.additions, 1);
+  assert.equal(diff.stamp, state.stamps['README.md']);
 
   const committed = await handlers.commitChanges(
     threadId,

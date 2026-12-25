@@ -50,7 +50,13 @@ import {deferred} from '@/lib/deferred';
 import {host, local as localApi, previewSrc} from '@/lib/host';
 import {shortcutHint} from '@/lib/shortcuts';
 
-import {changedLines, getDraft, setDraft, useDraft} from './file-drafts';
+import {
+  changedLines,
+  draftAgainst,
+  getDraft,
+  setDraft,
+  useDraft,
+} from './file-drafts';
 import {ArtifactIcon, IconButton} from './parts';
 import {tabDiffKey, tabDiffs} from './tab-diffs';
 import type {FileTab} from './use-file-tabs';
@@ -229,7 +235,8 @@ export function FileView({
               was.original === d.original &&
               was.modified === d.modified &&
               was.additions === d.additions &&
-              was.deletions === d.deletions
+              was.deletions === d.deletions &&
+              was.stamp === d.stamp
                 ? was
                 : d;
 
@@ -264,32 +271,26 @@ export function FileView({
 
           const {file: was, draft: d} = latest.current;
 
-          // A new file is on disk before the user saved it: the agent made it too. The same text, or something that
-          // can't be edited, is simply taken; otherwise the user picks which to keep.
-          if (d?.created) {
+          // With unsaved edits, however the file came to be read again: the same text is simply taken, another is one
+          // to pick from. So is a new file's that's on disk before the user saved it: the agent made it too.
+          if (d && f.type === 'text') {
+            const next = draftAgainst(d, f.text);
             setFile(f);
-            if (f.type !== 'text' || f.text === d.text)
-              setDraft(scope, tab.path, null);
-            else if (f.text !== d.theirs)
-              setDraft(scope, tab.path, {...d, theirs: f.text});
+            if (next && next.theirs === d.theirs) return;
+            if (next?.theirs === undefined) setComparing(false);
+            setDraft(scope, tab.path, next);
+            if (next && d.theirs !== undefined) setNote('updated');
 
             return;
+          }
+
+          if (d?.created) {
+            setDraft(scope, tab.path, null);
+            setComparing(false);
           }
 
           if (f.type !== 'text' || !quiet || was?.type !== 'text') {
             setFile(f);
-
-            return;
-          }
-
-          if (d) {
-            // The agent made the same change as the user: nothing is left to pick.
-            if (f.text === d.text) {
-              setFile(f);
-              setDraft(scope, tab.path, null);
-            } else if (f.text !== d.base && f.text !== d.theirs) {
-              setDraft(scope, tab.path, {...d, theirs: f.text});
-            }
 
             return;
           }
@@ -314,8 +315,9 @@ export function FileView({
           // A new file not on disk (yet, or again: one the agent made and removed leaves nothing to pick).
           setError(null);
           setFile(blankFile(tab.path));
-          if (d.theirs !== undefined)
-            setDraft(scope, tab.path, {...d, theirs: undefined});
+          if (d.theirs === undefined) return;
+          setDraft(scope, tab.path, {...d, theirs: undefined});
+          setComparing(false);
         },
       );
 
@@ -710,10 +712,12 @@ export function FileView({
         )}
         {tab.diff && reviewMenu && (
           <>
-            <ViewedToggle
-              viewed={reviewMenu.review.viewed.has(tab.path)}
-              onToggle={() => reviewMenu.review.toggleViewed(tab.path)}
-            />
+            {diff && (
+              <ViewedToggle
+                viewed={reviewMenu.review.isViewed(tab.path, diff)}
+                onToggle={() => reviewMenu.review.toggleViewed(tab.path, diff)}
+              />
+            )}
             <ReviewMenu key={reviewMenu.review.threadId} {...reviewMenu} />
           </>
         )}

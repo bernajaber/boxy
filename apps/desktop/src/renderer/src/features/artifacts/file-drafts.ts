@@ -49,6 +49,17 @@ export function setDraft(
   for (const l of listeners) l();
 }
 
+/**
+ * A file's draft once the file is found to hold `text`: null when that's what the draft says too, else with that text to
+ * pick from, unless it's the one the edits started from.
+ */
+export function draftAgainst(draft: FileDraft, text: string): FileDraft | null {
+  if (text === draft.text) return null;
+  const same = !draft.created && text === draft.base;
+
+  return {...draft, theirs: same ? undefined : text};
+}
+
 /** Starts a new file the user named: an empty draft, with nothing on disk until it's saved. A draft it has is kept. */
 export function startNewFile(scope: string, path: string): void {
   if (getDraft(scope, path)) return;
