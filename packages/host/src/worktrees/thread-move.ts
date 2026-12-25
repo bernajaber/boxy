@@ -6,7 +6,7 @@ import type {Mount} from '@n8n-werk/sandbox';
 
 import type {AppContext} from '../app-context';
 import {isBotWork} from '../full-access-gate';
-import {type Git} from '../git/git';
+import {type Git, unfinishedMessage} from '../git/git';
 import {projectsEnabled, requireProjects} from '../issues/projects-flag';
 import {sandboxMounts, type StoredWorktree} from '../sources';
 import type {StoredProject} from '../stores/workspace-store';
@@ -394,7 +394,7 @@ export function threadWorktreeHost(
             const unfinished = await m.g.operationInProgress(c.path);
             if (unfinished)
               throw new Error(
-                `${basename(c.repoRoot)} is in the middle of a ${unfinished}, which can't be brought along. Finish or abort it first.`,
+                unfinishedMessage(basename(c.repoRoot), unfinished),
               );
           }
         }

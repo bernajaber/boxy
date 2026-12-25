@@ -1,4 +1,4 @@
-import {isAbsolute, join} from 'node:path';
+import {basename, isAbsolute, join} from 'node:path';
 
 import {type GitHost, localGit} from './git-host';
 import {porcelainCounts, porcelainV2Summary, UNMERGED_CODES} from './parse';
@@ -6,6 +6,16 @@ import {byRefs, readLocalBranch, readLocalIntegration} from './ref-cache';
 
 export type Strategy = 'merge' | 'rebase';
 export type Operation = Strategy | 'cherry-pick' | 'revert';
+
+/** Why nothing else can start in a checkout. The app has no way to finish a cherry-pick or revert, so it names git's. */
+export function unfinishedMessage(where: string, operation: Operation): string {
+  const way =
+    operation === 'merge' || operation === 'rebase'
+      ? 'Finish or abort it first.'
+      : `Run "git ${operation} --continue" or "git ${operation} --abort" there first.`;
+
+  return `${where} is in the middle of a ${operation}. ${way}`;
+}
 
 /**
  * `git status` listing every untracked file, with git's untracked cache on. Finding untracked files is most of what
@@ -568,9 +578,7 @@ export class Git {
     // Git refuses to start over an unfinished merge, and the abort below would then throw away the user's resolution.
     const unfinished = await this.operationInProgress(cwd);
     if (unfinished)
-      throw new Error(
-        `This checkout has an unfinished ${unfinished}. Finish or abort it first.`,
-      );
+      throw new Error(unfinishedMessage(basename(cwd), unfinished));
 
     try {
       await this.git(

@@ -329,11 +329,30 @@ test('pullChanges refuses while a merge of the user is in progress, so their res
 
   await assert.rejects(
     async () => host.handlers.pullChanges(id, []),
-    /in the middle of a (merge|rebase)/,
+    /in the middle of a merge/,
   );
 
   git(app, 'rev-parse', '--verify', '-q', 'MERGE_HEAD');
   assert.equal(readFileSync(join(app, 'a.txt'), 'utf8'), 'resolved by hand\n');
+
+  await host.dispose(0);
+});
+
+test('pullChanges refuses during a cherry-pick, which the pull would drop, and names the way out', async () => {
+  const {host, dir, origin, app, id} = await setup();
+  writeFileSync(join(app, 'c.txt'), 'c\n');
+  git(app, 'add', '.');
+  git(app, 'commit', '-qm', 'local work');
+  const picked = git(app, 'rev-parse', 'HEAD');
+  git(app, 'update-ref', 'CHERRY_PICK_HEAD', picked);
+  pushFromElsewhere(dir, origin, 'b.txt', 'b\n');
+
+  await assert.rejects(
+    async () => host.handlers.pullChanges(id, []),
+    /git cherry-pick --abort/,
+  );
+
+  assert.equal(git(app, 'rev-parse', 'CHERRY_PICK_HEAD'), picked);
 
   await host.dispose(0);
 });
