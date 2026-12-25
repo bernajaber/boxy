@@ -2,9 +2,8 @@ import type {Checkout} from '@n8n-werk/protocol/host-api/inputs';
 import type {DiffScope, FileDiff} from '@n8n-werk/protocol/host-api/types';
 import {useEffect, useRef, useState} from 'react';
 
-import {host} from '@/lib/host';
-import {ipcErrorMessage} from '@/lib/ipc-error';
-
+import {host} from '../../lib/host';
+import {ipcErrorMessage} from '../../lib/ipc-error';
 import type {FileChange} from './file-changes';
 
 export type LoadedDiff = FileDiff | {error: string};
@@ -96,6 +95,8 @@ export function useFileDiffs(
   enabled = true,
   /** Absent for uncommitted changes; {stage: 'branch', base, head} for branch-vs-base diffs at that head. */
   scope?: DiffScope,
+  /** The thread or git hasn't answered yet, so `changes` may be empty or list files that are already committed. */
+  listing = false,
 ): Map<string, LoadedDiff> {
   const atKey =
     typeof at === 'string'
@@ -133,69 +134,106 @@ export function useFileDiffs(
         ? entry.diffs
         : getCachedDiffs(cacheKey) || EMPTY_DIFFS;
 
-  /** What the last load covered, so the next one fetches only the files edited since. */
-  const loaded = useRef<{
+  /**
+   * What was last asked for, so the next load fetches only the files edited since. Each file's entry is a new object
+   * when it's asked for again, which tells an answer still wanted from one that a newer request replaced.
+   */
+  const asked = useRef<{
     cacheKey: string | null;
     version: number;
-    edits: Map<string, string>;
-  }>({cacheKey: null, version, edits: new Map()});
+    files: Map<string, {edits: string}>;
+  }>({cacheKey: null, version, files: new Map()});
+
+  /** The diffs on screen whose list is known: edits to these wait for a pause, anything else was just opened. */
+  const shown = useRef<string | null>(null);
+
+  /** When this thread or scope was opened, and the one before it, so clicking past several loads only the last. */
+  const opened = useRef({cacheKey, at: 0, before: 0});
 
   useEffect(() => {
+    if (!enabled) shown.current = null;
+
+    if (opened.current.cacheKey !== cacheKey)
+      opened.current = {cacheKey, at: Date.now(), before: opened.current.at};
+
     if (!at || !cacheKey || !signature) {
-      loaded.current = {cacheKey, version, edits: new Map()};
+      asked.current = {cacheKey, version, files: new Map()};
+      if (enabled && !listing) shown.current = cacheKey;
 
       return;
     }
 
     if (!enabled) return;
 
-    const current = new Map(
+    const prev = asked.current;
+    const fresh = prev.cacheKey !== cacheKey || prev.version !== version;
+    const stale: string[] = [];
+
+    const files = new Map(
       signature.split('\n').map(line => {
         const tab = line.indexOf('\t');
+        const path = line.slice(tab + 1);
+        const edits = line.slice(0, tab);
+        const before = fresh ? undefined : prev.files.get(path);
+        if (before?.edits === edits) return [path, before] as const;
+        stale.push(path);
 
-        return [line.slice(tab + 1), line.slice(0, tab)] as const;
+        return [path, {edits}] as const;
       }),
     );
 
-    const prev = loaded.current;
-    const fresh = prev.cacheKey !== cacheKey || prev.version !== version;
-    const stale = [...current].flatMap(([path, edits]) =>
-      fresh || prev.edits.get(path) !== edits ? [path] : [],
-    );
+    if (stale.length === 0) {
+      shown.current = cacheKey;
 
-    if (stale.length === 0) return;
-    let live = true;
+      // A file that left the list before its diff came isn't waited for.
+      for (const path of prev.files.keys())
+        if (!files.has(path) && !getCachedDiffs(cacheKey)?.has(path))
+          prev.files.delete(path);
 
-    // A thread opened fresh loads at once; edits arriving during a turn wait for a pause.
-    const timer = setTimeout(
-      () => {
-        host
-          .getFileDiffs(at, stale, scope)
-          .then(
-            (ds): LoadedDiff[] => ds,
-            (err): LoadedDiff[] =>
-              stale.map(() => ({error: ipcErrorMessage(err)})),
-          )
-          .then(ds => {
-            if (!live) return;
-            const next = new Map(getCachedDiffs(cacheKey) ?? []);
-            stale.forEach((path, i) => next.set(path, ds[i]!));
-            // Files the thread no longer lists drop out.
-            for (const path of next.keys())
-              if (!current.has(path)) next.delete(path);
-            setCachedDiffs(cacheKey, next);
-            loaded.current = {cacheKey, version, edits: current};
-            setEntry({cacheKey, diffs: next});
+      return;
+    }
+
+    const load = () => {
+      shown.current = cacheKey;
+      asked.current = {cacheKey, version, files};
+      host
+        .getFileDiffs(at, stale, scope)
+        .then(
+          (ds): LoadedDiff[] => ds,
+          (err): LoadedDiff[] =>
+            stale.map(() => ({error: ipcErrorMessage(err)})),
+        )
+        .then(ds => {
+          const wanted = asked.current.files;
+          const next = new Map(getCachedDiffs(cacheKey) ?? []);
+          let changed = false;
+
+          stale.forEach((path, i) => {
+            if (wanted.get(path) !== files.get(path)) return;
+            next.set(path, ds[i]!);
+            changed = true;
           });
-      },
-      fresh && prev.cacheKey !== cacheKey ? 0 : RELOAD_DELAY_MS,
-    );
 
-    return () => {
-      live = false;
-      clearTimeout(timer);
+          if (!changed) return;
+          // Files the thread no longer lists drop out.
+          for (const path of next.keys())
+            if (!wanted.has(path)) next.delete(path);
+          setCachedDiffs(cacheKey, next);
+          setEntry({cacheKey, diffs: next});
+        });
     };
-  }, [at, cacheKey, scope, signature, version, enabled]);
+
+    // What was just opened loads at once, or as soon as its list is known; edits arriving meanwhile wait for a pause.
+    const wait =
+      listing ||
+      (prev.cacheKey === cacheKey &&
+        (shown.current === cacheKey ||
+          Date.now() - opened.current.before < RELOAD_DELAY_MS));
+
+    const timer = setTimeout(load, wait ? RELOAD_DELAY_MS : 0);
+
+    return () => clearTimeout(timer);
+  }, [at, cacheKey, scope, signature, version, enabled, listing]);
 
   return diffs;
 }

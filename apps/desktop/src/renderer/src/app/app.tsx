@@ -1700,6 +1700,9 @@ export function App() {
     git.version,
     changesPageOpen || sourceControlOpen,
     activeDiffScope,
+    opening ||
+      git.loading ||
+      (effectiveChangesScope === 'branch' && branchLog === null),
   );
 
   const reviewState = useReview(
