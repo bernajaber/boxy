@@ -27,6 +27,7 @@ import {
   currentStatus,
   existingBranchWorktrees,
   fetchDefaultBranches,
+  mergeCurrent,
   mergeWorktrees,
   removeWorktrees,
   swapWorktrees,
@@ -764,6 +765,83 @@ test('mergeWorktrees keeps a merge the user already resolved in the main checkou
   );
 
   assert.equal(sh(root, 'rev-parse', 'MERGE_HEAD'), mergeHead);
+});
+
+/** A main checkout on `branch` with a merge that conflicted, and is resolved and staged but not committed. */
+function resolvedMerge(root: string, branch: string) {
+  sh(root, 'checkout', '-qb', branch);
+  sh(root, 'branch', 'incoming');
+  commit(root, 'a.txt', 'ours\n');
+  sh(root, 'checkout', '-q', 'incoming');
+  commit(root, 'a.txt', 'theirs\n');
+  sh(root, 'checkout', '-q', branch);
+  assert.throws(() =>
+    execFileSync('git', ['merge', 'incoming'], {cwd: root, stdio: 'ignore'}),
+  );
+
+  writeFileSync(path.join(root, 'a.txt'), 'resolved by hand\n');
+  sh(root, 'add', 'a.txt');
+
+  return () => {
+    assert.ok(sh(root, 'rev-parse', '--verify', 'MERGE_HEAD'));
+    assert.equal(sh(root, 'branch', '--show-current'), branch);
+    assert.equal(sh(root, 'show', ':a.txt'), 'resolved by hand');
+  };
+}
+
+test('mergeCurrent and swapWorktrees leave an unfinished merge in the main checkout alone', async () => {
+  const {root, dir} = repo();
+  const wt = await createWorktrees([root], dir('one'), 'feat');
+  const assertKept = resolvedMerge(root, 'topic');
+
+  await assert.rejects(
+    mergeCurrent([root], {commit: true}),
+    /in the middle of a merge/,
+  );
+
+  assertKept();
+
+  await assert.rejects(swapWorktrees(wt), /in the middle of a merge/);
+  assertKept();
+});
+
+test('mergeWorktrees refuses over an unfinished cherry-pick, revert or bisect in the main checkout', async () => {
+  const {root, dir} = repo();
+  commit(root, 'a.txt', 'two\n');
+  const wt = await createWorktrees([root], dir('one'), 'feat');
+  commit(wt[0]!.path, 'b.txt', 'b\n');
+  const land = () => mergeWorktrees(wt, {commit: false, switchMain: true});
+  const head = sh(root, 'rev-parse', 'HEAD');
+
+  sh(root, 'revert', '--no-commit', 'HEAD');
+  sh(root, 'update-ref', 'REVERT_HEAD', head);
+  await assert.rejects(land(), /in the middle of a revert/);
+  sh(root, 'revert', '--quit');
+  sh(root, 'reset', '-q', '--hard');
+
+  sh(root, 'update-ref', 'CHERRY_PICK_HEAD', head);
+  await assert.rejects(land(), /in the middle of a cherry-pick/);
+  sh(root, 'cherry-pick', '--quit');
+
+  sh(root, 'bisect', 'start');
+  await assert.rejects(land(), /in the middle of a bisect/);
+  sh(root, 'bisect', 'reset');
+
+  assert.equal(sh(root, 'rev-parse', 'HEAD'), head);
+  assert.equal((await land()).merged, 1);
+});
+
+test('mergeWorktrees ignores an unfinished merge in a repository it has nothing to merge into', async () => {
+  const one = repo();
+  const two = repo();
+  const wt = await createWorktrees([one.root, two.root], one.dir('x'), 'feat');
+  commit(wt[0]!.path, 'b.txt', 'b\n');
+  const assertKept = resolvedMerge(two.root, 'topic');
+  sh(two.root, 'branch', '-f', 'main', 'topic');
+
+  const report = await mergeWorktrees(wt, {commit: false, switchMain: true});
+  assert.equal(report.merged, 1);
+  assertKept();
 });
 
 test('syncWorktrees and mergeWorktrees fail with a clear message when a rebase is already paused on conflicts', async () => {
