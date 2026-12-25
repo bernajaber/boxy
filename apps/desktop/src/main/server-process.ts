@@ -36,13 +36,13 @@ const RESTART_BASE_MS = 500;
 const RESTART_MAX_MS = 15_000;
 /** A server that ran this long before crashing counts as healthy: the next restart waits the base time again. */
 const HEALTHY_MS = 60_000;
-/** Report startup failure to waiting windows after this many consecutive crashes before the server ever became ready. */
+/** The window is told the server can't start once it quit this many times in a row without becoming ready again. */
 const START_FAILURE_NOTIFY_COUNT = 2;
 
 /**
  * The local server process, as main runs it: starts it on a data folder, hands each window a port to it, answers what
- * it asks of Electron, and restarts it if it crashes. `onRestart` runs once a replacement is serving, so the window can
- * reload and catch up from what was saved.
+ * it asks of Electron, and restarts it if it crashes. `onRestart` reloads the window: once a replacement is serving, to
+ * catch up from what was saved, or when none can start, to say why.
  */
 export class ServerProcess {
   private child: UtilityProcess | undefined;
@@ -52,8 +52,10 @@ export class ServerProcess {
   private stopping = false;
   private crashes = 0;
   private startedAt = 0;
-  private hasBeenReady = false;
+  private exitsSinceReady = 0;
   private lastStartError: string | undefined;
+  /** The page is being reloaded to show `lastStartError`: its next `connect` is no Retry. */
+  private showError = false;
   private readonly waitingContents = new Set<WebContents>();
   private restartTimer: NodeJS.Timeout | undefined;
 
@@ -69,7 +71,6 @@ export class ServerProcess {
     this.config = config;
     this.stopping = false;
     this.startedAt = Date.now();
-    this.lastStartError = undefined;
 
     const child = utilityProcess.fork(SERVER_ENTRY, [], {
       serviceName: 'Boxy Server',
@@ -121,6 +122,13 @@ export class ServerProcess {
   async connect(contents: WebContents): Promise<void> {
     if (contents.isDestroyed()) return;
 
+    if (this.showError) {
+      this.showError = false;
+      this.notifyStartError(contents);
+
+      return;
+    }
+
     // If the user clicked Retry while a restart backoff timer is pending, try starting immediately.
     if (!this.child && !this.stopping && this.config && this.restartTimer) {
       clearTimeout(this.restartTimer);
@@ -136,7 +144,7 @@ export class ServerProcess {
     try {
       await this.ready;
     } catch {
-      if (!this.hasBeenReady && this.crashes >= START_FAILURE_NOTIFY_COUNT) {
+      if (this.exitsSinceReady >= START_FAILURE_NOTIFY_COUNT) {
         this.notifyStartError(contents);
       }
 
@@ -167,9 +175,10 @@ export class ServerProcess {
     this.stopping = true;
     clearTimeout(this.restartTimer);
     this.restartTimer = undefined;
-    this.hasBeenReady = false;
+    this.exitsSinceReady = 0;
     this.crashes = 0;
     this.lastStartError = undefined;
+    this.showError = false;
     this.waitingContents.clear();
     const child = this.child;
     const peer = this.peer;
@@ -202,8 +211,15 @@ export class ServerProcess {
 
     const ran = Date.now() - this.startedAt;
     this.crashes = ran > HEALTHY_MS ? 1 : this.crashes + 1;
+    this.exitsSinceReady += 1;
 
-    if (!this.hasBeenReady && this.crashes >= START_FAILURE_NOTIFY_COUNT) {
+    if (this.exitsSinceReady === START_FAILURE_NOTIFY_COUNT) {
+      // A page that was open when the server crashed waits for nothing; loaded again, it asks for a port and hears why.
+      if (!this.waitingContents.size) {
+        this.showError = true;
+        this.onRestart();
+      }
+
       for (const contents of this.waitingContents) {
         this.notifyStartError(contents);
       }
@@ -228,8 +244,9 @@ export class ServerProcess {
   private heard(name: ServerPush, payload: unknown): void {
     switch (name) {
       case 'ready':
-        this.hasBeenReady = true;
+        this.exitsSinceReady = 0;
         this.lastStartError = undefined;
+        this.showError = false;
         this.onReady();
 
         return;
