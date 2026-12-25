@@ -307,6 +307,7 @@ export function parseClaudeSession(jsonlText, fallbackId = randomUUID()) {
   const turns = [];
   let currentTurn = null;
   const toolById = new Map();
+  const counted = new Set();
 
   for (const rec of records) {
     const ts = parseTimestamp(rec.timestamp);
@@ -384,8 +385,12 @@ export function parseClaudeSession(jsonlText, fallbackId = randomUUID()) {
       }
 
       const usage = rec.message?.usage;
+      const messageId = rec.message?.id;
 
-      if (usage && typeof usage === 'object') {
+      // A message has a record per content block, each with the usage of all of it.
+      if (usage && typeof usage === 'object' && !counted.has(messageId)) {
+        if (messageId) counted.add(messageId);
+
         if (typeof usage.input_tokens === 'number') {
           currentTurn.usage.inputTokens += usage.input_tokens;
         }

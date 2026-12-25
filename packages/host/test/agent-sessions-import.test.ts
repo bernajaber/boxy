@@ -158,6 +158,66 @@ test('importAgentSession creates a Loop thread with provenance, events, and hist
   }
 });
 
+test('a message saved as several records counts its tokens once', async () => {
+  const dir = makeTempDir('loop-agent-import-usage-');
+
+  try {
+    // Claude Code writes a record per content block, each with the message's id and usage.
+    const assistant = (id: string | undefined, input: number, output: number) =>
+      JSON.stringify({
+        type: 'assistant',
+        message: {
+          ...(id && {id}),
+          usage: {input_tokens: input, output_tokens: output},
+          content: [{type: 'text', text: 'x'}],
+        },
+      });
+
+    const user = (text: string) =>
+      JSON.stringify({type: 'user', message: {content: text}});
+
+    const sessionFile = join(dir, 'session.jsonl');
+    writeFileSync(
+      sessionFile,
+      [
+        user('First'),
+        assistant('msg_1', 100, 50),
+        assistant('msg_1', 100, 50),
+        assistant('msg_1', 100, 50),
+        assistant('msg_2', 200, 70),
+        user('Second'),
+        assistant('msg_3', 300, 80),
+        assistant(undefined, 10, 5),
+        assistant(undefined, 10, 5),
+      ].join('\n'),
+    );
+
+    const store = await WorkspaceStore.open(null, join(dir, 'data'));
+    const project = store.createProject({name: 'p', sources: []});
+    const meta = await importAgentSession(
+      {store, settings: mockSettings},
+      sessionFile,
+      'claude',
+      project.id,
+    );
+
+    const {events} = await store.loadThread(meta.id);
+    assert.deepEqual(
+      events.flatMap(e =>
+        e.type === 'turn.finished'
+          ? [[e.usage.inputTokens, e.usage.outputTokens]]
+          : [],
+      ),
+      [
+        [300, 120],
+        [320, 90],
+      ],
+    );
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
 test('importAgentSession rejects unsupported agents and empty sessions', async () => {
   const dir = makeTempDir('loop-agent-import-err-');
 
