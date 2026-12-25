@@ -11,6 +11,7 @@ import {withFileLock} from '../../../execution/file-lock.ts';
 import type {Job} from '../../../execution/jobs.ts';
 import {TOOL_OUTPUT_DIR, isToolOutput} from '../../../execution/tool-output.ts';
 import {imageType, looksBinaryText} from '../../../shared/file-kind.ts';
+import {unlessAborted} from '../../../shared/signal.ts';
 import type {
   ToolResultMeta,
   ToolSpillHint,
@@ -573,7 +574,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
             );
           }
 
-          if (ns.ready) await ns.ready();
+          if (ns.ready) await unlessAborted(ns.ready(), scriptSignal);
           const canonicalTool = ns.toolAliases?.[toolName] ?? toolName;
           const tool = ns.tools[canonicalTool];
 
