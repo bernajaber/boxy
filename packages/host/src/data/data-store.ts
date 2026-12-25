@@ -388,7 +388,9 @@ export class DataStore {
         unsaved?.records.delete(id);
       }
 
-      if (unsaved && write.order) unsaved.order = undefined;
+      // Placed for good only once the backend has every record in it.
+      if (unsaved && write.order)
+        unsaved.order = unsaved.records.size > 0 ? write.order : undefined;
       if (unsaved?.records.size === 0 && !unsaved.order)
         this.unsaved.delete(kind);
     }
@@ -398,7 +400,8 @@ export class DataStore {
         kinds.map(async kind => {
           this.versions.set(kind, await this.backend.collectionVersion!(kind));
         }),
-      );
+        // It's written: not knowing the version only means `ensureFresh` reads it again.
+      ).catch(() => undefined);
     }
   }
 
