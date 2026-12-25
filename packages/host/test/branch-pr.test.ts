@@ -384,8 +384,10 @@ test('branchPr follows a retargeted pull request, and keeps it while GitHub cann
   t.mock.timers.tick(60_001);
   assert.equal(await base(), 'main');
 
-  // It couldn't be asked, so the next look asks again rather than wait out the minute.
+  // It couldn't be asked, so it's asked again sooner than in a minute, but not on every look.
   answer(pr({baseRefName: 'next'}));
+  assert.equal(await base(), 'main');
+  t.mock.timers.tick(10_001);
   assert.equal(await base(), 'next');
 
   answer('', 'no pull requests found for branch "feature"');
@@ -419,8 +421,11 @@ test('listPullRequests asks again after gh was signed out, and then knows which 
     rmSync(dir, {recursive: true, force: true});
   });
 
+  t.mock.timers.enable({apis: ['Date']});
   assert.deepEqual(await listPullRequests(dir), []);
   writeFileSync(join(dir, 'signed-in'), '');
+  assert.deepEqual(await listPullRequests(dir), []);
+  t.mock.timers.tick(10_001);
   const [mine] = await listPullRequests(dir);
   assert.equal(mine?.number, 7);
   assert.equal(mine?.authoredByMe, true);

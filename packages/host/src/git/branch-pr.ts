@@ -15,6 +15,9 @@ const GH_TIMEOUT_MS = 10_000;
 /** The panel asks again after every commit and push; GitHub is asked at most this often per branch. */
 const CACHE_MS = 60_000;
 
+/** After a failure it's asked again sooner: the user may be signing in, or back online. */
+const RETRY_MS = 10_000;
+
 /** A lookup's answer: the pull request, null when there is none, undefined when it couldn't be told. */
 type Lookup = Promise<BranchPr | null | undefined>;
 
@@ -58,15 +61,13 @@ export function lookUpBranchPr(root: string, branch: string): Lookup {
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.pr;
 
-  const pr = ghPr(root, branch).then(answer => {
-    if (answer === undefined) cache.delete(key);
-
-    return answer;
+  const entry = {at: Date.now(), pr: ghPr(root, branch)};
+  cache.set(key, entry);
+  void entry.pr.then(pr => {
+    if (pr === undefined) entry.at = Date.now() - CACHE_MS + RETRY_MS;
   });
 
-  cache.set(key, {at: Date.now(), pr});
-
-  return pr;
+  return entry.pr;
 }
 
 /** Forgets what was looked up about `branch`'s pull request, in every checkout, as after one was opened for it. */
@@ -685,7 +686,7 @@ export function listPullRequests(root: string): Promise<PullRequestChoice[]> {
   const hit = prListCache.get(root);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.list;
 
-  const list = (async () => {
+  const ask = async () => {
     const [viewer, rrRes, openRes] = await Promise.all([
       ghViewer(root),
       runGh(root, [
@@ -712,7 +713,8 @@ export function listPullRequests(root: string): Promise<PullRequestChoice[]> {
       ]),
     ]);
 
-    if (!viewer || !rrRes.ok || !openRes.ok) prListCache.delete(root);
+    if (!viewer || !rrRes.ok || !openRes.ok)
+      entry.at = Date.now() - CACHE_MS + RETRY_MS;
 
     const byNum = new Map<number, PullRequestChoice>();
 
@@ -737,11 +739,12 @@ export function listPullRequests(root: string): Promise<PullRequestChoice[]> {
     return [...byNum.values()].sort(
       (a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt,
     );
-  })();
+  };
 
-  prListCache.set(root, {at: Date.now(), list});
+  const entry = {at: Date.now(), list: ask()};
+  prListCache.set(root, entry);
 
-  return list;
+  return entry.list;
 }
 
 /** Reads minimal PR metadata needed to create a worktree for `prNumber`. */

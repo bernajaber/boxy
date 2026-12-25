@@ -1,4 +1,4 @@
-import {printedCommit, runsGit, shellSteps} from './shell-steps';
+import {cut, gitResult, printedCommit, shellSteps} from './shell-steps';
 import type {Item} from './transcript-reducer';
 
 /** What became of a commit request, read from the agent's `git commit` and `git push` calls after it. */
@@ -29,26 +29,32 @@ export function commitOutcomes(items: Item[]): Map<string, CommitOutcome> {
     if (!current || item.kind !== 'tool') continue;
 
     for (const step of shellSteps(item)) {
-      if (runsGit(step.command, 'commit')) {
-        // With one printed it committed, whatever failed after it in the same command (`git commit … && git push`).
-        const made = printedCommit(step.output);
-        const message = messageOf(step.command, made?.subject);
+      const ran = gitResult(step, 'commit');
+      // With one printed it committed, whatever came after it in the same command (`git commit … && git push`).
+      const made =
+        ran || cut(step.command) ? printedCommit(step.output) : undefined;
 
-        if (made || step.status === 'ok') {
-          current = {
-            status: 'committed',
-            ...(message && {message}),
-            ...(made && {hash: made.hash}),
-          };
+      const result = made ? 'ok' : ran;
+      const message = result && messageOf(step.command, made?.subject);
 
-          outcomes.set(request, current);
-        } else if (current.status !== 'committed') {
-          if (message) current.message = message;
-          if (step.status === 'failed') current.status = 'failed';
-        }
+      if (result === 'ok') {
+        current = {
+          status: 'committed',
+          ...(message && {message}),
+          ...(made && {hash: made.hash}),
+        };
+
+        outcomes.set(request, current);
+      } else if (result && current.status !== 'committed') {
+        if (message) current.message = message;
+        if (result === 'failed') current.status = 'failed';
       }
 
-      if (runsGit(step.command, 'push') && step.status === 'ok')
+      const push = gitResult(step, 'push');
+      if (
+        push === 'ok' ||
+        ((push || cut(step.command)) && printedPush(step.output))
+      )
         current.pushed = true;
     }
   }
@@ -56,9 +62,20 @@ export function commitOutcomes(items: Item[]): Map<string, CommitOutcome> {
   return outcomes;
 }
 
+/** Whether git says it moved a branch on the remote (`1a2b3c4..a3f9c1e  main -> main`), and refused none. */
+function printedPush(output: string): boolean {
+  // A pull lists branches the same way, under "From".
+  const sent = output
+    .split(/^(?=(?:To|From) )/m)
+    .filter(part => part.startsWith('To '))
+    .join('');
+
+  return /^ [ *+] \S.* -> /m.test(sent) && !/^ ! /m.test(sent);
+}
+
 /** A commit's message: as the command has it, unless git printed another subject for it (a file's, a variable's). */
 function messageOf(command: string, subject?: string): string | undefined {
-  const written = command.endsWith('…') ? undefined : commitMessage(command);
+  const written = cut(command) ? undefined : commitMessage(command);
 
   return subject && !written?.startsWith(subject) ? subject : written;
 }

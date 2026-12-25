@@ -159,6 +159,10 @@ const branchPrCache = new LruMap<string, BranchPr | null>(30);
 /** Asks again in every view that shows a pull request, so refreshing one doesn't leave another on the old target. */
 export const prLookups = new Set<() => void>();
 
+export function refreshPrs(): void {
+  for (const ask of prLookups) ask();
+}
+
 /**
  * The branch's pull request, asked for again when the branch changes, after a commit, on a refresh, and when the window
  * regains focus: it may have been opened or retargeted on GitHub meanwhile. The host asks GitHub at most once a minute.
@@ -288,7 +292,7 @@ export function useBranchComparison(
       ...log,
       reload: () => {
         log.reload();
-        for (const ask of prLookups) ask();
+        refreshPrs();
       },
     },
     pr,
