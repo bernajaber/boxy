@@ -20,6 +20,7 @@ function tomorrow(): {date: string; time: string} {
 
 const {date, time} = tomorrow();
 const once: Schedule = {kind: 'once', date, time};
+const daily: Schedule = {kind: 'daily', time};
 
 /** A bot or a thread with one schedule, and what the app does with it. */
 async function scheduled(
@@ -86,5 +87,30 @@ for (const of of ['bot', 'thread'] as const) {
     await s.tick();
     assert.deepEqual(s.started(s.threadId), ['Brief me']);
     assert.deepEqual(s.left(), []);
+  });
+
+  for (const schedule of [once, daily])
+    test(`a due ${schedule.kind} schedule of a ${of} waits while its turn cannot start, then runs once`, async t => {
+      const s = await scheduled(t, of, schedule);
+      const [before] = s.left();
+      await s.client.invoke('removeModel', s.modelId);
+      await s.tick();
+      assert.deepEqual(s.started(s.threadId), []);
+      assert.deepEqual(s.left(), [before]);
+      assert.ok(!s.ctx.store.thread(s.threadId)!.unread);
+
+      s.addModel();
+      await s.tick();
+      await s.tick();
+      assert.deepEqual(s.started(s.threadId), ['Brief me']);
+      assert.equal(s.left().length, schedule === daily ? 1 : 0);
+    });
+
+  test(`"Run now" says why a one-off of a ${of} cannot start, and keeps it`, async t => {
+    const s = await scheduled(t, of, once);
+    const before = s.left();
+    await s.client.invoke('removeModel', s.modelId);
+    await assert.rejects(s.run(), /No models are enabled/);
+    assert.deepEqual(s.left(), before);
   });
 }
