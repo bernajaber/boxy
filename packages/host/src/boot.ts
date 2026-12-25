@@ -35,6 +35,9 @@ export const HOST_FLAG_DEFAULTS: Record<FeatureFlagId, boolean> = {
   projects: false,
 };
 
+/** How long after boot the slow part of a database update starts. */
+const FINISH_UPGRADE_AFTER_MS = 1_000;
+
 /** The signed-in account a host keeps its data with. */
 export interface HostAccount {
   serverUrl: string;
@@ -121,10 +124,16 @@ export async function bootHost({
           startMcpAfterMs,
         );
 
+  // Once the window has had its first calls answered: it reads the same tables.
+  const upgradeTimer =
+    kept?.finishUpgrade &&
+    setTimeout(() => void kept.finishUpgrade?.(), FINISH_UPGRADE_AFTER_MS);
+
   return {
     ...built,
     async dispose(snapshotMs) {
       clearTimeout(mcpTimer);
+      clearTimeout(upgradeTimer);
       watcher?.stop();
       await built.dispose(snapshotMs);
     },
@@ -138,7 +147,9 @@ async function openKept(
   if (storage !== 'files' && storage !== 'database') return storage;
   if (storage === 'files' && !databaseInUse(dataDir)) return undefined;
   // Copied, not moved: switching back finds the data where it was.
-  const opened = await openStorage(dataDir, storage === 'database');
+  const opened = await openStorage(dataDir, storage === 'database', {
+    defer: true,
+  });
 
   if (opened.copied) {
     const {direction, count, ms} = opened.copied;

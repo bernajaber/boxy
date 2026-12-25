@@ -60,6 +60,11 @@ export interface Storage {
    */
   compact?(mode?: 'standard' | 'full'): Promise<void>;
   /**
+   * Does the slow part of a database update that opening left for later; present only when there is one. Safe to call
+   * while the storage is in use, never rejects, and stops when the storage closes: the next start picks it up.
+   */
+  finishUpgrade?(): Promise<void>;
+  /**
    * Optional Postgres-backed `MemoryStore` factory (present on `PgStorage`). When absent (file/memory/remote storage),
    * callers fall back to `JsonMemoryStore` over `documents` and `logs`.
    */

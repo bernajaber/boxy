@@ -16,7 +16,7 @@ import {join, resolve} from 'node:path';
 import EmbeddedPostgresImport from 'embedded-postgres';
 
 import {ServerSql} from './server-sql';
-import type {Sql, SqlValue} from './sql';
+import type {SessionSql, Sql, SqlValue} from './sql';
 
 // Handle both ESM default export and CJS `{__esModule: true, default}` interop when bundled into Electron main/server.
 const EmbeddedPostgres = (
@@ -341,7 +341,7 @@ export async function startEmbeddedPostgres(options: {
   };
 }
 
-class EmbeddedPostgresSql implements Sql {
+class EmbeddedPostgresSql implements SessionSql {
   private closed = false;
 
   constructor(
@@ -362,6 +362,13 @@ class EmbeddedPostgresSql implements Sql {
 
   transaction<T>(fn: (tx: Sql) => Promise<T>): Promise<T> {
     return this.inner.transaction(fn);
+  }
+
+  session<T>(
+    signal: AbortSignal,
+    fn: (query: Sql['query']) => Promise<T>,
+  ): Promise<T> {
+    return this.inner.session(signal, fn);
   }
 
   async close(): Promise<void> {
@@ -410,7 +417,7 @@ export function assertSupportedCluster(pgDir: string): void {
  * - Otherwise starts an embedded native Postgres cluster: persisted in `dir` when provided, or in an ephemeral temp
  *   folder (removed on `close()`) when `dir` is omitted (e.g. unit tests).
  */
-export async function openLocalPostgres(dir?: string): Promise<Sql> {
+export async function openLocalPostgres(dir?: string): Promise<SessionSql> {
   const sharedUrl = localPgUrl();
 
   const hasOwnCluster = Boolean(dir && existsSync(join(dir, 'PG_VERSION')));

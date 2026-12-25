@@ -19,6 +19,18 @@ export interface Sql {
   close(): Promise<void>;
 }
 
+/** An `Sql` that can also hold one connection for long-running maintenance. */
+export interface SessionSql extends Sql {
+  /**
+   * Runs `fn` on one connection, outside a transaction (which `create index concurrently` refuses) and without the
+   * statement time limit. Aborting `signal` cancels the statement it's on and refuses the next.
+   */
+  session<T>(
+    signal: AbortSignal,
+    fn: (query: Sql['query']) => Promise<T>,
+  ): Promise<T>;
+}
+
 /** A query parameter as Postgres's text format takes it. */
 export function param(value: SqlValue): string | null {
   if (value === null) return null;

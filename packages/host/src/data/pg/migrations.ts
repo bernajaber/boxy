@@ -17,7 +17,7 @@ interface NulScrubTarget {
   hasHash: boolean;
 }
 
-const THREAD_EVENTS_TARGET: NulScrubTarget = {
+export const THREAD_EVENTS_TARGET: NulScrubTarget = {
   name: 'thread_events',
   jsonCol: 'body',
   pkCols: ['account_id', 'thread_id', 'idx'],
@@ -28,7 +28,7 @@ const THREAD_EVENTS_TARGET: NulScrubTarget = {
  * Tables scrubbed in migration 17. `thread_events` is already scrubbed by migration 15 before its partial indexes
  * are built (which reject new `\u0000` inserts thereafter), so it does not need a second scan here.
  */
-const REMAINING_NUL_TARGETS: readonly NulScrubTarget[] = [
+export const REMAINING_NUL_TARGETS: readonly NulScrubTarget[] = [
   {
     name: 'thread_messages',
     jsonCol: 'body',
@@ -70,6 +70,21 @@ async function scrubNulBodies(
     await tx.exec(`alter table ${name} no force row level security`);
   }
 
+  await scrubNulRows((text, params) => tx.query(text, params), targets);
+
+  for (const {name} of targets) {
+    await tx.exec(`alter table ${name} force row level security`);
+  }
+}
+
+/**
+ * The scrub itself, for a role that sees every account's rows. Outside a transaction it runs beside other writers: a
+ * row that changed since it was read is left alone, since everything written now is already scrubbed.
+ */
+export async function scrubNulRows(
+  query: Sql['query'],
+  targets: readonly NulScrubTarget[],
+): Promise<void> {
   for (const {name, jsonCol, pkCols, hasHash} of targets) {
     const pkList = pkCols.join(', ');
     let cursor: (string | number)[] | null = null;
@@ -88,7 +103,7 @@ async function scrubNulBodies(
         cursorClause = `and (${pkList}) > (${placeholders.join(', ')})`;
       }
 
-      const rows = await tx.query<Record<string, string | number>>(
+      const rows = await query<Record<string, string | number>>(
         `select ${pkList}, ${jsonCol}::text as raw_json
          from ${name}
          where strpos(${jsonCol}::text, $1) > 0
@@ -109,16 +124,16 @@ async function scrubNulBodies(
 
         if (hasHash) {
           const hash = createHash('sha1').update(cleaned).digest('base64');
-          const where = pkCols.map((c, i) => `${c} = $${i + 3}`).join(' and ');
-          await tx.query(
-            `update ${name} set ${jsonCol} = $1::json, hash = $2 where ${where}`,
-            [cleaned, hash, ...pkValues],
+          const where = pkCols.map((c, i) => `${c} = $${i + 4}`).join(' and ');
+          await query(
+            `update ${name} set ${jsonCol} = $1::json, hash = $2 where ${jsonCol}::text = $3 and ${where}`,
+            [cleaned, hash, raw, ...pkValues],
           );
         } else {
-          const where = pkCols.map((c, i) => `${c} = $${i + 2}`).join(' and ');
-          await tx.query(
-            `update ${name} set ${jsonCol} = $1::json where ${where}`,
-            [cleaned, ...pkValues],
+          const where = pkCols.map((c, i) => `${c} = $${i + 3}`).join(' and ');
+          await query(
+            `update ${name} set ${jsonCol} = $1::json where ${jsonCol}::text = $2 and ${where}`,
+            [cleaned, raw, ...pkValues],
           );
         }
       }
@@ -127,10 +142,6 @@ async function scrubNulBodies(
       const last = rows[rows.length - 1]!;
       cursor = pkCols.map(c => last[c]!);
     }
-  }
-
-  for (const {name} of targets) {
-    await tx.exec(`alter table ${name} force row level security`);
   }
 }
 
@@ -2012,8 +2023,25 @@ const MIGRATIONS: readonly Migration[] = [
   },
 ];
 
-/** Brings the schema up to date; gives the ids it ran. */
-export async function migrate(sql: Sql): Promise<number[]> {
+/** Marks a deferred step done, as `migrate()` would have. */
+export async function recordMigration(
+  query: Sql['query'],
+  id: number,
+): Promise<void> {
+  await query(
+    'insert into schema_migrations (id, name) values ($1, $2) on conflict do nothing',
+    [id, MIGRATIONS.find(m => m.id === id)!.name],
+  );
+}
+
+/**
+ * Brings the schema up to date; gives the ids it ran. A step in `deferred` runs only the SQL given for it there and
+ * stays unrecorded, for `deferred-migrations.ts` to finish.
+ */
+export async function migrate(
+  sql: Sql,
+  deferred?: ReadonlyMap<number, string>,
+): Promise<number[]> {
   await sql.exec(
     'create table if not exists schema_migrations (id integer primary key, name text not null, applied_at timestamptz not null default now())',
   );
@@ -2028,6 +2056,12 @@ export async function migrate(sql: Sql): Promise<number[]> {
 
   for (const m of MIGRATIONS) {
     if (done.has(m.id)) continue;
+    const now = deferred?.get(m.id);
+
+    if (now !== undefined) {
+      if (now) await sql.exec(now);
+      continue;
+    }
 
     try {
       await sql.transaction(async tx => {

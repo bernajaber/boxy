@@ -1,6 +1,6 @@
 import {Pool, type PoolClient, types} from 'pg';
 
-import {param, type Sql, type SqlValue} from './sql';
+import {param, type SessionSql, type Sql, type SqlValue} from './sql';
 
 // Keep int8 (OID 20) as text: storage code parses timestamps/numbers explicitly.
 types.setTypeParser(20, v => v);
@@ -81,7 +81,7 @@ export class SharedPgPool {
     accountId: string,
     schema?: string,
     options?: {createSchema?: boolean},
-  ): Sql {
+  ): SessionSql {
     return new ScopedPoolSql(this, {
       accountId,
       schema,
@@ -90,7 +90,7 @@ export class SharedPgPool {
   }
 
   /** A scoped `Sql` handle for a specific schema without a tenant (e.g. `directory` or migrations). */
-  forSchema(schema?: string, options?: {createSchema?: boolean}): Sql {
+  forSchema(schema?: string, options?: {createSchema?: boolean}): SessionSql {
     return new ScopedPoolSql(this, {
       schema,
       createSchema: options?.createSchema ?? false,
@@ -135,7 +135,7 @@ export class SharedPgPool {
   }
 }
 
-class ScopedPoolSql implements Sql {
+class ScopedPoolSql implements SessionSql {
   private readonly schema?: string;
   private readonly accountId?: string;
   private readonly shouldCreateSchema: boolean;
@@ -215,6 +215,55 @@ class ScopedPoolSql implements Sql {
     });
   }
 
+  async session<T>(
+    signal: AbortSignal,
+    fn: (query: Sql['query']) => Promise<T>,
+  ): Promise<T> {
+    return this.withClient(async client => {
+      const [backend] = await runQuery<{pid: number}>(
+        client,
+        'select pg_backend_pid() as pid',
+        [],
+      );
+
+      let done = false;
+      let cancelling: Promise<void> | undefined;
+
+      // Repeated, since a cancel that arrives just before its statement does is ignored.
+      const cancel = async () => {
+        while (!done) {
+          await this.shared
+            .query('select pg_cancel_backend($1)', [backend!.pid])
+            .catch(() => {});
+
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+      };
+
+      const onAbort = () => {
+        cancelling = cancel();
+      };
+
+      signal.addEventListener('abort', onAbort, {once: true});
+
+      try {
+        await client.query('set statement_timeout = 0');
+
+        return await fn(async (text, params = []) => {
+          signal.throwIfAborted();
+
+          return runQuery(client, text, params);
+        });
+      } finally {
+        done = true;
+        signal.removeEventListener('abort', onAbort);
+        await cancelling;
+        // Back to the pool as it came: the time limit on again, and any advisory lock released.
+        await client.query('discard all').catch(() => {});
+      }
+    });
+  }
+
   /** Closing a scoped handle only marks this handle closed; the underlying `SharedPgPool` stays open for other accounts. */
   close(): Promise<void> {
     this.closed = true;
@@ -264,9 +313,9 @@ class ScopedPoolSql implements Sql {
  * Standalone native async Postgres driver backed by its own `pg.Pool`. Useful in tests and scripts; multi-tenant
  * servers should prefer `SharedPgPool` so all accounts share one bounded pool.
  */
-export class ServerSql implements Sql {
+export class ServerSql implements SessionSql {
   private readonly shared: SharedPgPool;
-  private readonly inner: Sql;
+  private readonly inner: SessionSql;
 
   constructor(
     url: string,
@@ -294,6 +343,13 @@ export class ServerSql implements Sql {
 
   transaction<T>(fn: (tx: Sql) => Promise<T>): Promise<T> {
     return this.inner.transaction(fn);
+  }
+
+  session<T>(
+    signal: AbortSignal,
+    fn: (query: Sql['query']) => Promise<T>,
+  ): Promise<T> {
+    return this.inner.session(signal, fn);
   }
 
   async close(): Promise<void> {

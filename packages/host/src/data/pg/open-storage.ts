@@ -13,6 +13,7 @@ import {copyStorage, type CopyCount} from '../copy-storage';
 import {fileStorage, FileDocuments} from '../file-storage';
 import {BindingBackend} from '../host-bindings';
 import type {Storage} from '../storage';
+import {migrateDeferring} from './deferred-migrations';
 import {localPgUrl, openLocalPostgres} from './local-pg';
 import {migrate} from './migrations';
 import {importLegacyScratchpadJson} from './pg-scratchpad-storage';
@@ -64,23 +65,34 @@ export function dataState(dataDir: string): DataState {
   return existsSync(join(dataDir, DATABASE_DIR, IN_USE)) ? 'database' : 'files';
 }
 
-/** Opens the data folder's database, creating it and bringing its schema up to date as needed. */
-export async function openDatabase(dataDir: string): Promise<PgStorage> {
+/**
+ * Opens the data folder's database, creating it and bringing its schema up to date as needed. With `defer`, the slow
+ * steps of that are left for the storage's `finishUpgrade`.
+ */
+export async function openDatabase(
+  dataDir: string,
+  {defer = false}: {defer?: boolean} = {},
+): Promise<PgStorage> {
   const dir = join(dataDir, DATABASE_DIR);
   mkdirSync(dir, {recursive: true, mode: 0o700});
   const pgDir = join(dir, 'pg');
   const sharedLocalPg = Boolean(localPgUrl());
-  const sql = await openLocalPostgres(pgDir);
+  const opened = await openLocalPostgres(pgDir);
+  let sql: Sql = opened;
+  let finishUpgrade: (() => Promise<void>) | undefined;
 
   try {
-    await migrate(sql);
+    if (defer) {
+      ({sql, finish: finishUpgrade} = await migrateDeferring(opened));
+    } else await migrate(sql);
+
     await importLegacyScratchpadJson(new FileDocuments(dataDir), sql);
   } catch (err) {
     await sql.close().catch(() => {});
     throw err;
   }
 
-  return pgStorage(sql, {
+  const storage = pgStorage(sql, {
     workspace: records =>
       new BindingBackend(
         records,
@@ -92,17 +104,20 @@ export async function openDatabase(dataDir: string): Promise<PgStorage> {
     mirror: {names: MIRRORED, to: new FileDocuments(dataDir)},
     canFullVacuum: !sharedLocalPg,
   });
+
+  return finishUpgrade ? {...storage, finishUpgrade} : storage;
 }
 
 /**
  * The storage for this start, with the `database` flag as given. Turning it on copies the files into the database
  * and leaves them as they were; turning it off copies the database back into the files. Either copy runs again after a
  * crash part way, since the in-use mark only changes once it's done. Once the database is in use, stale or touched
- * files never override it.
+ * files never override it. With `defer`, a database already in use may come back with a `finishUpgrade` to call.
  */
 export async function openStorage(
   dataDir: string,
   database: boolean,
+  {defer = false}: {defer?: boolean} = {},
 ): Promise<OpenedStorage> {
   const mark = join(dataDir, DATABASE_DIR, IN_USE);
   const inUse = dataState(dataDir) === 'database';
@@ -133,7 +148,8 @@ export async function openStorage(
 
   if (inUse) await maybeRecoverSetAside(dataDir);
 
-  const db = await openDatabase(dataDir);
+  // Copying files in truncates every table, so nothing may be building on them.
+  const db = await openDatabase(dataDir, {defer: defer && inUse});
   if (inUse) return {storage: db, backend: 'database'};
   const started = performance.now();
 
