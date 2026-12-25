@@ -227,7 +227,7 @@ const READ_JS = [
   '    if (node.matches(interactive)) {',
   '      const ref = String(idx++);',
   '      node.setAttribute("data-loop-ref", ref);',
-  '      const label = (node.innerText || node.getAttribute("aria-label") || node.getAttribute("placeholder") || node.value || tag).replace(/\\\\s+/g, " ").trim().slice(0, 120);',
+  '      const label = (node.innerText || node.getAttribute("aria-label") || node.getAttribute("placeholder") || (node.type !== "password" && node.value) || tag).replace(/\\\\s+/g, " ").trim().slice(0, 120);',
   '      lines.push("[" + ref + "] " + tag + ": " + label);',
   '      return;',
   '    }',

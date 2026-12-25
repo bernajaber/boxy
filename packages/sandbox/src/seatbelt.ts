@@ -11,14 +11,24 @@ export function seatbeltAvailable(): boolean {
   return process.platform === 'darwin' && existsSync(SEATBELT_BIN);
 }
 
-/** Arguments for `sandbox-exec` that run `shell -c command` under a write-limited profile. */
+/**
+ * Arguments for `sandbox-exec` that run `shell -c command` under a write-limited profile. `readOnly` leaves only the
+ * temp folders writable, and not the parts of them that are in a mount.
+ */
 export function seatbeltArgs(
   shell: string,
   command: string,
   mounts: readonly Mount[],
   network: NetworkMode,
+  readOnly = false,
 ): string[] {
-  return ['-p', seatbeltProfile(mounts, network), shell, '-c', command];
+  return [
+    '-p',
+    seatbeltProfile(mounts, network, readOnly),
+    shell,
+    '-c',
+    command,
+  ];
 }
 
 export type NetworkMode = 'off' | 'git' | 'full';
@@ -104,10 +114,16 @@ function gitRules(folder: string): string[] {
 function seatbeltProfile(
   mounts: readonly Mount[],
   network: NetworkMode,
+  readOnly: boolean,
 ): string {
+  // Commits in a linked worktree write to its repository's `.git`, outside the mount.
+  const workspace = mounts.flatMap(m => [
+    m.path,
+    worktreeMetadata(m.path) ?? m.path,
+  ]);
+
   const writable = new Set<string>([
-    // Commits in a linked worktree write to its repository's `.git`, outside the mount.
-    ...mounts.flatMap(m => [m.path, worktreeMetadata(m.path) ?? m.path]),
+    ...(readOnly ? [] : workspace),
     realpathSync(tmpdir()),
     '/private/tmp',
     '/private/var/folders',
@@ -119,7 +135,7 @@ function seatbeltProfile(
   // tool's first run can create its cache directory instead of failing inside Seatbelt. Only caches, so a first run
   // that has to make the folder around one needs approval: the folders of Cargo, pnpm and Yarn also hold programs and
   // settings that the user's own shell runs.
-  if (home) {
+  if (home && !readOnly) {
     const dirs = [
       '.cache',
       '.npm',
@@ -148,11 +164,15 @@ function seatbeltProfile(
     }
   }
 
+  const subpaths = (dirs: Iterable<string>) =>
+    [...dirs].map(p => `(subpath ${quote(p)})`).join(' ');
+
   return [
     '(version 1)',
     '(allow default)',
     '(deny file-write*)',
-    `(allow file-write* ${[...writable].map(p => `(subpath ${quote(p)})`).join(' ')})`,
+    `(allow file-write* ${subpaths(writable)})`,
+    ...(readOnly ? [`(deny file-write* ${subpaths(workspace)})`] : []),
     '(allow file-write* (regex #"^/dev/"))',
     ...mounts.flatMap(m => gitRules(m.path)),
     ...networkRules(network),

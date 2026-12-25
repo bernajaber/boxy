@@ -167,6 +167,9 @@ export function runCommandTool({
           kind: 'exec',
           command,
           ...(summary && {summary}),
+          // Unasked under these policies means it was judged to only read; "auto" lets it write to the workspace.
+          ...(decision === 'allow' &&
+            (policy === 'read-only' || policy === 'ask') && {readOnly: true}),
         },
         ...(decision === 'deny' && {refusal: execRefusal(command)}),
       };
@@ -187,6 +190,8 @@ export function runCommandTool({
         (outside_sandbox || promoted) && sandbox.canEscalate,
       );
 
+      const readOnly = approved?.kind === 'exec' && approved.readOnly;
+
       const hint =
         DETACHES.test(command) && jobs
           ? `\n${scriptMode ? SCRIPT_DETACH_HINT : DETACH_HINT}`
@@ -198,6 +203,7 @@ export function runCommandTool({
           command,
           cwd,
           unsandboxed,
+          readOnly,
           background: Boolean(runInBackground),
           scriptMode,
           onOutput,
@@ -328,6 +334,7 @@ export function runCommandTool({
         signal,
         onChunk,
         ...(unsandboxed && {unsandboxed}),
+        ...(readOnly && {readOnly}),
       });
 
       const status = r.timedOut ? 'timed out' : `exit code ${r.exitCode}`;

@@ -54,6 +54,7 @@ export interface StartJob {
   command: string;
   cwd?: string;
   unsandboxed?: boolean;
+  readOnly?: boolean;
   /** True when the caller is explicitly starting a background job (checked against MAX_RUNNING_JOBS). */
   background?: boolean;
   /** Formats cap errors with script-mode tool names (`bg.stop` / `bg.wait`) when true. */
@@ -155,6 +156,7 @@ export class Job {
         signal: this.abort.signal,
         onChunk,
         ...(opts.unsandboxed && {unsandboxed: true}),
+        ...(opts.readOnly && {readOnly: true}),
       })
       .then(
         r => {

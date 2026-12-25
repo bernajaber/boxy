@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto';
+
 import {
   type AutoApprovalAction,
   type AutoApprovalDecision,
@@ -11,7 +13,6 @@ import {botForThread} from './composition/bots';
 import {decisionThreadModel} from './thread-model';
 
 const MAX_CACHE_ENTRIES = 200;
-const MAX_CACHE_KEY_INPUT = 500;
 
 type SmallModel = Pick<
   NonNullable<ReturnType<typeof decisionThreadModel>>,
@@ -23,18 +24,6 @@ export interface AutoGateDeps {
   isBot?: () => boolean;
   resolveSmall: () => SmallModel;
   classify?: typeof classifyAutoAction;
-}
-
-function stableInputKey(input: unknown): string {
-  try {
-    const raw = JSON.stringify(input ?? {});
-
-    return raw.length > MAX_CACHE_KEY_INPUT
-      ? raw.slice(0, MAX_CACHE_KEY_INPUT)
-      : raw;
-  } catch {
-    return String(input);
-  }
 }
 
 function cacheSet(
@@ -69,14 +58,12 @@ export function createAutoGate(deps: AutoGateDeps): Middleware {
       if (call.savedRule || gate.decision === 'deny') return gate;
 
       let target: AutoApprovalAction;
-      let cacheKey: string;
 
       if (gate.action.kind === 'exec') {
         if (gate.action.outsideSandbox) return gate;
         const cmd = gate.action.command.trim();
         if (!cmd || isSafe(cmd)) return gate;
         target = {kind: 'exec', command: cmd};
-        cacheKey = `exec:${cmd}`;
       } else if (gate.action.kind === 'mcp') {
         if (deps.isBot?.() || gate.readOnly) return gate;
         target = {
@@ -85,11 +72,13 @@ export function createAutoGate(deps: AutoGateDeps): Middleware {
           tool: gate.action.tool,
           input: gate.action.input,
         };
-
-        cacheKey = `mcp:${gate.action.server}:${gate.action.tool}:${stableInputKey(gate.action.input)}`;
       } else {
         return gate;
       }
+
+      const cacheKey = createHash('sha256')
+        .update(JSON.stringify(target))
+        .digest('hex');
 
       const cached = cache.get(cacheKey);
       if (cached) return applyDecision(gate, cached);

@@ -70,7 +70,9 @@ export const readScript = (
   };
   const label = el => {
     const t = el.tagName.toLowerCase();
-    const name = clean(el.getAttribute('aria-label') || el.textContent || el.value || el.placeholder || el.title || el.alt || el.name || '').slice(0, 120);
+    // The value names only a button: in a field it's what was typed, which for a password must stay on the page.
+    const caption = /^(submit|button|reset)$/.test(el.type) ? el.value : clean([...(el.labels || [])].map(l => l.textContent).join(' '));
+    const name = clean(el.getAttribute('aria-label') || el.textContent || caption || el.placeholder || el.title || el.alt || el.name || '').slice(0, 120);
     const st = states(el);
     if (t === 'a') return 'link "' + name + '"' + st;
     if (t === 'input') {

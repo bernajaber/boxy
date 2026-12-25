@@ -5,7 +5,7 @@ import {withTimeout} from '../../shared/signal.ts';
 import type {ProviderOptions} from './model-config.ts';
 import {withUsage} from './usage/meter.ts';
 
-const MAX_INPUT = 2000;
+const MAX_ACTION = 20_000;
 const MAX_REASON = 160;
 const DEFAULT_TIMEOUT_MS = 10_000;
 
@@ -46,27 +46,9 @@ const SCHEMA = z.object({
 });
 
 function formatAction(action: AutoApprovalAction): string {
-  if (action.kind === 'exec') {
-    const cmd =
-      action.command.length > MAX_INPUT
-        ? `${action.command.slice(0, MAX_INPUT)}\n[truncated]`
-        : action.command;
-
-    return `Type: shell command (sandboxed inside workspace)\nCommand: ${cmd}`;
-  }
-
-  let serialized: string;
-
-  try {
-    serialized = JSON.stringify(action.input ?? {});
-  } catch {
-    serialized = String(action.input);
-  }
-
-  if (serialized.length > MAX_INPUT)
-    serialized = `${serialized.slice(0, MAX_INPUT)}…`;
-
-  return `Type: connected tool call\nServer: ${action.server}\nTool: ${action.tool}\nInput: ${serialized}`;
+  return action.kind === 'exec'
+    ? `Type: shell command (sandboxed inside workspace)\nCommand: ${action.command}`
+    : `Type: connected tool call\nServer: ${action.server}\nTool: ${action.tool}\nInput: ${JSON.stringify(action.input ?? {})}`;
 }
 
 function cleanReason(text: string): string | undefined {
@@ -89,12 +71,18 @@ export async function classifyAutoAction(opts: {
   abortSignal?: AbortSignal;
   timeoutMs?: number;
 }): Promise<AutoApprovalDecision> {
+  const action = formatAction(opts.action);
+
+  // Judged whole or not at all: cutting it would hide what its end does.
+  if (action.length > MAX_ACTION)
+    return {decision: 'ask', reason: 'Too long to check automatically.'};
+
   const {output} = await withUsage({feature: 'auto-approval'}, () =>
     generateText({
       model: opts.model,
       providerOptions: opts.providerOptions,
       system: SYSTEM,
-      prompt: `<action>\n${formatAction(opts.action)}\n</action>`,
+      prompt: `<action>\n${action}\n</action>`,
       output: Output.object({
         name: 'auto_approval_decision',
         schema: SCHEMA,

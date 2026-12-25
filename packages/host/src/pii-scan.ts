@@ -4,8 +4,9 @@
  * watch's classifier; this is the floor that holds when no model is available.
  */
 
-const EMAIL =
-  /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/;
+// Tried only where a run of these characters starts: from each word in it, a long base64 string takes minutes.
+export const EMAIL =
+  /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/;
 
 const EMAIL_GLOBAL = new RegExp(EMAIL.source, 'g');
 
