@@ -1278,7 +1278,7 @@ export const invokes = {
       z.enum(['reveal', 'browser', 'default']),
     ]),
   ),
-  /** The full path on this computer of a saved `show_page` HTML file, or null when it isn't on disk. */
+  /** The full path on this computer of a saved `show_page` page, written out as one HTML file; null when it isn't saved. */
   pagePath: returns<string | null>()(
     z.tuple([Id, z.string().min(1).max(1000), z.string().min(1).max(4096)]),
   ),
