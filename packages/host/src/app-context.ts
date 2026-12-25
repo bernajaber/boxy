@@ -1106,13 +1106,6 @@ export class AppContext {
       },
     });
 
-    /** Sends what waited for a git change. A bot's messages go on waiting in a thread that is out of room. */
-    const resume = (threadId: string) => {
-      const full = this.threads.lastTurnStatus(threadId) === 'context-full';
-      if (!full || this.queue.list(threadId).some(m => !m.botQueue))
-        this.queue.resume(threadId);
-    };
-
     this.gitQueue = new GitQueue({
       busy: place => this.busyIn(place),
       placeOf: threadId => {
@@ -1133,10 +1126,7 @@ export class AppContext {
         push('gitJobFinished', outcome);
         this.loopEvents.gitFinished(outcome);
       },
-      onReleased: place => {
-        for (const id of this.threadsIn(place)) resume(id);
-      },
-      onFree: resume,
+      onFree: threadId => this.queue.resume(threadId),
     });
 
     const waitingFrom = new Map<string, string>();

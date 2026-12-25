@@ -229,11 +229,12 @@ export function worktreePlaces(ctx: AppContext) {
       place: string | (() => Promise<string>);
       /**
        * Asks the remote for what it needs, before a change that runs at once: no file changes yet, so messages still go
-       * out, however long it takes. `run` asks again, with little left to wait for.
+       * out, however long it takes.
        */
       fetch?: () => Promise<unknown>;
     },
-    run: () => Promise<WorktreeResult>,
+    /** `fetched` when `fetch` just ran. */
+    run: (fetched: boolean) => Promise<WorktreeResult>,
   ): Promise<WorktreeResult> {
     const places: GitPlace[] = [
       place,
@@ -256,7 +257,7 @@ export function worktreePlaces(ctx: AppContext) {
           place.projectId,
           places.map(p => p.worktreeId),
           place.placement,
-          run,
+          () => run(true),
         );
     }
 
@@ -295,7 +296,7 @@ export function worktreePlaces(ctx: AppContext) {
         label,
         place: placeName,
       },
-      run,
+      () => run(false),
     );
 
     return result(
@@ -1557,11 +1558,11 @@ export function worktreeService(ctx: AppContext) {
       fetch,
     };
 
-    return nowOrQueued({projectId, worktreeId, placement}, job, () =>
+    return nowOrQueued({projectId, worktreeId, placement}, job, fetched =>
       exclusive(projectId, placement, async () => {
         const m = machineFor(projectId, placement);
         assertIdle(projectId, [worktreeId]);
-        await fetch();
+        if (!fetched) await fetch();
         // Read again: it may have been removed while the remote was asked.
         const stored = worktree(project(projectId), worktreeId).repos;
         const repos = stored.map(r => ({...r}));
@@ -1630,7 +1631,9 @@ export function worktreeService(ctx: AppContext) {
           (await requireRoots(m)).map(
             async root =>
               (await m.g.hasUpstream(root)) &&
-              m.g.git(root, ['fetch', '-q']).catch(() => {}),
+              m.g
+                .git(root, ['fetch', '-q'], {GIT_TERMINAL_PROMPT: '0'})
+                .catch(() => {}),
           ),
         );
       },
