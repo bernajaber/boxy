@@ -157,13 +157,15 @@ export async function destroyThread(
   return true;
 }
 
+const atRest = (ctx: AppContext, t: ThreadMeta) =>
+  ctx.threads.status(t.id) === 'idle' && !ctx.isStartingTurn(t.id);
+
 /** Whether a thread is at rest in the archive since `cutoff` or longer. A bot's conversation never is. */
 const archivedSince = (ctx: AppContext, t: ThreadMeta, cutoff: number) =>
   typeof t.archivedAt === 'number' &&
   t.archivedAt <= cutoff &&
   !ctx.bots.ofThread(t.id) &&
-  ctx.threads.status(t.id) === 'idle' &&
-  !ctx.isStartingTurn(t.id);
+  atRest(ctx, t);
 
 /** Forgets a worktree that can't be removed because there's nothing left to remove. False when its folders are there. */
 async function forgetGoneWorktree(
@@ -236,8 +238,10 @@ export async function releaseArchivedWorktrees(
         threads.length > 0 &&
         store.draftWorktreeId !== worktreeId &&
         // An agent's review goes with the thread it reviews.
-        threads.every(t =>
-          archivedSince(ctx, store.thread(t.reviewOf ?? t.id) ?? t, cutoff),
+        threads.every(
+          t =>
+            atRest(ctx, t) &&
+            archivedSince(ctx, store.thread(t.reviewOf ?? t.id) ?? t, cutoff),
         )
       );
     };
@@ -246,14 +250,18 @@ export async function releaseArchivedWorktrees(
     const unused = async () =>
       left() && !(await holdsWork(ctx, projectId, worktreeId)) && left();
 
-    if (!left()) continue;
+    // Asked again under the git lock, which one that stays needn't take: it refuses the user's own git work.
+    if (!(await unused())) continue;
 
     try {
       if (await worktreeService(ctx).release(projectId, worktreeId, unused))
         released.push(worktreeId);
     } catch (err) {
       console.warn(`Couldn't remove worktree ${worktreeId}:`, err);
-      if (left() && (await forgetGoneWorktree(ctx, projectId, worktreeId)))
+      if (
+        (await unused()) &&
+        (await forgetGoneWorktree(ctx, projectId, worktreeId))
+      )
         released.push(worktreeId);
     }
   }
