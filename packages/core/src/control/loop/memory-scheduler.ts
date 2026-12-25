@@ -242,6 +242,13 @@ export class MemoryScheduler {
     });
   }
 
+  /** Has the turn wait for the observation being written, if any. Throws when the turn is stopped; it's still written. */
+  private async observed(): Promise<void> {
+    const signal = this.host.signal();
+    await this.drain(signal);
+    signal?.throwIfAborted();
+  }
+
   /** Stops the scheduled retry, if any. */
   dispose(): void {
     clearTimeout(this.retryTimer);
@@ -334,7 +341,7 @@ export class MemoryScheduler {
     // An observation still being written covers more; resuming from the one before would leave it unused. Merely
     // crowded, the turn doesn't hold up for it: the next turn starts from it.
     if (this.observing && full !== 'crowded') {
-      await this.observing;
+      await this.observed();
       found = latestObservation(messages.slice(0, turnStart)) ?? found;
     }
 
@@ -528,7 +535,7 @@ export class MemoryScheduler {
     }
 
     if (tooFull() && this.observing) {
-      await this.observing;
+      await this.observed();
       await this.continueMidTurn(turnStart);
     }
 
@@ -538,7 +545,7 @@ export class MemoryScheduler {
     if (tooFull()) {
       if (this.worthBlockingMidTurn(turnStart, memory)) {
         this.observe(true, this.midTurnCovers(turnStart), false, true);
-        await this.observing;
+        await this.observed();
         await this.continueMidTurn(turnStart);
       }
     } else if (
@@ -616,7 +623,7 @@ export class MemoryScheduler {
     const {messages} = this.host;
 
     if (this.observing) {
-      await this.observing;
+      await this.observed();
       if (await this.continueMidTurn(turnStart)) return true;
     }
 
@@ -633,7 +640,7 @@ export class MemoryScheduler {
         return false;
 
       this.observe(true, this.midTurnCovers(turnStart, true), false, true);
-      await this.observing;
+      await this.observed();
 
       return this.continueMidTurn(turnStart);
     }
@@ -765,7 +772,7 @@ export class MemoryScheduler {
    */
   async condense(turnStart: number, signal?: AbortSignal): Promise<boolean> {
     if (signal?.aborted) return false;
-    await this.observing;
+    await this.observed();
 
     while (true) {
       if (signal?.aborted) return false;
@@ -776,7 +783,7 @@ export class MemoryScheduler {
 
       if (covered >= turnStart) return true;
       this.observe(true, turnStart, false, true);
-      await this.observing;
+      await this.observed();
 
       const after =
         latestObservation(this.host.messages.slice(0, turnStart))?.observation
