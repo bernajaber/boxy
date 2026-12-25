@@ -506,3 +506,43 @@ test('workspace.json is not read back as saved when its write failed', async () 
     rmSync(dir, {recursive: true, force: true});
   }
 });
+
+test('an order saved while a new record is not is saved again once it is', async t => {
+  t.mock.method(console, 'error', () => {});
+  const backend = new FailingBackend();
+  const store = await DataStore.open(backend, specs);
+  const item = (id: string): Item => ({id, name: id});
+  store.records<Item>('items').push(item('a'), item('b'));
+  store.commit();
+  await store.flush();
+
+  backend.failures = 1;
+  store.replace('items', [item('first'), ...store.records<Item>('items')]);
+  store.commit();
+  store.records<Item>('items').push(item('last'));
+  store.commit();
+  await store.flush();
+
+  assert.deepEqual(
+    ((await backend.load('items')) as Item[]).map(i => i.id),
+    ['first', 'a', 'b', 'last'],
+  );
+});
+
+test('a write that landed is not tried again when only its version is unknown', async () => {
+  class NoVersionBackend extends MemoryBackend {
+    override async collectionVersion(kind: string): Promise<number> {
+      if (this.writes > 0) throw new Error('offline');
+
+      return super.collectionVersion(kind);
+    }
+  }
+
+  const backend = new NoVersionBackend();
+  const store = await DataStore.open(backend, specs);
+  store.records<Item>('items').push({id: 'a', name: 'A'});
+  store.commit();
+  await store.flush();
+  await store.flush();
+  assert.equal(backend.writes, 1);
+});
