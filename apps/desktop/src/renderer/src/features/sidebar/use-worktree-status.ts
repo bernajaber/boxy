@@ -7,6 +7,7 @@ import type {
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 
 import {shareStructure} from '@/app/share-structure';
+import {prLookups} from '@/features/changes/use-branch-data';
 import {host} from '@/lib/host';
 
 type PrTarget = Pick<ThreadSummary, 'projectId' | 'placement' | 'worktreeId'>;
@@ -88,6 +89,7 @@ const POLL_MS = 65_000;
 // Check for reviews and CI finishing while Loop stays focused. Match the host's branch cache.
 function watchPrs(load: () => Promise<void>, poll: boolean) {
   window.addEventListener('focus', load);
+  prLookups.add(load);
   const interval =
     poll &&
     setInterval(() => {
@@ -96,6 +98,7 @@ function watchPrs(load: () => Promise<void>, poll: boolean) {
 
   return () => {
     window.removeEventListener('focus', load);
+    prLookups.delete(load);
     if (interval) clearInterval(interval);
   };
 }
@@ -145,18 +148,18 @@ function useRefreshThreadPrs(
 
     if (!requests.length) return;
     let cancelled = false;
-    let loading = false;
+    let latest = 0;
 
     const load = async () => {
-      if (loading) return;
-      loading = true;
+      const mine = ++latest;
 
       for (const {projectId, placement, ids} of requests) {
         const next = await host
           .getWorktreePrs(projectId, placement, ids)
           .catch(() => null);
 
-        if (cancelled) return;
+        // A newer load asks for them all again.
+        if (cancelled || mine !== latest) return;
         if (!next) continue;
 
         saveWorktreePrs(projectId, placement, {
@@ -167,8 +170,6 @@ function useRefreshThreadPrs(
         // An answer that changed nothing keeps the object the list already drew from.
         setPrs(prev => shareStructure(prev, {...prev, ...next}));
       }
-
-      loading = false;
     };
 
     const timer = setTimeout(() => void load(), REFRESH_DELAY_MS);
