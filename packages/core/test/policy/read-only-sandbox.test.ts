@@ -13,8 +13,9 @@ import {Jobs} from '../../src/execution/jobs.ts';
 import {Session} from '../../src/index.ts';
 import {callsStep, textStep} from '../helpers.ts';
 
+const mac = process.platform === 'darwin';
 const skip =
-  process.platform !== 'darwin' && 'only Seatbelt can refuse the writes';
+  !mac && !existsSync('/usr/bin/bwrap') && 'needs Seatbelt or Bubblewrap';
 
 /** Runs `git diff` in a repository whose own config has git start a program that writes to the workspace. */
 async function diffIn(policy: ApprovalPolicy, jobs?: Jobs) {
@@ -34,7 +35,10 @@ async function diffIn(policy: ApprovalPolicy, jobs?: Jobs) {
         textStep('done'),
       ],
     }),
-    sandbox: new LocalSandbox({root: dir}),
+    sandbox: new LocalSandbox({
+      root: dir,
+      isolation: mac ? 'seatbelt' : 'bubblewrap',
+    }),
     policy,
     ...(jobs && {jobs}),
     onEvent: e => void events.push(e),
