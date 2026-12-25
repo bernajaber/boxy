@@ -1,5 +1,6 @@
 import {basename, dirname, join} from 'node:path';
 
+import {GIT_FAILED, HostError} from '@n8n-werk/protocol/host-api/errors';
 import type {
   BranchStatus,
   RepoBranchStatus,
@@ -521,7 +522,9 @@ export async function checkoutLocal(
           .catch(log.ignore(`Rolling back: deleting branch ${branch}`));
     }
 
-    throw err;
+    throw new HostError(err instanceof Error ? err.message : String(err), {
+      code: GIT_FAILED,
+    });
   }
 }
 

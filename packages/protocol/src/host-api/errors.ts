@@ -30,6 +30,9 @@ export function hostErrorInfo(err: unknown): HostErrorInfo | undefined {
   return err.detail ? {code: err.code, detail: err.detail} : {code: err.code};
 }
 
+/** Git itself failed at a change, so an agent can look into it. Without it, the host refused before git ran. */
+export const GIT_FAILED = 'git.failed';
+
 const TRAILER = '\n\u2063loop-error:';
 
 /** `message`, with `info` appended for transports that keep only the message. */

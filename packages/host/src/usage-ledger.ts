@@ -188,6 +188,7 @@ export class UsageLedger {
   private readonly logs: EntryLog;
   private loaded = false;
   private loading: Promise<void> | null = null;
+  private importing: Promise<void> | null = null;
   private pendingWrite: Promise<void> = Promise.resolve();
   private readonly entries = new Map<string, UsageEntry>();
   private readonly hourlyEntries = new Map<string, UsageHourlyEntry>();
@@ -241,7 +242,7 @@ export class UsageLedger {
 
     const next = this.pendingWrite.then(async () => {
       try {
-        // Loaded first, so the import of threads' logs from before the ledger can't also count this call.
+        // Loaded first, so the load can't read this call back and count it again.
         await this.load();
         const knownPrev = this.streamVersions.get(stream) ?? 0;
         const currentBefore = await this.docs.version(stream);
@@ -440,7 +441,7 @@ export class UsageLedger {
   }
 
   private async doLoad(): Promise<void> {
-    await this.importLegacy();
+    await this.ensureImported();
     const botOf = this.bots?.();
     const cutoff = this.hourlyCutoff();
 
@@ -508,6 +509,16 @@ export class UsageLedger {
 
     this.pruneHourly(cutoff);
     this.loaded = true;
+  }
+
+  /** Settles once calls from before the ledger are in it. One made before that may be imported as well as recorded. */
+  ensureImported(): Promise<void> {
+    this.importing ??= this.importLegacy().catch(err => {
+      this.importing = null;
+      throw err;
+    });
+
+    return this.importing;
   }
 
   /**
