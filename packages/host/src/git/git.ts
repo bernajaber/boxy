@@ -521,6 +521,13 @@ export class Git {
     ref: string,
     strategy: Strategy,
   ): Promise<string[]> {
+    // Git refuses to start over an unfinished merge, and the abort below would then throw away the user's resolution.
+    const unfinished = await this.integrationInProgress(cwd);
+    if (unfinished)
+      throw new Error(
+        `This checkout has an unfinished ${unfinished}. Finish or abort it first.`,
+      );
+
     try {
       await this.git(
         cwd,

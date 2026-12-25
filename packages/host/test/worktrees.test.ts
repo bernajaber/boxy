@@ -732,6 +732,40 @@ test('preferRemoteDefault falls back to local default branch when there is no re
   assert.equal(await currentBranch(r!.path), 'feat-local');
 });
 
+test('mergeWorktrees keeps a merge the user already resolved in the main checkout', async () => {
+  const {root, dir} = repo();
+  const [a] = await createWorktrees([root], dir('a'), 'feat-a');
+  const [b] = await createWorktrees([root], dir('b'), 'feat-b');
+  commit(a!.path, 'a.txt', 'from a\n');
+  commit(b!.path, 'b.txt', 'from b\n');
+  commit(root, 'a.txt', 'from main\n');
+
+  const options = {commit: false, switchMain: false};
+  const first = await mergeWorktrees([a!], options);
+  assert.deepEqual(first.conflicts, ['app/a.txt']);
+
+  // Resolved and staged, but not committed yet.
+  writeFileSync(path.join(root, 'a.txt'), 'resolved by hand\n');
+  sh(root, 'add', 'a.txt');
+  const mergeHead = sh(root, 'rev-parse', 'MERGE_HEAD');
+
+  await assert.rejects(mergeWorktrees([b!], options), /unfinished|abort/i);
+
+  assert.equal(
+    readFileSync(path.join(root, 'a.txt'), 'utf8'),
+    'resolved by hand\n',
+  );
+
+  assert.equal(sh(root, 'rev-parse', 'MERGE_HEAD'), mergeHead);
+
+  await assert.rejects(
+    localRepos.integrate(root, 'feat-b', 'merge'),
+    /unfinished merge/,
+  );
+
+  assert.equal(sh(root, 'rev-parse', 'MERGE_HEAD'), mergeHead);
+});
+
 test('syncWorktrees and mergeWorktrees fail with a clear message when a rebase is already paused on conflicts', async () => {
   const {root, dir} = repo();
   const [r] = await createWorktrees([root], dir('conflict-rebase'), 'feat');

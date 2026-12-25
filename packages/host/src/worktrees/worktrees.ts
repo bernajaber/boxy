@@ -677,8 +677,15 @@ export async function mergeWorktrees(
     if (!(await g.exists(r.path)))
       throw new Error(`${name(r.repoRoot)}'s worktree folder is missing.`);
     await assertNoIntegrationInProgress(r, g);
-    const dirty = (await g.changedFiles(r.path)).length > 0;
     const here = await g.currentBranch(r.repoRoot);
+
+    // The merge runs in the main checkout, which may still hold an earlier one the user is finishing by hand.
+    await assertNoIntegrationInProgress(
+      {...r, path: r.repoRoot, branch: here ?? 'detached HEAD'},
+      g,
+    );
+
+    const dirty = (await g.changedFiles(r.path)).length > 0;
 
     if (dirty && !options.commit) {
       needCommit = true;
