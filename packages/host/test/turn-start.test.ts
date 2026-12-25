@@ -76,7 +76,7 @@ async function setup(
 
   t.after(async () => {
     await host.dispose();
-    rmSync(dir, {recursive: true, force: true});
+    rmSync(dir, {recursive: true, force: true, maxRetries: 10});
   });
 
   await client.invoke('createProject', {
@@ -174,7 +174,7 @@ async function sharedStorage(t: TestContext, database: boolean) {
   const {storage} = await openStorage(dir, database);
   t.after(async () => {
     await storage.close();
-    rmSync(dir, {recursive: true, force: true});
+    rmSync(dir, {recursive: true, force: true, maxRetries: 10});
   });
 
   return {storage: {...storage, close: async () => {}}};
