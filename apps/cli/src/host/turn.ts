@@ -2,12 +2,15 @@ import type {HostClient} from '@n8n-werk/host';
 import type {ClientMsg, CoreEvent} from '@n8n-werk/protocol';
 
 export type CardEvent = Extract<CoreEvent, {type: 'approval.request'}>;
-type TurnFinished = Extract<CoreEvent, {type: 'turn.finished'}>;
+export type TurnFinished = Extract<CoreEvent, {type: 'turn.finished'}>;
 /** The user's (or the policy's) answer to a card. */
 export type CardAnswer = Omit<
   Extract<ClientMsg, {type: 'approval.respond'}>,
   'type' | 'requestId'
 >;
+
+/** Said when the app, or the `boxy` whose host this is, quit. */
+export const HOST_LOST = 'Lost the connection to the Boxy host.';
 
 export interface TurnIo {
   /** Every event of the thread, in order. */
@@ -17,7 +20,7 @@ export interface TurnIo {
 }
 
 export interface FollowedTurn {
-  /** The thread's turn ending. */
+  /** The thread's turn ending; fails when the host goes away first. */
   done: Promise<TurnFinished>;
   /** Stops following without waiting for the end. */
   stop(): void;
@@ -36,7 +39,8 @@ export function followTurn(
 
   let cards = Promise.resolve();
 
-  const done = new Promise<TurnFinished>(resolve => {
+  const done = new Promise<TurnFinished>((resolve, reject) => {
+    void client.closed.then(() => reject(new Error(HOST_LOST)));
     off = client.on('event', event => {
       if (event.sessionId !== threadId) return;
       io.onEvent?.(event);
@@ -60,6 +64,9 @@ export function followTurn(
       }
     });
   });
+
+  // Whoever stopped following, or failed to start the turn, isn't waiting for it.
+  done.catch(() => {});
 
   return {done, stop: () => off()};
 }
