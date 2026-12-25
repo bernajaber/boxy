@@ -477,6 +477,7 @@ export async function createHost({
           1_000,
         );
       } finally {
+        store.file.store.stopRetrying();
         await kept.close();
       }
     },
