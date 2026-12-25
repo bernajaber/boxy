@@ -1335,6 +1335,11 @@ export class AppContext {
     let session;
 
     try {
+      // The import reads threads' logs, which mustn't have this turn's calls yet: those are recorded as they end.
+      await this.usage.ensureImported().catch(err => {
+        console.warn("Couldn't import usage from before the ledger:", err);
+      });
+
       const acquired = await this.store.acquireThreadLease(
         threadId,
         TURN_LEASE_TTL_MS,

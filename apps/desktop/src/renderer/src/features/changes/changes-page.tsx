@@ -532,6 +532,7 @@ export function ChangesPage({
                 <>
                   <GroupSeparator />
                   <CommitMenu
+                    key={review.threadId}
                     git={git}
                     running={running}
                     onAskAgent={onAskAgent}

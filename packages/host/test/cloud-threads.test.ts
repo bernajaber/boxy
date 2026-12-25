@@ -541,6 +541,17 @@ test('cloud-only claim clears local-only worktreeId, blocks active remote lease,
   assert.equal(promoted.worktreeId, null);
   await cloud.context.store.saveThread(thread.id, {history: [], events: []});
 
+  // The cloud turn can't start without a GitHub token, and gives its lease back.
+  const deadline = Date.now() + 10_000;
+
+  while (
+    cloud.context.isStartingTurn(thread.id) ||
+    (await cloud.context.store.threadLeaseOwner(thread.id))
+  ) {
+    assert.ok(Date.now() < deadline, 'the cloud turn still holds its lease');
+    await new Promise(resolve => setImmediate(resolve));
+  }
+
   // 4. Desktop reloads from storage: without reclaiming, desktop cannot write; messaging reclaims ownership cleanly.
   await desktop.context.syncFromDisk();
   await assert.rejects(
