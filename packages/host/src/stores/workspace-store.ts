@@ -752,7 +752,6 @@ export class WorkspaceStore {
     events: CoreEvent[];
     history: History | null;
     recovered: boolean;
-    heldElsewhere?: boolean;
     version?: number;
     size?: number;
   }> {
@@ -842,6 +841,11 @@ export class WorkspaceStore {
     if (!thread) return;
     this.ensureOwner(thread);
     await this.files.appendJournal(id, entry);
+  }
+
+  /** Whether a turn's journal is kept: one is running, was cut off, or couldn't be saved when it ended. */
+  async hasJournal(id: string): Promise<boolean> {
+    return (await this.files.journal(id)).length > 0;
   }
 
   /** This host's unique identifier, used for thread ownership and write leases. */

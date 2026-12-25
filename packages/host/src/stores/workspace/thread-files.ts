@@ -209,8 +209,6 @@ export class ThreadFiles {
     events: CoreEvent[];
     history: History | null;
     recovered: boolean;
-    /** Another host is in the middle of a turn, so its journal isn't in `events`. */
-    heldElsewhere?: boolean;
     version?: number;
     size?: number;
   }> {
@@ -222,14 +220,7 @@ export class ThreadFiles {
         journal.length === 0 ||
         (await this.log.writtenElsewhere(id, journal))
       ) {
-        return {
-          events,
-          history: null,
-          recovered: false,
-          heldElsewhere: journal.length > 0,
-          version,
-          size,
-        };
+        return {events, history: null, recovered: false, version, size};
       }
 
       if (this.log.recover && (!beforeRecover || beforeRecover())) {
@@ -266,7 +257,6 @@ export class ThreadFiles {
         events: readResult.events,
         history: readResult.history,
         recovered: false,
-        heldElsewhere: journal.length > 0,
       };
     }
 
