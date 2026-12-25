@@ -1,10 +1,20 @@
 import assert from 'node:assert/strict';
-import {test} from 'node:test';
+import {join} from 'node:path';
+import {before, test} from 'node:test';
 
-import {createElement} from 'react';
+import {createElement, type ComponentType} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 
-import {FileTree} from '../src/renderer/src/components/file-tree.tsx';
+const COMPONENTS = join(import.meta.dirname, '../src/renderer/src/components');
+
+// By path, since the tests are type-checked without JSX.
+let FileTree: ComponentType<{output: string}>;
+
+before(async () => {
+  ({FileTree} = (await import(join(COMPONENTS, 'file-tree.tsx'))) as {
+    FileTree: ComponentType<{output: string}>;
+  });
+});
 
 /** The text of a listing as shown, one piece per element. */
 const shown = (output: string) =>
