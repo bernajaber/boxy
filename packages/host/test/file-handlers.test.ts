@@ -194,6 +194,21 @@ test('saving an existing file still needs it to exist', async () => {
   assert.equal(existsSync(join(root, 'missing.ts')), false);
 });
 
+test("saving over a file that isn't UTF-8 is refused and leaves it as it was", async () => {
+  const {handlers} = setup();
+  const latin1 = Buffer.from('café\n', 'latin1');
+  writeFileSync(join(root, 'old.txt'), latin1);
+  const shown = await handlers.readFile('app/old.txt');
+  assert.ok(shown.type === 'text');
+
+  await assert.rejects(
+    handlers.saveFile('app/old.txt', `${shown.text}more\n`, shown.text),
+    /app\/old\.txt isn't UTF-8/,
+  );
+
+  assert.deepEqual(readFileSync(join(root, 'old.txt')), latin1);
+});
+
 test('saveFileAsset writes image bytes, deduplicates collisions, and rejects non-images or escapes', async () => {
   const {handlers, userEdits} = setup();
   const png = Buffer.from([

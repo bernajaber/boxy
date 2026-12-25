@@ -7,6 +7,7 @@ import {
   matchLineNumbers,
   nearestLineHint,
 } from './edit-diagnostics.ts';
+import {readForEdit} from './read-for-edit.ts';
 
 const Edit = z.object({
   old_string: z.string().min(1),
@@ -93,7 +94,7 @@ export const multiEdit = toolFromDef({
   },
   files: ({path}) => [path],
   async run({path: p, edits}, {sandbox}) {
-    const text = await sandbox.readFile(p);
+    const text = await readForEdit(sandbox, p);
     const result = applyEdits(text, edits);
     if (!result.ok) return fail(`${p}: ${result.error}`);
     await sandbox.writeFile(p, result.text);

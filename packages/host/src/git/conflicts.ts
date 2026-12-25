@@ -29,6 +29,8 @@ async function readText(g: Git, path: string): Promise<string | null> {
     const text = await g.host.readFile(path);
     // A NUL byte early on means binary, as git judges it.
     if (text.slice(0, 8000).includes('\0')) return null;
+    // A file that isn't UTF-8 grows when decoded; saving that text would damage its characters.
+    if (Buffer.byteLength(text) !== size) return null;
 
     return text;
   } catch {

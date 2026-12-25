@@ -7,6 +7,7 @@ import {
   matchLineNumbers,
   nearestLineHint,
 } from './edit-diagnostics.ts';
+import {readForEdit} from './read-for-edit.ts';
 
 export const editFile = toolFromDef({
   description:
@@ -38,7 +39,7 @@ export const editFile = toolFromDef({
       );
     }
 
-    const text = await sandbox.readFile(p);
+    const text = await readForEdit(sandbox, p);
     const count = text.split(old_string).length - 1;
 
     if (count === 0) {
