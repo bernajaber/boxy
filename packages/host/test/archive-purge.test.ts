@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
+  rmSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -51,6 +53,28 @@ function testEnv(dataDir: string): HostEnv {
   };
 }
 
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
+    cwd,
+    encoding: 'utf8',
+  });
+
+function initRepo(path: string): void {
+  execFileSync('git', ['init', '-q', '-b', 'main', path]);
+  git(path, 'commit', '-q', '--allow-empty', '-m', 'init');
+}
+
+/** One pass of the purge, removing worktrees the way the host does. */
+const purge = (host: Awaited<ReturnType<typeof createHost>>, now: number) =>
+  purgeExpiredArchivedThreads(host.context, {
+    now,
+    removeWorktree: (projectId, worktreeId) =>
+      host.handlers.removeWorktree(projectId, worktreeId, {
+        threads: 'local',
+        force: false,
+      }),
+  });
+
 /** Waits for cleanup that runs in the background; the assertions after it say what's missing when it never comes. */
 async function eventually(done: () => Promise<boolean>): Promise<void> {
   for (let i = 0; i < 200 && !(await done()); i++)
@@ -58,7 +82,7 @@ async function eventually(done: () => Promise<boolean>): Promise<void> {
 }
 
 describe('archived thread auto-purge', () => {
-  it('purges threads archived > 3 days along with DB rows, leases, local/legacy files, blobs, pages, drafts, and dirty worktrees', async () => {
+  it('purges threads archived > 3 days along with DB rows, leases, local/legacy files, blobs, pages, drafts, and worktrees', async () => {
     const root = await mkdtemp(join(tmpdir(), 'loop-archive-purge-'));
     const dataDir = join(root, 'data');
     const folderA = join(root, 'repo-a');
@@ -98,10 +122,9 @@ describe('archived thread auto-purge', () => {
 
       const wtExpiredDir = join(dataDir, 'worktrees', project.id, 'wt-expired');
       const wtKeptDir = join(dataDir, 'worktrees', project.id, 'wt-kept');
-      mkdirSync(wtExpiredDir, {recursive: true});
-      mkdirSync(wtKeptDir, {recursive: true});
-      // Dirty uncommitted file inside the worktree to confirm force removal.
-      writeFileSync(join(wtExpiredDir, 'dirty.txt'), 'uncommitted');
+      initRepo(folderA);
+      git(folderA, 'worktree', 'add', '-q', '-b', 'feat/expired', wtExpiredDir);
+      git(folderA, 'worktree', 'add', '-q', '-b', 'feat/kept', wtKeptDir);
 
       store.addWorktree(project.id, {
         id: 'wt-expired',
@@ -228,7 +251,7 @@ describe('archived thread auto-purge', () => {
         }),
       );
 
-      const res = await purgeExpiredArchivedThreads(host.context, {now});
+      const res = await purge(host, now);
 
       assert.deepEqual(
         res.deletedThreads.sort(),
@@ -282,7 +305,7 @@ describe('archived thread auto-purge', () => {
         `threads/${recentArchived.id}/keep.txt`,
       ]);
 
-      // Dirty orphaned worktree removed; worktree with recent archived thread kept.
+      // Orphaned worktree removed; worktree with recent archived thread kept.
       assert.equal(existsSync(wtExpiredDir), false);
       assert.equal(existsSync(wtKeptDir), true);
       const updatedProject = store.project(project.id);
@@ -299,6 +322,193 @@ describe('archived thread auto-purge', () => {
       assert.equal(viewState.drafts[expiredMain.id], undefined);
       assert.equal(viewState.draftsAt[expiredMain.id], undefined);
       assert.equal(viewState.drafts[activeThread.id], 'keep active draft');
+    } finally {
+      await host.dispose();
+      await rm(root, {recursive: true, force: true});
+    }
+  });
+
+  it('keeps expired threads whose worktree has unsaved work, until it is saved', async () => {
+    const cwd = process.cwd();
+    const root = await mkdtemp(join(tmpdir(), 'loop-purge-worktrees-'));
+    const dataDir = join(root, 'data');
+    const repo = join(root, 'app');
+    const goneRepo = join(root, 'gone');
+    mkdirSync(dataDir, {recursive: true});
+    initRepo(repo);
+    initRepo(goneRepo);
+
+    const host = await createHost({
+      env: testEnv(dataDir),
+      loadCatalog: false,
+      storage: memoryStorage(),
+    });
+
+    try {
+      const {store} = host.context;
+      const project = store.createProject({
+        name: 'App',
+        sources: [{kind: 'folder', path: repo}],
+      });
+
+      const now = 1_800_000_000_000;
+      const archivedAt = now - ARCHIVE_RETENTION_MS - 1;
+      const at = (id: string) =>
+        join(dataDir, 'worktrees', project.id, id, 'app');
+
+      const add = (id: string, repoRoot = repo) => {
+        git(repoRoot, 'worktree', 'add', '-q', '-b', id, at(id));
+        store.addWorktree(project.id, {
+          id,
+          createdAt: 1,
+          repos: [{repoRoot, path: at(id), branch: id, baseBranch: 'main'}],
+        });
+      };
+
+      const expiredIn = (id: string) => {
+        const thread = store.createThread(project.id, id, undefined, id);
+        store.updateThread(thread.id, {archivedAt});
+
+        return thread.id;
+      };
+
+      const work = (id: string) =>
+        writeFileSync(join(at(id), 'new.txt'), 'only copy');
+
+      const worktrees = () =>
+        store.project(project.id)!.worktrees!.map(w => w.id);
+
+      add('dirty');
+      work('dirty');
+      const dirty = [expiredIn('dirty'), expiredIn('dirty')];
+      // Goes with the thread it reviews, so it's no way back.
+      store.createThread(project.id, 'Review', undefined, 'dirty', 'local', {
+        reviewOf: dirty[0]!,
+      });
+
+      // Made on another computer that shares this workspace: its folder isn't here. An empty path is where the host runs,
+      // which has nothing unsaved.
+      initRepo(join(root, 'unrelated'));
+      process.chdir(join(root, 'unrelated'));
+      store.addWorktree(project.id, {
+        id: 'elsewhere',
+        createdAt: 1,
+        repos: [{repoRoot: '', path: '', branch: 'x', baseBranch: 'main'}],
+      });
+
+      const elsewhere = expiredIn('elsewhere');
+
+      // A cloud machine that can't be reached now.
+      store.updateCloud(project.id, {boxId: 'box'});
+      store.addWorktree(project.id, {
+        id: 'cloud',
+        createdAt: 1,
+        placement: 'cloud',
+        repos: [
+          {repoRoot: '/app', path: '/wt/app', branch: 'c', baseBranch: 'main'},
+        ],
+      });
+
+      const cloud = expiredIn('cloud');
+
+      // A thread that isn't expired is the way back to it, so the expired one isn't needed for that.
+      add('shared');
+      work('shared');
+      const shared = expiredIn('shared');
+      store.createThread(project.id, 'Active', undefined, 'shared');
+
+      // Neither its folder nor its repository is there any more.
+      add('gone', goneRepo);
+      const gone = expiredIn('gone');
+      rmSync(at('gone'), {recursive: true});
+      rmSync(goneRepo, {recursive: true});
+
+      let res = await purge(host, now);
+      assert.deepEqual(res.deletedThreads.sort(), [shared, gone, cloud].sort());
+      assert.deepEqual(res.removedWorktrees, ['gone']);
+      const left = ['dirty', 'elsewhere', 'cloud', 'shared'];
+      assert.deepEqual(worktrees().sort(), left.sort());
+      assert.ok(store.thread(elsewhere));
+      assert.ok(dirty.every(id => store.thread(id)?.archivedAt));
+      assert.ok(existsSync(join(at('dirty'), 'new.txt')));
+      assert.ok(existsSync(join(at('shared'), 'new.txt')));
+
+      git(at('dirty'), 'add', '.');
+      git(at('dirty'), 'commit', '-qm', 'saved');
+      res = await purge(host, now);
+      assert.deepEqual(res.deletedThreads.sort(), dirty.sort());
+      assert.deepEqual(res.removedWorktrees, ['dirty']);
+      assert.equal(existsSync(at('dirty')), false);
+      assert.match(git(repo, 'log', '--format=%s', 'dirty'), /^saved/);
+    } finally {
+      process.chdir(cwd);
+      await host.dispose();
+      await rm(root, {recursive: true, force: true});
+    }
+  });
+
+  it('leaves a worktree that gets work while its threads are purged', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'loop-purge-race-'));
+    const dataDir = join(root, 'data');
+    const repo = join(root, 'app');
+    mkdirSync(dataDir, {recursive: true});
+    initRepo(repo);
+
+    const host = await createHost({
+      env: testEnv(dataDir),
+      loadCatalog: false,
+      storage: memoryStorage(),
+    });
+
+    try {
+      const {store} = host.context;
+      const project = store.createProject({name: 'App', sources: []});
+      const path = join(dataDir, 'worktrees', project.id, 'wt', 'app');
+      git(repo, 'worktree', 'add', '-q', '-b', 'wt', path);
+      store.addWorktree(project.id, {
+        id: 'wt',
+        createdAt: 1,
+        repos: [{repoRoot: repo, path, branch: 'wt', baseBranch: 'main'}],
+      });
+
+      const thread = store.createThread(project.id, 'Old', undefined, 'wt');
+      store.updateThread(thread.id, {archivedAt: 1});
+      git(path, 'commit', '-q', '--allow-empty', '-m', 'more');
+
+      // Taken over by another workspace while the thread is being deleted, which git can't tell.
+      const remove = store.deleteThread.bind(store);
+
+      store.deleteThread = async id => {
+        store.createProject({name: 'B', sources: [{kind: 'folder', path}]});
+        await remove(id);
+      };
+
+      const res = await purge(host, Date.now());
+      assert.deepEqual(res.deletedThreads, [thread.id]);
+      assert.deepEqual(res.removedWorktrees, []);
+      assert.ok(existsSync(path));
+      assert.equal(store.project(project.id)!.worktrees!.length, 1);
+
+      // Or it gets a file at the last moment.
+      const late = store.createThread(project.id, 'Late', undefined, 'wt');
+      store.updateThread(late.id, {archivedAt: 1});
+      store.deleteThread = remove;
+      store.deleteProject(store.projects.find(p => p.name === 'B')!.id);
+      const again = await purgeExpiredArchivedThreads(host.context, {
+        removeWorktree: (projectId, worktreeId) => {
+          writeFileSync(join(path, 'new.txt'), 'only copy');
+
+          return host.handlers.removeWorktree(projectId, worktreeId, {
+            threads: 'local',
+            force: false,
+          });
+        },
+      });
+
+      assert.deepEqual(again.deletedThreads, [late.id]);
+      assert.deepEqual(again.removedWorktrees, []);
+      assert.ok(existsSync(join(path, 'new.txt')));
+      assert.equal(store.project(project.id)!.worktrees!.length, 1);
     } finally {
       await host.dispose();
       await rm(root, {recursive: true, force: true});
@@ -564,7 +774,7 @@ describe('archived thread auto-purge', () => {
       }
 
       // Now cloud purges the 5 expired archived threads -> triggers standard VACUUM + records tombstones.
-      const res = await purgeExpiredArchivedThreads(cloudHost.context, {now});
+      const res = await purge(cloudHost, now);
       assert.equal(res.deletedThreads.length, 5);
       assert.deepEqual(compactModes, ['standard']);
 
@@ -632,7 +842,9 @@ describe('archived thread auto-purge', () => {
 
       assert.equal((await threadLogWithIds.ids()).includes(orphanDbId), true);
 
-      const purger = new ArchivePurger(host.context);
+      const purger = new ArchivePurger(host.context, {
+        removeWorktree: () => assert.fail('there are no worktrees'),
+      });
 
       // First run after upgrade: triggers one-time standard compaction + sweeps orphaned DB row.
       await purger.runOnce();
@@ -732,19 +944,19 @@ describe('archived thread auto-purge', () => {
 
       // Default is 3 days -> kept if configured to 7 days
       settings.update({archiveRetentionDays: 7});
-      let res = await purgeExpiredArchivedThreads(host.context, {now});
+      let res = await purge(host, now);
       assert.deepEqual(res.deletedThreads, []);
       assert.ok(store.thread(t.id));
 
       // 0 disables auto-purge altogether
       settings.update({archiveRetentionDays: 0});
-      res = await purgeExpiredArchivedThreads(host.context, {now});
+      res = await purge(host, now);
       assert.deepEqual(res.deletedThreads, []);
       assert.ok(store.thread(t.id));
 
       // Switching to 3 days purges the 5-day-old archived thread
       settings.update({archiveRetentionDays: 3});
-      res = await purgeExpiredArchivedThreads(host.context, {now});
+      res = await purge(host, now);
       assert.deepEqual(res.deletedThreads, [t.id]);
       assert.equal(store.thread(t.id), undefined);
     } finally {
