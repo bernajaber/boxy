@@ -213,10 +213,22 @@ export async function chat(
       answer,
     });
 
+    const first = !threadId;
+
     try {
-      if (threadId)
-        await client.invoke('messageThread', id, {text, attachments: []});
-      else {
+      if (threadId) {
+        const started = await client.invoke('messageThread', id, {
+          text,
+          attachments: [],
+        });
+
+        // Stopped before a turn started, so none will finish.
+        if (!started) {
+          running = undefined;
+
+          return turn.stop();
+        }
+      } else {
         await client.invoke('startThread', {
           projectId,
           id,
@@ -239,6 +251,8 @@ export async function chat(
 
     try {
       const finished = await turn.done;
+      // Taking back its only message deleted the thread; the next message starts another.
+      if (first && finished.withdrawn) threadId = undefined;
 
       if (Date.now() - startedAt >= NOTIFY_AFTER_MS)
         io.notify?.({

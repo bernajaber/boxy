@@ -201,9 +201,9 @@ export async function createWorktrees(
   g: Git = localRepos,
   /** Patterns of files git ignores to copy in from each main checkout; see `copyIgnored`. */
   copy: readonly string[] = [],
-  options?: {preferRemoteDefault?: boolean},
+  options?: {preferRemoteDefault?: boolean; stop?: AbortSignal},
 ): Promise<WorktreeRepo[]> {
-  return addWorktrees(g, roots, dir, copy, async root => {
+  return addWorktrees(g, roots, dir, copy, options?.stop, async root => {
     const localFrom = from ? await g.branchExists(root, from) : false;
     const remoteFrom =
       from && !localFrom ? await g.remoteBranchExists(root, from) : false;
@@ -297,7 +297,7 @@ export async function existingBranchWorktrees(
     );
   }
 
-  return addWorktrees(g, roots, dir, copy, async root => {
+  return addWorktrees(g, roots, dir, copy, undefined, async root => {
     const fallback = async () =>
       (await g.currentBranch(root)) ?? (await g.defaultBranch(root));
 
@@ -359,13 +359,14 @@ interface WorktreePlan {
 
 /**
  * Adds a worktree in each repository as `plan` says, in folders under `dir`, with the ignored files `copy` names copied
- * in; a failure takes all of them back down.
+ * in; a failure, or `stop`, takes all of them back down.
  */
 async function addWorktrees(
   g: Git,
   roots: string[],
   dir: WorktreeDir,
   copy: readonly string[],
+  stop: AbortSignal | undefined,
   plan: (root: string) => Promise<WorktreePlan>,
 ): Promise<WorktreeRepo[]> {
   const done: {repo: WorktreeRepo; created: boolean}[] = [];
@@ -403,6 +404,8 @@ async function addWorktrees(
         },
         created: p.created,
       });
+
+      stop?.throwIfAborted();
     }
 
     return done.map(d => d.repo);
