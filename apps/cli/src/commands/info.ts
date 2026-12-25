@@ -11,6 +11,7 @@ import type {ThreadSummary} from '@n8n-werk/protocol/host-api/types';
 import type {CliOptions} from '../args.ts';
 import {remoteSignInHint} from '../host/oauth.ts';
 import {projectFor} from '../host/project.ts';
+import {HOST_LOST} from '../host/turn.ts';
 
 type Write = (text: string) => void;
 
@@ -173,7 +174,9 @@ async function signIn(
   let timer: NodeJS.Timeout | undefined;
 
   try {
-    return await new Promise<number>(resolve => {
+    return await new Promise<number>((resolve, reject) => {
+      void client.closed.then(() => reject(new Error(HOST_LOST)));
+
       const check = (servers: readonly McpServerStatus[]) => {
         const s = servers.find(server => server.name === name);
         if (!s) return;
