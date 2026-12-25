@@ -6,7 +6,7 @@ import type {Mount} from '@n8n-werk/sandbox';
 
 import type {AppContext} from '../app-context';
 import {isBotWork} from '../full-access-gate';
-import {type Git, unfinishedMessage} from '../git/git';
+import {type Git} from '../git/git';
 import {projectsEnabled, requireProjects} from '../issues/projects-flag';
 import {sandboxMounts, type StoredWorktree} from '../sources';
 import type {StoredProject} from '../stores/workspace-store';
@@ -388,15 +388,20 @@ export function threadWorktreeHost(
         let target: StoredWorktree | undefined;
         let inProject: string | undefined;
 
-        // Checked before anything is made: the stash that carries the changes would drop an unfinished merge.
+        // Checked before anything is made: the stash that carries the changes would drop an unfinished merge on one side,
+        // and write over what was resolved by hand on the other.
         if (proposal.carry) {
-          for (const c of await placeCheckouts(m, fromW)) {
-            const unfinished = await m.g.operationInProgress(c.path);
-            if (unfinished)
-              throw new Error(
-                unfinishedMessage(basename(c.repoRoot), unfinished),
-              );
-          }
+          const places = [fromW];
+          if (proposal.action === 'switch')
+            places.push(
+              proposal.worktreeId
+                ? worktree(proj, proposal.worktreeId)
+                : undefined,
+            );
+
+          for (const w of places)
+            for (const c of await placeCheckouts(m, w))
+              await wt.assertNoIntegrationInProgress(c, m.g);
         }
 
         if (proposal.action === 'create') {

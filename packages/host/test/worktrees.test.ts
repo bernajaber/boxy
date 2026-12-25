@@ -906,12 +906,14 @@ test('mergeWorktrees ignores an unfinished merge in a repository it has nothing 
 });
 
 /** Makes git run `script` as one of the repository's hooks, for its worktrees too. */
-const hook = (root: string, event: string, script: string) =>
-  writeFileSync(
-    path.join(root, '.git', 'hooks', event),
-    `#!/bin/sh\n${script}\n`,
-    {mode: 0o755},
-  );
+function hook(root: string, event: string, script: string) {
+  const hooks = path.join(root, '.git', 'hooks');
+  mkdirSync(hooks, {recursive: true});
+  sh(root, 'config', 'core.hooksPath', hooks);
+  writeFileSync(path.join(hooks, event), `#!/bin/sh\n${script}\n`, {
+    mode: 0o755,
+  });
+}
 
 const read = (cwd: string, file: string) =>
   readFileSync(path.join(cwd, file), 'utf8');
@@ -959,6 +961,53 @@ test('a refused merge says so when the uncommitted work it set aside stays in th
   );
 
   assert.equal(sh(root, 'show', 'stash@{0}^3:new.txt'), 'untracked');
+});
+
+test('a refused merge that cannot leave the target keeps the work it set aside off it, and says so', async () => {
+  const {root, dir} = repo();
+  const wt = await createWorktrees([root], dir('one'), 'feat');
+  commit(wt[0]!.path, 'b.txt', 'b\n');
+  sh(root, 'checkout', '-q', '-b', 'other');
+  commit(root, 'o.txt', 'other\n');
+  sh(root, 'checkout', '-q', 'main');
+  commit(root, 'm.txt', 'main\n');
+  sh(root, 'checkout', '-q', 'other');
+  writeFileSync(path.join(root, 'a.txt'), 'unsaved\n');
+  // The hook leaves a file that git won't overwrite to go back to `other`.
+  hook(root, 'pre-merge-commit', 'echo hook > o.txt; exit 1');
+
+  await assert.rejects(
+    mergeWorktrees(wt, {commit: false, switchMain: true}),
+    /app is on main now, as it couldn't go back to other\. Your uncommitted work stayed in the stash list/,
+  );
+
+  assert.equal(await currentBranch(root), 'main');
+  assert.equal(read(root, 'a.txt'), 'one\n');
+  assert.equal(sh(root, 'show', 'stash@{0}:a.txt'), 'unsaved');
+});
+
+test('a failed swap that cannot go back keeps the work it set aside off the wrong branch, and says so', async () => {
+  const {root, dir} = repo();
+  const wt = await createWorktrees([root], dir('one'), 'feat');
+  commit(root, 'm.txt', 'main\n');
+  writeFileSync(path.join(root, 'a.txt'), 'unsaved in Local\n');
+  writeFileSync(path.join(wt[0]!.path, 'a.txt'), 'unsaved in the worktree\n');
+  // Once Local is on `feat`, the hook leaves a file that git won't overwrite to go back to `main`.
+  hook(
+    root,
+    'post-checkout',
+    `cd '${root}'; [ -e m.txt ] || { echo hook > m.txt; exit 1; }`,
+  );
+
+  await assert.rejects(
+    swapWorktrees(wt),
+    /app is on feat now, as it couldn't go back to main\. The main checkout's changes stayed in the stash list[^]*The worktree's changes stayed in the stash list/,
+  );
+
+  assert.equal(await currentBranch(root), 'feat');
+  assert.equal(read(root, 'a.txt'), 'one\n');
+  assert.equal(sh(root, 'show', 'stash@{1}:a.txt'), 'unsaved in Local');
+  assert.equal(sh(root, 'show', 'stash@{0}:a.txt'), 'unsaved in the worktree');
 });
 
 test('a refused merge still says what the repositories merged before it left in the stash list', async () => {
