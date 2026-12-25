@@ -115,8 +115,8 @@ interface LiveThread {
   writing: boolean;
   /** Just created empty on this host; avoids redundant DB reads before its first turn. */
   fresh?: boolean;
-  /** Loaded during another host's turn, without that turn's journal; `recover` loads it again. */
-  heldElsewhere?: boolean;
+  /** The journal in storage is of a turn this copy holds; one it doesn't know of was cut off, or is another host's. */
+  journaled?: boolean;
   /** Periodic lease-renewal timer while a turn is running. */
   leaseTimer?: ReturnType<typeof setInterval>;
   renewal?: Promise<void>;
@@ -254,13 +254,42 @@ export class ThreadRegistry {
     return (await this.get(id)).events;
   }
 
-  /**
-   * Recovers a turn that was cut off, before a new one starts. A copy loaded during another host's turn is dropped
-   * first: when that host was killed, its journal is still to be recovered, which leaves the version as it was.
-   */
-  async recover(id: string): Promise<void> {
-    if (this.live.get(id)?.heldElsewhere) this.live.delete(id);
+  /** Whether storage has a turn that was cut off and the loaded copy lacks. Ask while holding the thread's lease. */
+  async missesTurn(id: string): Promise<boolean> {
+    const t = this.live.get(id);
+    if (t?.fresh || t?.journaled) return false;
+
+    return this.deps.store.hasJournal(id);
+  }
+
+  /** Loads a thread from storage again, which recovers a turn that was cut off if no host holds the thread's lease. */
+  async reload(id: string): Promise<void> {
+    await this.loading.get(id)?.catch(() => undefined);
+    const t = this.live.get(id);
+
+    if (t) {
+      await t.writeQueue;
+      t.session?.dispose();
+      this.live.delete(id);
+    }
+
+    this.tailCache.delete(id);
     await this.get(id);
+  }
+
+  /**
+   * Whether these events have a job another host may be running: it holds the thread, so the job isn't lost, and saving
+   * the thread here would delete the journal of its turn.
+   */
+  private async jobsElsewhere(
+    id: string,
+    events: readonly CoreEvent[],
+  ): Promise<boolean> {
+    if (!events.some(e => e.type === 'job.updated' && e.state === 'running'))
+      return false;
+    const holder = await this.deps.store.threadLeaseOwner(id);
+
+    return holder !== null && holder !== this.deps.store.hostId;
   }
 
   /**
@@ -319,6 +348,8 @@ export class ThreadRegistry {
         : null;
 
       if (tail) {
+        const elsewhere = await this.jobsElsewhere(id, tail.events);
+
         // Re-check live/loading after the storage await so a late prefetch never overwrites a running session or repopulates tailCache after get().
         const nowLive = this.live.get(id);
 
@@ -344,12 +375,12 @@ export class ThreadRegistry {
             };
 
             this.live.set(id, t);
-            if (this.endLostJobs(id, t.events)) this.persist(id);
+            if (!elsewhere && this.endLostJobs(id, t.events)) this.persist(id);
             void this.backfillContextBreakdown(id, t);
             this.evict(id);
           } else if (tail.version !== undefined) {
             // Reconcile any background jobs still marked running after a restart by promoting through get() so the fix persists.
-            if (this.endLostJobs(id, tail.events)) {
+            if (!elsewhere && this.endLostJobs(id, tail.events)) {
               return this.sliceEventTail((await this.get(id)).events, limit);
             }
 
@@ -1311,14 +1342,12 @@ export class ThreadRegistry {
         bytes,
         writeQueue: Promise.resolve(),
         writing: false,
-        ...(data.heldElsewhere && {heldElsewhere: true}),
       };
 
+      const elsewhere = await this.jobsElsewhere(id, t.events);
       this.tailCache.delete(id);
       this.live.set(id, t);
-      // Saving would delete the journal of the turn another host is running, whose jobs aren't lost either.
-      if (!data.heldElsewhere && this.endLostJobs(id, t.events))
-        this.persist(id);
+      if (!elsewhere && this.endLostJobs(id, t.events)) this.persist(id);
       void this.backfillContextBreakdown(id, t);
       this.evict(id);
 
@@ -1492,6 +1521,7 @@ export class ThreadRegistry {
         });
 
         await this.deps.store.clearJournal(threadId);
+        t.journaled = false;
         t.version = await this.deps.store.threadVersion(threadId);
         t.bytes = await this.deps.store.threadSize(threadId);
         t.saved = Math.max(t.saved, targetSaved);
@@ -1535,6 +1565,7 @@ export class ThreadRegistry {
     };
 
     t.writing = true;
+    t.journaled = true;
     const next = t.writeQueue
       .then(async () => {
         await this.deps.store.appendJournal(threadId, entry);

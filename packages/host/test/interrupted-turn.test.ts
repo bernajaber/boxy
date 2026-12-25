@@ -48,7 +48,7 @@ async function killedMidTurn(leaseMs: number) {
 
   return {
     threadId: thread.id,
-    reopen: () => createHost({...options, ownsDataDir: true}),
+    reopen: (ownsDataDir = true) => createHost({...options, ownsDataDir}),
     async cleanUp() {
       await before.dispose();
       await storage.close();
@@ -107,6 +107,29 @@ test('a turn that starts in an interrupted thread nobody opened recovers the old
   }
 });
 
+test('a host that may share its data folder recovers the turn when the next one starts', async () => {
+  const killed = await killedMidTurn(60_000);
+  const host = await killed.reopen(false);
+
+  try {
+    const {context} = host;
+    await context.threads.events(killed.threadId);
+    await assert.rejects(
+      context.startTurn(killed.threadId, {text: 'next', attachments: []}),
+    );
+
+    assert.match(
+      JSON.stringify(await context.store.peekHistory(killed.threadId)),
+      /deploy/,
+    );
+
+    assert.equal(await context.store.threadLeaseOwner(killed.threadId), null);
+  } finally {
+    await host.dispose();
+    await killed.cleanUp();
+  }
+});
+
 test("another host's running turn keeps its journal, and is recovered here once that host is gone", async () => {
   const shared = memoryStorage();
   const dirs = ['a', 'b'].map(n =>
@@ -149,6 +172,12 @@ test("another host's running turn keeps its journal, and is recovered here once 
     });
 
     await store.acquireThreadLease(id, 60_000);
+    // Opened before the turn's first step is in its journal: the job isn't lost, so nothing is saved.
+    await other.context.syncFromDisk();
+    await other.context.threads.events(id);
+    await other.context.threads.flush(id);
+    assert.equal((await shared.threadLog.read(id)).events.length, 1);
+
     await store.appendJournal(id, {
       checkpoint: {
         at: 0,
@@ -165,9 +194,7 @@ test("another host's running turn keeps its journal, and is recovered here once 
       ],
     });
 
-    await other.context.syncFromDisk();
-    // Viewing it and trying to send both leave the journal alone.
-    await other.context.threads.events(id);
+    // Trying to send leaves the journal alone.
     await assert.rejects(
       other.context.startTurn(id, {text: 'next', attachments: []}),
       /running on another device/,
