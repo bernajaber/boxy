@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {existsSync, mkdirSync, utimesSync, writeFileSync} from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -10,6 +16,7 @@ import {threadPagesRoot} from '../src/canvas/preview-files.ts';
 import {stagedDir} from '../src/canvas/preview.ts';
 import {createHost} from '../src/create-host.ts';
 import {MemoryBlobStore} from '../src/data/blob-store.ts';
+import {memoryStorage} from '../src/data/memory-storage.ts';
 import {openStorage} from '../src/data/pg/open-storage.ts';
 import {
   buildSyncManifest,
@@ -42,6 +49,12 @@ function testEnv(dataDir: string): HostEnv {
       throw new Error('Sandbox not used in archive-purge test');
     },
   };
+}
+
+/** Waits for cleanup that runs in the background; the assertions after it say what's missing when it never comes. */
+async function eventually(done: () => Promise<boolean>): Promise<void> {
+  for (let i = 0; i < 200 && !(await done()); i++)
+    await new Promise(resolve => setTimeout(resolve, 25));
 }
 
 describe('archived thread auto-purge', () => {
@@ -327,7 +340,15 @@ describe('archived thread auto-purge', () => {
       host.handlers.deleteThread(thread.id);
 
       // Wait briefly for fire-and-forget async cleanup.
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await eventually(async () => {
+        const viewState =
+          await host.context.storage.documents.read(VIEW_STATE_DOC);
+
+        return (
+          (await blobs.list(`threads/${thread.id}`)).length === 0 &&
+          !viewState?.includes(thread.id)
+        );
+      });
 
       assert.equal(host.context.store.thread(thread.id), undefined);
       assert.deepEqual(await blobs.list(`threads/${thread.id}`), []);
@@ -444,6 +465,52 @@ describe('archived thread auto-purge', () => {
       ]);
 
       assert.equal((await blobs.list(`threads/${unlistedId}`)).length, 1);
+    } finally {
+      await host.dispose();
+      await rm(root, {recursive: true, force: true});
+    }
+  });
+
+  it('sweeps orphaned worktree folders only when there is nothing in them', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'loop-orphan-files-'));
+    const dataDir = join(root, 'data');
+    mkdirSync(dataDir, {recursive: true});
+
+    const host = await createHost({
+      env: testEnv(dataDir),
+      loadCatalog: false,
+      storage: memoryStorage(),
+    });
+
+    try {
+      const now = Date.now();
+      const twoHoursAgo = new Date(now - 2 * 60 * 60 * 1000);
+      const folder = (id: string) => join(dataDir, 'worktrees', 'project', id);
+
+      for (const id of ['empty', 'checkout', 'ignored', 'fresh'])
+        mkdirSync(join(folder(id), 'app', 'src'), {recursive: true});
+      mkdirSync(join(folder('ignored'), 'app', 'empty'));
+      writeFileSync(join(folder('checkout'), 'app', '.git'), 'gitdir: /gone');
+      writeFileSync(join(folder('ignored'), 'app', 'src', '.env'), 'KEY=1');
+      for (const id of ['empty', 'checkout', 'ignored'])
+        utimesSync(folder(id), twoHoursAgo, twoHoursAgo);
+
+      // Elsewhere, with nothing in it but folders.
+      const outside = join(root, 'outside');
+      mkdirSync(join(outside, 'kept'), {recursive: true});
+      utimesSync(outside, twoHoursAgo, twoHoursAgo);
+      symlinkSync(outside, folder('link'));
+      symlinkSync(root, join(dataDir, 'worktrees', 'linked-project'));
+
+      const sweep = await sweepOrphanedStorage(host.context, {now});
+
+      assert.equal(sweep.removedWorktreeDirs, 1);
+      assert.equal(existsSync(folder('empty')), false);
+      assert.ok(existsSync(join(outside, 'kept')), 'a link is not followed');
+      assert.ok(existsSync(join(folder('checkout'), 'app', '.git')));
+      assert.ok(existsSync(join(folder('ignored'), 'app', 'src', '.env')));
+      assert.ok(existsSync(join(folder('ignored'), 'app', 'empty')));
+      assert.ok(existsSync(folder('fresh')), 'still in its first hour');
     } finally {
       await host.dispose();
       await rm(root, {recursive: true, force: true});
@@ -650,7 +717,15 @@ describe('archived thread auto-purge', () => {
 
       host.handlers.deleteProject(project.id);
       // Wait briefly for fire-and-forget async blob/draft cleanup in deleteProject.
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await eventually(async () => {
+        const viewState =
+          await host.context.storage.documents.read(VIEW_STATE_DOC);
+
+        return (
+          (await blobs.list(`threads/${thread.id}`)).length === 0 &&
+          !viewState?.includes(thread.id)
+        );
+      });
 
       assert.equal(existsSync(wtDir), false);
       assert.deepEqual(await blobs.list(`threads/${thread.id}`), []);

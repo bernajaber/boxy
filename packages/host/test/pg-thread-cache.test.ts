@@ -427,3 +427,47 @@ test('incremental event compaction drops a late tool.output for a previously fin
   const fresh = await new PgThreadLog(db.sql).read('late-output');
   assert.deepEqual(fresh.events, expected);
 });
+
+test('the first save after reopening a thread whose context changed writes only the new rows', async () => {
+  const db = await counted();
+  const turn = (text: string, environment: string) => [
+    {
+      role: 'user',
+      content: text,
+      providerOptions: {
+        rokura: {at: 1, context: {Environment: environment, Skills: 'S'}},
+      },
+    },
+    {role: 'assistant', content: `answer to ${text}`},
+  ];
+
+  const history = [
+    ...turn('a', 'Monday'),
+    ...turn('b', 'Tuesday'),
+    ...turn('c', 'Tuesday'),
+    ...turn('d', 'Tuesday'),
+  ] as never[];
+
+  await new PgThreadLog(db.sql).write('t', {history, events: events(4)});
+
+  // Which transaction wrote each row: a row that is deleted and inserted again gets a new one.
+  const writers = async () =>
+    (
+      await db.sql.query<{xmin: string}>(
+        "select xmin::text from thread_messages where thread_id = 't' order by idx",
+      )
+    ).map(r => r.xmin);
+
+  const before = await writers();
+  const reopened = new PgThreadLog(db.sql);
+  const saved = await reopened.read('t');
+  assert.deepEqual(saved.history, history);
+
+  const next = [...saved.history, ...(turn('e', 'Tuesday') as never[])];
+  await reopened.write('t', {history: next, events: events(5)});
+
+  const after = await writers();
+  assert.equal(after.length, 10);
+  assert.deepEqual(after.slice(0, 8), before, 'the old rows are untouched');
+  assert.deepEqual((await new PgThreadLog(db.sql).read('t')).history, next);
+});
