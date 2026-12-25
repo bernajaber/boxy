@@ -155,7 +155,7 @@ export function McpPanel() {
     setConnectError(null);
     const missingClient =
       !opts?.skipClientCheck &&
-      Boolean(entry.client && !signInFile.imported.includes(entry.client));
+      Boolean(entry.client && !signInFile.available.includes(entry.client));
 
     if (missingClient) {
       expand(entry.id);
@@ -165,7 +165,7 @@ export function McpPanel() {
 
     if (
       !opts?.acknowledgedNotice &&
-      isN8nOnlyClient(entry.client) &&
+      isN8nOnlyClient(entry.client, signInFile.imported) &&
       expandedId !== entry.id
     ) {
       expand(entry.id);
@@ -294,8 +294,12 @@ export function McpPanel() {
               const isExpanded = expandedId === entry.id;
               const isPending = pendingId === entry.id;
               const missingClient = Boolean(
-                entry.client && !signInFile.imported.includes(entry.client),
+                entry.client && !signInFile.available.includes(entry.client),
               );
+
+              const n8nOnly = isN8nOnlyClient(entry.client, signInFile.imported)
+                ? entry.client
+                : undefined;
 
               const missingSecrets = missingSecretsFor(entry);
 
@@ -315,9 +319,7 @@ export function McpPanel() {
                         <span className="truncate type-small font-medium text-ink">
                           {entry.name}
                         </span>
-                        {isN8nOnlyClient(entry.client) && (
-                          <N8nOnlyBadge client={entry.client} />
-                        )}
+                        {n8nOnly && <N8nOnlyBadge client={n8nOnly} />}
                       </div>
                       <span className="truncate type-caption text-muted-ink [--text-caption-size:11px]">
                         {entry.description}
@@ -335,8 +337,18 @@ export function McpPanel() {
                     </Button>
                   </div>
 
-                  {isExpanded && missingClient && entry.client && (
-                    <div className="ml-11">
+                  {isExpanded && entry.client && (missingClient || n8nOnly) && (
+                    <div className="ml-11 flex flex-col gap-2">
+                      {n8nOnly && !missingClient && (
+                        <N8nOnlyNotice
+                          client={n8nOnly}
+                          actionLabel="Continue to sign in"
+                          disabled={Boolean(pendingId)}
+                          onAction={() =>
+                            void connect(entry, {acknowledgedNotice: true})
+                          }
+                        />
+                      )}
                       <SignInFileField
                         client={entry.client}
                         file={{
@@ -350,21 +362,6 @@ export function McpPanel() {
                       />
                     </div>
                   )}
-
-                  {isExpanded &&
-                    !missingClient &&
-                    isN8nOnlyClient(entry.client) && (
-                      <div className="ml-11">
-                        <N8nOnlyNotice
-                          client={entry.client}
-                          actionLabel="Continue to sign in"
-                          disabled={Boolean(pendingId)}
-                          onAction={() =>
-                            void connect(entry, {acknowledgedNotice: true})
-                          }
-                        />
-                      </div>
-                    )}
 
                   {isExpanded &&
                     !missingClient &&
