@@ -153,11 +153,8 @@ export function unpackHistory<T>(history: readonly T[]): T[] {
     if (Array.isArray(rokura.contextSame)) {
       const {contextSame, ...rest} = rokura;
       const restored: Json = {};
-      // Key order may differ from before it was written; nothing depends on it.
-      for (const k of Object.keys(context ?? {}))
-        if ((contextSame as string[]).includes(k)) restored[k] = context![k];
-      for (const k of contextSame as string[])
-        if (!(k in restored)) restored[k] = context?.[k];
+      // In the order written, so packing again gives the same bytes: a save rewrites every row from the first that differs.
+      for (const k of contextSame as string[]) restored[k] = context?.[k];
       Object.assign(restored, rest.context as Json);
       out = {...rest, context: restored};
     }
