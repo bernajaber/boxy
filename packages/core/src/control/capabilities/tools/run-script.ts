@@ -335,7 +335,6 @@ export function runScriptTool(options: RunScriptOptions = {}) {
         const limit =
           Math.min(MAX_STEP_OUTPUT_CHARS, remainingOutput) - OMITTED_NOTE_CHARS;
 
-        if (!files.length || limit <= 0) return;
         const kept: string[] = [];
         let used = 0;
 
@@ -346,6 +345,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           used = next;
         }
 
+        if (!kept.length) return;
         const omitted = files.length - kept.length;
         const lines = omitted
           ? [
@@ -1326,7 +1326,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
         };
 
         const stopBgScript = async (s: BgScriptRecord) => {
-          // Now too, as this script can run out of time while the other one ends.
+          // Now too, as this script can end before the other one does.
           takeFailedEdits(s);
 
           if (s.status === 'running') {
@@ -1426,6 +1426,8 @@ export function runScriptTool(options: RunScriptOptions = {}) {
                     `Unknown background script "${id}" (if it was started before an app restart or settings change, it is no longer running).`,
                   );
 
+                // Now too, as this script can end before the wait does.
+                takeFailedEdits(s);
                 let note: string | undefined;
 
                 if (s.status === 'running') {

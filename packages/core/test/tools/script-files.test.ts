@@ -240,7 +240,8 @@ test('fs.list gives a script every file', async t => {
 
 test('the shown part of a long fs.list ends with how many files it leaves out', async t => {
   const {dir, sandbox} = workspace(t);
-  for (let i = 100; i < 400; i++) writeFileSync(path.join(dir, `f${i}.ts`), '');
+  const name = 'f'.repeat(50);
+  for (let i = 100; i < 400; i++) writeFileSync(path.join(dir, name + i), '');
 
   // Every step shows part of its list, until the room for all of them is used up.
   const res = await runScriptTool().run(
@@ -257,6 +258,7 @@ test('the shown part of a long fs.list ends with how many files it leaves out', 
   for (const output of outputs) {
     const lines = output.split('\n');
     const note = lines.pop();
+    assert.ok(lines.length > 0, 'a count without any file reads as no files');
     assert.equal(note, `[${300 - lines.length} more files not shown]`);
   }
 });
@@ -391,6 +393,26 @@ test('failed edits reach the model when time runs out while a background script 
   assert.equal(parsed.failedEdits?.[0].path, 'a.txt');
 });
 
+test('failed edits reach the model when a script throws while it waits for a background script', async t => {
+  const {dir, sandbox} = workspace(t);
+  writeFileSync(path.join(dir, 'a.txt'), 'text');
+
+  const [started, threw] = await runScripts(
+    sandbox,
+    {
+      background: true,
+      code: `${FAILED} state.failed = true; await new Promise(r => { state.end = r; });`,
+    },
+    `while (!state.failed) await new Promise(resolve => setTimeout(resolve, 1));
+    const [{id}] = bg.list();
+    await Promise.all([bg.wait(id), Promise.reject(new Error('boom'))]);`,
+    `state.end(); return (await bg.wait(bg.list()[0].id)).status;`,
+  );
+
+  t.after(() => rmSync(JSON.parse(started!.output).logFile, {force: true}));
+  assert.match(threw!.output, /boom[^]*- a\.txt: .*old_string not found/);
+});
+
 test('failed edits of a script that times out or throws reach the model', async t => {
   const {dir, sandbox} = workspace(t);
   writeFileSync(path.join(dir, 'a.txt'), 'text');
@@ -469,9 +491,13 @@ test(
     mkdirSync(locked);
     // It can be entered but not listed.
     chmodSync(locked, 0o111);
-    const {output} = await listFiles.run({path: 'locked'}, toolCtx(sandbox));
-    chmodSync(locked, 0o700);
-    assert.match(output, /Not covered: \.\/: Permission denied/);
+
+    try {
+      const {output} = await listFiles.run({path: 'locked'}, toolCtx(sandbox));
+      assert.match(output, /Not covered: \.\/: Permission denied/);
+    } finally {
+      chmodSync(locked, 0o700);
+    }
   },
 );
 
