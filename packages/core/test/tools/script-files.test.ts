@@ -1,0 +1,500 @@
+import assert from 'node:assert/strict';
+import {
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import path from 'node:path';
+import {test, type TestContext} from 'node:test';
+
+import {LocalSandbox} from '@n8n-werk/sandbox';
+import {MockLanguageModelV4} from 'ai/test';
+
+import {editFile} from '../../src/control/capabilities/tools/edit-file.ts';
+import {listFiles} from '../../src/control/capabilities/tools/list-files.ts';
+import {readFile} from '../../src/control/capabilities/tools/read-file.ts';
+import {incompleteNote} from '../../src/control/capabilities/tools/ripgrep.ts';
+import {search} from '../../src/control/capabilities/tools/search.ts';
+import {writeFile} from '../../src/control/capabilities/tools/write-file.ts';
+import {Session} from '../../src/control/loop/session.ts';
+import {withFileLock} from '../../src/execution/file-lock.ts';
+import {scriptModeProvider} from '../../src/harness/script-mode.ts';
+import {callsStep, tempSandbox, textStep} from '../helpers.ts';
+
+function workspace(t: TestContext) {
+  const {dir, sandbox} = tempSandbox();
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+
+  return {dir, sandbox};
+}
+
+type Script = string | {code: string; [option: string]: unknown};
+
+/** Runs scripts one after another in a real session, as the model's calls, and returns what the model gets for each. */
+async function runScripts(sandbox: LocalSandbox, ...scripts: Script[]) {
+  const results: {ok: boolean; output: string}[] = [];
+  const session = new Session({
+    model: new MockLanguageModelV4({
+      doStream: [
+        ...scripts.map((script, i) =>
+          callsStep([
+            'run_script',
+            {
+              title: 'files',
+              ...(typeof script === 'string' ? {code: script} : script),
+            },
+            `s${i}`,
+          ]),
+        ),
+        textStep('done'),
+      ],
+    }),
+    sandbox,
+    policy: 'auto',
+    watchWorkspace: false,
+    loadTools: async () => scriptModeProvider(),
+    onEvent: e => {
+      if (e.type === 'tool.finished')
+        results.push({ok: e.ok, output: e.output ?? ''});
+    },
+  });
+
+  try {
+    await session.run('go');
+  } finally {
+    session.dispose();
+  }
+
+  return results;
+}
+
+async function runScript(sandbox: LocalSandbox, script: Script) {
+  const [res] = await runScripts(sandbox, script);
+  assert.ok(res?.ok, res?.output);
+
+  return JSON.parse(res.output);
+}
+
+const toolCtx = (
+  sandbox: LocalSandbox,
+  signal = new AbortController().signal,
+) => ({
+  sandbox,
+  signal,
+  onOutput: () => {},
+});
+
+const WORDS = Array.from({length: 10}, (_, i) => `word${i}`);
+
+test('parallel edits of one file in a script all land', async t => {
+  const {dir, sandbox} = workspace(t);
+  const file = path.join(dir, 'a.txt');
+  writeFileSync(file, WORDS.join('\n'));
+  symlinkSync(file, path.join(dir, 'link.txt'));
+
+  const {result} = await runScript(
+    sandbox,
+    `const done = await Promise.all(${JSON.stringify(WORDS)}.map((w, i) =>
+      i % 2
+        ? fs.edit('a.txt', w, w.toUpperCase())
+        : fs.multiEdit('link.txt', [{old_string: w, new_string: w.toUpperCase()}])));
+    return done.map(r => r.ok);`,
+  );
+
+  assert.deepEqual(
+    result,
+    WORDS.map(() => true),
+  );
+
+  assert.equal(readFileSync(file, 'utf8'), WORDS.join('\n').toUpperCase());
+});
+
+test('parallel edits of one file from two threads in the same folder all land', async t => {
+  const {dir, sandbox} = workspace(t);
+  const other = new LocalSandbox({root: dir, isolation: 'none'});
+  writeFileSync(path.join(dir, 'a.txt'), WORDS.join('\n'));
+
+  await Promise.all(
+    WORDS.map((w, i) =>
+      editFile.run(
+        {path: 'a.txt', old_string: w, new_string: w.toUpperCase()},
+        toolCtx(i % 2 ? sandbox : other),
+      ),
+    ),
+  );
+
+  assert.equal(
+    readFileSync(path.join(dir, 'a.txt'), 'utf8'),
+    WORDS.join('\n').toUpperCase(),
+  );
+});
+
+test('an edit stopped while it waits for its file does nothing, and those behind it still wait', async t => {
+  const {dir, sandbox} = workspace(t);
+  const file = path.join(dir, 'a.txt');
+  writeFileSync(file, 'text');
+  const done: string[] = [];
+  let release!: () => void;
+  const {signal} = new AbortController();
+  const holding = withFileLock(file, signal, async () => {
+    await new Promise<void>(resolve => (release = resolve));
+    done.push('holding');
+  });
+
+  const stop = new AbortController();
+  const stopped = editFile.run(
+    {path: 'a.txt', old_string: 'text', new_string: 'changed'},
+    toolCtx(sandbox, stop.signal),
+  );
+
+  const next = withFileLock(file, signal, async () => {
+    done.push('next');
+  });
+
+  stop.abort();
+  await assert.rejects(stopped, {name: 'AbortError'});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(done, []);
+  release();
+  await Promise.all([holding, next]);
+  assert.deepEqual(done, ['holding', 'next']);
+  assert.equal(readFileSync(file, 'utf8'), 'text');
+});
+
+test('a script never reads a file that is half written', async t => {
+  const {dir, sandbox} = workspace(t);
+  const text = 'line of content\n'.repeat(50_000);
+  writeFileSync(path.join(dir, 'big.txt'), text);
+
+  const {result} = await runScript(
+    sandbox,
+    `const text = 'line of content\\n'.repeat(50_000);
+    const lengths = new Set();
+    for (let i = 0; i < 20; i++) {
+      const [, ...reads] = await Promise.all([
+        fs.write('big.txt', text),
+        fs.read('big.txt'),
+        fs.read('big.txt'),
+      ]);
+      for (const r of reads) lengths.add(r.length);
+    }
+    return [...lengths];`,
+  );
+
+  assert.deepEqual(result, [text.length]);
+});
+
+test('read_file never reads a file another thread has half written', async t => {
+  const {dir, sandbox} = workspace(t);
+  const other = new LocalSandbox({root: dir, isolation: 'none'});
+  const content = 'line of content\n'.repeat(50_000);
+  writeFileSync(path.join(dir, 'big.txt'), content);
+  const seen = new Set<string>();
+
+  for (let i = 0; i < 20; i++) {
+    const [, read] = await Promise.all([
+      writeFile.run({path: 'big.txt', content}, toolCtx(other)),
+      readFile.run({path: 'big.txt', limit: 1}, toolCtx(sandbox)),
+    ]);
+
+    seen.add(read.summary);
+  }
+
+  assert.deepEqual([...seen], ['Read big.txt (lines 1-1 of 50000)']);
+});
+
+test('fs.list gives a script every file', async t => {
+  const {dir, sandbox} = workspace(t);
+  mkdirSync(path.join(dir, 'src'));
+  for (let i = 0; i < 700; i++)
+    writeFileSync(path.join(dir, 'src', `f${i}.txt`), '');
+
+  const {result} = await runScript(
+    sandbox,
+    `return [(await fs.list('src')).length, (await fs.list()).length];`,
+  );
+
+  assert.deepEqual(result, [700, 700]);
+});
+
+test('fs.list gives a script paths it can read', async t => {
+  const {dir, sandbox} = workspace(t);
+  mkdirSync(path.join(dir, 'app', 'app'), {recursive: true});
+  writeFileSync(path.join(dir, 'app', 'app', 'settings.py'), 'inner');
+  writeFileSync(path.join(dir, 'app', '[Showing off].md'), 'odd name');
+
+  const {result} = await runScript(
+    sandbox,
+    `const read = async dir =>
+      Promise.all((await fs.list(dir)).map(async f => [f, await fs.read(f)]));
+    return {
+      app: await read('app'),
+      dotted: await read('./app/app/'),
+      absolute: await read(${JSON.stringify(path.join(dir, 'app', 'app'))}),
+    };`,
+  );
+
+  assert.deepEqual(result, {
+    app: [
+      ['app/[Showing off].md', 'odd name'],
+      ['app/app/settings.py', 'inner'],
+    ],
+    dotted: [['app/app/settings.py', 'inner']],
+    absolute: [[path.join(dir, 'app', 'app', 'settings.py'), 'inner']],
+  });
+});
+
+test('fs.list paths work in a workspace of several folders', async t => {
+  const a = workspace(t);
+  const b = workspace(t);
+  mkdirSync(path.join(a.dir, 'api'));
+  writeFileSync(path.join(a.dir, 'api', 'x.txt'), 'x');
+  writeFileSync(path.join(b.dir, 'y.txt'), 'y');
+  const sandbox = new LocalSandbox({
+    mounts: [
+      {name: 'api', path: a.dir},
+      {name: 'web', path: b.dir},
+    ],
+    isolation: 'none',
+  });
+
+  const {result} = await runScript(
+    sandbox,
+    `return [await fs.list(), await fs.list('api'), await fs.read('api/api/x.txt')];`,
+  );
+
+  assert.deepEqual(result, [
+    ['api/api/x.txt', 'web/y.txt'],
+    ['api/api/x.txt'],
+    'x',
+  ]);
+});
+
+const FAILED = `await fs.edit('a.txt', 'absent', 'x');`;
+
+test('failed edits of a background script reach the model', async t => {
+  const {dir, sandbox} = workspace(t);
+  writeFileSync(path.join(dir, 'a.txt'), 'text');
+
+  const [started, waited, checked] = await runScripts(
+    sandbox,
+    {
+      background: true,
+      code: `${FAILED} return 'all edited';`,
+    },
+    `const [{id}] = bg.list(); return (await bg.wait(id, 10_000)).result;`,
+    `const [{id}] = bg.list(); return bg.status(id).status;`,
+  );
+
+  for (const [res, result] of [
+    [waited, 'all edited'],
+    [checked, 'completed'],
+  ] as const) {
+    const parsed = JSON.parse(res!.output);
+    assert.equal(parsed.result, result);
+    assert.equal(parsed.failedEdits?.length, 1);
+    assert.equal(parsed.failedEdits[0].path, 'a.txt');
+    assert.match(parsed.failedEdits[0].error, /not found/);
+  }
+
+  const {logFile} = JSON.parse(started!.output);
+  t.after(() => rmSync(logFile, {force: true}));
+  assert.equal(JSON.parse(readFileSync(logFile, 'utf8')).failedEdits.length, 1);
+});
+
+test('failed edits of a script that times out or throws reach the model', async t => {
+  const {dir, sandbox} = workspace(t);
+  writeFileSync(path.join(dir, 'a.txt'), 'text');
+
+  const [timedOut, threw] = await runScripts(
+    sandbox,
+    {timeout_ms: 1000, code: `${FAILED} await new Promise(() => {});`},
+    `${FAILED} throw new Error('boom');`,
+  );
+
+  const parsed = JSON.parse(timedOut!.output);
+  assert.equal(parsed.timedOut, true);
+  assert.equal(parsed.failedEdits?.[0].path, 'a.txt');
+
+  assert.equal(threw!.ok, false);
+  assert.match(threw!.output, /boom[^]*- a\.txt: .*old_string not found/);
+});
+
+test('a file fs.batchEdit cannot edit at all is a failed edit', async t => {
+  const {sandbox} = workspace(t);
+  const {failedEdits} = await runScript(
+    sandbox,
+    `await fs.batchEdit([{path: 'missing.txt', edits: [{old_string: 'a', new_string: 'b'}]}]);
+    return 'done';`,
+  );
+
+  assert.equal(failedEdits?.length, 1);
+  assert.equal(failedEdits[0].path, 'missing.txt');
+});
+
+/** A workspace with a readable file and a folder the user can't read. */
+function lockedWorkspace(t: TestContext) {
+  const {dir, sandbox} = tempSandbox();
+  const locked = path.join(dir, 'locked');
+  writeFileSync(path.join(dir, 'a.txt'), 'needle\n');
+  mkdirSync(locked);
+  chmodSync(locked, 0);
+  t.after(() => {
+    chmodSync(locked, 0o700);
+    rmSync(dir, {recursive: true, force: true});
+  });
+
+  return sandbox;
+}
+
+const noPermissions =
+  process.platform === 'win32' || process.getuid?.() === 0
+    ? 'needs file permissions that apply'
+    : false;
+
+test(
+  'search and list_files keep their results next to a folder that cannot be read',
+  {skip: noPermissions},
+  async t => {
+    const sandbox = lockedWorkspace(t);
+    const ctx = toolCtx(sandbox);
+    const note = String.raw`\[Results are incomplete\. Not covered: locked: Permission denied[^\n]*\]\n`;
+
+    const found = await search.run({pattern: 'needle'}, ctx);
+    assert.match(found.output, new RegExp(`^${note}\\./a\\.txt:1:needle$`));
+    const none = await search.run({pattern: 'absent'}, ctx);
+    assert.match(none.output, new RegExp(`^${note}\\(no matches\\)$`));
+    const listed = await listFiles.run({}, ctx);
+    assert.match(listed.output, new RegExp(`^${note}a\\.txt$`));
+    const nothing = await listFiles.run({glob: '*.md'}, ctx);
+    assert.match(nothing.output, new RegExp(`^${note}\\(no files\\)$`));
+  },
+);
+
+test(
+  'a script keeps its results next to a folder that cannot be read, and the logs name it',
+  {skip: noPermissions},
+  async t => {
+    const sandbox = lockedWorkspace(t);
+    const {result, logs} = await runScript(
+      sandbox,
+      `return [
+      await fs.list(),
+      await fs.search('needle'),
+      await fs.search('needle', '.', {filesOnly: true}),
+      await fs.search('absent'),
+    ];`,
+    );
+
+    assert.deepEqual(result, [
+      ['a.txt'],
+      [{path: 'a.txt', line: 1, text: 'needle'}],
+      ['a.txt'],
+      [],
+    ]);
+
+    assert.equal(logs?.length, 2, 'one line for fs.list and one for fs.search');
+    for (const line of logs) assert.match(line, /locked: Permission denied/);
+  },
+);
+
+test(
+  'what a folder of several leaves out is named by that folder',
+  {skip: noPermissions},
+  async t => {
+    const locked = lockedWorkspace(t);
+    const other = workspace(t);
+    const sandbox = new LocalSandbox({
+      mounts: [
+        {name: 'api', path: locked.mounts[0]!.path},
+        {name: 'web', path: other.dir},
+      ],
+      isolation: 'none',
+    });
+
+    const {logs} = await runScript(
+      sandbox,
+      `await fs.list(); await fs.search('needle');`,
+    );
+
+    assert.equal(logs?.length, 2);
+    for (const line of logs) assert.match(line, /Not covered: api\/locked: /);
+    const found = await search.run({pattern: 'needle'}, toolCtx(sandbox));
+    assert.match(found.output, /Not covered: api\/locked: /);
+  },
+);
+
+test('the line about what is left out names ten paths and counts the rest', () => {
+  const paths = Array.from({length: 12}, (_, i) => `p${i}`);
+  assert.match(incompleteNote(paths), /: p0; .*; p9; and 2 more\]$/);
+  assert.match(incompleteNote(paths.slice(0, 10)), /; p9\]$/);
+});
+
+/** The sandbox on a machine without ripgrep, where files are listed by walking the folders. */
+const withoutRipgrep = (sandbox: LocalSandbox, readDir?: unknown) =>
+  Object.create(sandbox, {
+    run: {
+      value: async () => {
+        throw Object.assign(new Error('rg missing'), {code: 'ENOENT'});
+      },
+    },
+    ...(readDir ? {readDir: {value: readDir}} : {}),
+  }) as LocalSandbox;
+
+test(
+  'without ripgrep, a listing says which folder cannot be read',
+  {skip: noPermissions},
+  async t => {
+    const sandbox = withoutRipgrep(lockedWorkspace(t));
+    const listed = await listFiles.run({}, toolCtx(sandbox));
+    assert.equal(
+      listed.output,
+      '[Results are incomplete. Not covered: locked: EACCES]\na.txt',
+    );
+  },
+);
+
+test('without ripgrep, a listing that stops at its cap says so', async t => {
+  const {sandbox} = workspace(t);
+  const listing = (count: number) =>
+    withoutRipgrep(sandbox, async () =>
+      Array.from({length: count}, (_, i) => ({name: `f${i}`, dir: false})),
+    );
+
+  const full = await runScript(
+    listing(50_000),
+    'return (await fs.list()).length;',
+  );
+
+  assert.deepEqual([full.result, full.logs], [50_000, undefined]);
+
+  const cut = await runScript(
+    listing(50_001),
+    'return (await fs.list()).length;',
+  );
+
+  assert.equal(cut.result, 50_000);
+  assert.match(cut.logs[0], /files after the first 50000/);
+});
+
+test('search and list_files still report a request ripgrep cannot run', async t => {
+  const {dir, sandbox} = workspace(t);
+  writeFileSync(path.join(dir, 'a.txt'), 'needle\n');
+  const ctx = toolCtx(sandbox);
+
+  const regex = await search.run({pattern: '('}, ctx);
+  assert.match(regex.output, /^Error: .*regex parse error/);
+  const missing = await search.run({pattern: 'needle', path: 'nope'}, ctx);
+  assert.match(missing.output, /^Error: .*nope/);
+  await assert.rejects(
+    async () => listFiles.run({glob: '{'}, ctx),
+    /error parsing glob/,
+  );
+
+  const [res] = await runScripts(sandbox, `return await fs.search('(');`);
+  assert.equal(res!.ok, false);
+  assert.match(res!.output, /regex parse error/);
+});
