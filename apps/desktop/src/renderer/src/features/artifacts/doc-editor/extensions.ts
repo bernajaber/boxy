@@ -1,4 +1,5 @@
 import Image from '@tiptap/extension-image';
+import {TableCell, TableHeader} from '@tiptap/extension-table';
 import {NodeSelection, TextSelection} from '@tiptap/pm/state';
 import {
   Extension,
@@ -11,6 +12,7 @@ import {
 import {
   FrontmatterView,
   HtmlCommentView,
+  InlineImageView,
   RawHtmlView,
   WorkspaceImageView,
 } from './node-views';
@@ -131,6 +133,41 @@ export const RawHtmlNode = Node.create({
   },
 });
 
+const textAlignAttribute = {
+  textAlign: {
+    default: null as 'left' | 'center' | 'right' | null,
+    parseHTML: (element: HTMLElement) => {
+      const align = element.style.textAlign || element.getAttribute('align');
+
+      return align === 'left' || align === 'center' || align === 'right'
+        ? align
+        : null;
+    },
+    renderHTML: (attributes: {textAlign?: string | null}) =>
+      attributes.textAlign
+        ? {style: `text-align: ${attributes.textAlign}`}
+        : {},
+  },
+};
+
+export const AlignedTableHeader = TableHeader.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      ...textAlignAttribute,
+    };
+  },
+});
+
+export const AlignedTableCell = TableCell.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      ...textAlignAttribute,
+    };
+  },
+});
+
 export const WorkspaceImageNode = Image.extend({
   inline: false,
   group: 'block',
@@ -138,6 +175,34 @@ export const WorkspaceImageNode = Image.extend({
 
   addNodeView() {
     return ReactNodeViewRenderer(WorkspaceImageView);
+  },
+});
+
+export const InlineImageNode = Node.create({
+  name: 'inlineImage',
+  group: 'inline',
+  inline: true,
+  atom: true,
+  draggable: true,
+
+  addAttributes() {
+    return {
+      src: {default: ''},
+      alt: {default: ''},
+      title: {default: null},
+    };
+  },
+
+  parseHTML() {
+    return [{tag: 'img[data-inline-image]', priority: 60}];
+  },
+
+  renderHTML({HTMLAttributes}) {
+    return ['img', mergeAttributes(HTMLAttributes, {'data-inline-image': ''})];
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(InlineImageView);
   },
 });
 

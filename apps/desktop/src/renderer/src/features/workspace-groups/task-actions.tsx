@@ -155,7 +155,7 @@ function NewTask({
       close();
     } catch (err) {
       E(
-        (task ? 'Task saved in Werk but not linked. ' : '') +
+        (task ? 'Task saved in Boxy but not linked. ' : '') +
           ipcErrorMessage(err),
       );
 
@@ -173,7 +173,7 @@ function NewTask({
       <DialogContent>
         <DialogHeader>
           <DialogTitle>New task</DialogTitle>
-          <DialogDescription>Werk · {group.name}</DialogDescription>
+          <DialogDescription>Boxy · {group.name}</DialogDescription>
         </DialogHeader>
         <Input
           autoFocus

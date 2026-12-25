@@ -321,6 +321,7 @@ export class ToolRunner {
         id: undefined,
         ...r.meta?.spill,
         toolOutputFiles: this.host.opts.sandbox.toolOutputFiles,
+        scriptMode: Boolean(this.host.tools().run_script),
       });
 
       const finalResult = spilled === r.output ? r : {...r, output: spilled};

@@ -5,12 +5,15 @@ import type {CoreEvent} from '@n8n-werk/protocol';
 import {
   BUNDLE_FORMAT,
   BundleManifest,
+  type BundleRepo,
   BundleRuntime,
   type ImportedFrom,
   type ThreadImportPreview,
 } from '@n8n-werk/protocol/host-api/thread-bundle';
+import type {RepoIdentity} from '@n8n-werk/protocol/host-api/types';
 
 import {ensurePagesIgnored, threadPagesRoot} from '../canvas/preview-files';
+import {normalizeRepoIdentity} from '../git/repo-identity';
 import type {SettingsStore} from '../stores/settings-store';
 import type {
   ThreadData,
@@ -58,8 +61,17 @@ export function readThreadBundle(
     parse(files.get('context/runtime.json')),
   );
 
+  const repos = manifest.data.repos.map(r => {
+    if (!r.remote) return r;
+    const clean = normalizeRepoIdentity(r.remote);
+
+    return clean
+      ? {...r, remote: clean}
+      : {folder: r.folder, branch: r.branch, commit: r.commit};
+  });
+
   return {
-    manifest: manifest.data,
+    manifest: {...manifest.data, repos},
     source: source === 'devhub' ? {kind: 'conveyor'} : manifest.data.source,
     runtime: runtime.success ? runtime.data : undefined,
     files,
@@ -78,10 +90,84 @@ function importModel(
   return ours ? {id: ours.id, name: ours.name, theirs: false} : null;
 }
 
+export interface MatchableProject {
+  id: string;
+  botId?: string;
+  sources: readonly (
+    | {
+        kind: 'folder';
+        path: string;
+        problem?: string | null;
+        repo?: RepoIdentity;
+      }
+    | {kind: 'repo'; repo?: RepoIdentity}
+  )[];
+}
+
+/** Folder slot a bundle placeholder restores to: `$project` -> 0, `$project2` -> 1, etc. */
+function placeholderIndex(folder: string): number | null {
+  if (folder === '$project') return 0;
+  const match = /^\$project([2-9]|[1-9]\d+)$/.exec(folder);
+
+  return match ? Number(match[1]) - 1 : null;
+}
+
+/**
+ * Local non-bot workspaces whose healthy folder sources match every network remote recorded in `repos` at the exact
+ * folder position its `$project` placeholder restores to.
+ */
+export function matchImportProjects(
+  projects: readonly MatchableProject[],
+  repos: readonly BundleRepo[],
+): string[] {
+  const slots: {index: number; remote: string}[] = [];
+
+  for (const repo of repos) {
+    const remote = repo.remote
+      ? normalizeRepoIdentity(repo.remote)?.toLowerCase()
+      : null;
+
+    if (!remote) continue;
+    const index = placeholderIndex(repo.folder);
+    if (index === null) return [];
+    slots.push({index, remote});
+  }
+
+  if (slots.length === 0) return [];
+
+  return projects
+    .filter(project => {
+      if (project.botId) return false;
+      const localFolders = project.sources.filter(
+        (
+          s,
+        ): s is Extract<
+          MatchableProject['sources'][number],
+          {kind: 'folder'}
+        > => s.kind === 'folder' && Boolean(s.path),
+      );
+
+      if (localFolders.length === 0) return false;
+
+      return slots.every(({index, remote}) => {
+        // Matches `restorePaths`, which falls back to the first folder when a worktree export has extra placeholders.
+        const folder = localFolders[index] ?? localFolders[0];
+        if (!folder || folder.problem) return false;
+        const candidate = folder.repo?.remote
+          ? normalizeRepoIdentity(folder.repo.remote)?.toLowerCase()
+          : null;
+
+        return candidate === remote;
+      });
+    })
+    .map(p => p.id);
+}
+
 export function importPreview(
   settings: SettingsStore,
   bundle: ReadBundle,
   token: string,
+  matchedProjectIds: string[] = [],
 ): ThreadImportPreview {
   const {manifest, runtime} = bundle;
   const model = importModel(settings, runtime);
@@ -98,6 +184,7 @@ export function importPreview(
     theirModel: runtime?.model.name ?? null,
     ourModel: model && {id: model.id, name: model.name},
     runtime: runtime ?? null,
+    matchedProjectIds,
   };
 }
 

@@ -49,6 +49,7 @@ import {
   discardFiles,
   discardUnstaged,
   forkAndHead,
+  forkAndHeadBatch,
   headAndIndex,
   headTexts,
   indexedFiles,
@@ -57,6 +58,9 @@ import {
   otherStaged,
   othersOnly,
   ownFileText,
+  ownFileTextResolved,
+  type ResolvedOwnContext,
+  resolveOwnContext,
   plan,
   porcelainNames,
   sharedFiles,
@@ -407,18 +411,40 @@ export class LocalThreadGit implements ThreadGit {
     scope?: DiffScope,
   ): Promise<(FileDiff | {error: string})[]> {
     if (scope?.stage === 'branch') {
-      return mapLimit(paths, DIFF_CONCURRENCY, async path => {
-        await nextTurn();
+      if (!scope.base) {
+        return paths.map(() => ({error: 'A branch diff needs a base.'}));
+      }
 
-        return this.stageDiff(path, 'branch', scope.base, scope.head).catch(
-          asError,
+      const located = paths.map(path => ({
+        path,
+        file: locateFile(this.folders, path),
+      }));
+
+      const valid = located.flatMap(x => (x.file ? [x.file] : []));
+      const batched = await forkAndHeadBatch(valid, scope.base, scope.head);
+
+      return located.map(({path, file}) => {
+        if (!file) return {error: `${path} is outside the project's folders.`};
+
+        return (
+          batched.get(file.absolute) ?? {
+            error: `Couldn't read branch diff for ${path}.`,
+          }
         );
       });
     }
 
     const head = await atHead(this.folders, paths);
-    let others: Promise<OtherThread[]> | undefined;
-    const lazyOthers = () => (others ??= Promise.resolve(this.thread.others()));
+    let ownCtx: Promise<ResolvedOwnContext | null> | undefined;
+    const lazyOwnCtx = () =>
+      (ownCtx ??= Promise.resolve(this.thread.others()).then(
+        async otherList => {
+          if (otherList.length === 0) return null;
+          const events = await this.thread.events();
+
+          return resolveOwnContext(this.folders, events, otherList);
+        },
+      ));
 
     // A few at a time: a file other threads edited too runs git on its own to count its lines.
     return mapLimit(paths, DIFF_CONCURRENCY, async path => {
@@ -426,7 +452,7 @@ export class LocalThreadGit implements ThreadGit {
       // shares Electron's main process, answer anyone else during thousands of files.
       await nextTurn();
 
-      return this.fileDiff(path, lazyOthers, head).catch(asError);
+      return this.fileDiff(path, () => [], head, lazyOwnCtx).catch(asError);
     });
   }
 
@@ -523,6 +549,7 @@ export class LocalThreadGit implements ThreadGit {
     path: string,
     others: () => OtherThread[] | Promise<OtherThread[]>,
     head: AtHead,
+    getOwnCtx?: () => Promise<ResolvedOwnContext | null>,
   ): Promise<FileDiff> {
     const file = locateFile(this.folders, path);
     if (!file) throw new Error(`${path} is outside the project's folders.`);
@@ -534,18 +561,25 @@ export class LocalThreadGit implements ThreadGit {
     const original = head.texts.get(file.absolute) ?? '';
 
     if (modified !== '') {
-      const [events, otherList] = await Promise.all([
-        this.thread.events(),
-        others(),
-      ]);
+      let own: string | null = null;
 
-      const own = ownFileText(
-        this.folders,
-        file.absolute,
-        original,
-        events,
-        otherList,
-      );
+      if (getOwnCtx) {
+        const ctx = await getOwnCtx();
+        if (ctx) own = ownFileTextResolved(file.absolute, original, ctx);
+      } else {
+        const otherList = await others();
+
+        if (otherList.length > 0) {
+          const events = await this.thread.events();
+          own = ownFileText(
+            this.folders,
+            file.absolute,
+            original,
+            events,
+            otherList,
+          );
+        }
+      }
 
       if (own !== null && own !== modified) {
         return {

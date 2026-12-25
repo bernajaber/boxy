@@ -2,6 +2,7 @@ import {isAbsolute, join} from 'node:path';
 
 import {type GitHost, localGit} from './git-host';
 import {porcelainCounts, porcelainV2Summary, UNMERGED_CODES} from './parse';
+import {byRefs, readLocalBranch, readLocalIntegration} from './ref-cache';
 
 export type Strategy = 'merge' | 'rebase';
 
@@ -134,6 +135,11 @@ export class Git {
 
   /** The branch checked out, or null when HEAD is detached or the repository has no commits. */
   async currentBranch(cwd: string): Promise<string | null> {
+    if (this.host === localGit) {
+      const fast = readLocalBranch(cwd);
+      if (fast !== undefined) return fast;
+    }
+
     try {
       return (
         (
@@ -320,7 +326,8 @@ export class Git {
     base: string,
     branch: string,
   ): Promise<{ahead: number; behind: number}> {
-    try {
+    // Let errors reject out of byRefs() so transient git failures are never cached as {ahead: 0, behind: 0}.
+    const read = async () => {
       const [behind, ahead] = (
         await this.git(cwd, [
           'rev-list',
@@ -334,8 +341,44 @@ export class Git {
         .map(Number);
 
       return {ahead: ahead || 0, behind: behind || 0};
+    };
+
+    try {
+      return this.host === localGit
+        ? await byRefs(cwd, `aheadBehind:${base}...${branch}`, read)
+        : await read();
     } catch {
       return {ahead: 0, behind: 0};
+    }
+  }
+
+  /** Number of commits in `range` (e.g. `origin/feat..HEAD`), or `null` when either ref doesn't exist. */
+  async revListCount(cwd: string, range: string): Promise<number | null> {
+    const read = async () => {
+      try {
+        const out = await this.git(cwd, ['rev-list', '--count', range]);
+        const n = Number.parseInt(out.trim(), 10);
+
+        return Number.isNaN(n) ? null : n;
+      } catch (err) {
+        // Exit 128 ("unknown revision") is a deterministic ref-state answer (ref absent); rethrow other errors so
+        // byRefs() doesn't cache transient failures.
+        const msg = err instanceof Error ? err.message : String(err);
+
+        if (/unknown revision|bad revision|ambiguous argument/i.test(msg)) {
+          return null;
+        }
+
+        throw err;
+      }
+    };
+
+    try {
+      return this.host === localGit
+        ? await byRefs(cwd, `revListCount:${range}`, read)
+        : await read();
+    } catch {
+      return null;
     }
   }
 
@@ -549,6 +592,11 @@ export class Git {
 
   /** The merge or rebase waiting to be finished in a checkout, if any. */
   async integrationInProgress(cwd: string): Promise<Strategy | null> {
+    if (this.host === localGit) {
+      const fast = readLocalIntegration(cwd);
+      if (fast !== undefined) return fast;
+    }
+
     try {
       // One git call for the three paths, then the checks side by side.
       const out = await this.git(cwd, [

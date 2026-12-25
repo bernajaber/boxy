@@ -703,7 +703,15 @@ export const ProjectColumn = memo(function ProjectColumn({
           </button>
         )}
       </div>
-      <SidebarScroll className="pt-1">
+      {/* With projects, the tree's rows fill to 4px from each edge (project-drop-zone): a 4px scrollbar lane, its
+      thumb as thick as before, and 4px of padding stand in for the usual 8px lane. */}
+      <SidebarScroll
+        className={cn(
+          'pt-1',
+          projectsOn &&
+            'pr-1 [&::-webkit-scrollbar]:w-1 [&::-webkit-scrollbar-thumb]:border-0',
+        )}
+      >
         {projectsOn && naming && (
           <NewProjectRow
             project={project}

@@ -66,6 +66,32 @@ test('a closed socket says the provider closed the connection, with where the re
   );
 });
 
+test('a read ETIMEDOUT says the connection timed out rather than connecting', () => {
+  const err = new ModelCallError(
+    cannotConnect(coded('read ETIMEDOUT', 'ETIMEDOUT', {syscall: 'read'})),
+    {ms: 70_000, received: false, quietMs: 70_000},
+  );
+
+  assert.equal(
+    turnErrorMessage(err),
+    'The connection to the model provider timed out after 1m 10s with no reply. (read ETIMEDOUT)',
+  );
+});
+
+test('a connect ETIMEDOUT still says timed out connecting', () => {
+  const err = new ModelCallError(
+    cannotConnect(
+      coded('connect ETIMEDOUT', 'ETIMEDOUT', {syscall: 'connect'}),
+    ),
+    {ms: 15_000, received: false, quietMs: 15_000},
+  );
+
+  assert.equal(
+    turnErrorMessage(err),
+    'Timed out connecting to the model provider after 15s with no reply. (connect ETIMEDOUT)',
+  );
+});
+
 test("a host that can't be found names it", () => {
   const err = cannotConnect(
     coded('getaddrinfo ENOTFOUND openrouter.ai', 'ENOTFOUND', {

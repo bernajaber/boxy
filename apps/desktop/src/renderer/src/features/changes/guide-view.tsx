@@ -97,7 +97,7 @@ export function GuideBody({
             )}
             <Button
               size="sm"
-              disabled={paths.length === 0}
+              disabled={paths.length === 0 || !review.diffsLoaded}
               onClick={review.generateGuide}
             >
               {guideError ? 'Try again' : 'Make a guide'}
@@ -139,7 +139,7 @@ export function GuideBody({
           <Button
             variant="outline"
             size="sm"
-            disabled={generating}
+            disabled={generating || !review.diffsLoaded}
             onClick={review.generateGuide}
           >
             {generating ? (
