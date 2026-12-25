@@ -2,6 +2,7 @@ import {existsSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
 
 import type {Batch, DataBackend} from '../../data/backend';
+import {RevConflict} from '../../data/record';
 import {
   waitForPath,
   writeFileAtomic,
@@ -91,6 +92,21 @@ export class WorkspaceFile implements DataBackend {
     // Pick up changes another running copy wrote before applying our batch so we don't overwrite them.
     this.changedOnDisk();
     const s = this.stored;
+
+    for (const kind of ['projects', 'threads'] as const) {
+      for (const [id, expected] of Object.entries(
+        batch[kind]?.expectedRev ?? {},
+      )) {
+        const row = (s[kind] as {id: string; rev?: number}[]).find(
+          r => r.id === id,
+        );
+
+        const actual = row ? (row.rev ?? 0) : null;
+        if (actual !== expected)
+          throw new RevConflict(kind, id, expected, actual);
+      }
+    }
+
     const projects = batch.projects;
     if (projects)
       s.projects = apply(s.projects, projects, p => p as StoredProject);

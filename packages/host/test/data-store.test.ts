@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync, rmSync} from 'node:fs';
+import {chmodSync, mkdtempSync, rmSync, utimesSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test, type TestContext} from 'node:test';
@@ -357,12 +357,37 @@ test('records that the backend always refuses do not hold up the others, of thei
   assert.deepEqual(names(await backend.items()), ['a', 'b']);
   assert.equal((await backend.load('local')).length, 1);
 
+  const version = await backend.collectionVersion('items');
+  await store.flush();
+  assert.equal(
+    await backend.collectionVersion('items'),
+    version,
+    'trying them again tells other copies nothing',
+  );
+
   // Once an edit makes them fit to save, they go where the user has them.
   items()[0]!.name = 'x';
   items()[1]!.name = 'y';
   store.commit();
   await store.flush();
   assert.deepEqual(names(await backend.items()), ['x', 'y', 'a', 'b']);
+});
+
+test('a new failure is tried again soon, whatever keeps failing beside it', async t => {
+  const {backend, store, items, tick} = await failingStore(t, 'a');
+  backend.refuses = batch => JSON.stringify(batch).includes('refused');
+  items().push({id: 'x', name: 'refused'});
+  store.commit();
+  await tick(0);
+  for (let i = 0; i < 10; i++) await tick(60_000);
+
+  backend.refuses = () => true;
+  items()[0]!.name = 'a2';
+  store.commit();
+  await tick(0);
+  backend.refuses = batch => JSON.stringify(batch).includes('refused');
+  await tick(1_000);
+  assert.deepEqual(names(await backend.items()), ['a2']);
 });
 
 test('a write that landed but reported an error does not undo a later edit that failed', async t => {
@@ -432,6 +457,50 @@ test('a reload keeps unsaved changes, but not over what another copy saved later
   assert.deepEqual(names(await backend.items()), expected);
 });
 
+test('a failed edit does not undo an order or a deletion that another copy saved since', async t => {
+  const {backend, store, items, tick} = await failingStore(t, 'a', 'b', 'c');
+  const other = await DataStore.open(backend, specs);
+  backend.refuses = () => true;
+  items()[0]!.name = 'a2';
+  items()[2]!.name = 'c2';
+  store.commit();
+  await tick(1);
+
+  backend.refuses = () => false;
+  const [a, b] = other.records<Item>('items');
+  other.replace('items', [b, a]);
+  other.commit();
+  await other.flush();
+
+  await store.flush();
+  assert.deepEqual(names(await backend.items()), ['b', 'a2']);
+  assert.deepEqual(names(items()), ['b', 'a2']);
+});
+
+test('a record saved over another copy gets a later revision than theirs', async t => {
+  const {backend, store, items, tick} = await failingStore(t, 'a');
+  const other = await DataStore.open(backend, specs);
+  backend.refuses = () => true;
+  items()[0]!.name = 'mine';
+  store.commit();
+  await tick(0);
+
+  // At the same time as this copy's edit, so neither is the later one.
+  backend.refuses = () => false;
+
+  for (const name of ['theirs', 'theirs 2']) {
+    other.records<Item>('items')[0]!.name = name;
+    other.commit();
+  }
+
+  await other.flush();
+  await store.flush();
+  assert.deepEqual(
+    (await backend.items()).map(i => [i.name, i.rev]),
+    [['mine', 4]],
+  );
+});
+
 test('a record that another copy saves while a retry is under way is not overwritten', async t => {
   const {backend, store, items, tick} = await failingStore(t, 'a');
   const other = await DataStore.open(backend, specs);
@@ -471,42 +540,84 @@ test('nothing is tried again once the backend is about to close', async t => {
   assert.equal(backend.tries, tries);
 });
 
-test('workspace.json: a failed save is tried again, but not over what another copy saved later', async t => {
+test('a retry that is reading when the backend is about to close writes nothing', async t => {
+  const {backend, store, items, tick} = await failingStore(t);
+  backend.refuses = () => true;
+  items().push({id: 'a', name: 'a'});
+  store.commit();
+  await tick(0);
+
+  const {tries} = backend;
+  const load = backend.load.bind(backend);
+
+  backend.load = async kind => {
+    store.stopRetrying();
+
+    return load(kind);
+  };
+
+  await store.flush();
+  assert.equal(backend.tries, tries);
+});
+
+test('workspace.json: failed saves are tried again, but not over what another copy saved later', async t => {
   t.mock.method(console, 'error', () => {});
   t.mock.timers.enable({apis: ['Date'], now: 1_000_000});
   const dir = mkdtempSync(join(tmpdir(), 'loop-workspace-file-'));
-  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  t.after(() => {
+    chmodSync(dir, 0o700);
+    rmSync(dir, {recursive: true, force: true});
+  });
 
-  const open = () =>
-    DataStore.open(new WorkspaceFile(dir), [
+  const file = new WorkspaceFile(dir);
+  const open = (backend = new WorkspaceFile(dir)) =>
+    DataStore.open(backend, [
       {kind: 'projects', scope: 'account', ordered: true},
     ]);
 
-  const saved = async () =>
-    names((await open()).records<Item>('projects') as Item[]);
-
-  const mine = await open();
-  mine
-    .records('projects')
-    .push({id: 'a', name: 'a', sources: []}, {id: 'b', name: 'b', sources: []});
+  const mine = await open(file);
+  const projects = () => mine.records<Item>('projects');
+  mine.replace(
+    'projects',
+    ['a', 'b', 'c', 'gone'].map(id => ({id, name: id, sources: []})),
+  );
 
   mine.commit();
   await mine.flush();
   const other = await open();
+  let mtime = Date.now();
 
-  const write = t.mock.method(mine.backend, 'write', () =>
-    Promise.reject(new Error('No space left on device')),
-  );
+  /** Another copy saves a record, at a time of its own on any file system. */
+  const saveElsewhere = async (index: number) => {
+    t.mock.timers.tick(1);
+    other.records<Item>('projects')[index]!.name = 'theirs';
+    other.commit();
+    await other.flush();
+    utimesSync(file.path, ++mtime, mtime);
+  };
 
-  for (const p of mine.records<Item>('projects')) p.name = 'mine';
+  chmodSync(dir, 0o500);
+  mine.replace('projects', projects().slice(0, 3));
+  for (const p of projects()) p.name = 'mine';
   mine.commit();
-  await new Promise(resolve => setImmediate(resolve));
-  write.mock.restore();
-  t.mock.timers.tick(1);
-  other.records<Item>('projects')[1]!.name = 'theirs';
-  other.commit();
-  await other.flush();
+  await mine.flush();
+  assert.equal((await open()).records('projects').length, 4);
+
+  chmodSync(dir, 0o700);
+  await saveElsewhere(1);
+
+  // And once more, between the retry's read and its first write.
+  const write = file.write.bind(file);
+
+  file.write = async batch => {
+    file.write = write;
+    await saveElsewhere(2);
+    await write(batch);
+  };
 
   await mine.flush();
-  assert.deepEqual(await saved(), ['mine', 'theirs']);
+  await mine.flush();
+  const expected = ['mine', 'theirs', 'theirs'];
+  assert.deepEqual(names((await open()).records<Item>('projects')), expected);
+  assert.deepEqual(names(projects()), expected);
 });
