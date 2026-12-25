@@ -1,13 +1,22 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 
 import {
   dropSnapshot,
+  type GitHost,
   listTurnSnapshots,
+  localGit,
   rebuildWorkspace,
   snapshotThread,
   turnDiff,
@@ -122,4 +131,115 @@ test('big files are named, not carried, and a conflicting patch stops the rebuil
   assert.equal(result.applied, 0);
   assert.deepEqual(result.conflicts, ['a.txt']);
   assert.match(readFileSync(join(target, 'a.txt'), 'utf8'), /<<<<<<</);
+});
+
+/** This computer's git, noting the commands it was asked for. */
+function counted(): {host: GitHost; calls: string[]} {
+  const calls: string[] = [];
+  const host: GitHost = {
+    ...localGit,
+    git(cwd, args, env) {
+      calls.push(args[0]!);
+
+      return localGit.git(cwd, args, env);
+    },
+    gitWithInput(cwd, args, input) {
+      calls.push(args[0]!);
+
+      return localGit.gitWithInput(cwd, args, input);
+    },
+  };
+
+  return {host, calls};
+}
+
+test('each file is held to the size limit by its own size, whatever changed around it', async () => {
+  const dir = repo();
+  writeFileSync(join(dir, 'gone-first.txt'), 'x'.repeat(5000));
+  writeFileSync(join(dir, 'moved.txt'), 'm'.repeat(1025));
+  git(dir, 'add', '.');
+  git(dir, 'commit', '--quiet', '-m', 'more');
+  const base = git(dir, 'rev-parse', 'HEAD');
+
+  rmSync(join(dir, 'a.txt'));
+  rmSync(join(dir, 'gone-first.txt'));
+  rmSync(join(dir, 'moved.txt'));
+  mkdirSync(join(dir, 'sub dir'));
+  writeFileSync(join(dir, 'sub dir', 'moved.txt'), 'm'.repeat(1025));
+  writeFileSync(join(dir, 'at-limit.txt'), 'l'.repeat(1024));
+  writeFileSync(join(dir, 'over.bin'), Buffer.alloc(1026, 0));
+  writeFileSync(join(dir, 'empty'), '');
+  symlinkSync('n'.repeat(200), join(dir, 'link'));
+  writeFileSync(join(dir, 'new\nline "é".txt'), 'o'.repeat(1027));
+  const t1 = await turn(dir, 1);
+
+  const {host, calls} = counted();
+  const d = await turnDiff({
+    root: dir,
+    from: base,
+    to: t1.commit,
+    maxFileBytes: 1024,
+    host,
+  });
+
+  assert.deepEqual(d.files.toSorted(), [
+    'a.txt',
+    'at-limit.txt',
+    'empty',
+    'gone-first.txt',
+    'link',
+    'moved.txt',
+    'new\nline "é".txt',
+    'over.bin',
+    'sub dir/moved.txt',
+  ]);
+
+  assert.deepEqual(
+    d.notCarried.map(f => [f.path, f.bytes]),
+    [
+      ['new\nline "é".txt', 1027],
+      ['over.bin', 1026],
+      ['sub dir/moved.txt', 1025],
+    ],
+  );
+
+  for (const f of d.notCarried)
+    assert.equal(
+      git(dir, 'rev-parse', `${t1.commit}:${f.path}`),
+      git(dir, 'rev-parse', f.blob),
+    );
+
+  assert.deepEqual(
+    [...d.patch.matchAll(/^diff --git a\/(.+) b\//gm)].map(m => m[1]),
+    ['a.txt', 'at-limit.txt', 'empty', 'gone-first.txt', 'link', 'moved.txt'],
+  );
+
+  // One process for all the sizes, not one per file.
+  assert.deepEqual(calls, ['diff', 'cat-file', 'diff']);
+});
+
+test('a turn that only deletes files asks for no sizes', async () => {
+  const dir = repo();
+  const base = git(dir, 'rev-parse', 'HEAD');
+  rmSync(join(dir, 'a.txt'));
+  const t1 = await turn(dir, 1);
+  const {host, calls} = counted();
+  const d = await turnDiff({root: dir, from: base, to: t1.commit, host});
+  assert.match(d.patch, /deleted file mode/);
+  assert.deepEqual(calls, ['diff', 'diff']);
+});
+
+test('a changed file whose object is not in the repository fails the diff instead of passing as small', async () => {
+  const dir = repo();
+  const base = git(dir, 'rev-parse', 'HEAD');
+  writeFileSync(join(dir, 'a.txt'), 'two\n');
+  writeFileSync(join(dir, 'z.txt'), 'last\n');
+  const t1 = await turn(dir, 1);
+  const blob = git(dir, 'rev-parse', `${t1.commit}:a.txt`);
+  rmSync(join(dir, '.git', 'objects', blob.slice(0, 2), blob.slice(2)));
+
+  await assert.rejects(
+    turnDiff({root: dir, from: base, to: t1.commit}),
+    /couldn't read the size of/,
+  );
 });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync, realpathSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdtempSync, realpathSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
@@ -103,6 +103,62 @@ test('a cloud sandbox makes its box on first use, clones and works on the thread
 
   await again.destroy();
   assert.equal(provider.boxes.size, 0);
+});
+
+test('git in the box reads its input, however long, from the machine and from a worktree on it', async () => {
+  const inner = localBoxes(
+    realpathSync(mkdtempSync(path.join(tmpdir(), 'loop-box-'))),
+  );
+
+  const calls: string[] = [];
+  const written: string[] = [];
+  const sandbox = new CloudSandbox({
+    provider: {
+      ...inner,
+      exec(id, command, opts) {
+        calls.push(command);
+        assert.ok(command.length < 128 * 1024, 'fits in one Linux argument');
+
+        return inner.exec(id, command, opts);
+      },
+      async writeFile(id, abs, data) {
+        written.push(abs);
+        await inner.writeFile(id, abs, data);
+      },
+    },
+    repos: [{name: 'app', origin: async () => ({url: originRepo()})}],
+    branch: 'loop/input',
+  });
+
+  const dir = sandbox.mounts[0]!.path;
+  const blob = await sandbox.git.git(dir, ['rev-parse', 'HEAD:a.txt']);
+  const sizes = ['cat-file', '--batch-check=%(objectsize)'];
+  calls.length = 0;
+
+  assert.equal(
+    await sandbox.git.gitWithInput(dir, sizes, `${blob}\nit's %s\n`),
+    `4\nit's %s missing\n`,
+  );
+
+  assert.equal(calls.length, 1, 'a short input goes with the command');
+  assert.deepEqual(written, []);
+
+  const many = 5000;
+
+  for (const {git} of [sandbox, sandbox.view(sandbox.mounts)])
+    assert.equal(
+      await git.gitWithInput(dir, sizes, `${blob}\n`.repeat(many)),
+      '4\n'.repeat(many),
+    );
+
+  assert.equal(written.length, 2);
+
+  await assert.rejects(
+    sandbox.git.gitWithInput(dir, ['nope'], `${blob}\n`.repeat(many)),
+    /git nope failed/,
+  );
+
+  for (const file of written) assert.equal(existsSync(file), false);
 });
 
 test('a timed-out command reports it', async () => {

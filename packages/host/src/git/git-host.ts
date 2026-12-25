@@ -101,6 +101,12 @@ export interface GitHost {
     args: readonly string[],
     env?: Record<string, string>,
   ): Promise<string>;
+  /** Runs git with `input` on its stdin, e.g. `cat-file --batch-check`; stdout comes back untouched. */
+  gitWithInput(
+    cwd: string,
+    args: readonly string[],
+    input: string,
+  ): Promise<string>;
   exists(abs: string): Promise<boolean>;
   /** The path with symlinks resolved, or the path itself when it can't be. */
   realpath(abs: string): Promise<string>;
@@ -214,6 +220,11 @@ export const localGit: GitHost = {
       }
     });
   },
+  async gitWithInput(cwd, args, input) {
+    const out = await localGitWithInput(cwd, args, input, gitTimeoutMs(args));
+
+    return out.toString('utf8');
+  },
   exists: async abs => existsSync(abs),
   async realpath(abs) {
     try {
@@ -288,6 +299,7 @@ export function localGitWithInput(
   cwd: string,
   args: readonly string[],
   input: string,
+  timeout?: number,
 ): Promise<Buffer> {
   return withGitSlot(
     () =>
@@ -295,18 +307,27 @@ export function localGitWithInput(
         const child = spawn('git', [...args], {
           cwd,
           env: gitEnv(args),
+          timeout,
         });
 
         const chunks: Buffer[] = [];
+        const errors: Buffer[] = [];
 
         child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
+        // Always read: git hangs once the pipe is full, and damaged objects can print thousands of errors.
+        child.stderr.on('data', (chunk: Buffer) => errors.push(chunk));
         // Outside a repository git exits before reading its input; the exit code reports that, not the broken pipe.
         child.stdin.on('error', () => {});
         child.on('error', reject);
         child.on('close', code =>
           code === 0
             ? resolve(Buffer.concat(chunks))
-            : reject(new Error(`git ${args[0]} exited with ${code}`)),
+            : reject(
+                new Error(
+                  Buffer.concat(errors).toString('utf8').trim() ||
+                    `git ${args[0]} exited with ${code}`,
+                ),
+              ),
         );
 
         child.stdin.end(input);

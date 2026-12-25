@@ -55,16 +55,24 @@ export async function turnDiff({
 
   const parts = raw.split('\0').filter(Boolean);
   const files: string[] = [];
-  const notCarried: NotCarried[] = [];
+  const stored: {path: string; blob: string}[] = [];
 
   for (let i = 0; i + 1 < parts.length; i += 2) {
     const blob = parts[i]!.split(' ')[3] ?? '';
     const path = parts[i + 1]!;
     files.push(path);
-    if (!blob || ZERO.test(blob)) continue;
-    const bytes = Number(await host.git(root, ['cat-file', '-s', blob]));
-    if (bytes > maxFileBytes) notCarried.push({path, blob, bytes});
+    if (blob && !ZERO.test(blob)) stored.push({path, blob});
   }
+
+  const sizes = await objectSizes(
+    host,
+    root,
+    stored.map(f => f.blob),
+  );
+
+  const notCarried: NotCarried[] = stored
+    .map((f, i) => ({...f, bytes: sizes[i]!}))
+    .filter(f => f.bytes > maxFileBytes);
 
   if (files.length === notCarried.length) return {patch: '', files, notCarried};
 
@@ -80,6 +88,31 @@ export async function turnDiff({
   ]);
 
   return {patch: patch ? `${patch}\n` : '', files, notCarried};
+}
+
+/** Each object's size, in order, from one git process: a turn can change thousands of files. Fails if any is missing. */
+async function objectSizes(
+  host: GitHost,
+  root: string,
+  objects: string[],
+): Promise<number[]> {
+  if (objects.length === 0) return [];
+
+  const out = await host.gitWithInput(
+    root,
+    ['cat-file', '--batch-check=%(objectsize)'],
+    objects.map(o => `${o}\n`).join(''),
+  );
+
+  const lines = out.split('\n');
+
+  return objects.map((object, i) => {
+    // An object git can't find is answered with its name and "missing", and git still exits cleanly.
+    if (!/^\d+$/.test(lines[i] ?? ''))
+      throw new Error(`git couldn't read the size of ${object}.`);
+
+    return Number(lines[i]);
+  });
 }
 
 export interface RebuildResult {

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import {tmpdir} from 'node:os';
 import {test} from 'node:test';
 
 import {
+  localGit,
   MAX_CONCURRENT_GIT,
   withGitPriority,
   withGitSlot,
@@ -102,4 +104,19 @@ test('withGitPriority(high) bypasses a saturated normal queue via reserved slots
   }
 
   await Promise.all(background);
+});
+
+test('gitWithInput feeds git its input, and a failure says what git said', async () => {
+  // Far more than a pipe holds, both ways.
+  const input = 'x'.repeat(1_000_000);
+
+  assert.equal(
+    await localGit.gitWithInput(tmpdir(), ['stripspace'], `${input}\n\n\n`),
+    `${input}\n`,
+  );
+
+  await assert.rejects(
+    localGit.gitWithInput('/', ['cat-file', '--batch-check'], `${input}\n`),
+    /not a git repository/,
+  );
 });

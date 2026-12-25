@@ -15,6 +15,7 @@ import type {
   Sandbox,
 } from '../types.ts';
 import {
+  type BoxExecResult,
   type BoxPty,
   type BoxPtyOptions,
   type CloudProgress,
@@ -26,6 +27,8 @@ import {
 const posix = path.posix;
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_OUTPUT = 64 * 1024;
+/** Linux refuses an argument over 128 KB. A provider passes the whole command as one, quoted again, at worst 3.25 times as long. */
+const MAX_INLINE_COMMAND = 32 * 1024;
 
 /** Where a workspace folder is cloned from. */
 export interface CloudOrigin {
@@ -54,6 +57,11 @@ export interface BoxGit {
     cwd: string,
     args: readonly string[],
     env?: Record<string, string>,
+  ): Promise<string>;
+  gitWithInput(
+    cwd: string,
+    args: readonly string[],
+    input: string,
   ): Promise<string>;
   exists(abs: string): Promise<boolean>;
   realpath(abs: string): Promise<string>;
@@ -166,6 +174,11 @@ export class CloudSandbox implements Sandbox {
 
           return parent.git.gitRaw(cwd, args, env);
         },
+        gitWithInput: async (cwd, args, input) => {
+          await this.ensureMountsReady();
+
+          return parent.git.gitWithInput(cwd, args, input);
+        },
         exists: async abs => {
           await this.ensureMountsReady();
 
@@ -214,18 +227,7 @@ export class CloudSandbox implements Sandbox {
 
     const provider = opts.provider;
 
-    const gitRaw = async (
-      cwd: string,
-      args: readonly string[],
-      env: Record<string, string> = {},
-    ) => {
-      const res = await this.withBox(id =>
-        provider.exec(id, gitCommand(args), {
-          cwd,
-          env: {...this.gitEnv(), ...env},
-        }),
-      );
-
+    const gitOutput = (args: readonly string[], res: BoxExecResult) => {
       if (res.exitCode !== 0)
         throw new Error(
           `git ${args.join(' ')} failed: ${(res.stderr || res.stdout).trim()}`,
@@ -234,9 +236,41 @@ export class CloudSandbox implements Sandbox {
       return res.stdout;
     };
 
+    const gitRaw = async (
+      cwd: string,
+      args: readonly string[],
+      env: Record<string, string> = {},
+    ) =>
+      gitOutput(
+        args,
+        await this.withBox(id =>
+          provider.exec(id, gitCommand(args), {
+            cwd,
+            env: {...this.gitEnv(), ...env},
+          }),
+        ),
+      );
+
     this.git = {
       git: async (cwd, args, env) => (await gitRaw(cwd, args, env)).trim(),
       gitRaw,
+      gitWithInput: async (cwd, args, input) =>
+        gitOutput(
+          args,
+          await this.withBox(async id => {
+            // Sent with the command when it fits, so a usual turn costs one call to the box.
+            let command = `printf %s ${shq(input)} | ${gitCommand(args)}`;
+
+            if (Buffer.byteLength(command) > MAX_INLINE_COMMAND) {
+              const file = this.git.tempPath();
+              await provider.writeFile(id, file, input);
+              // The shell has the file open by the time it's removed, so nothing is left behind however git ends.
+              command = `{ rm -f ${shq(file)}; ${gitCommand(args)}; } < ${shq(file)}`;
+            }
+
+            return provider.exec(id, command, {cwd, env: this.gitEnv()});
+          }),
+        ),
       exists: async abs =>
         (await this.withBox(id => provider.stat(id, abs))) !== undefined,
       realpath: async abs => {
