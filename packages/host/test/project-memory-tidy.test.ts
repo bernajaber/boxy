@@ -186,6 +186,38 @@ test("the workspace's tidy-up goes over its named projects that have entries, an
   );
 });
 
+test('tidying again before the first suggestions are answered, then accepting all, loses no fact', async () => {
+  const f = await fixture(prompt => {
+    // Oldest first, so the entry that is kept is the one merged before.
+    const ids = idsWith(prompt, 'host tests').reverse();
+    const text = prompt.includes('raw loader')
+      ? 'Run host tests with node --test and the raw loader'
+      : 'Run host tests with node --test';
+
+    return ids.length > 1
+      ? [`MERGE ${ids.join(', ')} | testing | ${text}`]
+      : [];
+  });
+
+  const workspace: MemoryScope = {kind: 'project', projectId: f.id};
+  for (const text of ['Run host tests with node', 'All host tests use --test'])
+    await f.memory.apply(workspace, add(text), 'user');
+  await f.handlers.memoryCleanup(f.id);
+  assert.equal((await f.memory.proposals()).length, 2);
+
+  // Saved since, by another thread: the only entry with this fact.
+  const fact = 'The host tests need the raw loader';
+  await f.memory.apply(workspace, add(fact), 'user');
+  await f.handlers.memoryCleanup(f.id);
+  for (const p of await f.memory.proposals())
+    await f.handlers.memoryApprove(p.id);
+
+  assert.deepEqual(await f.texts(workspace), [
+    'Run host tests with node --test',
+    fact,
+  ]);
+});
+
 test("a named project's own tidy-up proposes merging its duplicates and touches nothing else", async () => {
   const f = await fixture(prompt => {
     const [keep, drop] = idsWith(prompt, 'March');

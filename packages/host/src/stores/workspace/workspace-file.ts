@@ -2,6 +2,7 @@ import {existsSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
 
 import type {Batch, DataBackend} from '../../data/backend';
+import {RevConflict} from '../../data/record';
 import {
   waitForPath,
   writeFileAtomic,
@@ -90,7 +91,22 @@ export class WorkspaceFile implements DataBackend {
   async write(batch: Batch): Promise<void> {
     // Pick up changes another running copy wrote before applying our batch so we don't overwrite them.
     this.changedOnDisk();
-    const s = this.stored;
+    const s = {...this.stored};
+
+    for (const kind of ['projects', 'threads'] as const) {
+      for (const [id, expected] of Object.entries(
+        batch[kind]?.expectedRev ?? {},
+      )) {
+        const row = (s[kind] as {id: string; rev?: number}[]).find(
+          r => r.id === id,
+        );
+
+        const actual = row ? (row.rev ?? 0) : null;
+        if (actual !== expected)
+          throw new RevConflict(kind, id, expected, actual);
+      }
+    }
+
     const projects = batch.projects;
     if (projects)
       s.projects = apply(s.projects, projects, p => p as StoredProject);
@@ -111,7 +127,7 @@ export class WorkspaceFile implements DataBackend {
       Object.assign(s, rest);
     }
 
-    await this.saveAsync();
+    await this.saveAsync(s);
   }
 
   async flush(): Promise<void> {
@@ -130,12 +146,11 @@ export class WorkspaceFile implements DataBackend {
     this.version = fileVersion(this.path);
   }
 
-  private async saveAsync(): Promise<void> {
-    const portable = mapWorktreePaths(this.stored, p =>
-      toPortable(p, this.dataDir),
-    );
+  private async saveAsync(stored: StoredWorkspace): Promise<void> {
+    const portable = mapWorktreePaths(stored, p => toPortable(p, this.dataDir));
 
     await writeFileAtomicAsync(this.path, JSON.stringify(portable));
+    this.stored = stored;
     this.version = fileVersion(this.path);
   }
 
