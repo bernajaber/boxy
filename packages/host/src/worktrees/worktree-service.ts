@@ -1285,6 +1285,8 @@ export function worktreeService(ctx: AppContext) {
         ? await suggestedSlug()
         : suggestedSlug;
 
+    if (stop?.aborted) return null;
+
     return withGitPriority('high', () =>
       exclusive(
         projectId,
