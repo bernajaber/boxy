@@ -25,6 +25,7 @@ import {
   type ToolImage,
   type ToolResult,
   type Tools,
+  unlessAborted,
 } from '@n8n-werk/core';
 import {
   APP_TOOLS,
@@ -1092,7 +1093,8 @@ export async function runWithConnectionClient<T>(
 ): Promise<{ok: true; value: T} | {ok: false; error: string}> {
   const active = conn.current?.() ?? conn;
   let client = active.client;
-  if (!client && active.reconnecting) client = await active.reconnecting;
+  if (!client && active.reconnecting)
+    client = await unlessAborted(active.reconnecting, ctx.signal);
 
   const signInError = (turnedAway: boolean, note?: string): string => {
     if (ctx.askApproval && active.signIn) {
@@ -1172,7 +1174,7 @@ export async function runWithConnectionClient<T>(
       (isSessionExpired(err) || active.client !== client) &&
       active.reconnect
     ) {
-      const fresh = await active.reconnect(client);
+      const fresh = await unlessAborted(active.reconnect(client), ctx.signal);
 
       if (!fresh) {
         if ((active.state as Connection['state']) === 'needs-auth') {
@@ -1226,7 +1228,8 @@ export async function callTool(
 ): Promise<ToolResult> {
   const active = conn.current?.() ?? conn;
   let client = active.client;
-  if (!client && active.reconnecting) client = await active.reconnecting;
+  if (!client && active.reconnecting)
+    client = await unlessAborted(active.reconnecting, signal);
 
   const signInFail = (turnedAway: boolean, note?: string): ToolResult => {
     if (askApproval && active.signIn) {
@@ -1301,7 +1304,7 @@ export async function callTool(
         (active.client !== client && !signal.aborted)) &&
       active.reconnect
     ) {
-      const fresh = await active.reconnect(client);
+      const fresh = await unlessAborted(active.reconnect(client), signal);
 
       if (!fresh) {
         if ((active.state as Connection['state']) === 'needs-auth')

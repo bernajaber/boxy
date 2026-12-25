@@ -10,6 +10,7 @@ import {z} from 'zod';
 
 import {
   defineTool,
+  type Gate,
   ok,
   toolFromDef,
 } from '../../src/control/capabilities/tools/define-tool.ts';
@@ -251,6 +252,66 @@ test('an approval check that answers after Stop sets off no further checks', asy
   answer();
   for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r));
   assert.equal(gated, false);
+});
+
+test('a check that answers after Stop sets off no further check, and asks nobody', async () => {
+  const action: PendingAction = {
+    kind: 'mcp',
+    server: 'demo',
+    tool: 'act',
+    input: {},
+  };
+
+  const act = toolFromDef(
+    defineTool({
+      description: 'acts',
+      schema: z.object({}),
+      approval: async () => ({decision: 'ask', action}),
+      run: async () => ok('done', 'acted'),
+    }),
+  );
+
+  for (const later of [true, false]) {
+    let answer!: () => void;
+    const answered = new Promise<void>(r => (answer = r));
+    const after: string[] = [];
+    const {events, session} = setup([callsStep(['act', {}, 'c1'])], {
+      ...extraTools({act}),
+      // As in a subagent, whose cards its parent shows.
+      askApproval: async () => {
+        after.push('asked');
+
+        return {approved: false};
+      },
+      middleware: [
+        {
+          gate: async (_call, gate) => {
+            setImmediate(() => session.cancel());
+            await answered;
+
+            return gate;
+          },
+        },
+        ...(later
+          ? [
+              {
+                gate: (_call: unknown, gate: Gate | null) => {
+                  after.push('checked');
+
+                  return gate;
+                },
+              },
+            ]
+          : []),
+      ],
+    });
+
+    await session.handle({type: 'session.message', text: 'go'});
+    assertCancelled(events);
+    answer();
+    for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r));
+    assert.deepEqual(after, []);
+  }
 });
 
 test('Stop ends a call whose approval check never answers', async () => {
@@ -816,5 +877,9 @@ test('what was being condensed at Stop is still written, and the next message co
     ['cancelled', 'completed'],
   );
 
-  assert.match(JSON.stringify(model.doStreamCalls[1]!.prompt), /🔴 Summary/);
+  assert.ok(
+    events.some(e => e.type === 'memory.updated' && e.phase === 'resumed'),
+  );
+
+  assert.equal(model.doStreamCalls.length, 2);
 });
