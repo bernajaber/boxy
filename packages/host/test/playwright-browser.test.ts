@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
-import {mkdirSync, mkdtempSync, realpathSync, writeFileSync} from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {after, before, test} from 'node:test';
@@ -7,9 +13,11 @@ import {pathToFileURL} from 'node:url';
 
 import type {Tool} from '@n8n-werk/core';
 import {previewKey, previewUrl} from '@n8n-werk/protocol/host-api/preview';
+import {LocalSandbox} from '@n8n-werk/sandbox';
 
 import {browserTools} from '../src/browser.ts';
 import {previewHandler, stagedDir} from '../src/canvas/preview.ts';
+import {sandboxBrowser} from '../src/cloud/sandbox-browser.ts';
 import {PlaywrightBrowser} from '../src/node/index.ts';
 import {threadAttachmentsDir} from '../src/stores/workspace/thread-files.ts';
 
@@ -30,6 +38,18 @@ writeFileSync(
   join(site, 'done.html'),
   `<!doctype html><title>Done</title><p>Done: <span id="q"></span></p>
 <script>document.getElementById('q').textContent = new URLSearchParams(location.search).get('q') ?? ''</script>`,
+);
+
+writeFileSync(
+  join(site, 'sign-in.html'),
+  `<!doctype html><title>Sign in</title>
+<label for="a">Work email</label><input id="a" placeholder="you@example.com" value="sam@example.com">
+<label>Password <input type="password" value="hunter2"></label>
+<input type="password" placeholder="Repeat password" value="hunter2">
+<input type="password" name="pin" value="hunter2">
+<input type="password" value="hunter2">
+<label for="b"> <svg width="9" height="9"></svg> </label><input id="b" placeholder="Team">
+<input type="submit" value="Sign in">`,
 );
 
 const home = pathToFileURL(join(site, 'index.html')).href;
@@ -86,6 +106,51 @@ test('the browser opens, reads with refs, types, submits and waits, as the appâ€
 
   // Another thread has its own tab.
   assert.equal(await browser.forThread('t2').screenshot(), null);
+});
+
+test('a read names fields by their label and never shows a password', async t => {
+  if (missing) return t.skip(missing);
+  const tab = browser.forThread('t4');
+  await tab.open(pathToFileURL(join(site, 'sign-in.html')).href);
+  const {text} = await tab.read();
+
+  assert.doesNotMatch(text, /hunter2/);
+  assert.match(text, /text field "Work email" = "sam@example.com"/);
+  assert.match(text, /password field "Password"/);
+  assert.match(text, /password field "Repeat password"/);
+  assert.match(text, /password field "pin"/);
+  assert.match(text, /password field ""/);
+  assert.match(text, /text field "Team"/);
+  assert.match(text, /submit field "Sign in"/);
+});
+
+test('nor does a read by the browser in a cloud sandbox', async t => {
+  const id = `test-${process.pid}`;
+  const cloud = sandboxBrowser(
+    new LocalSandbox({root: site, isolation: 'none'}),
+    id,
+  );
+
+  t.after(async () => {
+    await cloud.close();
+    rmSync(`/tmp/loop-browser/${id}`, {
+      recursive: true,
+      force: true,
+      maxRetries: 10,
+    });
+  });
+
+  try {
+    await cloud.open(pathToFileURL(join(site, 'sign-in.html')).href);
+  } catch (err) {
+    if (/No Chromium binary/.test(String(err))) return t.skip(String(err));
+    throw err;
+  }
+
+  const {text} = await cloud.read();
+  assert.doesNotMatch(text, /hunter2/);
+  assert.match(text, /input: Repeat password/);
+  assert.match(text, /input: Sign in/);
 });
 
 test('browser_run drives the page through the same script API', async t => {
