@@ -58,9 +58,10 @@ function marker(file: string): string {
   }
 }
 
-// A repository-controlled gitdir must never grant write access. Only expose
-// linked worktree metadata with a reciprocal pointer, and only read-only.
-function worktreeMetadata(root: string): string | undefined {
+// A repository-controlled gitdir must never grant access by itself. Only expose
+// the `.git` of a linked worktree whose record there points back, and never what
+// that record's `commondir` names: a sandboxed command can change it.
+export function worktreeMetadata(root: string): string | undefined {
   try {
     const file = path.join(root, '.git');
     const ref = /^gitdir: (.+)$/.exec(marker(file));

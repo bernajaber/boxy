@@ -1,7 +1,8 @@
-import {existsSync, readFileSync, realpathSync, statSync} from 'node:fs';
+import {existsSync, realpathSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 
+import {worktreeMetadata} from './bubblewrap.ts';
 import type {Mount} from './types.ts';
 
 export const SEATBELT_BIN = '/usr/bin/sandbox-exec';
@@ -42,36 +43,6 @@ function networkRules(network: NetworkMode): string[] {
   return rules;
 }
 
-/**
- * Git directories a mount keeps outside itself. In a worktree (or a checkout made with
- * --separate-git-dir), `.git` is a file pointing at the real git dir, and a worktree's git dir
- * names the shared repository dir in `commondir`. Commits write to both, so without them git
- * can't even take `index.lock`. A regular checkout returns nothing: its `.git/` is in the mount.
- */
-export function externalGitDirs(mountPath: string): string[] {
-  const dotGit = path.join(mountPath, '.git');
-
-  try {
-    if (!statSync(dotGit).isFile()) return [];
-    const match = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, 'utf8'));
-    if (!match) return [];
-    const gitDir = realpathSync(path.resolve(mountPath, match[1]!));
-    const dirs = [gitDir];
-    const commondirFile = path.join(gitDir, 'commondir');
-
-    if (existsSync(commondirFile)) {
-      const common = readFileSync(commondirFile, 'utf8').trim();
-      if (common) dirs.push(realpathSync(path.resolve(gitDir, common)));
-    }
-
-    return dirs.filter(
-      d => d !== mountPath && !d.startsWith(mountPath + path.sep),
-    );
-  } catch {
-    return [];
-  }
-}
-
 export function resolveRealPath(p: string): string {
   const abs = path.resolve(p);
   let existing = abs;
@@ -94,7 +65,8 @@ function seatbeltProfile(
   network: NetworkMode,
 ): string {
   const writable = new Set<string>([
-    ...mounts.flatMap(m => [m.path, ...externalGitDirs(m.path)]),
+    // Commits in a linked worktree write to its repository's `.git`, outside the mount.
+    ...mounts.flatMap(m => [m.path, worktreeMetadata(m.path) ?? m.path]),
     realpathSync(tmpdir()),
     '/private/tmp',
     '/private/var/folders',
@@ -123,7 +95,13 @@ function seatbeltProfile(
       '.uv',
     ];
 
-    for (const dir of dirs) writable.add(resolveRealPath(path.join(home, dir)));
+    // Not followed when the folder itself is a link: a command can replace it with one to anywhere.
+    for (const dir of dirs) {
+      const abs = path.join(home, dir);
+      writable.add(
+        path.join(resolveRealPath(path.dirname(abs)), path.basename(abs)),
+      );
+    }
   }
 
   const quote = (s: string) =>
