@@ -1339,8 +1339,13 @@ export class AppContext {
       await acquire();
 
       // A turn that was cut off, here or on another device, is recovered first: this one would replace it. That takes
-      // letting go of the thread, as it's only done while no host holds it, this one included.
-      if (await this.threads.missesTurn(threadId)) {
+      // letting go of the thread, as it's only done while no host holds it, this one included. Another can take it in
+      // that moment, so look again; a turn that can't be recovered doesn't keep the thread from being used, though.
+      for (
+        let tries = 0;
+        tries < 3 && (await this.threads.missesTurn(threadId));
+        tries++
+      ) {
         await this.store.releaseThreadLease(threadId);
         leaseAcquired = false;
         await this.threads.reload(threadId);
