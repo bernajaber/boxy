@@ -6,6 +6,15 @@ export {
   type SandboxRequest,
 } from './factory.ts';
 export {LocalSandbox} from './local-sandbox.ts';
+export {
+  ensureWindowsSandboxHelper,
+  windowsSandboxArgs,
+  windowsSandboxAvailable,
+} from './windows-sandbox.ts';
+export {
+  type PreparedWindowsShell,
+  prepareWindowsShellCommand,
+} from './windows-shell.ts';
 export type {
   DirEntry,
   ExecOptions,

@@ -10,6 +10,11 @@ import type {AppContext} from '../app-context';
 import {CloudSetupError} from '../cloud/cloud';
 import {deleteThreadBlobs} from '../data/blob-sync';
 import type {Handlers} from '../dispatcher';
+import {
+  cloneGitHubRepo,
+  createWorkspaceFolder,
+  listGitHubRepos,
+} from '../git/github-repos';
 import {refreshRepoIdentities, repoIdentity} from '../git/repo-identity';
 import {forgetLinearGroup} from '../issues/linear-cache';
 import {threadInGroup} from '../issues/project-members';
@@ -23,6 +28,7 @@ import type {WorkspaceStore} from '../stores/workspace-store';
 import {destroyThread, pruneThreadDrafts} from '../threads/archive-purge';
 import {threadOwnSettings} from '../threads/thread-defaults';
 import {listProjectThreadsView} from '../views/workspace';
+import {listWslDistros, toWslUncPath} from '../wsl/wsl';
 
 type ProjectHandlers = Pick<
   Handlers,
@@ -30,6 +36,10 @@ type ProjectHandlers = Pick<
   | 'getWorkspaceChanges'
   | 'listProjectThreads'
   | 'pickFolders'
+  | 'listGitHubRepos'
+  | 'cloneGitHubRepo'
+  | 'createWorkspaceFolder'
+  | 'wslDistros'
   | 'createProject'
   | 'createPersonalProject'
   | 'updateProject'
@@ -37,6 +47,7 @@ type ProjectHandlers = Pick<
   | 'moveProject'
   | 'moveThreadToGroup'
   | 'moveWorktreesToGroup'
+  | 'reorderWorkspaceGroups'
   | 'workspaceGroupImpact'
   | 'deleteWorkspaceGroup'
   | 'saveWorkspaceGroup'
@@ -181,8 +192,36 @@ export function projectHandlers(ctx: AppContext): ProjectHandlers {
       return listProjectThreadsView(ctx, projectId, opts);
     },
 
-    async pickFolders() {
-      return (await ctx.env.desktop?.pickFolders(ctx.env.homeDir)) ?? [];
+    async pickFolders(defaultPath) {
+      return (
+        (await ctx.env.desktop?.pickFolders(defaultPath || ctx.env.homeDir)) ??
+        []
+      );
+    },
+
+    async wslDistros() {
+      if (process.platform !== 'win32') return [];
+      const distros = await listWslDistros();
+
+      return distros
+        .filter(d => d.version === 2)
+        .map(d => ({
+          name: d.name,
+          default: d.isDefault,
+          rootPath: toWslUncPath(d.name, '/home'),
+        }));
+    },
+
+    listGitHubRepos() {
+      return listGitHubRepos(ctx.env.dataDir);
+    },
+
+    cloneGitHubRepo(input) {
+      return cloneGitHubRepo(ctx.env.dataDir, input);
+    },
+
+    createWorkspaceFolder(input) {
+      return createWorkspaceFolder(ctx.env.dataDir, input);
     },
 
     async createProject(input) {
@@ -286,6 +325,12 @@ export function projectHandlers(ctx: AppContext): ProjectHandlers {
       requireProjects(ctx);
       if (deleting.has(id)) throw new Error('A project is being deleted.');
       store.moveWorktreesToGroup(id, groupId, worktreeIds);
+      ctx.broadcastWorkspace();
+    },
+    reorderWorkspaceGroups(id, groupIds) {
+      requireProjects(ctx);
+      if (deleting.has(id)) throw new Error('A project is being deleted.');
+      store.reorderWorkspaceGroups(id, groupIds);
       ctx.broadcastWorkspace();
     },
     workspaceGroupImpact: impact,

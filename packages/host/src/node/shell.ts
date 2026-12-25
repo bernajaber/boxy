@@ -3,6 +3,7 @@ import {join} from 'node:path';
 
 import {previewHandler, stagedDir} from '../canvas/preview';
 import {DESKTOP_ONLY, type DesktopShell} from '../env';
+import {osPlatform} from '../platform';
 import {threadAttachmentsDir} from '../stores/workspace/thread-files';
 import {PlaywrightBrowser} from './playwright-browser';
 
@@ -44,13 +45,10 @@ const refuse = (): never => {
 
 /** Opens a link in the default browser of this machine. */
 function openLink(url: string): void {
-  const [command, args]: [string, string[]] =
-    process.platform === 'win32'
-      ? ['cmd', ['/c', 'start', '', url]]
-      : [process.platform === 'darwin' ? 'open' : 'xdg-open', [url]];
+  const {command, args} = osPlatform.openExternalCommand(url);
 
   try {
-    spawn(command, args, {detached: true, stdio: 'ignore'})
+    spawn(command, args, {detached: true, stdio: 'ignore', windowsHide: true})
       .on('error', () => {})
       .unref();
   } catch {

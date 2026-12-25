@@ -394,6 +394,28 @@ export class ProjectRepo {
     this.file.save();
   }
 
+  /** Orders the named projects as listed. Any left out follow in the order they had, and Default keeps its slot. */
+  reorderWorkspaceGroups(projectId: string, groupIds: readonly string[]): void {
+    this.file.refresh();
+    const project = this.get(projectId);
+    if (!project) throw new Error('Workspace not found.');
+    const groups = project.groups ?? [];
+    const named = groups.filter(g => g.id !== 'default');
+    const byId = new Map(named.map(g => [g.id, g]));
+    const listed = new Set(groupIds.filter(id => byId.has(id)));
+    const ordered = [
+      ...[...listed].flatMap(id => byId.get(id) ?? []),
+      ...named.filter(g => !listed.has(g.id)),
+    ];
+
+    let next = 0;
+    project.groups = groups.map(g =>
+      g.id === 'default' ? g : (ordered[next++] ?? g),
+    );
+
+    this.file.save();
+  }
+
   /** Unassigned worktrees are in Default. Their threads and Git checkouts stay in place. */
   deleteWorkspaceGroup(projectId: string, groupId: string): void {
     this.file.refresh();
