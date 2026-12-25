@@ -688,17 +688,7 @@ function useReviewStore(threadId: string | null) {
       const made = entry.changes;
       let failed = false;
 
-      try {
-        const saved = made.reduce(
-          (r, change) => change(r),
-          await host.getReview(id),
-        );
-
-        if (made.length > 0) await host.saveReview(id, saved);
-        entry.changes = entry.changes.slice(made.length);
-        entry.told = undefined;
-        dismissNotice(noticeId(id));
-
+      const show = (saved: ReviewState) => {
         if (current.current === id)
           setState(prev => ({
             threadId: id,
@@ -716,18 +706,36 @@ function useReviewStore(threadId: string | null) {
                   }
                 : saved,
           }));
+      };
+
+      try {
+        const read = await host.getReview(id);
+        show(read);
+
+        if (made.length > 0) {
+          const saved = made.reduce((r, change) => change(r), read);
+          await host.saveReview(id, saved);
+          entry.changes = entry.changes.slice(made.length);
+          show(saved);
+        }
+
+        entry.told = undefined;
+        dismissNotice(noticeId(id));
       } catch (err) {
         failed = true;
+        const unsavedChanges = entry.changes.length > 0;
 
-        if (entry.told !== entry.changes) {
+        if (
+          entry.told !== entry.changes &&
+          (unsavedChanges || current.current === id)
+        ) {
           entry.told = entry.changes;
           showNotice({
             id: noticeId(id),
             tone: 'error',
-            title:
-              made.length > 0
-                ? "Your review changes aren't saved yet"
-                : "This thread's review hasn't loaded yet",
+            title: unsavedChanges
+              ? "Your review changes aren't saved yet"
+              : "This thread's review hasn't loaded yet",
             lines: [ipcErrorMessage(err)],
             sticky: true,
           });
@@ -781,10 +789,17 @@ function useReviewStore(threadId: string | null) {
       current.current = null;
       clearTimeout(opened);
       off();
-      // A pending save still goes out when the thread changes.
-      flush();
+      const entry = unsaved.get(threadId);
+
+      // A pending save still goes out when the thread changes; a load that failed is over.
+      if (entry?.changes.length) flush();
+      else if (entry) {
+        clearTimeout(entry.timer);
+        entry.told = undefined;
+        dismissNotice(noticeId(threadId));
+      }
     };
-  }, [threadId, sync, flush]);
+  }, [threadId, unsaved, sync, flush]);
 
   const update = useCallback(
     (change: Change) => {

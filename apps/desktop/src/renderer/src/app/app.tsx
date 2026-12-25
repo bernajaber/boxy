@@ -383,6 +383,8 @@ const EMPTY_WORKTREES: {id: string; name: string}[] = [];
 /** How often the frame with the keyboard is looked for, while one has it: a press from one to the next isn't heard. */
 const FRAME_WATCH_MS = 150;
 
+const NONE_VIEWED: ReadonlySet<string> = new Set();
+
 export function App() {
   // Terminals and tabs need a host on this machine; without one their buttons are hidden.
   const local = localApi();
@@ -1729,7 +1731,8 @@ export function App() {
   );
 
   const review = reviewState.comments;
-  const viewed = reviewState.viewed;
+  // The panel's rows are uncommitted changes: a mark on the branch's diff of a file says nothing of those.
+  const viewed = activeDiffScope ? NONE_VIEWED : reviewState.viewed;
   // The thread's quotes and diff comments, for the transcript, the composer's tray and the Changes page alike; none
   // until there's a thread to keep them.
   const threadComments = session?.threadId ? reviewState : null;
