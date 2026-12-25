@@ -12,6 +12,7 @@ import type {Job} from '../../../execution/jobs.ts';
 import {TOOL_OUTPUT_DIR, isToolOutput} from '../../../execution/tool-output.ts';
 import {imageType, looksBinaryText} from '../../../shared/file-kind.ts';
 import {unlessAborted} from '../../../shared/signal.ts';
+import {safeSlice} from '../../../shared/text.ts';
 import type {
   ToolResultMeta,
   ToolSpillHint,
@@ -50,7 +51,7 @@ const OMITTED_NOTE_CHARS = 40;
 const DEADLINE_MARGIN_MS = 3_000;
 
 function clip(value: string, limit: number): string {
-  return value.length > limit ? value.slice(0, limit - 1) + '…' : value;
+  return value.length > limit ? safeSlice(value, 0, limit - 1) + '…' : value;
 }
 
 /** `sh()`: no `background` parameter, but a command still running at its timeout keeps running as a job. */

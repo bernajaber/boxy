@@ -185,6 +185,8 @@ export function useAppState(callbacks: Callbacks) {
     // The open thread's last applied event. A push past the next one means some were missed (the renderer reloaded
     // mid-turn, or a getSession raced the stream): the gap is fetched from the host before anything newer is applied.
     let lastSeq = -1;
+    // Whether the open thread has no transcript to reuse: it couldn't be loaded, or its first session is still to come.
+    let unloaded = false;
     let catchingUp: CoreEvent[] | null = null;
 
     const sessionCache = new SessionCache();
@@ -220,6 +222,7 @@ export function useAppState(callbacks: Callbacks) {
         opening.current.cachedLastSeq === incomingLastSeq;
 
       leaveThread();
+      unloaded = Boolean(info.error) && !info.errorSource;
       opening.current = null;
       setOpeningThread(null);
       // The first session is the one we launched into, even if a push beats getSession.
@@ -556,7 +559,12 @@ export function useAppState(callbacks: Callbacks) {
       if (info.eventsOmitted) {
         const expectedThread = opening.current?.thread ?? info.threadId;
 
-        if (!navigated && seenSession.current && !opening.current) {
+        if (
+          !navigated &&
+          seenSession.current &&
+          !opening.current &&
+          !unloaded
+        ) {
           setSession(prev =>
             prev && prev.threadId === info.threadId
               ? {
@@ -577,7 +585,8 @@ export function useAppState(callbacks: Callbacks) {
             reason: info.botQueuePauseReason,
           });
         } else {
-          // Not the thread shown here (or we just switched to it): its events come with the whole session.
+          // Not the thread shown here (or we just switched to it, or it couldn't be loaded until now): its events come
+          // with the whole session.
           void host.getSession().then(full => {
             if (opening.current && full.threadId !== opening.current.thread)
               return;
@@ -600,6 +609,9 @@ export function useAppState(callbacks: Callbacks) {
     const restoreThread = (id: string) => {
       const cached = sessionCache.get(id);
       lastSeq = cached?.lastSeq ?? -1;
+      unloaded =
+        !cached || (Boolean(cached.info.error) && !cached.info.errorSource);
+
       turns.current = cached?.turns ?? 0;
       setQueued(cached?.info.queued ?? []);
       setBotQueueState({
