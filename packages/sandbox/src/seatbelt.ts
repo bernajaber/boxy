@@ -10,14 +10,24 @@ export function seatbeltAvailable(): boolean {
   return process.platform === 'darwin' && existsSync(SEATBELT_BIN);
 }
 
-/** Arguments for `sandbox-exec` that run `shell -c command` under a write-limited profile. */
+/**
+ * Arguments for `sandbox-exec` that run `shell -c command` under a write-limited profile. `readOnly` leaves only the
+ * temp folders writable, and not the parts of them that are in a mount.
+ */
 export function seatbeltArgs(
   shell: string,
   command: string,
   mounts: readonly Mount[],
   network: NetworkMode,
+  readOnly = false,
 ): string[] {
-  return ['-p', seatbeltProfile(mounts, network), shell, '-c', command];
+  return [
+    '-p',
+    seatbeltProfile(mounts, network, readOnly),
+    shell,
+    '-c',
+    command,
+  ];
 }
 
 export type NetworkMode = 'off' | 'git' | 'full';
@@ -92,9 +102,12 @@ export function resolveRealPath(p: string): string {
 function seatbeltProfile(
   mounts: readonly Mount[],
   network: NetworkMode,
+  readOnly: boolean,
 ): string {
+  const workspace = mounts.flatMap(m => [m.path, ...externalGitDirs(m.path)]);
+
   const writable = new Set<string>([
-    ...mounts.flatMap(m => [m.path, ...externalGitDirs(m.path)]),
+    ...(readOnly ? [] : workspace),
     realpathSync(tmpdir()),
     '/private/tmp',
     '/private/var/folders',
@@ -104,7 +117,7 @@ function seatbeltProfile(
 
   // Package managers and build tools write to these caches. Include them even when they don't exist yet on disk so a
   // tool's first run can create its cache directory instead of failing inside Seatbelt.
-  if (home) {
+  if (home && !readOnly) {
     const dirs = [
       '.cache',
       '.npm',
@@ -129,11 +142,15 @@ function seatbeltProfile(
   const quote = (s: string) =>
     `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 
+  const subpaths = (dirs: Iterable<string>) =>
+    [...dirs].map(p => `(subpath ${quote(p)})`).join(' ');
+
   return [
     '(version 1)',
     '(allow default)',
     '(deny file-write*)',
-    `(allow file-write* ${[...writable].map(p => `(subpath ${quote(p)})`).join(' ')})`,
+    `(allow file-write* ${subpaths(writable)})`,
+    ...(readOnly ? [`(deny file-write* ${subpaths(workspace)})`] : []),
     '(allow file-write* (regex #"^/dev/"))',
     ...networkRules(network),
   ].join('\n');
