@@ -20,7 +20,10 @@ export interface ConflictsApi {
   busy: boolean;
   error: string | null;
   reload: () => Promise<void>;
-  /** Runs a change in main that answers with the new state; its error is kept to show. */
+  /**
+   * Runs a change in main that answers with the new state; its error is kept to show. False when it failed, or when
+   * another place is open by then.
+   */
   act: (fn: (place: Place) => Promise<ConflictState>) => Promise<boolean>;
 }
 
@@ -33,18 +36,15 @@ export function useConflicts(
   signal: unknown,
 ): ConflictsApi {
   const [state, setState] = useState<ConflictState | null>(null);
-  const [busy, setBusy] = useState(false);
   const key = place ? placeKey(place.projectId, place.worktreeId) : null;
-  const [errorState, setErrorState] = useState<{
-    key: string | null;
-    signal: unknown;
-    message: string | null;
-  }>({key: null, signal: null, message: null});
+  // Busy and failed are each place's own: a change may still be under way in one while another is open.
+  const [busyKeys, setBusyKeys] = useState<string[]>([]);
+  const [errors, setErrors] = useState<
+    Record<string, {signal: unknown; message: string | null}>
+  >({});
 
-  const error =
-    errorState.key === key && errorState.signal === signal
-      ? errorState.message
-      : null;
+  const last = key ? errors[key] : undefined;
+  const error = last?.signal === signal ? (last?.message ?? null) : null;
 
   const latest = useRef(0);
   const placeRef = useRef(place);
@@ -83,25 +83,35 @@ export function useConflicts(
     async (fn: (place: Place) => Promise<ConflictState>) => {
       const p = placeRef.current;
       if (!p) return false;
-      setBusy(true);
-      setErrorState({key, signal, message: null});
+      const opKey = placeKey(p.projectId, p.worktreeId);
+      const setError = (message: string | null) =>
+        setErrors(prev => ({...prev, [opKey]: {signal, message}}));
+
+      setBusyKeys(keys => [...keys, opKey]);
+      setError(null);
 
       try {
         const next = await fn(p);
+        const shown = placeRef.current;
+
+        // Another place opened meanwhile: its own conflicts stand.
+        if (!shown || placeKey(shown.projectId, shown.worktreeId) !== opKey)
+          return false;
+
         ++latest.current;
         setState(next);
 
         return true;
       } catch (err) {
-        setErrorState({key, signal, message: cleanError(err)});
+        setError(cleanError(err));
         await reload();
 
         return false;
       } finally {
-        setBusy(false);
+        setBusyKeys(keys => keys.filter(k => k !== opKey));
       }
     },
-    [key, signal, reload],
+    [signal, reload],
   );
 
   const count = state?.checkouts.reduce((n, c) => n + c.files.length, 0) ?? 0;
@@ -110,7 +120,7 @@ export function useConflicts(
     state,
     count,
     active: (state?.checkouts.length ?? 0) > 0,
-    busy,
+    busy: key !== null && busyKeys.includes(key),
     error,
     reload,
     act,
