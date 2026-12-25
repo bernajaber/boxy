@@ -500,6 +500,27 @@ describe('remote-storage (Cloud SQL single source of truth RPC)', () => {
     assert.equal((await backing.threadLog.journal('t-rec')).length, 0);
   });
 
+  it('reads a thread again once it holds the lease, as the last holder may have saved it', async () => {
+    const backing = memoryStorage();
+    const remote = createRemoteStorage({
+      serverUrl: 'https://cloud.example.com',
+      token: 'good-token',
+      fetch: mockFetchFor(backing, []),
+    });
+
+    const saved = {history: [{role: 'user' as const, content: 'turn 1'}]};
+    await backing.threadLog.write('t', {...saved, events: []});
+    const version = await remote.threadLog.version('t');
+    assert.deepEqual((await remote.threadLog.read('t')).history, saved.history);
+
+    // Another host saves a turn.
+    saved.history.push({role: 'user', content: 'turn 2'});
+    await backing.threadLog.write('t', {...saved, events: []});
+    assert.equal(await remote.threadLog.acquireLease!('t', 'me', 1000), true);
+    assert.deepEqual((await remote.threadLog.read('t')).history, saved.history);
+    assert.notEqual(await remote.threadLog.version('t'), version);
+  });
+
   it('isolates thread load errors in sessionView instead of rejecting', async () => {
     const info = await sessionView(
       {

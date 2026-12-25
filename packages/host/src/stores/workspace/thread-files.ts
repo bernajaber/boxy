@@ -10,6 +10,7 @@ import {
   isStaleJournal,
   type JournalEntry,
   recoverThread,
+  turnKey,
 } from '../../threads/thread-recovery';
 import {TurnHistory} from '../../threads/turn-history';
 import {writeFileAtomic} from '../durable-file';
@@ -196,15 +197,19 @@ export class ThreadFiles {
   }
 
   /**
-   * Replays the journal of a turn that was cut off into the saved thread; false when there's none. Only for the holder
-   * of the thread's lease: `load` recovers nothing while there is one.
+   * Replays the journal of a turn that was cut off into the saved thread; false when there's none, or it's of a `known`
+   * turn (by `turnKey`). Only for the holder of the thread's lease: `load` recovers nothing while there is one.
    */
   async recoverTurn(
     id: string,
     save: (data: ThreadData) => Promise<void>,
+    known?: ReadonlySet<string>,
   ): Promise<boolean> {
     const journal = await this.log.journal(id);
     if (journal.length === 0) return false;
+    const events = journal.flatMap(e => e.events);
+    if (events.some(e => e.type === 'turn.started' && known?.has(turnKey(e))))
+      return false;
     const {recovered, ...data} = recoverThread(
       await this.log.read(id),
       journal,
@@ -260,7 +265,9 @@ export class ThreadFiles {
           events: res.events,
           history: res.history,
           recovered: res.recovered,
-          missesTurn: !res.recovered,
+          // Not when there was only a stale journal to remove.
+          missesTurn:
+            !res.recovered && (await this.log.writtenElsewhere(id, journal)),
           version: res.version,
           size: res.size,
         };

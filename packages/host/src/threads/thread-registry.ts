@@ -42,6 +42,7 @@ import {INITIAL_EVENT_TAIL} from '../views/workspace';
 import {reviewerSession} from './agent-review';
 import {attachmentReader, saveAttachment} from './attachments';
 import {rewindThreadData} from './fork';
+import {turnKey} from './thread-recovery';
 import {changedTurnRuntime, lastTurnRuntime, turnRuntime} from './turn-runtime';
 
 /**
@@ -115,8 +116,8 @@ interface LiveThread {
   writing: boolean;
   /** Storage has a turn this copy lacks, running elsewhere or cut off; saving this copy would delete it. */
   missesTurn?: boolean;
-  /** This copy wrote a journal that no save has replaced yet. */
-  journaled?: boolean;
+  /** The turns that started in this copy, by `turnKey`; one the user took back is no longer in `events`. */
+  begun?: Set<string>;
   /** Just created empty on this host; avoids redundant DB reads before its first turn. */
   fresh?: boolean;
   /** Periodic lease-renewal timer while a turn is running. */
@@ -261,19 +262,28 @@ export class ThreadRegistry {
    * thread's lease.
    */
   async recoverTurn(id: string): Promise<void> {
-    const {store} = this.deps;
-    const own = this.live.get(id);
-    await own?.writeQueue;
-    // The journal is of this copy's own turn, which couldn't be saved: the copy has more of it.
-    if (own?.journaled && own.version === (await store.threadVersion(id)))
-      return;
-    const recovered = await store.recoverTurn(id);
-    // One that began before that doesn't have the turn.
-    await this.loading.get(id)?.catch(() => {});
-    if (!recovered) return;
-    this.live.get(id)?.session?.dispose();
-    this.live.delete(id);
-    this.tailCache.delete(id);
+    // A load that runs meanwhile could read the thread from before and the journal from after, and miss the turn.
+    for (;;) {
+      const load = this.loading.get(id) ?? this.tailLoading.get(id);
+      if (!load) break;
+      await load.catch(() => {});
+    }
+
+    const t = this.live.get(id);
+    if (t?.fresh) return;
+    // A journal of this copy's own turn is about to be replaced by a save, or that failed: the copy has more of it.
+    const recovery = this.deps.store.recoverTurn(id, t?.begun);
+    this.recovering.set(id, recovery);
+
+    try {
+      if (!(await recovery)) return;
+      t?.session?.dispose();
+      this.live.delete(id);
+      this.tailCache.delete(id);
+    } finally {
+      this.recovering.delete(id);
+    }
+
     this.deps.onThreadChanged(id);
   }
 
@@ -293,7 +303,7 @@ export class ThreadRegistry {
     // Fast path 1: already in live — return immediately (stale-while-revalidate in background for idle hits).
     const existing = this.live.get(id);
 
-    if (existing) {
+    if (existing && !existing.missesTurn) {
       this.live.delete(id);
       this.live.set(id, existing);
 
@@ -305,7 +315,7 @@ export class ThreadRegistry {
     }
 
     // If a full load is already in flight, reuse it.
-    if (this.loading.has(id)) {
+    if (this.loading.has(id) || this.recovering.has(id)) {
       return this.sliceEventTail((await this.get(id)).events, limit);
     }
 
@@ -1306,8 +1316,12 @@ export class ThreadRegistry {
   /** Concurrent loads of the same thread share one read so two callers never race on recovery. */
   private readonly loading = new Map<string, Promise<LiveThread>>();
 
+  /** Threads whose cut off turn is being recovered; loads wait for it. */
+  private readonly recovering = new Map<string, Promise<boolean>>();
+
   /** The thread, reloaded if it is idle and another running copy of the app has saved it since. */
   private async get(id: string): Promise<LiveThread> {
+    await this.recovering.get(id)?.catch(() => {});
     const existing = this.live.get(id);
 
     if (existing) {
@@ -1410,6 +1424,8 @@ export class ThreadRegistry {
     const t = this.live.get(threadId);
     if (!t) return;
     t.events.push(event);
+    if (event.type === 'turn.started')
+      (t.begun ??= new Set()).add(turnKey(event));
     this.deps.onEvent(event);
     this.deps.onThreadEvent?.(threadId, event);
 
@@ -1534,7 +1550,6 @@ export class ThreadRegistry {
         });
 
         await this.deps.store.clearJournal(threadId);
-        t.journaled = false;
         t.version = await this.deps.store.threadVersion(threadId);
         t.bytes = await this.deps.store.threadSize(threadId);
         t.saved = Math.max(t.saved, targetSaved);
@@ -1580,7 +1595,6 @@ export class ThreadRegistry {
     t.writing = true;
     const next = t.writeQueue
       .then(async () => {
-        t.journaled = true;
         await this.deps.store.appendJournal(threadId, entry);
         if (checkpoint) t.unsavedFrom = undefined;
       })

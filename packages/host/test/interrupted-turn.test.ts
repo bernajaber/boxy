@@ -180,10 +180,35 @@ test('a notice leaves a turn alone that may still be running', async t => {
   assert.deepEqual(await log.journal(id), before);
   // The host that ran it is gone, so opening the thread again recovers the turn.
   await log.releaseLease!(id, host.context.store.hostId);
-  assert.deepEqual(turns(await host.context.threads.events(id)), [
-    REQUEST,
-    'interrupted',
-  ]);
+  assert.deepEqual(
+    turns((await host.context.threads.eventTail(id, 250)).events),
+    [REQUEST, 'interrupted'],
+  );
+});
+
+test('a job that was lost is ended also when only a stale journal is left', async t => {
+  const {host, id, log} = await hostWith(t, [], () => ({}));
+  const saved = [
+    runningJob(id),
+    started(id, 1, REQUEST),
+    {type: 'turn.finished', sessionId: id, seq: 2, status: 'completed'},
+  ] as CoreEvent[];
+
+  await log.write(id, {history: [], events: saved});
+  await log.appendJournal(id, {events: [saved[1]!]});
+  const events = await host.context.threads.events(id);
+  assert.equal(events.findLast(e => e.type === 'job.updated')?.state, 'ended');
+});
+
+test('the first turn of a new thread does not ask storage for a journal', async t => {
+  const {host, id, log} = await hostWith(t, [], () => ({
+    journal: () => Promise.reject(new Error('Asked for a journal.')),
+  }));
+
+  host.context.threads.seedEmpty(id);
+  await host.context.startTurn(id, next);
+  await finished(host, id);
+  assert.deepEqual(turns((await log.read(id)).events), ['next', 'completed']);
 });
 
 /** The log with some of its methods replaced for the host; what the log calls itself stays as it is. */
@@ -278,37 +303,57 @@ async function cutOff(log: ThreadLog, id: string) {
 
 const RECOVERED = [REQUEST, 'interrupted', 'next', 'completed'];
 
-test('opening a thread while a turn starts in it does not lose the one that was cut off', async t => {
-  const starting = gate();
-  const {host, id, log} = await hostWith(t, [], log => ({
-    async journal(id) {
-      await starting.pass();
+for (const open of ['events', 'eventTail'] as const)
+  test(`opening a thread (${open}) while a turn starts in it does not lose the one that was cut off`, async t => {
+    const starting = gate();
+    const reading = gate();
 
-      return log.journal(id);
-    },
-  }));
+    // Without a transaction, the thread can be read before a recovery and its journal after.
+    const {host, id, log} = await hostWith(t, [], log => ({
+      async journal(id) {
+        await starting.pass();
 
-  await cutOff(log, id);
-  starting.close();
-  const turn = host.context.startTurn(id, next);
-  await starting.reached();
-  await host.context.threads.events(id);
-  await host.context.threads.flush(id);
-  starting.open();
-  await turn;
-  await finished(host, id);
-  assert.deepEqual(turns((await log.read(id)).events), RECOVERED);
-});
+        return log.journal(id);
+      },
+      async readEventsWithMeta(id) {
+        const thread = await log.readEventsWithMeta!(id);
+        await reading.pass();
+
+        return {...thread, journal: await log.journal(id)};
+      },
+      async readEventTail(id, limit) {
+        const thread = await log.readEventTail!(id, limit);
+        await reading.pass();
+
+        return {...thread, hasJournal: (await log.journal(id)).length > 0};
+      },
+    }));
+
+    const {context} = host;
+    const recovered = gate();
+    context.ensureCatalogForModel = () => recovered.pass();
+    await cutOff(log, id);
+    starting.close();
+    reading.close();
+    recovered.close();
+    const turn = context.startTurn(id, next);
+    await starting.reached();
+    const opened = context.threads[open](id, 250);
+    await new Promise(setImmediate);
+    starting.open();
+    await recovered.reached();
+    reading.open();
+    await opened;
+    await context.threads.flush(id);
+    recovered.open();
+    await turn;
+    await finished(host, id);
+    assert.deepEqual(turns((await log.read(id)).events), RECOVERED);
+  });
 
 test('a turn that starts while the thread is about to be recovered does not lose the one that was cut off', async t => {
-  const starting = gate();
   const recovering = gate();
   const {host, id, log} = await hostWith(t, [], log => ({
-    async journal(id) {
-      await starting.pass();
-
-      return log.journal(id);
-    },
     async recover(id, options) {
       await recovering.pass();
 
@@ -317,29 +362,40 @@ test('a turn that starts while the thread is about to be recovered does not lose
   }));
 
   await cutOff(log, id);
-  starting.close();
   recovering.close();
   const opened = host.context.threads.events(id);
   await recovering.reached();
-  const turn = host.context.startTurn(id, next);
-  await starting.reached();
+  await log.acquireLease!(id, host.context.store.hostId, 60_000);
   recovering.open();
   await opened;
   await host.context.threads.flush(id);
-  starting.open();
-  await turn;
+  await host.context.startTurn(id, next);
   await finished(host, id);
   assert.deepEqual(turns((await log.read(id)).events), RECOVERED);
 });
 
-test('a turn does not start on a copy that was read before the recovery', async t => {
+test('a turn waits for a load that began before it, which does not have the one that was cut off', async t => {
   const loading = gate();
+  const order: string[] = [];
   const {host, id, log, model} = await hostWith(t, [], log => ({
     async readEventsWithMeta(id) {
       const read = await log.readEventsWithMeta!(id);
       await loading.pass();
+      order.push('loaded');
 
       return read;
+    },
+    async acquireLease(...args) {
+      const acquired = await log.acquireLease!(...args);
+      // Late enough for a start that doesn't wait to go on first.
+      setImmediate(loading.open);
+
+      return acquired;
+    },
+    journal(id) {
+      order.push('recovering');
+
+      return log.journal(id);
     },
   }));
 
@@ -348,11 +404,9 @@ test('a turn does not start on a copy that was read before the recovery', async 
   loading.close();
   const opened = host.context.threads.events(id);
   await loading.reached();
-  const turn = host.context.startTurn(id, next);
-  await until(async () => (await log.journal(id)).length === 0);
-  loading.open();
+  await host.context.startTurn(id, next);
   await opened;
-  await turn;
+  assert.deepEqual(order.slice(0, 2), ['loaded', 'recovering']);
   await finished(host, id);
   assert.match(JSON.stringify(model.doStreamCalls[0]!.prompt), /deploy/);
   assert.deepEqual(turns((await log.read(id)).events), RECOVERED);

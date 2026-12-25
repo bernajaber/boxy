@@ -1047,8 +1047,21 @@ export function createRemoteStorage(
           version: number;
           size: number;
         }>('threadLog.readEventsWithMeta', false, id),
-      acquireLease: (id, owner, ttlMs, now) =>
-        call<boolean>('threadLog.acquireLease', id, owner, ttlMs, now),
+      acquireLease: async (id, owner, ttlMs, now) => {
+        const acquired = await call<boolean>(
+          'threadLog.acquireLease',
+          id,
+          owner,
+          ttlMs,
+          now,
+        );
+
+        // The last holder may have saved the thread since it was read.
+        cacheGen++;
+        invalidateThreadReadCache(id);
+
+        return acquired;
+      },
       releaseLease: async (id, owner) => {
         await call('threadLog.releaseLease', id, owner);
       },
