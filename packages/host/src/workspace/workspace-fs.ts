@@ -1,3 +1,4 @@
+import {isUtf8} from 'node:buffer';
 import {spawn} from 'node:child_process';
 import {existsSync, statSync} from 'node:fs';
 import {mkdir, readdir, readFile, stat, writeFile} from 'node:fs/promises';
@@ -51,6 +52,16 @@ const MAX_IMAGE_ASSET_BYTES = 10 * 1024 * 1024;
 /** Text has no NUL bytes in its first 8 KB; binaries nearly always do. */
 const looksBinary = (buf: Uint8Array): boolean =>
   Buffer.from(buf.subarray(0, 8192)).includes(0);
+
+/** The text of a file about to be saved over, which would damage the characters of one that isn't UTF-8. */
+function textToReplace(path: string, bytes: Uint8Array): string {
+  if (!isUtf8(bytes))
+    throw new Error(
+      `${path} isn't UTF-8, so saving it here would damage its characters. Edit it in an app that keeps its encoding.`,
+    );
+
+  return Buffer.from(bytes).toString('utf8');
+}
 
 export interface WorkspaceMount {
   name: string;
@@ -428,10 +439,13 @@ export class LocalWorkspaceFS implements WorkspaceFS {
         if ((await stat(file.absolute)).isDirectory())
           throw new Error(`${path} is a folder.`);
 
-        return {saved: false, text: await readFile(file.absolute, 'utf8')};
+        return {
+          saved: false,
+          text: textToReplace(path, await readFile(file.absolute)),
+        };
       }
     } else {
-      const now = await readFile(file.absolute, 'utf8');
+      const now = textToReplace(path, await readFile(file.absolute));
       if (now !== expected) return {saved: false, text: now};
       await writeFile(file.absolute, text, 'utf8');
     }
@@ -684,7 +698,11 @@ export class CloudWorkspaceFS implements WorkspaceFS {
         return (await this.previewStage.file(found.abs, bytes)) ?? undefined;
       },
       readBytes: () => this.box.readAbsoluteBytes(found.abs),
-      readText: () => this.box.readAbsolute(found.abs).catch(() => null),
+      readText: () =>
+        this.box.readAbsoluteBytes(found.abs).then(
+          bytes => Buffer.from(bytes).toString('utf8'),
+          () => null,
+        ),
     });
   }
 
@@ -698,7 +716,11 @@ export class CloudWorkspaceFS implements WorkspaceFS {
     if (!found) throw new Error(`${path} isn't in this thread.`);
 
     if (!creating || found.info) {
-      const now = await this.box.readAbsolute(found.abs);
+      const now = textToReplace(
+        path,
+        await this.box.readAbsoluteBytes(found.abs),
+      );
+
       if (now !== expected) return {saved: false, text: now};
     }
 

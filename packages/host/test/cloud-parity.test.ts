@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -48,7 +48,14 @@ function makeRepo(dir: string): string {
 test('cloud file handlers list, search, read text and images from the cloud sandbox', async () => {
   const dir = tempDir('loop-cloud-files-');
   const boxRoot = join(dir, 'boxes');
-  const provider = localBoxes(boxRoot);
+  const boxes = localBoxes(boxRoot);
+  // Like Daytona's download, a text read drops the byte order mark.
+  const provider = {
+    ...boxes,
+    readFile: async (id: string, abs: string) =>
+      new TextDecoder().decode(await boxes.readBytes(id, abs)),
+  };
+
   const origin = makeRepo(dir);
 
   const host = await createHost({
@@ -105,6 +112,31 @@ test('cloud file handlers list, search, read text and images from the cloud sand
     const textFile = await host.handlers.readFile('origin/hello.txt');
     assert.equal(textFile.type, 'text');
     assert.equal(textFile.text, 'hello cloud world\n');
+
+    // A saved file keeps its byte order mark; one that isn't UTF-8 is refused, as its characters would be damaged.
+    const file = join(provider.workdir, 'origin', 'old.txt');
+    writeFileSync(file, '\uFEFFone\n');
+    const marked = await host.handlers.readFile('origin/old.txt');
+    assert.ok(marked.type === 'text');
+    const saved = await host.handlers.saveFile(
+      'origin/old.txt',
+      marked.text.replace('one', 'two'),
+      marked.text,
+    );
+
+    assert.equal(saved.saved, true);
+    assert.equal(readFileSync(file, 'utf8'), '\uFEFFtwo\n');
+
+    const latin1 = Buffer.from('café\n', 'latin1');
+    writeFileSync(file, latin1);
+    const shown = await host.handlers.readFile('origin/old.txt');
+    assert.ok(shown.type === 'text');
+    await assert.rejects(
+      async () => host.handlers.saveFile('origin/old.txt', 'x', shown.text),
+      /origin\/old\.txt isn't UTF-8/,
+    );
+
+    assert.deepEqual(readFileSync(file), latin1);
 
     const imgFile = await host.handlers.readFile('origin/dot.png');
     assert.equal(imgFile.type, 'image');
