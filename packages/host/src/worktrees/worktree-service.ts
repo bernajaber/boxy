@@ -567,11 +567,18 @@ export function worktreeService(ctx: AppContext) {
     );
   }
 
-  /** Removes a worktree and its branch (if merged), then settles its threads. Callers hold the machine's lock. */
+  /**
+   * Removes a worktree and its branch (if merged), then settles its threads. Callers hold the machine's lock. With
+   * `unused`, the branch stays, and so does the worktree when it's in use by the time the user's hooks have run.
+   */
   async function closeWorktree(
     projectId: string,
     worktreeId: string,
-    input: {threads: 'archive' | 'local'; force: boolean},
+    input: {
+      threads: 'archive' | 'local';
+      force: boolean;
+      unused?: () => Promise<boolean>;
+    },
   ): Promise<{warnings: string[]; conflicts: string[]}> {
     const p = project(projectId);
     const w = worktree(p, worktreeId);
@@ -584,6 +591,9 @@ export function worktreeService(ctx: AppContext) {
         'worktree:archive',
       );
 
+      if (input.unused && !(await input.unused()))
+        throw new Error('It is in use again.');
+
       ctx.scripts.stopPlace({projectId, worktreeId, placement: 'local'});
     }
 
@@ -595,7 +605,7 @@ export function worktreeService(ctx: AppContext) {
       ? {warnings: [], conflicts: []}
       : await wt.removeWorktrees(
           w.repos,
-          {deleteBranch: true, force: input.force},
+          {deleteBranch: !input.unused, force: input.force},
           m.g,
         );
 
@@ -1970,6 +1980,28 @@ export function worktreeService(ctx: AppContext) {
     );
   };
 
+  /** Removes a worktree on this computer when it's `unused` once other git work is done. Its branch stays. */
+  const release = (
+    projectId: string,
+    worktreeId: string,
+    unused: () => Promise<boolean>,
+  ): Promise<boolean> =>
+    exclusive(
+      projectId,
+      'local',
+      async () => {
+        if (!(await unused())) return false;
+        await closeWorktree(projectId, worktreeId, {
+          threads: 'local',
+          force: false,
+          unused,
+        });
+
+        return true;
+      },
+      true,
+    );
+
   const resolveConflict: Handlers['resolveConflict'] = (place, input) =>
     onConflicts(place, (checkouts, g) =>
       conflicts.resolveConflict(checkouts, input, g),
@@ -2095,6 +2127,7 @@ export function worktreeService(ctx: AppContext) {
     finishConflicts,
     abortConflicts,
     remove,
+    release,
   };
 }
 

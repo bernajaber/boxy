@@ -477,6 +477,8 @@ export interface ThreadSummary {
   pinned?: boolean;
   /** The worktree the thread works in, or null for Local. */
   worktreeId: string | null;
+  /** The branch of the worktree it worked in, when that was removed while the thread was archived. */
+  formerBranch?: string;
   /** Where its files and commands are: this computer, or its own cloud sandbox. Fixed when it's created. */
   placement: Placement;
   title: string;

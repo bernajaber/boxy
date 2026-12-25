@@ -1,8 +1,6 @@
 import {lstat, readdir, rm, rmdir, stat} from 'node:fs/promises';
 import {join} from 'node:path';
 
-import {DEFAULT_ARCHIVE_RETENTION_DAYS} from '@n8n-werk/protocol';
-
 import type {AppContext} from '../app-context';
 import {stagedDir} from '../canvas/preview';
 import {deleteThreadBlobs} from '../data/blob-sync';
@@ -11,13 +9,13 @@ import {PgOrgEventStore} from '../data/pg/pg-org-events';
 import {isPgStorage} from '../data/pg/pg-storage';
 import type {DocumentStore} from '../data/storage';
 import {localRepos} from '../git/git';
+import type {ThreadMeta} from '../stores/workspace/types';
 import {VIEW_STATE_DOC} from '../view-state';
 import {canDelete} from '../worktrees/remove-clean';
+import {worktreePlaces, worktreeService} from '../worktrees/worktree-service';
 
-/** Archived threads older than this are automatically purged along with their blobs and orphaned worktrees. */
-export const ARCHIVE_RETENTION_DAYS = DEFAULT_ARCHIVE_RETENTION_DAYS;
-export const ARCHIVE_RETENTION_MS =
-  ARCHIVE_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+/** How long an archived thread keeps the worktree it worked in. The thread itself stays. */
+export const ARCHIVED_WORKTREE_MS = 3 * 24 * 60 * 60 * 1000;
 
 /** Minimum age before an unreferenced on-disk file/directory is treated as an orphan (protects in-flight writes). */
 export const ORPHAN_MIN_AGE_MS = 60 * 60 * 1000;
@@ -63,7 +61,7 @@ export interface OrphanSweepResult {
 export interface ArchivePurgeOptions {
   /** Current timestamp in ms (defaults to `Date.now()`). */
   now?: number;
-  /** Retention window in ms (defaults to `ctx.settings.archiveRetentionDays` days, 3 days by default). */
+  /** Retention window in ms (defaults to `ctx.settings.archiveRetentionDays` days, or no purge when that's 0). */
   retentionMs?: number;
   /** Removes a worktree left with no threads. */
   removeWorktree: (
@@ -161,6 +159,16 @@ export async function destroyThread(
   return true;
 }
 
+const atRest = (ctx: AppContext, t: ThreadMeta) =>
+  ctx.threads.status(t.id) === 'idle' && !ctx.isStartingTurn(t.id);
+
+/** Whether a thread is at rest in the archive since `cutoff` or longer. A bot's conversation never is. */
+const archivedSince = (ctx: AppContext, t: ThreadMeta, cutoff: number) =>
+  typeof t.archivedAt === 'number' &&
+  t.archivedAt <= cutoff &&
+  !ctx.bots.ofThread(t.id) &&
+  atRest(ctx, t);
+
 /** Forgets a worktree that can't be removed because there's nothing left to remove. False when its folders are there. */
 async function forgetGoneWorktree(
   ctx: AppContext,
@@ -181,7 +189,10 @@ async function forgetGoneWorktree(
   }
 
   await ctx.mcp?.closeWorktree?.(projectId, worktreeId);
+  const {threadsIn, changed} = worktreePlaces(ctx);
+  const threads = threadsIn(projectId, worktreeId);
   ctx.store.removeWorktree(projectId, worktreeId);
+  changed(threads.map(t => t.id));
 
   return true;
 }
@@ -194,14 +205,75 @@ async function holdsWork(
 ): Promise<boolean> {
   const own = ctx.store.project(projectId)?.worktrees ?? [];
   const wt = own.find(w => w.id === worktreeId);
-  if (!wt || wt.adopted || (wt.placement ?? 'local') !== 'local') return false;
+  if (!wt || (wt.placement ?? 'local') !== 'local') return false;
+  // Only its entry goes, and that's for the computer it's on to say.
+  if (wt.adopted) return wt.repos.some(repo => !repo.path);
 
   return !(await canDelete(ctx, projectId, own, wt));
 }
 
 /**
+ * Removes the worktrees on this computer that only archived threads worked in, once all of those have been in the
+ * archive for `ARCHIVED_WORKTREE_MS`. The threads stay, in Local, and so do the branch and the threads' snapshots,
+ * which a restored thread's next turns are recorded against. One with unsaved work stays; one that the user added from
+ * disk only leaves the sidebar.
+ */
+export async function releaseArchivedWorktrees(
+  ctx: AppContext,
+  now = Date.now(),
+): Promise<string[]> {
+  const {store} = ctx;
+  const cutoff = now - ARCHIVED_WORKTREE_MS;
+  const released: string[] = [];
+
+  for (const {projectId, worktreeId} of store.projects.flatMap(p =>
+    (p.worktrees ?? [])
+      .filter(w => (w.placement ?? 'local') === 'local')
+      .map(w => ({projectId: p.id, worktreeId: w.id})),
+  )) {
+    const left = () => {
+      const threads = store.threads.filter(
+        t => t.projectId === projectId && t.worktreeId === worktreeId,
+      );
+
+      return (
+        threads.length > 0 &&
+        store.draftWorktreeId !== worktreeId &&
+        // An agent's review goes with the thread it reviews.
+        threads.every(
+          t =>
+            atRest(ctx, t) &&
+            archivedSince(ctx, store.thread(t.reviewOf ?? t.id) ?? t, cutoff),
+        )
+      );
+    };
+
+    // Git takes a while, in which a thread can be restored.
+    const unused = async () =>
+      left() && !(await holdsWork(ctx, projectId, worktreeId)) && left();
+
+    // Asked again under the git lock, which one that stays needn't take: it refuses the user's own git work.
+    if (!(await unused())) continue;
+
+    try {
+      if (await worktreeService(ctx).release(projectId, worktreeId, unused))
+        released.push(worktreeId);
+    } catch (err) {
+      console.warn(`Couldn't remove worktree ${worktreeId}:`, err);
+      if (
+        (await unused()) &&
+        (await forgetGoneWorktree(ctx, projectId, worktreeId))
+      )
+        released.push(worktreeId);
+    }
+  }
+
+  return released;
+}
+
+/**
  * Deletes every non-bot, idle thread whose `archivedAt` is older than `retentionMs` (defaults to the configured
- * `archiveRetentionDays` setting, 3 days by default; 0 disables auto-purge), including its database rows,
+ * `archiveRetentionDays` setting; 0, the default, disables auto-purge), including its database rows,
  * local/legacy files, cloud blobs, snapshots, drafts, and any worktrees left with zero threads. The threads of a
  * worktree with unsaved work stay, and so does the worktree.
  */
@@ -221,13 +293,7 @@ export async function purgeExpiredArchivedThreads(
 
   const cutoff = now - retentionMs;
 
-  const expired = ctx.store.threads.filter(
-    t =>
-      typeof t.archivedAt === 'number' &&
-      t.archivedAt <= cutoff &&
-      !ctx.bots.ofThread(t.id) &&
-      ctx.threads.status(t.id) === 'idle',
-  );
+  const expired = ctx.store.threads.filter(t => archivedSince(ctx, t, cutoff));
 
   if (expired.length === 0) {
     return {deletedThreads: [], removedWorktrees: []};
@@ -264,10 +330,7 @@ export async function purgeExpiredArchivedThreads(
 
     if (
       !current ||
-      typeof current.archivedAt !== 'number' ||
-      current.archivedAt > cutoff ||
-      ctx.bots.ofThread(meta.id) ||
-      ctx.threads.status(meta.id) !== 'idle' ||
+      !archivedSince(ctx, current, cutoff) ||
       keep.get(`${current.projectId}:${current.worktreeId}`)
     ) {
       continue;
@@ -620,7 +683,7 @@ export async function sweepOrphanedStorage(
   };
 }
 
-/** Runs archived thread purge, orphan storage sweep, and tombstone pruning shortly after startup and periodically. */
+/** Runs archived thread purge, worktree release, orphan storage sweep, and tombstone pruning shortly after startup and periodically. */
 export class ArchivePurger {
   private startupTimer: ReturnType<typeof setTimeout> | null = null;
   private intervalTimer: ReturnType<typeof setInterval> | null = null;
@@ -672,6 +735,10 @@ export class ArchivePurger {
         removeWorktree: this.options.removeWorktree,
       });
 
+      result.removedWorktrees.push(
+        ...(await releaseArchivedWorktrees(this.ctx, now)),
+      );
+
       const sweep = await sweepOrphanedStorage(this.ctx, {now});
       await this.ctx.storage
         .pruneTombstones?.(now - TOMBSTONE_RETENTION_MS)
@@ -706,7 +773,12 @@ export class ArchivePurger {
         sweep.removedCloudBlobThreads +
         sweep.removedDbThreadLogs;
 
-      if (isUpgradeGc || result.deletedThreads.length > 0 || sweptTotal > 0) {
+      if (
+        isUpgradeGc ||
+        result.deletedThreads.length > 0 ||
+        result.removedWorktrees.length > 0 ||
+        sweptTotal > 0
+      ) {
         console.info(
           `Storage GC${isUpgradeGc ? ' (one-time upgrade pass)' : ''}: ` +
             `purged ${result.deletedThreads.length} archived thread(s), ` +

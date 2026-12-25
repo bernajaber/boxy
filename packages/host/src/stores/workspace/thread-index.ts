@@ -250,6 +250,7 @@ export class ThreadIndex {
       // Marking a thread read that already is, and the like, happens often and needn't rewrite the file.
       if (!thread || keys.every(k => thread[k] === patch[k])) continue;
       Object.assign(thread, patch);
+      if ('archivedAt' in patch) delete thread.formerBranch;
       changed = true;
     }
 
@@ -266,6 +267,7 @@ export class ThreadIndex {
       const t = this.get(id);
       if (!t) continue;
       if (worktreeId) delete t.workspaceGroupId;
+      delete t.formerBranch;
       t.worktreeId = worktreeId;
     }
 
@@ -296,10 +298,16 @@ export class ThreadIndex {
     this.file.save({kind: 'threads', ids: [threadId]});
   }
 
-  /** Moves a removed worktree's threads to Local, unsaved. */
-  leaveWorktree(worktreeId: string): void {
-    for (const t of this.file.data.threads)
-      if (t.worktreeId === worktreeId) t.worktreeId = null;
+  /** Moves a removed worktree's threads to Local, unsaved; archived ones keep `kept` of it. */
+  leaveWorktree(
+    worktreeId: string,
+    kept: Pick<ThreadMeta, 'workspaceGroupId' | 'formerBranch'>,
+  ): void {
+    for (const t of this.file.data.threads) {
+      if (t.worktreeId !== worktreeId) continue;
+      t.worktreeId = null;
+      if (t.archivedAt) Object.assign(t, kept);
+    }
   }
 
   /** Flags the threads `interrupted` says were cut off; saves only when something changed. */

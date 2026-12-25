@@ -104,7 +104,7 @@ const SUBAGENT_ACCESS: {
   },
 ];
 
-/** Days archived threads are kept before deletion; 3 is the default, 0 keeps them forever. */
+/** Days archived threads are kept before deletion; 0, the default, keeps them forever. */
 const ARCHIVE_DAYS = [3, 7, 14, 30];
 
 const archiveLabel = (days: number) => {
@@ -118,16 +118,13 @@ const archiveOptions = (current: number) => {
     ...new Set([...ARCHIVE_DAYS, ...(current > 0 ? [current] : [])]),
   ].sort((a, b) => a - b);
 
-  return [
-    ...positive.map(n => ({
-      value: String(n),
-      label:
-        n === DEFAULT_ARCHIVE_RETENTION_DAYS
-          ? `${archiveLabel(n)} (default)`
-          : archiveLabel(n),
-    })),
-    {value: '0', label: 'Never'},
-  ];
+  return [...positive, 0].map(n => ({
+    value: String(n),
+    label:
+      n === DEFAULT_ARCHIVE_RETENTION_DAYS
+        ? `${archiveLabel(n)} (default)`
+        : archiveLabel(n),
+  }));
 };
 
 /** Model calls per turn to choose from; 200 is the default. */
@@ -425,14 +422,14 @@ export function AgentTab({
             />
           </SettingsRow>
           <SettingsRow
-            title="Archive window"
-            description="Archived threads, along with their blobs and unused worktrees, are permanently deleted after this window. A worktree with unsaved work is kept, and so are its threads. Bot threads are never deleted."
+            title="Delete archived threads after"
+            description="Boxy keeps archived threads until you delete them. If you choose a time, it then permanently deletes them and their files. A worktree that only archived threads use is removed after 3 days; its branch stays. A worktree with unsaved work is kept, and so are its threads. Bot threads are never deleted."
           >
             <SettingsSelect
-              title="Archive window"
+              title="Delete archived threads after"
               label={archiveLabel(settings.archiveRetentionDays)}
               value={String(settings.archiveRetentionDays)}
-              aria-label="Archive window"
+              aria-label="Delete archived threads after"
               onValueChange={value =>
                 void onSave({archiveRetentionDays: Number(value)})
               }
