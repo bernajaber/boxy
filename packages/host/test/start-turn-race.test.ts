@@ -29,6 +29,7 @@ test('concurrent startTurn calls reject the second without releasing the active 
     __proto__: AppContext.prototype,
     startingTurns: new Set<string>(),
     stops: new Map<string, AbortController>(),
+    gitQueue: {check: () => {}},
     turnLeases: new Map<string, ReturnType<typeof setInterval>>(),
     pendingTurnTokens: new Map<string, number>(),
     activeTurns: new Map<string, unknown>(),
@@ -103,6 +104,7 @@ test('a refused turn is still starting until its lease is back', async () => {
     __proto__: AppContext.prototype,
     startingTurns: new Set<string>(),
     stops: new Map<string, AbortController>(),
+    gitQueue: {check: () => {}},
     threads: {
       running: () => false,
       recoverTurn: async () => {},

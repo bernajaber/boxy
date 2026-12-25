@@ -67,6 +67,7 @@ import {
   ChangesBar,
   type ChangesScopeMode,
   CompareBase,
+  diffStamps,
   fileChanges,
   formatReview,
   getReviewDrafts,
@@ -381,6 +382,8 @@ const EMPTY_WORKTREES: {id: string; name: string}[] = [];
 
 /** How often the frame with the keyboard is looked for, while one has it: a press from one to the next isn't heard. */
 const FRAME_WATCH_MS = 150;
+
+const NONE_VIEWED: ReadonlySet<string> = new Set();
 
 export function App() {
   // Terminals and tabs need a host on this machine; without one their buttons are hidden.
@@ -1697,6 +1700,11 @@ export function App() {
     [effectiveChangesScope, branchLog?.base, branchLog?.head],
   );
 
+  const stamps = useMemo(
+    () => diffStamps(git.state, [...index.working, ...index.staged]),
+    [git.state, index],
+  );
+
   const {diffs, ready: diffsReady} = useFileDiffs(
     readOnlyLocal
       ? null
@@ -1705,6 +1713,7 @@ export function App() {
     git.version,
     changesPageOpen || sourceControlOpen,
     activeDiffScope,
+    activeDiffScope ? undefined : stamps,
   );
 
   const reviewState = useReview(
@@ -1722,7 +1731,8 @@ export function App() {
   );
 
   const review = reviewState.comments;
-  const viewed = reviewState.viewed;
+  // The panel's rows are uncommitted changes: a mark on the branch's diff of a file says nothing of those.
+  const viewed = activeDiffScope ? NONE_VIEWED : reviewState.viewed;
   // The thread's quotes and diff comments, for the transcript, the composer's tray and the Changes page alike; none
   // until there's a thread to keep them.
   const threadComments = session?.threadId ? reviewState : null;
@@ -2509,9 +2519,10 @@ export function App() {
   const isArchived = archivedAt !== null;
   const canAttach = ready && !showingProjectPage && !chatCovered && !isArchived;
   const hasItems = transcript.items.length > 0;
-  const finishedTurns = isArchived
-    ? transcript.items.filter(item => item.kind === 'turn-end').length
-    : 0;
+  // Of the whole thread: only the end of a long one is loaded.
+  const finishedTurns =
+    transcript.items.filter(item => item.kind === 'turn-end').length +
+    (session.omittedFinishedTurns ?? 0);
 
   const mainKind = ((): MainPageKind => {
     if (showingTodos) return 'todos';
@@ -4237,9 +4248,6 @@ export function App() {
     );
 
     const changesTotal = changes.length + branchChanges.length;
-    const totalTurns = transcript.items.filter(
-      item => item.kind === 'turn-end',
-    ).length;
 
     const tabDetailById = new Map<string, string>();
 
@@ -4417,7 +4425,7 @@ export function App() {
         canOpenTerminal: Boolean(project && shells && explorerKey),
         canExport: Boolean(thread && canExport()),
         canFork: Boolean(
-          thread && !openBotOf && !readOnlyLocal && totalTurns > 0,
+          thread && !openBotOf && !readOnlyLocal && finishedTurns > 0,
         ),
         hasActiveThread: Boolean(session.threadId),
         isArchived,
@@ -4585,22 +4593,18 @@ export function App() {
             };
           }
 
-          const turns = transcript.items.filter(
-            item => item.kind === 'turn-end',
-          ).length;
-
-          if (!thread || openBotOf || readOnlyLocal || turns === 0) {
+          if (!thread || openBotOf || readOnlyLocal || finishedTurns === 0) {
             return {
               ok: false,
               summary: 'Cannot fork this thread',
               detail:
-                turns === 0
+                finishedTurns === 0
                   ? 'Wait until at least one turn finishes before forking.'
                   : 'Forking is only available on regular local threads.',
             };
           }
 
-          const forked = await fork(turns);
+          const forked = await fork(finishedTurns);
 
           if (!forked) {
             return {

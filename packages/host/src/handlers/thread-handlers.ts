@@ -476,7 +476,7 @@ export function threadHandlers(
         typed: true as const,
       };
 
-      if (ctx.gitQueue.holds(id) && !stop.aborted) ctx.queue.add(id, message);
+      if (!stop.aborted && ctx.gitQueue.holds(id)) ctx.queue.add(id, message);
       else await ctx.startTurn(id, message, undefined, stop);
       await ctx.queue.flush();
 

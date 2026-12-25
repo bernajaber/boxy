@@ -31,7 +31,10 @@ export interface MessageQueueDeps {
   running(threadId: string): boolean;
   /** A turn is being prepared in the thread: another can't start, but there is none to steer or stop yet. */
   starting?(threadId: string): boolean;
-  /** A git change is waiting to run in the thread's place: messages wait for it even with the thread idle. */
+  /**
+   * A git change is waiting to run in the thread's place: messages wait for it even with the thread idle. Asked last,
+   * only about a message that would go out now: `resume` is called once it can.
+   */
   held(threadId: string): boolean;
   /** True while bot messages should stay queued without blocking human messages (e.g. board stage bot check-in). */
   botHeld?(threadId: string): boolean;
@@ -300,11 +303,11 @@ export class MessageQueue {
 
     if (
       !q.botPaused &&
-      this.free(threadId) &&
       !this.deps.botHeld?.(threadId) &&
       !this.deps.contextFull?.(threadId) &&
       !q.messages.some(m => !m.botQueue) &&
-      q.messages[0]?.id === id
+      q.messages[0]?.id === id &&
+      this.free(threadId)
     ) {
       this.send(threadId, id);
 
@@ -504,7 +507,7 @@ export class MessageQueue {
     const message = this.list(threadId).find(m => m.id === id);
     if (!message || message.steering) return;
 
-    if (this.deps.held(threadId) && !this.deps.running(threadId)) return;
+    if (!this.deps.running(threadId) && this.deps.held(threadId)) return;
 
     if (!this.deps.running(threadId) || !this.deps.steer(threadId, message)) {
       this.sendNow(threadId, id);
@@ -635,7 +638,7 @@ export class MessageQueue {
       this.retryLater(threadId);
   }
 
-  /** Whether a turn could start in the thread now. */
+  /** Whether a turn could start in the thread now. Asked last, as `held` is. */
   private free(threadId: string): boolean {
     return (
       !this.disposed &&
@@ -686,13 +689,13 @@ export class MessageQueue {
     }
 
     if (q.botPaused || this.deps.botHeld?.(threadId)) return;
-    if (!this.free(threadId) || this.deps.contextFull?.(threadId)) return;
+    if (this.deps.contextFull?.(threadId)) return;
     // Regular user messages take priority over the bot queue, but don't hold up what nobody is there to send.
     const next =
       q.messages.find(isUnattended) ??
       (q.messages.every(m => m.botQueue) ? q.messages[0] : undefined);
 
-    if (next) this.send(threadId, next.id);
+    if (next && this.free(threadId)) this.send(threadId, next.id);
   }
 
   /**

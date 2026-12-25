@@ -455,7 +455,23 @@ async function gitStatus(
   const scan = await scanGitStatus(sandbox, root);
   if (!scan) return undefined;
 
-  return formatGitStatusSnapshot(scan, MAX_STATUS_LINES);
+  // The scan lists changed files only, so it doesn't tell that a folder has committed files that are all unchanged.
+  const committedDirs = scan.entries.some(
+    e => e.code === '??' && e.file.includes('/'),
+  )
+    ? await sandbox
+        .run(
+          'git',
+          ['ls-tree', '-rd', '--full-tree', '--name-only', '-z', 'HEAD'],
+          {cwd: root, timeoutMs: 3_000, maxBuffer: 8 << 20},
+        )
+        .then(
+          r => r.stdout.split('\0'),
+          () => [],
+        )
+    : [];
+
+  return formatGitStatusSnapshot(scan, MAX_STATUS_LINES, committedDirs);
 }
 
 async function readInstructions(

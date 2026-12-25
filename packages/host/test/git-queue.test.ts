@@ -32,7 +32,7 @@ function setup() {
     ]),
     ran: [] as string[],
     finished: [] as GitJobOutcome[],
-    released: [] as GitPlace[],
+    freed: [] as string[],
     cancelled: [] as string[],
   };
 
@@ -48,7 +48,7 @@ function setup() {
     cancel: id => state.cancelled.push(id),
     onChanged: () => {},
     onFinished: o => state.finished.push(o),
-    onReleased: p => state.released.push(p),
+    onFree: id => state.freed.push(id),
   });
 
   const add = (label: string, place = W1) =>
@@ -80,23 +80,24 @@ test('a job waits for every working thread in its place, then runs and releases 
   await tick();
   assert.deepEqual(state.ran, ['update']);
   assert.equal(state.finished[0]?.result?.message, 'update');
-  assert.deepEqual(state.released, [W1]);
+  assert.deepEqual(state.freed, ['c'], 'the thread whose message waited');
   assert.ok(!queue.holds('a'));
 });
 
-test('jobs in a place run in order, and the place is released after the last', async () => {
-  const {state, add, idle} = setup();
+test('jobs in a place run in order, and its messages go on after the last', async () => {
+  const {state, queue, add, idle} = setup();
   add('update');
   add('pull');
+  assert.ok(queue.holds('c'));
   idle('a');
   idle('b');
   await tick();
   await tick();
   assert.deepEqual(state.ran, ['update', 'pull']);
-  assert.equal(state.released.length, 1);
+  assert.deepEqual(state.freed, ['c']);
 });
 
-test('running now stops the turns it waits for; removing a job releases its place', async () => {
+test('running now stops the turns it waits for, and what waits in them goes on after it', async () => {
   const {state, queue, add} = setup();
   const job = add('update');
   queue.runNow(job.id);
@@ -104,7 +105,7 @@ test('running now stops the turns it waits for; removing a job releases its plac
 
   queue.remove(job.id);
   assert.deepEqual(queue.list(), []);
-  assert.deepEqual(state.released, [W1]);
+  assert.deepEqual(state.freed, ['a', 'b']);
 });
 
 test('a job in a quiet place runs at once', async () => {
@@ -112,6 +113,24 @@ test('a job in a quiet place runs at once', async () => {
   add('pull', LOCAL);
   await tick();
   assert.deepEqual(state.ran, ['pull']);
+});
+
+test('a change that runs at once holds messages and later jobs in its places until it is done', async () => {
+  const {state, queue, add} = setup();
+  const release = queue.hold([LOCAL]);
+  assert.ok(queue.holds('l'));
+  assert.ok(!queue.holds('c'), "another place isn't held");
+
+  add('pull', LOCAL);
+  await tick();
+  assert.deepEqual(state.ran, []);
+
+  release();
+  assert.deepEqual(state.freed, [], 'the pull is next');
+  await tick();
+  assert.deepEqual(state.ran, ['pull']);
+  assert.deepEqual(state.freed, ['l']);
+  assert.ok(!queue.holds('l'));
 });
 
 test('a job with `also` waits for busy threads in both places, holds both, and releases both', async () => {
@@ -152,7 +171,7 @@ test('a job with `also` waits for busy threads in both places, holds both, and r
   idle('l');
   await tick();
   assert.deepEqual(state.ran, ['merge']);
-  assert.deepEqual(state.released, [W1, LOCAL]);
+  assert.deepEqual(state.freed, ['c', 'l']);
   assert.ok(!queue.holds('c'));
   assert.ok(!queue.holds('l'));
 });

@@ -97,5 +97,9 @@ test('lock errors are told apart from other git failures', () => {
     ),
   );
 
+  assert.ok(
+    isRefLockError("error: cannot lock ref 'refs/werk/pull/5': is at a but"),
+  );
+
   assert.ok(!isRefLockError('CONFLICT (content): Merge conflict in a.ts'));
 });

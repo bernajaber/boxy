@@ -800,6 +800,43 @@ test('an edited message that was stopped does not wait for a git change to run',
   assert.equal(s.model.doStreamCalls.length, 2);
 });
 
+test('a git change that is told not to wait also stops a turn that is still starting', async t => {
+  const s = await setup(t, [{text: 'One'}, 'hang']);
+  const id = await s.talk('one');
+  const {reached, go} = hold(t, s.ctx.store, 'acquireThreadLease');
+  const sent = s.say('two');
+  await reached();
+  let pulled = false;
+  const job = s.ctx.gitQueue.add(
+    {
+      projectId: s.projectId,
+      worktreeId: null,
+      placement: 'local',
+      kind: 'pull',
+      label: 'Git pull',
+      place: 'main',
+    },
+    async () => {
+      pulled = true;
+
+      return {
+        message: 'Pulled.',
+        warnings: [],
+        conflicts: [],
+        blocked: null,
+        worktreeId: null,
+      };
+    },
+  );
+
+  await s.client.invoke('gitJob', job.id, 'run');
+  go();
+  await sent;
+  await until(() => pulled);
+  await s.idle(id);
+  assert.equal(s.model.doStreamCalls.length, 1);
+});
+
 test('a cloud turn that starts as Cloud is turned off never runs', async t => {
   const s = await setup(t, [{text: 'One'}]);
   let enabled = true;
