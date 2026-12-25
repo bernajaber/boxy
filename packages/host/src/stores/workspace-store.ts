@@ -112,7 +112,7 @@ export class WorkspaceStore {
       records?: WorkspaceRecords;
       threadLog?: ThreadLog;
       defaultPlacement?: 'local' | 'cloud';
-      /** No other running host has this one's id, so leases it holds at open are from a run that was killed. */
+      /** No other running host has this one's id, so a lease it holds at open is from a run that was killed. */
       ownsDataDir?: boolean;
     } = {},
   ): Promise<WorkspaceStore> {
@@ -131,18 +131,9 @@ export class WorkspaceStore {
     const clearInterruptedIds = new Set<string>();
 
     // When the backend can list journaled threads in one query, skip N+1 per-thread journal checks for clean threads.
-    // An account server whose storage can't list them answers null.
-    const journalIds = (await files.log.journalIds?.()) ?? null;
-    const journaled = journalIds && new Set(journalIds);
-
-    // Left in place, the lease of a turn that was cut off reads as another host still writing it.
-    if (backends.ownsDataDir) {
-      await Promise.all(
-        [...(journaled ?? store.threads.map(t => t.id))].map(id =>
-          store.releaseThreadLease(id),
-        ),
-      );
-    }
+    const journaled = files.log.journalIds
+      ? new Set(await files.log.journalIds())
+      : null;
 
     await Promise.all(
       store.threads.map(async t => {
@@ -153,6 +144,10 @@ export class WorkspaceStore {
 
           return;
         }
+
+        // Left in place, it reads as another host still writing the turn.
+        if (backends.ownsDataDir)
+          await store.releaseThreadLease(t.id).catch(() => {});
 
         if (await files.interrupted(t.id)) {
           interruptedIds.add(t.id);
@@ -756,6 +751,7 @@ export class WorkspaceStore {
     events: CoreEvent[];
     history: History | null;
     recovered: boolean;
+    missesTurn?: boolean;
     version?: number;
     size?: number;
   }> {
@@ -764,6 +760,11 @@ export class WorkspaceStore {
       data => this.saveThread(id, data),
       () => this.prepareRecover(id),
     );
+  }
+
+  /** Recovers a turn that was cut off, if there is one, while this host holds the thread's lease. */
+  async recoverTurn(id: string): Promise<boolean> {
+    return this.files.recoverTurn(id, data => this.saveThread(id, data));
   }
 
   async loadThreadEventTail(
@@ -845,11 +846,6 @@ export class WorkspaceStore {
     if (!thread) return;
     this.ensureOwner(thread);
     await this.files.appendJournal(id, entry);
-  }
-
-  /** The steps kept of a turn that is running, was cut off, or couldn't be saved when it ended. */
-  async journal(id: string): Promise<JournalEntry[]> {
-    return this.files.journal(id);
   }
 
   /** This host's unique identifier, used for thread ownership and write leases. */
