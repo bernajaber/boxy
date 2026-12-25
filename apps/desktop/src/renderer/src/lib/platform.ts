@@ -123,7 +123,7 @@ const PLATFORM_UI: Record<string, PlatformUiCopy> = {
     pathSep: '/',
     claudeInstallCommand: 'curl -fsSL https://claude.ai/install.sh | bash',
     localSandboxDescription:
-      'Requires Bubblewrap and user namespaces. Commands use workspace and approved folders, with private home and temp folders. Full access bypasses isolation.',
+      'Requires Bubblewrap and user namespaces. Commands use workspace and approved folders, with private home and temp folders. Commits and other changes to .git need approval. Full access bypasses isolation.',
     terminalShellPresets: [
       {value: '', label: 'System default ($SHELL)'},
       {value: '/bin/bash', label: '/bin/bash'},

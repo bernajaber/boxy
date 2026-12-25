@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -167,6 +168,7 @@ test(
     );
 
     assert.equal(existsSync(join(other, 'marker')), false);
+    assert.equal(existsSync(join(other, '.git')), false);
   },
 );
 
@@ -199,13 +201,422 @@ test(
     assert.notEqual(write.exitCode, 0);
     assert.equal(existsSync(join(other, '.git/not-allowed')), false);
 
+    // Allowing the repository's own folder opens its files, not its `.git`.
     sandbox.allowFolder(other);
     const add = await sandbox.exec(
-      'echo ready > staged && git add staged && git diff --cached --name-only',
+      'echo ready > "' + other + '/file" && touch staged && git add staged',
     );
 
-    assert.equal(add.exitCode, 0, add.output);
-    assert.equal(add.output.trim(), 'staged');
+    assert.equal(add.sandboxDenied, true, add.output);
+    assert.equal(readFileSync(join(other, 'file'), 'utf8'), 'ready\n');
+  },
+);
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync(
+    'git',
+    ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args],
+    {cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']},
+  );
+}
+
+function repository(root: string): void {
+  mkdirSync(root, {recursive: true});
+  git(root, 'init', '-q', '-b', 'main');
+  git(root, 'commit', '-q', '--allow-empty', '-m', 'init');
+}
+
+/** Runs `command` after `meanwhile`, which starts when the sandbox is up. */
+async function during(
+  sandbox: LocalSandbox,
+  meanwhile: () => void | Promise<void>,
+  command: string,
+) {
+  const go = sandbox.resolve('go');
+  let work: Promise<void> | undefined;
+  const result = await sandbox.exec(
+    `echo up; until test -e "${go}"; do sleep 0.02; done; ${command}`,
+    {
+      onChunk: chunk => {
+        if (!chunk.startsWith('up')) return;
+        work = (async () => {
+          await meanwhile();
+          writeFileSync(go, '');
+        })();
+      },
+    },
+  );
+
+  await work;
+
+  return result;
+}
+
+test(
+  'git reads a repository in the sandbox, and each change to it is told apart as refused',
+  linux,
+  async t => {
+    const {root, sandbox} = fixture(t);
+    repository(root);
+    writeFileSync(join(root, 'tracked'), 'a');
+    git(root, 'add', '.');
+    git(root, 'commit', '-q', '--amend', '-m', 'init');
+    writeFileSync(join(root, 'a'), 'a');
+
+    const read = await sandbox.exec(
+      'git status --porcelain && git log --format=%s && git diff && git branch --show-current && git worktree list',
+    );
+
+    assert.equal(read.exitCode, 0, read.output);
+    assert.match(read.output, /^\?\? a\ninit\nmain\n/);
+    const before = git(root, 'for-each-ref');
+
+    for (const command of [
+      'git add a',
+      'git -c user.name=t -c user.email=t@t commit -q --allow-empty -m b',
+      'git checkout -q -b b',
+      'git branch b',
+      'git tag b',
+      'echo b > tracked && git stash',
+      `git -C "${root}" -c user.name="A B" stash push`,
+      'git fetch',
+      'git config a.b c',
+      'mv .git old',
+    ]) {
+      const {sandboxDenied, output} = await sandbox.exec(command);
+      assert.equal(sandboxDenied, true, `${command}: ${output}`);
+    }
+
+    // These fail in silence too, but not because of the sandbox.
+    for (const command of [
+      'git grep stash',
+      'git --no-pager grep -n stash',
+      'git stash list | grep none',
+      'test -n "$(git stash list)"',
+      'git status > /dev/null && grep -r stash a',
+    ])
+      assert.ok(!(await sandbox.exec(command)).sandboxDenied, command);
+
+    assert.equal(git(root, 'for-each-ref'), before);
+    assert.equal(git(root, 'status', '--porcelain'), ' M tracked\n?? a\n');
+  },
+);
+
+test(
+  'git config stays out of reach after the host replaces it while a command runs',
+  linux,
+  async t => {
+    const {root, sandbox} = fixture(t);
+    repository(root);
+    const {output} = await during(
+      sandbox,
+      () => void git(root, 'config', 'a.b', 'c'),
+      'git config core.fsmonitor evil; echo "# evil" >> .git/config',
+    );
+
+    const config = readFileSync(join(root, '.git/config'), 'utf8');
+    assert.match(config, /b = c/);
+    assert.doesNotMatch(config, /evil/, output);
+  },
+);
+
+test(
+  'a folder without git stays one until its last command ends, and is left as it was',
+  linux,
+  async t => {
+    const {root, sandbox} = fixture(t);
+    const dotGit = join(root, '.git');
+    t.mock.timers.enable({apis: ['setTimeout']});
+
+    const {output} = await during(
+      sandbox,
+      async () => {
+        await sandbox.exec('true');
+        t.mock.timers.tick(1000);
+      },
+      'git init -q',
+    );
+
+    assert.throws(() => git(root, 'rev-parse', '--git-dir'), output);
+    // Not removed at once: what the command left running may not have ended yet.
+    assert.ok(existsSync(dotGit));
+    t.mock.timers.tick(1000);
+    assert.ok(!existsSync(dotGit));
+
+    // Nor does a command that can't start leave anything behind.
+    sandbox.allowFolder(join(root, 'missing'));
+    await assert.rejects(sandbox.exec('true'), /folder missing/);
+    assert.ok(!existsSync(dotGit));
+    mkdirSync(join(root, 'missing'));
+
+    await during(sandbox, () => repository(root), 'true');
+    t.mock.timers.tick(1000);
+    assert.equal(git(root, 'log', '--format=%s'), 'init\n');
+  },
+);
+
+test(
+  'a folder between two writable ones cannot be swapped, nor made a repository',
+  linux,
+  async t => {
+    const {root} = fixture(t);
+    const inner = join(root, 'group/inner');
+    const linked = join(root, 'linked');
+    const main = join(root, 'repos/main');
+    repository(inner);
+    repository(main);
+    git(main, 'worktree', 'add', '-q', linked);
+    const sandbox = new LocalSandbox({
+      mounts: [
+        {name: 'root', path: root},
+        {name: 'inner', path: inner},
+        {name: 'linked', path: linked},
+      ],
+      isolation: 'bubblewrap',
+    });
+
+    for (const command of [
+      'mv group old',
+      'mv repos/main old',
+      'mv linked old',
+      'git init -q group',
+      'git -C group/inner config a.b c',
+      'git -C repos/main config a.b c',
+    ]) {
+      const {sandboxDenied, output} = await sandbox.exec(command);
+      assert.equal(sandboxDenied, true, `${command}: ${output}`);
+    }
+
+    const write = await sandbox.exec(
+      'echo a | tee group/a group/inner/a repos/a repos/main/a linked/a',
+    );
+
+    assert.equal(write.exitCode, 0, write.output);
+  },
+);
+
+function bareRepository(dir: string): void {
+  mkdirSync(dir, {recursive: true});
+  git(dir, 'init', '-q', '--bare');
+}
+
+// Each makes a repository for a thread with these folders. Git on the host reads the files in `read`, and finds them by
+// way of `way`.
+for (const [how, setup] of Object.entries({
+  'a .git file names': (dir: string) => {
+    mkdirSync(join(dir, 'app/sub'), {recursive: true});
+    git(dir, 'init', '-q', '--separate-git-dir', 'app/sub/data', 'app');
+
+    return {folders: ['app'], read: ['app/sub/data/config'], way: 'app/sub'};
+  },
+  'a .git file names through a link': (dir: string) => {
+    bareRepository(join(dir, 'app/data'));
+    symlinkSync('data', join(dir, 'app/link'));
+    writeFileSync(join(dir, 'app/.git'), 'gitdir: link\n');
+
+    return {folders: ['app'], read: ['app/data/config'], way: 'app/link'};
+  },
+  'a .git file names past a link': (dir: string) => {
+    bareRepository(join(dir, 'app/x/data'));
+    mkdirSync(join(dir, 'app/x/y'));
+    symlinkSync('x/y', join(dir, 'app/a'));
+    writeFileSync(join(dir, 'app/.git'), 'gitdir: a/../data\n');
+    // Where the path would lead without following the link.
+    mkdirSync(join(dir, 'app/data'));
+
+    return {folders: ['app'], read: ['app/x/data/config'], way: 'app/a'};
+  },
+  'a .git file names by way of the workspace': (dir: string) => {
+    bareRepository(join(dir, 'data'));
+    mkdirSync(join(dir, 'app/sub'), {recursive: true});
+    writeFileSync(join(dir, 'app/.git'), 'gitdir: sub/../../data\n');
+
+    return {folders: ['app'], read: [], way: 'app/sub'};
+  },
+  'a .git link names in another folder': (dir: string) => {
+    bareRepository(join(dir, 'other/data'));
+    mkdirSync(join(dir, 'app'));
+    symlinkSync('../other/data', join(dir, 'app/.git'));
+
+    return {
+      folders: ['app', 'other'],
+      read: ['other/data/config'],
+      way: 'app/.git',
+    };
+  },
+  'a commondir names': (dir: string) => {
+    repository(join(dir, 'app'));
+    bareRepository(join(dir, 'app/sub/common'));
+    writeFileSync(join(dir, 'app/.git/commondir'), '../sub/common\n');
+
+    return {folders: ['app'], read: ['app/sub/common/config'], way: 'app/sub'};
+  },
+  'a commondir names with a space at the end': (dir: string) => {
+    repository(join(dir, 'app'));
+    bareRepository(join(dir, 'app/common '));
+    mkdirSync(join(dir, 'app/common'));
+    writeFileSync(join(dir, 'app/.git/commondir'), '../common \n');
+
+    return {folders: ['app'], read: ['app/common /config'], way: 'app/common '};
+  },
+  'the commondir of a bare one names': (dir: string) => {
+    bareRepository(join(dir, 'bare'));
+    bareRepository(join(dir, 'other/common'));
+    writeFileSync(join(dir, 'bare/commondir'), '../other/common\n');
+
+    return {
+      folders: ['bare', 'other'],
+      read: ['bare/config', 'other/common/config'],
+      way: 'bare/commondir',
+    };
+  },
+  'several worktrees of a bare one use': (dir: string) => {
+    repository(join(dir, 'main'));
+    git(dir, 'clone', '-q', '--bare', 'main', 'all/sub/bare');
+    for (const name of ['app', 'app2'])
+      git(join(dir, 'all/sub/bare'), 'worktree', 'add', '-q', join(dir, name));
+
+    return {
+      folders: ['app', 'all'],
+      read: [
+        'all/sub/bare/config',
+        'all/sub/bare/worktrees/app/commondir',
+        'all/sub/bare/worktrees/app2/commondir',
+      ],
+      way: 'all/sub',
+    };
+  },
+  'is bare and open next to its worktrees': (dir: string) => {
+    repository(join(dir, 'main'));
+    git(dir, 'clone', '-q', '--bare', 'main', 'bare');
+    for (const name of ['app', 'app2'])
+      git(join(dir, 'bare'), 'worktree', 'add', '-q', join(dir, name));
+
+    return {
+      folders: ['app', 'bare'],
+      read: ['bare/config', 'bare/worktrees/app2/commondir'],
+      way: 'bare/worktrees/app2',
+    };
+  },
+  'a workspace called .git holds': (dir: string) => {
+    repository(join(dir, 'all/.git/sub/app'));
+
+    return {
+      folders: ['all/.git', 'all/.git/sub/app'],
+      read: ['all/.git/sub/app/.git/config'],
+      way: 'all/.git/sub',
+    };
+  },
+  'has its own folders open': (dir: string) => {
+    repository(join(dir, 'app'));
+    mkdirSync(join(dir, 'app/.git/a/b'), {recursive: true});
+
+    return {
+      folders: ['app', 'app/.git/hooks', 'app/.git/a/b'],
+      read: ['app/.git/config', 'app/.git/hooks/pre-commit'],
+      way: 'app/.git/a',
+    };
+  },
+})) {
+  test(
+    `what git reads of a repository that ${how} is out of reach`,
+    linux,
+    async t => {
+      const {other} = fixture(t);
+      const {folders, read, way} = setup(other);
+      const files = () =>
+        read.map(name => {
+          const file = join(other, name);
+
+          return existsSync(file) && readFileSync(file, 'utf8');
+        });
+
+      const before = files();
+      const sandbox = new LocalSandbox({
+        mounts: folders.map(name => ({
+          name: name.replaceAll('/', '-'),
+          path: join(other, name),
+        })),
+        isolation: 'bubblewrap',
+      });
+
+      for (const command of [
+        ...read.map(name => `echo '# evil' >> '${join(other, name)}'`),
+        `mv '${join(other, way)}' '${join(other, way)}-old'`,
+      ]) {
+        const {sandboxDenied, output} = await sandbox.exec(command);
+        assert.equal(sandboxDenied, true, `${command}: ${output}`);
+      }
+
+      assert.deepEqual(files(), before);
+    },
+  );
+}
+
+test('a .git file that names no folder yet cannot get one', linux, async t => {
+  const {root, sandbox} = fixture(t);
+
+  for (const [name, make] of [
+    ['missing', () => {}],
+    ['file', () => writeFileSync(join(root, 'file'), '')],
+  ] as const) {
+    make();
+    writeFileSync(join(root, '.git'), `gitdir: ${name}\n`);
+    const {output} = await sandbox.exec(
+      `rm -f ${name}; git init -q --bare ${name}`,
+    );
+
+    assert.throws(() => git(root, 'rev-parse', '--git-dir'), output);
+  }
+});
+
+test('worktrees stay writable wherever they are', linux, async t => {
+  const {other} = fixture(t);
+  const at = (name: string) => join(other, name);
+  repository(at('disk/main'));
+  git(other, 'clone', '-q', '--bare', 'disk/main', 'bare');
+  git(at('bare'), 'worktree', 'add', '-q', at('bare/trees/in'));
+  git(at('disk/main'), 'worktree', 'add', '-q', at('disk/main/.git/in'));
+  git(at('disk/main'), 'worktree', 'add', '-q', at('disk/linked'));
+  // As when the folder was moved to another disk, with a link left in its place.
+  symlinkSync('disk', at('link'));
+  writeFileSync(
+    at('disk/linked/.git'),
+    `gitdir: ${at('link/main/.git/worktrees/linked')}\n`,
+  );
+
+  for (const [tree, repo] of [
+    ['bare/trees/in', 'bare'],
+    ['bare/trees/in/packages/app', 'bare'],
+    ['disk/main/.git/in', 'disk/main'],
+    ['disk/main/.git/in/packages/app', 'disk/main'],
+    ['disk/linked', 'disk/main'],
+  ] as const) {
+    mkdirSync(at(tree), {recursive: true});
+    assert.equal(git(at(tree), 'log', '--format=%s'), 'init\n');
+
+    for (const paths of [[at(tree)], [at(tree), at(repo)]]) {
+      const sandbox = new LocalSandbox({
+        mounts: paths.map((path, i) => ({name: `m${i}`, path})),
+        isolation: 'bubblewrap',
+      });
+
+      const {exitCode, output} = await sandbox.exec('mkdir -p a && touch a/b');
+      assert.equal(exitCode, 0, `${paths.join()}: ${output}`);
+    }
+  }
+});
+
+test(
+  'a folder whose .git cannot be kept from commands is read-only to them',
+  linux,
+  async t => {
+    const {root, sandbox} = fixture(t);
+    // No `.git` can be put here ahead of a command, which could itself make the folder writable.
+    chmodSync(root, 0o555);
+    const locked = await sandbox.exec('chmod 755 .; git init -q');
+    assert.equal(locked.sandboxDenied, true, locked.output);
+    assert.throws(() => git(root, 'rev-parse', '--git-dir'));
   },
 );
 
@@ -396,6 +807,26 @@ test(
 
     assert.notEqual(writeSkill.exitCode, 0);
     assert.equal(existsSync(join(skillDir, 'tamper')), false);
+  },
+);
+
+test(
+  'a folder open inside a readOnly one leaves the rest of it read-only',
+  linux,
+  async t => {
+    const {root} = fixture(t);
+    const state = join(root, 'skills/one/.state');
+    mkdirSync(state, {recursive: true});
+    const sandbox = new LocalSandbox({
+      root,
+      readOnly: [join(root, 'skills')],
+      isolation: 'bubblewrap',
+    });
+
+    sandbox.allowFolder(state);
+    assert.equal((await sandbox.exec(`touch "${state}/a"`)).exitCode, 0);
+    const {sandboxDenied} = await sandbox.exec('touch skills/one/a');
+    assert.equal(sandboxDenied, true);
   },
 );
 
