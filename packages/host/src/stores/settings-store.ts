@@ -256,6 +256,8 @@ interface StoredAuth {
 const VERSION = 5;
 const DEFAULTS: StoredSettings = {
   version: VERSION,
+  // Saved even when the user never chose: older versions delete archived threads after 3 days when it's absent.
+  archiveRetentionDays: DEFAULT_ARCHIVE_RETENTION_DAYS,
   policy: 'auto',
   credentials: [],
   models: [],

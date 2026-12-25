@@ -453,6 +453,8 @@ export const RemoveWorktreeInput = z.strictObject({
   threads: z.enum(['archive', 'local']),
   /** Remove it even with uncommitted changes. */
   force: z.boolean(),
+  /** Leave its branch, also when everything on it is merged. */
+  keepBranch: z.boolean().optional(),
 });
 export type RemoveWorktreeInput = z.infer<typeof RemoveWorktreeInput>;
 

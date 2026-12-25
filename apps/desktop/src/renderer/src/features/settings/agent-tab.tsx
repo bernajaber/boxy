@@ -423,7 +423,7 @@ export function AgentTab({
           </SettingsRow>
           <SettingsRow
             title="Delete archived threads after"
-            description="Boxy keeps archived threads until you delete them. If you choose a time, it then permanently deletes them, along with their blobs and unused worktrees. A worktree with unsaved work is kept, and so are its threads. Bot threads are never deleted."
+            description="Boxy keeps archived threads until you delete them. If you choose a time, it then permanently deletes them and their files. After 3 days in the archive, a worktree that only archived threads use is removed, unless it has unsaved work; its branch stays. Bot threads are never deleted."
           >
             <SettingsSelect
               title="Delete archived threads after"

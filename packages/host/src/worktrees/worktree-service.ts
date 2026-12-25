@@ -3,6 +3,7 @@ import {existsSync} from 'node:fs';
 import {basename} from 'node:path';
 
 import {cleanBranchSlug} from '@n8n-werk/core';
+import type {RemoveWorktreeInput} from '@n8n-werk/protocol/host-api/inputs';
 import type {
   BranchChoice,
   BranchPr,
@@ -504,7 +505,7 @@ export function worktreeService(ctx: AppContext) {
   async function closeWorktree(
     projectId: string,
     worktreeId: string,
-    input: {threads: 'archive' | 'local'; force: boolean},
+    input: RemoveWorktreeInput,
   ): Promise<{warnings: string[]; conflicts: string[]}> {
     const p = project(projectId);
     const w = worktree(p, worktreeId);
@@ -528,7 +529,7 @@ export function worktreeService(ctx: AppContext) {
       ? {warnings: [], conflicts: []}
       : await wt.removeWorktrees(
           w.repos,
-          {deleteBranch: true, force: input.force},
+          {deleteBranch: !input.keepBranch, force: input.force},
           m.g,
         );
 

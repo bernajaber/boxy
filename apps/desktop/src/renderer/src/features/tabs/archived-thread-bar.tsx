@@ -25,6 +25,7 @@ export function ArchivedThreadBar({
   archivedAt,
   retentionDays,
   inWorktree,
+  formerBranch,
   onRestore,
   onFork,
   onDelete,
@@ -32,6 +33,8 @@ export function ArchivedThreadBar({
   archivedAt: number;
   retentionDays: number;
   inWorktree: boolean;
+  /** The branch of its worktree, when that was removed. */
+  formerBranch?: string;
   onRestore?: () => void;
   onFork?: () => void;
   onDelete?: () => void;
@@ -62,6 +65,12 @@ export function ArchivedThreadBar({
         <ArchiveIcon size={13} className="shrink-0 text-muted-ink" />
         <span className="truncate text-ink">
           Archived {age}
+          {formerBranch && (
+            <span className="text-muted-ink">
+              {' '}
+              · Its worktree ({formerBranch}) was removed
+            </span>
+          )}
           {deletion && <span className="text-muted-ink"> · {deletion}</span>}
         </span>
       </div>
