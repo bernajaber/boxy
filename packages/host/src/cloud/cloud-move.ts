@@ -4,7 +4,7 @@ import {join, posix} from 'node:path';
 
 import type {CloudSandbox} from '@n8n-werk/sandbox';
 
-import {localRepos} from '../git/git';
+import {LITERAL, localRepos} from '../git/git';
 import {localGitBuffer} from '../git/git-host';
 
 /**
@@ -202,7 +202,8 @@ async function clearCarriedChanges(local: string): Promise<void> {
 
   for (const e of entries)
     if (e.untracked) await rm(join(local, e.path), {force: true});
-    else await localRepos.git(local, ['checkout', 'HEAD', '--', e.path]);
+    else
+      await localRepos.git(local, [LITERAL, 'checkout', 'HEAD', '--', e.path]);
 }
 
 /** The newest commit of `ref` (local, or `origin/…`) the machine's repository has too, to bundle from. */

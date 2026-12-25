@@ -187,6 +187,7 @@ export function worktreePlaces(ctx: AppContext) {
   /**
    * Runs a change to the files of places where no agent works, and starts none there until it's done: it would work in
    * files git is still moving. Messages sent meanwhile wait, and go out after it, wherever their thread is by then.
+   * Goes around `exclusive`, not in it: a git change that waited for this one starts as this ends, and needs its lock.
    */
   async function whileIdle<T>(
     projectId: string,
@@ -201,8 +202,7 @@ export function worktreePlaces(ctx: AppContext) {
       placement,
     }));
 
-    const threads = () => places.flatMap(p => ctx.threadsIn(p));
-    const before = threads();
+    const threads = new Set(places.flatMap(p => ctx.threadsIn(p)));
     const since = Date.now();
     const release = ctx.gitQueue.hold(places);
 
@@ -211,10 +211,18 @@ export function worktreePlaces(ctx: AppContext) {
     } finally {
       release();
 
-      for (const id of new Set([...before, ...threads()])) {
+      for (const {id, projectId: at, createdAt} of store.threads) {
+        // One made there meanwhile counts too, and may have moved like the others.
+        if (!threads.has(id) && (at !== projectId || createdAt < since))
+          continue;
         const last = ctx.queue.list(id).findLast(m => !m.botQueue);
-        // What a stopped turn left waiting before the change is still the user's to send.
-        if (!last || (last.queuedAt ?? 0) >= since) ctx.queue.resume(id);
+        // What a stopped or full turn left waiting before the change goes on waiting.
+        if (
+          last
+            ? (last.queuedAt ?? 0) >= since
+            : ctx.threads.lastTurnStatus(id) !== 'context-full'
+        )
+          ctx.queue.resume(id);
       }
     }
   }
@@ -570,8 +578,8 @@ export function worktreeService(ctx: AppContext) {
       return conflicts.conflictState(checkouts, m.g);
     };
 
-    return exclusive(place.projectId, placement, () =>
-      whileIdle(place.projectId, [place.worktreeId], placement, change),
+    return whileIdle(place.projectId, [place.worktreeId], placement, () =>
+      exclusive(place.projectId, placement, change),
     );
   }
 
@@ -944,8 +952,8 @@ export function worktreeService(ctx: AppContext) {
       );
     };
 
-    return exclusive(projectId, effective, () =>
-      whileIdle(projectId, [null], effective, change),
+    return whileIdle(projectId, [null], effective, () =>
+      exclusive(projectId, effective, change),
     );
   };
 
@@ -989,8 +997,8 @@ export function worktreeService(ctx: AppContext) {
       );
     };
 
-    return exclusive(projectId, placement, () =>
-      whileIdle(projectId, [null, worktreeId], placement, change),
+    return whileIdle(projectId, [null, worktreeId], placement, () =>
+      exclusive(projectId, placement, change),
     );
   };
 
@@ -1838,8 +1846,8 @@ export function worktreeService(ctx: AppContext) {
           }
         };
 
-        await exclusive(projectId, effective, () =>
-          whileIdle(projectId, [null], effective, change),
+        await whileIdle(projectId, [null], effective, () =>
+          exclusive(projectId, effective, change),
         );
       } catch {
         // Best-effort: if another git op grabbed the lock or an agent works there, skip silently.
@@ -1958,11 +1966,8 @@ export function worktreeService(ctx: AppContext) {
       );
     };
 
-    return exclusive(
-      projectId,
-      placement,
-      () => whileIdle(projectId, [worktreeId], placement, change),
-      true,
+    return whileIdle(projectId, [worktreeId], placement, () =>
+      exclusive(projectId, placement, change, true),
     );
   };
 

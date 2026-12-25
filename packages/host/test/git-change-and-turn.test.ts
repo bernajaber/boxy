@@ -28,6 +28,12 @@ const BOTH = 'one (agent)\ntwo\nthree\nfour\nfive (mine)\n';
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', args, {cwd, encoding: 'utf8'}).trim();
 
+/** Who commits in a repository of the test. */
+const identify = (cwd: string) => {
+  git(cwd, 'config', 'user.email', 't@t');
+  git(cwd, 'config', 'user.name', 't');
+};
+
 const commit = (cwd: string, file: string, text: string) => {
   writeFileSync(join(cwd, file), text);
   git(cwd, 'add', '.');
@@ -99,6 +105,7 @@ async function setup(t: TestContext) {
   mkdirSync(work);
   git(dir, 'init', '-q', '--bare', '-b', 'main', origin);
   git(work, 'init', '-q', '-b', 'main');
+  identify(work);
   commit(work, 'a.txt', START);
   git(work, 'remote', 'add', 'origin', origin);
   git(work, 'push', '-q', '-u', 'origin', 'main');
@@ -125,6 +132,7 @@ async function setup(t: TestContext) {
   const path = ctx.store.project(projectId)!.worktrees![0]!.repos[0]!.path;
 
   git(dir, 'clone', '-q', origin, mate);
+  identify(mate);
   commit(mate, 'b.txt', 'from origin\n');
   git(mate, 'push', '-q');
   for (const at of [work, path]) writeFileSync(join(at, 'a.txt'), MINE);
@@ -259,7 +267,7 @@ test("a message sent while Local is pulled starts its turn after it, and the use
   assert.equal(git(s.work, 'stash', 'list'), '');
 });
 
-test('a message sent while its worktree is removed goes out where the thread is moved to', async t => {
+test('messages sent while their worktree is removed go out where their threads are moved to', async t => {
   const s = await setup(t);
   // Runs when git deletes the branch, right after it deleted the folder.
   const hook = s.hook('reference-transaction');
@@ -272,10 +280,15 @@ test('a message sent while its worktree is removed goes out where the thread is 
   assert.ok(!existsSync(s.path));
   await s.send(s.inFeat);
   await s.settled(s.inFeat);
+  // One started there meanwhile is moved too.
+  const late = s.thread('late', s.feat);
+  await s.send(late);
+  await s.settled(late);
   hook.open();
   await removal;
 
-  await until(() => s.turns(s.inFeat) === 1, 'the turn ends');
+  for (const id of [s.inFeat, late])
+    await until(() => s.turns(id) === 1, 'the turn ends');
   assert.equal(s.text(s.work), BOTH);
   assert.ok(!existsSync(s.path), 'the agent did not bring the folder back');
 });
@@ -398,7 +411,7 @@ test('a git change that waits for a turn that then cannot start runs all the sam
   assert.ok(existsSync(join(s.path, 'b.txt')));
 });
 
-test('messages still go out while git waits for the remote, and the change then waits for the turn', async t => {
+test('messages still go out while git waits for the remote', async t => {
   const s = await setup(t);
   const remote = join(s.dir, 'slow-remote');
   const slow = s.gate(remote, 'exec git-upload-pack "$@"');
@@ -471,7 +484,78 @@ test('a schedule waits for the git change in its thread', async t => {
   assert.equal(s.text(s.work), BOTH);
 });
 
-test('an agent review starts after the git change in its place', async t => {
+test('a bot whose thread ran out of context gets no message from a pull', async t => {
+  const s = await setup(t);
+  const status = s.ctx.threads.lastTurnStatus.bind(s.ctx.threads);
+  s.ctx.threads.lastTurnStatus = id =>
+    id === s.inLocal ? 'context-full' : status(id);
+
+  s.ctx.queue.addBotMessage(s.inLocal, {text: 'Edit a.txt', attachments: []});
+  await s.h.pullCurrent(s.projectId);
+  assert.equal(s.ctx.queue.list(s.inLocal).length, 1);
+  assert.ok(!s.ctx.isStartingTurn(s.inLocal));
+});
+
+test('an update asked for while Local switches branches runs after the switch', async t => {
+  const s = await setup(t);
+  const outcome = new Promise<{error: string | null}>(resolve => {
+    s.ctx.events.subscribe((name, payload) => {
+      if (name === 'gitJobFinished') resolve(payload as {error: string | null});
+    });
+  });
+
+  const hook = s.hook('post-checkout');
+  const switching = s.h.checkoutLocal(
+    s.projectId,
+    'side',
+    'local',
+    undefined,
+    true,
+  );
+
+  await hook.reached();
+  const update = await s.h.syncCurrent(s.projectId, {
+    strategy: 'merge',
+    commit: false,
+  });
+
+  assert.ok(update.queued);
+  hook.open();
+  await switching;
+  assert.equal((await outcome).error, null);
+});
+
+test('a routine of a bot waits for the git change in its folders', async t => {
+  const s = await setup(t);
+  const bot = await s.h.saveBot(null, {
+    name: 'Helper',
+    job: 'Help',
+    mcpServers: [],
+    folders: [s.work],
+    policy: 'auto',
+    routines: [
+      {
+        prompt: 'Edit a.txt',
+        schedule: {kind: 'daily', time: '09:00'},
+        enabled: true,
+      },
+    ],
+  });
+
+  const {projectId} = s.ctx.store.thread(bot.threadId)!;
+  const hook = s.hook('post-merge');
+  const pull = s.h.pullCurrent(projectId);
+  await hook.reached();
+  await assert.rejects(
+    async () => s.h.runBotRoutine(bot.id, bot.routines[0]!.id),
+    /Helper is busy/,
+  );
+
+  hook.open();
+  await pull;
+});
+
+test('an agent review starts after the git change in its place, unless it was stopped', async t => {
   const s = await setup(t);
   const {settings, catalog} = s.ctx;
   const credentialId = settings.addCredential(
@@ -498,6 +582,10 @@ test('an agent review starts after the git change in its place', async t => {
   await hook.reached();
   const review = await s.h.startAgentReview(s.inLocal, ['a.txt'], 'now');
   assert.equal(s.ctx.queue.list(review.reviewThreadId).length, 1);
+  const other = s.thread('other');
+  const stopped = await s.h.startAgentReview(other, ['a.txt'], 'now');
+  await s.h.stopAgentReview(other);
+  assert.equal(s.ctx.queue.list(stopped.reviewThreadId).length, 0);
   hook.open();
   await pull;
   await until(() => s.turns(review.reviewThreadId) === 1, 'the review ends');
