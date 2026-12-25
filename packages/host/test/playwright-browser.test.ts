@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import {mkdirSync, mkdtempSync, realpathSync, writeFileSync} from 'node:fs';
+import {createServer} from 'node:http';
+import type {AddressInfo} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {after, before, test} from 'node:test';
@@ -86,6 +88,100 @@ test('the browser opens, reads with refs, types, submits and waits, as the appâ€
 
   // Another thread has its own tab.
   assert.equal(await browser.forThread('t2').screenshot(), null);
+});
+
+test('an action answers with the page it led to, however long that takes to come', async t => {
+  if (missing) return t.skip(missing);
+
+  const server = createServer((req, res) => {
+    const {pathname} = new URL(req.url ?? '/', 'http://localhost');
+    res.setHeader('content-type', 'text/html');
+
+    if (pathname === '/')
+      return void res.end(`<!doctype html><title>Home</title>
+<form action="/done"><input name="q"></form>
+<a id="link" href="/done">Next</a>
+<a id="moved" href="/moved">Moved</a>
+<a id="nothing" href="/nothing">Nothing</a>
+<a id="file" href="/file">File</a>
+<a id="nowhere" href="/nowhere">Nowhere</a>
+<button id="busy" onclick="afterWork(() => (location = '/done'))">Busy</button>
+<button id="busy-form" onclick="afterWork(() => document.forms[0].requestSubmit())">Busy form</button>
+<button id="renamed" onclick="afterWork(() => {
+  document.forms[0].requestSubmit();
+  setTimeout(() => history.pushState({}, '', '/renamed'), 100);
+})">Renamed</button>
+<button id="twice" onclick="location = '/nowhere'; setTimeout(() => (location = '/done'), 150)">Twice</button>
+<script>
+function afterWork(next) {
+  setTimeout(() => {
+    for (const end = Date.now() + 400; Date.now() < end; );
+    next();
+  });
+}
+</script>`);
+
+    // Never answered.
+    if (pathname === '/nowhere') return;
+
+    setTimeout(() => {
+      if (pathname === '/moved') res.writeHead(302, {location: '/done'}).end();
+      else if (pathname === '/nothing') res.writeHead(204).end();
+      else if (pathname === '/file')
+        res.writeHead(200, {'content-disposition': 'attachment'}).end('text');
+      else res.end('<!doctype html><title>Done</title>');
+    }, 300);
+  });
+
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+
+  const {port} = server.address() as AddressInfo;
+  const start = `http://127.0.0.1:${port}/`;
+  const tab = browser.forThread('slow');
+
+  for (const [target, path] of [
+    ['#link', 'done'],
+    ['#moved', 'done'],
+    ['#busy', 'done'],
+    ['#busy-form', 'done?q='],
+    ['#renamed', 'done?q='],
+    ['#twice', 'done'],
+  ] as const) {
+    await tab.open(start);
+    assert.deepEqual(
+      await tab.click(target),
+      {url: start + path, title: 'Done'},
+      target,
+    );
+  }
+
+  await tab.open(start);
+  assert.deepEqual(await tab.type('input', 'n8n', true), {
+    url: `${start}done?q=n8n`,
+    title: 'Done',
+  });
+
+  // These leave the page where it is, so there is no new one to wait for.
+  for (const target of ['#nothing', '#file']) {
+    await tab.open(start);
+    const before = Date.now();
+    assert.deepEqual(
+      await tab.click(target),
+      {url: start, title: 'Home'},
+      target,
+    );
+
+    assert.ok(Date.now() - before < 15_000, target);
+  }
+
+  // It gives up on a page that never comes, so the agent can go on.
+  await tab.open(start);
+  assert.equal((await tab.click('#nowhere')).url, start);
+  assert.equal((await tab.open(start)).title, 'Home');
 });
 
 test('browser_run drives the page through the same script API', async t => {
