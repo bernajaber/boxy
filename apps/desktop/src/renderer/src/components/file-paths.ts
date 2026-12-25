@@ -1,3 +1,5 @@
+import {fileUrlToPath, isWindowsDrivePath} from '../lib/paths';
+
 /** "src/app.ts:42:7" or "src/app.ts#L42" names the file src/app.ts. */
 export const stripLocation = (text: string) =>
   text.replace(/(?::\d+){1,2}$|#L\d+(?:-L?\d+)?$/, '');
@@ -16,7 +18,11 @@ export function looksLikePath(text: string): boolean {
   )
     return false;
 
-  return path.includes('/') || /\.[A-Za-z][A-Za-z0-9]{0,7}$/.test(path);
+  return (
+    path.includes('/') ||
+    path.includes('\\') ||
+    /\.[A-Za-z][A-Za-z0-9]{0,7}$/.test(path)
+  );
 }
 
 /**
@@ -46,14 +52,11 @@ export function hrefPath(href: string | undefined): string | null {
   if (!href || href.startsWith('#')) return null;
 
   if (href.startsWith('file://')) {
-    try {
-      return decodeURIComponent(new URL(href).pathname);
-    } catch {
-      return null;
-    }
+    return fileUrlToPath(href);
   }
 
-  if (/^[a-z][\w+.-]*:/i.test(href)) return null;
+  // Treat Windows drive letters (C:\... or C:/...) as local paths rather than URI schemes.
+  if (!isWindowsDrivePath(href) && /^[a-z][\w+.-]*:/i.test(href)) return null;
 
   try {
     return decodeURIComponent(href);
@@ -127,6 +130,12 @@ export function resolveMarkdownPaths(
     const withLoc = p + loc;
     if (!candidates.includes(withLoc)) candidates.push(withLoc);
   };
+
+  if (isWindowsDrivePath(clean) || clean.startsWith('\\\\')) {
+    push(clean);
+
+    return candidates;
+  }
 
   if (clean.startsWith('/')) {
     // In Markdown, a leading slash usually means repo-root-relative (/docs/logo.png); keep the raw path as a fallback

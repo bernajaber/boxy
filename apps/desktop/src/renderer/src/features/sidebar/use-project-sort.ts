@@ -32,7 +32,8 @@ function glide(el: HTMLElement, delta: number): void {
  */
 export function useProjectSort(
   ids: string[],
-  onMove: (id: string, index: number) => void,
+  /** Saves the move; `next` is the whole order as shown. A promise that rejects puts the saved order back. */
+  onMove: (id: string, index: number, next: string[]) => unknown,
 ) {
   // The order just dropped, shown until the workspace comes back with a different list (normally this one).
   const [pending, setPending] = useState<{
@@ -64,8 +65,12 @@ export function useProjectSort(
       const next = [...order];
       next.splice(from, 1);
       next.splice(to, 0, id);
-      setPending({order: next, base: key});
-      onMove(id, to);
+      const shown = {order: next, base: key};
+      setPending(shown);
+      // A save that failed gives the order back, unless a later move has replaced it.
+      void Promise.resolve(onMove(id, to, next)).catch(() =>
+        setPending(p => (p === shown ? null : p)),
+      );
 
       return true;
     },

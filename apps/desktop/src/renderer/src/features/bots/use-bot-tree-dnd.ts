@@ -172,7 +172,7 @@ export function useBotTreeDnd(
 
     const projectedDepth = Math.max(
       0,
-      Math.floor((x - bounds.left - 16) / INDENT_PX),
+      Math.floor((x - bounds.left - 8) / INDENT_PX),
     );
 
     const prev = lastDrop.current;

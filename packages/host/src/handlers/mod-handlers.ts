@@ -10,6 +10,8 @@ type ModHandlers = Pick<
   | 'modsApprove'
   | 'modsSetGroup'
   | 'modsSetSecrets'
+  | 'modsSetSettings'
+  | 'modsPromptRespond'
   | 'modsRemove'
   | 'modsSetPaused'
   | 'modsCreateGroup'
@@ -21,6 +23,7 @@ type ModHandlers = Pick<
   | 'modsUiList'
   | 'modsUiRender'
   | 'modsUiAction'
+  | 'modsReportUiError'
 >;
 
 function requireMods(ctx: Pick<AppContext, 'settings'>): void {
@@ -81,6 +84,15 @@ export function modHandlers(
       requireMods(ctx);
 
       return ctx.mods.setSecrets(id, secrets);
+    },
+    modsSetSettings: ({id, settings}) => {
+      requireMods(ctx);
+
+      return ctx.mods.setSettings(id, settings);
+    },
+    modsPromptRespond: input => {
+      requireMods(ctx);
+      ctx.mods.respondPrompt(input);
     },
     modsRemove: id => {
       requireMods(ctx);
@@ -170,6 +182,10 @@ export function modHandlers(
 
         return result;
       });
+    },
+    modsReportUiError: ({id, message}) => {
+      requireMods(ctx);
+      ctx.mods.recordUiError(id, message);
     },
   };
 }

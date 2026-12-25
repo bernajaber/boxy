@@ -2,6 +2,7 @@ import {spawn} from 'node:child_process';
 import {basename, isAbsolute, relative, resolve, sep} from 'node:path';
 
 import {acquireWatch} from '../file-watch';
+import {parseWslUncPath} from '../wsl/wsl';
 
 /** Upper bound per root, matching workspace-fs.ts. */
 export const MAX_FILES_LISTED = 200_000;
@@ -308,6 +309,7 @@ function rgFiles(
   globs: string[],
   hidden = true,
   signal?: AbortSignal,
+  forceLocal = false,
 ): Promise<string[]> {
   if (signal?.aborted) return Promise.resolve([]);
 
@@ -317,10 +319,19 @@ function rgFiles(
     if (g === '--no-ignore') args.push(g);
     else args.push('-g', g);
 
+  const wsl =
+    !forceLocal && process.platform === 'win32' ? parseWslUncPath(cwd) : null;
+
+  const cmd = wsl ? 'wsl.exe' : 'rg';
+  const argv = wsl
+    ? ['-d', wsl.distro, '--cd', wsl.linuxPath, '--exec', 'rg', ...args, '.']
+    : [...args, '.'];
+
   return new Promise((resolvePromise, reject) => {
-    const rg = spawn('rg', [...args, '.'], {
-      cwd,
+    const rg = spawn(cmd, argv, {
+      ...(wsl ? {} : {cwd}),
       stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
     });
 
     const files: string[] = [];
@@ -354,7 +365,7 @@ function rgFiles(
 
     rg.stdout.setEncoding('utf8').on('data', (chunk: string) => {
       if (files.length >= MAX_FILES_LISTED) return;
-      const lines = (rest + chunk).split('\n');
+      const lines = (rest + chunk).split(/\r?\n/);
       rest = lines.pop() ?? '';
 
       for (const l of lines) {
@@ -379,6 +390,25 @@ function rgFiles(
     // 0: files, 1: none, 2: some unreadable (still a list), a signal: we had enough or were aborted.
     rg.on('close', (code, closeSignal) => {
       if (signal?.aborted) return finish();
+
+      if (
+        wsl &&
+        (code === 127 ||
+          (code !== 0 && /execvp|no such file|not found/i.test(stderr)))
+      ) {
+        signal?.removeEventListener('abort', onAbort);
+
+        if (!settled) {
+          settled = true;
+          void rgFiles(cwd, globs, hidden, signal, true).then(
+            resolvePromise,
+            reject,
+          );
+        }
+
+        return;
+      }
+
       if (rest) pushLine(rest);
 
       if (code === 0 || code === 1 || code === 2 || closeSignal) finish();
