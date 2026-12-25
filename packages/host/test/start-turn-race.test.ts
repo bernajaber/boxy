@@ -28,6 +28,7 @@ test('concurrent startTurn calls reject the second without releasing the active 
   const fakeCtx = {
     __proto__: AppContext.prototype,
     startingTurns: new Set<string>(),
+    gitQueue: {check: () => {}},
     turnLeases: new Map<string, ReturnType<typeof setInterval>>(),
     pendingTurnTokens: new Map<string, number>(),
     activeTurns: new Map<string, unknown>(),
