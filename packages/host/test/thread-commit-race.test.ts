@@ -18,6 +18,7 @@ import {setTimeout as wait} from 'node:timers/promises';
 import {LocalSandbox} from '@n8n-werk/sandbox';
 import {MockLanguageModelV4} from 'ai/test';
 
+import {MAX_CONCURRENT_GIT, withGitSlot} from '../src/git/git-host.ts';
 import {createHost} from '../src/index.ts';
 import {testEnv} from './host-env.ts';
 
@@ -162,8 +163,15 @@ async function exists(file: string) {
   }
 }
 
-/** Runs `work` while the first thread's commit is held in its pre-commit hook, until `work` waits for the lock. */
-async function duringFirstCommit<T>(s: Setup, work: () => Promise<T>) {
+/**
+ * Runs `work` while the first thread's commit is held in its pre-commit hook, until `work` asked for a lock `asks`
+ * times.
+ */
+async function duringFirstCommit<T>(
+  s: Setup,
+  work: () => Promise<T>,
+  asks = 1,
+) {
   const at = (name: string) => join(s.repo, '.git', name);
   s.script(
     'hooks/pre-commit',
@@ -180,7 +188,7 @@ async function duringFirstCommit<T>(s: Setup, work: () => Promise<T>) {
   const run = locks.run.bind(locks);
   const waiting = new Promise<void>(resolve => {
     locks.run = (keys, locked) => {
-      resolve();
+      if (--asks === 0) resolve();
 
       return run(keys, locked);
     };
@@ -250,6 +258,67 @@ test("staging for the agent while another thread commits keeps that thread's lin
   assert.deepEqual(staging, {staged: ['a.txt'], otherStaged: []});
   assert.equal(s.show('HEAD:a.txt'), FIRST);
   assert.equal(s.show(':a.txt'), BOTH);
+});
+
+test('staging for the agent asks about a file that was staged while it waited', async t => {
+  const s = await setup(t);
+  writeFileSync(join(s.app, 'b.txt'), 'changed\n');
+
+  const [, staging] = await duringFirstCommit(
+    s,
+    async () =>
+      Promise.all([
+        s.host.handlers.stagePaths(s.first, ['b.txt']),
+        s.host.handlers.stageForAgent(s.second, ['a.txt'], 'own'),
+      ]),
+    2,
+  );
+
+  assert.deepEqual(staging, {staged: [], otherStaged: ['b.txt']});
+  assert.equal(git(s.repo, 'diff', '--cached', '--name-only'), 'b.txt\n');
+});
+
+test('a commit keeps what a terminal committed between any two of its git commands', async t => {
+  const s = await setup(t);
+  stageFirst(s);
+  const start = git(s.repo, 'rev-parse', 'HEAD').trim();
+  const index = git(s.repo, 'write-tree').trim();
+  let release!: () => void;
+  const held = new Promise<void>(resolve => (release = resolve));
+  // One slot is left, which the commit's git commands and the terminal below take in turns.
+  const busy = Array.from({length: MAX_CONCURRENT_GIT - 1}, () =>
+    withGitSlot(() => held),
+  );
+
+  t.after(async () => {
+    release();
+    await Promise.all(busy);
+  });
+
+  for (let before = 0; ; before++) {
+    git(s.repo, 'reset', '-q', '--soft', start);
+    git(s.repo, 'read-tree', index);
+    let ran = false;
+    let done = false;
+    const committing = Promise.resolve(
+      s.host.handlers.commitChanges(s.second, ['a.txt'], 'second'),
+    ).finally(() => (done = true));
+
+    for (let turn = 0; !done && !ran; turn++)
+      await withGitSlot(async () => {
+        await new Promise(resolve => setImmediate(resolve));
+        if (turn < before || git(s.repo, 'rev-parse', 'HEAD').trim() !== start)
+          return;
+        git(s.repo, 'commit', '-qm', 'terminal');
+        ran = true;
+      });
+
+    await committing;
+    // The last time, the commit was done before the terminal's turn came.
+    if (!ran) break;
+    assert.equal(s.show('HEAD:a.txt'), BOTH, `after ${before} turns`);
+    assert.equal(s.show('HEAD:terminal.txt'), 'new\n');
+  }
 });
 
 test('a commit keeps what a terminal committed after it was planned', async t => {
@@ -378,6 +447,10 @@ test("a thread's part of a shared file in a subfolder is committed and staged at
   );
 
   assert.equal(s.show('HEAD:./a.txt'), FIRST);
+  assert.deepEqual(
+    (await s.host.handlers.getGitState(s.second, ['a.txt'])).uncommittedPaths,
+    ['a.txt'],
+  );
 
   assert.deepEqual(
     await s.host.handlers.stageForAgent(s.second, ['a.txt'], 'own'),

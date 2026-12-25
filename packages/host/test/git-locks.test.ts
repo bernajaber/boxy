@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync, realpathSync, symlinkSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, realpathSync, symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
@@ -149,4 +149,18 @@ test('a failed hold lets go, and two spellings of a folder share its lock', asyn
   a.finish();
   await Promise.all([first, second]);
   assert.deepEqual(log, ['a start', 'a end', 'b']);
+});
+
+test('folders of one checkout share its lock, and a checkout inside it has its own', () => {
+  const base = realpathSync(mkdtempSync(path.join(tmpdir(), 'loop-locks-')));
+  const at = (...names: string[]) => path.join(base, ...names);
+  mkdirSync(at('repo', '.git'), {recursive: true});
+  mkdirSync(at('repo', 'packages', 'app'), {recursive: true});
+  mkdirSync(at('repo', 'trees', 'x', '.git'), {recursive: true});
+  mkdirSync(at('plain'));
+
+  const repo = GitLocks.repo(at('repo'));
+  assert.equal(GitLocks.repo(at('repo', 'packages', 'app')), repo);
+  assert.notEqual(GitLocks.repo(at('repo', 'trees', 'x')), repo);
+  assert.equal(GitLocks.repo(at('plain')), `repo:${at('plain')}`);
 });
