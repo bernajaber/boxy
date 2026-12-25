@@ -161,11 +161,13 @@ export class PlaywrightBrowser {
       const deadline = Date.now() + LOAD_TIMEOUT_MS;
 
       // Chromium holds a question back while the page is leaving for another one, and drops it when that one comes. The
-      // second answer is for a form that a busy page submits: it is only sent after the first.
+      // first answer comes after what the page still had to do, such as sending a form; the second says that it stayed.
+      const question = 'new Promise(done => setTimeout(done, 0, 0))';
+
       const stays = async () => {
         let answers = 0;
         while (answers < 2 && Date.now() < deadline)
-          answers = (await run(page, '0')) === 0 ? answers + 1 : 0;
+          answers = (await run(page, question)) === 0 ? answers + 1 : 0;
       };
 
       let timer: NodeJS.Timeout | undefined;

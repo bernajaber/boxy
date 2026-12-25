@@ -9,6 +9,7 @@ import {pathToFileURL} from 'node:url';
 
 import type {Tool} from '@n8n-werk/core';
 import {previewKey, previewUrl} from '@n8n-werk/protocol/host-api/preview';
+import type {Page} from 'playwright-core';
 
 import {browserTools} from '../src/browser.ts';
 import {previewHandler, stagedDir} from '../src/canvas/preview.ts';
@@ -182,6 +183,48 @@ function afterWork(next) {
   await tab.open(start);
   assert.equal((await tab.click('#nowhere')).url, start);
   assert.equal((await tab.open(start)).title, 'Home');
+});
+
+test('a form that a slow page sends late still leads to its page', async t => {
+  if (missing) return t.skip(missing);
+
+  const server = createServer((req, res) => {
+    res.setHeader('content-type', 'text/html');
+    res.end(
+      req.url === '/'
+        ? `<!doctype html><title>Home</title><form action="/done"></form>
+<button onclick="setTimeout(() => {
+  for (const end = Date.now() + 120; Date.now() < end; );
+  document.forms[0].requestSubmit();
+})">Send</button>`
+        : '<!doctype html><title>Done</title>',
+    );
+  });
+
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+
+  const {port} = server.address() as AddressInfo;
+  const start = `http://127.0.0.1:${port}/`;
+  const tab = browser.forThread('slow page');
+  await tab.open(start);
+
+  // Slows this page down, not the computer.
+  const {page} = await (
+    browser as unknown as {tabs: Map<string, Promise<{page: Page}>>}
+  ).tabs.get('slow page')!;
+
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setCPUThrottlingRate', {rate: 10});
+
+  // Without the wait for what the page still had to do, about every second click answers too early.
+  for (let i = 0; i < 12; i++) {
+    await tab.open(start);
+    assert.equal((await tab.click('button')).title, 'Done', `click ${i}`);
+  }
 });
 
 test('browser_run drives the page through the same script API', async t => {
