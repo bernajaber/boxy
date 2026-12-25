@@ -583,8 +583,8 @@ async function resetSuperuserPassword(
       },
     );
 
-    registerPosixExitCleanup(child);
-
+    // No exit-cleanup registration: single-user mode exits on its own when the parent closes its stdin pipe (which
+    // the OS does on parent exit), and `clearStalePid` recovers a genuinely orphaned one on the next start.
     let stderrOutput = '';
     child.stderr?.on('data', (chunk: Buffer) => {
       stderrOutput += chunk.toString('utf8');
