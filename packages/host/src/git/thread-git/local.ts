@@ -32,7 +32,7 @@ import {
   isRepo as rawIsRepo,
   localRepos,
 } from '../git';
-import type {GitLocks} from '../git-locks';
+import {GitLocks} from '../git-locks';
 import {
   type LineCounts,
   LOG_FORMAT,
@@ -48,9 +48,11 @@ import {
   commitStagedIn,
   discardFiles,
   discardUnstaged,
+  folderPrefix,
   forkAndHead,
   forkAndHeadBatch,
   headAndIndex,
+  headId,
   headTexts,
   indexedFiles,
   mergeBase,
@@ -86,7 +88,7 @@ export interface LocalThread {
   /** The other threads working in the same checkout. */
   others: () => OtherThread[] | Promise<OtherThread[]>;
   /** Serializes git work that writes to a repository. */
-  locks: Pick<GitLocks, 'repo'>;
+  locks: Pick<GitLocks, 'repo' | 'run'>;
 }
 
 /**
@@ -127,20 +129,14 @@ export class LocalThreadGit implements ThreadGit {
     message: string,
     choice: SharedChoice,
   ): Promise<GitState> {
-    const byRoot = plan(
-      this.folders,
-      paths,
-      await this.sharedDetail(paths),
-      choice,
-    );
-
     let committed = false;
 
-    for (const [root, files] of byRoot) {
+    for (const [root, files] of plan(this.folders, paths, [], 'all')) {
       if (!(await isRepo(root))) continue;
+      const own = files.map(f => f.path);
       if (
         await this.thread.locks.repo(root, () =>
-          commitFiles(root, files, message),
+          this.commitIn(root, own, message, choice),
         )
       )
         committed = true;
@@ -162,41 +158,14 @@ export class LocalThreadGit implements ThreadGit {
     choice: SharedChoice,
     others: 'include' | 'unstage' | undefined,
   ): Promise<AgentStaging> {
-    const byRoot = plan(
-      this.folders,
-      paths,
-      await this.sharedDetail(paths),
-      choice,
+    const roots: string[] = [];
+    for (const root of plan(this.folders, paths, [], 'all').keys())
+      if (await isRepo(root)) roots.push(root);
+
+    // Every repository is held for all of it, so what's asked about is what gets staged.
+    return this.thread.locks.run(roots.map(GitLocks.repo), () =>
+      this.stageIn(roots, paths, choice, others),
     );
-
-    const repos: [string, Parameters<typeof stageFiles>[1]][] = [];
-    for (const [root, files] of byRoot)
-      if (await isRepo(root)) repos.push([root, files]);
-
-    // Ask before anything is staged, so going back leaves the index as it was.
-    if (!others) {
-      const extra = (
-        await Promise.all(
-          repos.map(([root, files]) => otherStaged(root, files)),
-        )
-      ).flat();
-
-      if (extra.length) return {staged: [], otherStaged: [...new Set(extra)]};
-    }
-
-    const staged: string[] = [];
-
-    for (const [root, files] of repos) {
-      staged.push(
-        ...(await this.thread.locks.repo(root, () =>
-          stageFiles(root, files, others),
-        )),
-      );
-    }
-
-    if (staged.length === 0) throw new Error('There is nothing to commit.');
-
-    return {staged, otherStaged: []};
   }
 
   async push(paths: string[]): Promise<GitState> {
@@ -381,12 +350,11 @@ export class LocalThreadGit implements ThreadGit {
 
     for (const f of this.folders) {
       if (!(await isRepo(f.path))) continue;
-      if ((await indexedFiles(f.path)).length === 0) continue;
-      await this.thread.locks.repo(f.path, () =>
-        commitStagedIn(f.path, message),
-      );
-
-      committed = true;
+      await this.thread.locks.repo(f.path, async () => {
+        if ((await indexedFiles(f.path)).length === 0) return;
+        await commitStagedIn(f.path, message);
+        committed = true;
+      });
     }
 
     if (!committed) throw new Error('Nothing is staged to commit.');
@@ -532,6 +500,77 @@ export class LocalThreadGit implements ThreadGit {
     }
 
     return out;
+  }
+
+  /**
+   * Commits the thread's files in one repository. They are planned with its lock held, as part of a shared file is made
+   * from HEAD, and again when an agent or a terminal, which don't take the lock, moved HEAD meanwhile.
+   */
+  private async commitIn(
+    root: string,
+    paths: string[],
+    message: string,
+    choice: SharedChoice,
+  ): Promise<boolean> {
+    for (;;) {
+      const base = await headId(root);
+      const shared = await this.sharedDetail(paths);
+      const files = plan(this.folders, paths, shared, choice).get(root);
+      if (!files) return false;
+      const committed = await commitFiles(root, files, message, base);
+      if (committed !== null) return committed;
+    }
+  }
+
+  /** Stages the thread's files for the agent in repositories whose locks are held, planned as `commitIn` does. */
+  private async stageIn(
+    roots: string[],
+    paths: string[],
+    choice: SharedChoice,
+    others: 'include' | 'unstage' | undefined,
+  ): Promise<AgentStaging> {
+    const heads = () => Promise.all(roots.map(headId));
+
+    for (;;) {
+      const bases = await heads();
+      const byRoot = plan(
+        this.folders,
+        paths,
+        await this.sharedDetail(paths),
+        choice,
+      );
+
+      const repos = [...byRoot].filter(([root]) => roots.includes(root));
+
+      // Ask before anything is staged, so going back leaves the index as it was.
+      if (!others) {
+        const extra = (
+          await Promise.all(
+            repos.map(([root, files]) => otherStaged(root, files)),
+          )
+        ).flat();
+
+        if (extra.length) return {staged: [], otherStaged: [...new Set(extra)]};
+      }
+
+      const staged: string[] = [];
+      for (const [root, files] of repos)
+        staged.push(...(await stageFiles(root, files, others)));
+
+      const now = await heads();
+
+      if (now.every((id, i) => id === bases[i])) {
+        if (staged.length === 0) throw new Error('There is nothing to commit.');
+
+        return {staged, otherStaged: []};
+      }
+
+      for (const [root, files] of repos)
+        await unstageFiles(
+          root,
+          files.map(f => f.rel),
+        );
+    }
   }
 
   /** The thread's files that other threads working in the same checkout changed too. */
@@ -921,7 +960,7 @@ async function gitState(folders: Folder[], paths: string[]): Promise<GitState> {
  */
 async function changedFiles(root: string): Promise<Set<string> | null> {
   try {
-    const prefix = (await git(root, ['rev-parse', '--show-prefix'])).trim();
+    const prefix = await folderPrefix(root);
     // At the repository's top no pathspec is needed, and git uses its untracked cache only without one (see
     // Git.statusAll); below the top, status walks just that folder anyway.
     const out = await git(root, [
