@@ -19,6 +19,13 @@ export interface JournalEntry {
   pid?: number;
 }
 
+/** Tells turns apart, also two that different hosts started at the same place in a thread. */
+export function turnKey(
+  started: Extract<CoreEvent, {type: 'turn.started'}>,
+): string {
+  return `${started.seq}:${started.at}`;
+}
+
 /** Whether a journal's events are already folded into a saved, finished turn (e.g. the app stopped before removing it). */
 export function isStaleJournal(
   savedEvents: readonly CoreEvent[],

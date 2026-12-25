@@ -762,9 +762,9 @@ export class WorkspaceStore {
     );
   }
 
-  /** Recovers a turn that was cut off, if there is one, while this host holds the thread's lease. */
-  async recoverTurn(id: string): Promise<boolean> {
-    return this.files.recoverTurn(id, data => this.saveThread(id, data));
+  /** Recovers a turn that was cut off, unless it's one of `known`, while this host holds the thread's lease. */
+  async recoverTurn(id: string, known?: ReadonlySet<string>): Promise<boolean> {
+    return this.files.recoverTurn(id, data => this.saveThread(id, data), known);
   }
 
   async loadThreadEventTail(
