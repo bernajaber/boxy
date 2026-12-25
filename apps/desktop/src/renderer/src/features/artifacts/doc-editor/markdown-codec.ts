@@ -1,5 +1,7 @@
 import type {JSONContent} from '@tiptap/react';
 
+import {sameMeaning} from './markdown-meaning';
+
 interface Mark {
   type: string;
   attrs?: Record<string, unknown>;
@@ -25,6 +27,8 @@ export interface MarkdownDocumentSource {
   trailing: string;
   /** Top-level blocks in order, matching `doc.content` 1:1. */
   blocks: MarkdownSourceBlock[];
+  /** Whether blocks mean the same once written back, for the next parse: Split view parses on every key typed. */
+  compared: Map<string, boolean>;
 }
 
 export interface ParsedMarkdownDocument {
@@ -92,7 +96,7 @@ function parseLinkTarget(
     }
 
     if (input[i] !== '"') return null;
-    title = input.slice(titleStart, i);
+    title = input.slice(titleStart, i).replace(/\\(["\\])/g, '$1');
     i++;
     while (i < input.length && (input[i] === ' ' || input[i] === '\t')) i++;
   }
@@ -101,6 +105,8 @@ function parseLinkTarget(
 
   return {url, title, end: i + 1};
 }
+
+const isWordChar = (char = '') => /[\p{L}\p{N}]/u.test(char);
 
 /** Parse inline Markdown into Tiptap text/hardBreak/image nodes with marks. */
 export function parseInlineMarkdown(input: string): JSONContent[] {
@@ -135,14 +141,53 @@ export function parseInlineMarkdown(input: string): JSONContent[] {
     return next !== undefined && !/\s/.test(next);
   };
 
+  // Runs of the delimiter's character are taken whole, so the `**` in `*a **b***` don't close the `*`.
   const closeOf = (delim: string, from: number) => {
-    let end = input.indexOf(delim, from);
+    const char = delim[0]!;
+    let start = input.indexOf(char, from);
 
-    while (end !== -1 && /\s/.test(input[end - 1]!)) {
-      end = input.indexOf(delim, end + 1);
+    while (start !== -1) {
+      let backslashes = 0;
+      while (input[start - 1 - backslashes] === '\\') backslashes++;
+      if (backslashes % 2) start++;
+      let end = start;
+      while (input[end] === char) end++;
+      const length = end - start;
+
+      if (
+        length >= delim.length &&
+        (delim.length > 1 || length % 2 === 1) &&
+        !/\s/.test(input[start - 1]!) &&
+        !(char === '_' && isWordChar(input[end]))
+      )
+        return length % 2 ? end - delim.length : start;
+
+      start = input.indexOf(char, end);
     }
 
-    return end;
+    return -1;
+  };
+
+  /** The `]` that closes the `[` at `open`, past the ones in code or in brackets of their own. */
+  const closeBracketOf = (open: number) => {
+    let depth = 0;
+
+    for (let at = open; at < input.length; at++) {
+      if (input[at] === '\\') {
+        at++;
+      } else if (input[at] === '`') {
+        let ticks = 1;
+        while (input[at + ticks] === '`') ticks++;
+        const end = input.indexOf('`'.repeat(ticks), at + ticks);
+        at = (end === -1 ? at : end) + ticks - 1;
+      } else if (input[at] === '[') {
+        depth++;
+      } else if (input[at] === ']' && --depth === 0) {
+        return at;
+      }
+    }
+
+    return -1;
   };
 
   while (i < input.length) {
@@ -150,7 +195,7 @@ export function parseInlineMarkdown(input: string): JSONContent[] {
     if (
       input[i] === '\\' &&
       i + 1 < input.length &&
-      /[\\`*_{}[\]()#+.!~|<>-]/.test(input[i + 1]!)
+      /[\\`*_{}[\]()#+.!~|<>=-]/.test(input[i + 1]!)
     ) {
       pushText(input[i + 1]!);
       i += 2;
@@ -234,7 +279,7 @@ export function parseInlineMarkdown(input: string): JSONContent[] {
 
     // Inline image ![alt](src "title")
     if (input[i] === '!' && input[i + 1] === '[') {
-      const closeBracket = input.indexOf(']', i + 2);
+      const closeBracket = closeBracketOf(i + 1);
 
       if (closeBracket !== -1 && input[closeBracket + 1] === '(') {
         const target = parseLinkTarget(input, closeBracket + 1);
@@ -257,21 +302,22 @@ export function parseInlineMarkdown(input: string): JSONContent[] {
 
     // Link [text](href "title")
     if (input[i] === '[') {
-      const closeBracket = input.indexOf(']', i + 1);
+      const closeBracket = closeBracketOf(i);
 
       if (closeBracket > i + 1 && input[closeBracket + 1] === '(') {
         const target = parseLinkTarget(input, closeBracket + 1);
 
         if (target) {
           const inner = parseInlineMarkdown(input.slice(i + 1, closeBracket));
-          const href = target.url;
+          const {url: href, title} = target;
+
+          const link = {type: 'link', attrs: title ? {href, title} : {href}};
 
           for (const child of inner) {
             if (child.type === 'text') {
-              pushText(child.text ?? '', [
-                ...(child.marks ?? []),
-                {type: 'link', attrs: {href}},
-              ]);
+              pushText(child.text ?? '', [...(child.marks ?? []), link]);
+            } else if (child.type === 'inlineImage') {
+              nodes.push({...child, marks: [link]});
             } else {
               nodes.push(child);
             }
@@ -307,9 +353,16 @@ export function parseInlineMarkdown(input: string): JSONContent[] {
       }
     }
 
+    // In `***a** b*` the bold is inside the italic, which is read first
+    const innerBold = input.startsWith('***', i) ? closeOf('**', i + 3) : -1;
+    const italicFirst =
+      innerBold !== -1 && innerBold < closeOf('*', i + 3) && opensAt(3);
+
     // Bold **text** or __text__
     if (
-      (input.startsWith('**', i) || input.startsWith('__', i)) &&
+      !italicFirst &&
+      (input.startsWith('**', i) ||
+        (input.startsWith('__', i) && !isWordChar(input[i - 1]))) &&
       opensAt(2)
     ) {
       const delim = input.slice(i, i + 2);
@@ -363,11 +416,11 @@ export function parseInlineMarkdown(input: string): JSONContent[] {
       input[i - 1] !== '*' &&
       input[i + 1] &&
       input[i + 1] !== ' ' &&
-      input[i + 1] !== '*'
+      (input[i + 1] !== '*' || italicFirst)
     ) {
-      const end = input.indexOf('*', i + 1);
+      const end = closeOf('*', i + 1);
 
-      if (end !== -1 && end > i + 1 && !/\s/.test(input[end - 1]!)) {
+      if (end !== -1 && end > i + 1) {
         const inner = parseInlineMarkdown(input.slice(i + 1, end));
 
         for (const child of inner) {
@@ -392,17 +445,10 @@ export function parseInlineMarkdown(input: string): JSONContent[] {
       input[i + 1] &&
       !/\s/.test(input[i + 1]!) &&
       input[i + 1] !== '_' &&
-      (i === 0 || !/[A-Za-z0-9]/.test(input[i - 1]!))
+      input[i - 1] !== '_' &&
+      !isWordChar(input[i - 1])
     ) {
-      let end = input.indexOf('_', i + 1);
-
-      while (
-        end !== -1 &&
-        (/\s/.test(input[end - 1]!) ||
-          (end + 1 < input.length && /[A-Za-z0-9]/.test(input[end + 1]!)))
-      ) {
-        end = input.indexOf('_', end + 1);
-      }
+      const end = closeOf('_', i + 1);
 
       if (end !== -1 && end > i + 1) {
         const inner = parseInlineMarkdown(input.slice(i + 1, end));
@@ -429,6 +475,9 @@ export function parseInlineMarkdown(input: string): JSONContent[] {
 
   return nodes;
 }
+
+/** The first line of a GitHub alert (`> [!NOTE]`), which has to stay a line of its own. */
+const ALERT = /^\[!\w+\]\s*$/;
 
 function paragraphOf(text: string): JSONContent {
   const content = parseInlineMarkdown(text);
@@ -529,7 +578,7 @@ function isBlockStart(line: string, nextLine?: string): boolean {
     )
   )
     return true;
-  if (/^!\[[^\]]*\]\([^)]+\)$/.test(t)) return true;
+  if (/^!\[[^\]\\]*\]\([^)]+\)$/.test(t)) return true;
   if (t.includes('|') && nextLine && isTableSeparator(nextLine)) return true;
 
   return false;
@@ -748,6 +797,17 @@ function parseListBlock(
   return {node, endIdx: i};
 }
 
+function endsInParagraph(node?: JSONContent): boolean {
+  if (
+    /^(blockquote|(bullet|ordered|task)List|(list|task)Item)$/.test(
+      node?.type ?? '',
+    )
+  )
+    return endsInParagraph(node!.content?.at(-1));
+
+  return node?.type === 'paragraph' && !!node.content;
+}
+
 function parseBlocks(
   lines: string[],
   allowFrontmatter: boolean,
@@ -943,28 +1003,17 @@ function parseBlocks(
 
     // Standalone image block
     if (trimmed.startsWith('![')) {
-      const closeBracket = trimmed.indexOf(']', 2);
+      const [image, ...rest] = parseInlineMarkdown(trimmed);
 
-      if (closeBracket !== -1 && trimmed[closeBracket + 1] === '(') {
-        const target = parseLinkTarget(trimmed, closeBracket + 1);
+      if (image?.type === 'inlineImage' && rest.length === 0) {
+        i++;
+        blocks.push({
+          node: {type: 'image', attrs: image.attrs},
+          startLine,
+          endLine: i,
+        });
 
-        if (target && target.end === trimmed.length) {
-          i++;
-          blocks.push({
-            node: {
-              type: 'image',
-              attrs: {
-                src: target.url,
-                alt: trimmed.slice(2, closeBracket),
-                title: target.title,
-              },
-            },
-            startLine,
-            endLine: i,
-          });
-
-          continue;
-        }
+        continue;
       }
     }
 
@@ -1029,7 +1078,20 @@ function parseBlocks(
     if (/^\s{0,3}>\s?/.test(line)) {
       const qLines: string[] = [];
 
-      while (i < lines.length && /^\s{0,3}>\s?/.test(lines[i]!)) {
+      // A line of text right after a quoted paragraph belongs to it, with or without a `>`
+      let lazy = false;
+
+      const isLazy = () => {
+        if (!qLines.at(-1)?.trim() || isBlockStart(lines[i]!, lines[i + 1]))
+          return false;
+
+        lazy ||= endsInParagraph(parseBlocks(qLines, false).at(-1)?.node);
+
+        return lazy;
+      };
+
+      while (i < lines.length && (/^\s{0,3}>\s?/.test(lines[i]!) || isLazy())) {
+        if (/^\s{0,3}>/.test(lines[i]!)) lazy = false;
         qLines.push(lines[i]!.replace(/^\s{0,3}>\s?/, ''));
         i++;
       }
@@ -1064,23 +1126,41 @@ function parseBlocks(
     const pLines: string[] = [line];
     i++;
 
-    while (i < lines.length && !isBlockStart(lines[i]!, lines[i + 1])) {
-      pLines.push(lines[i]!);
+    const underline = () => /^ {0,3}(?:(=+)|-+)\s*$/.exec(lines[i] ?? '');
+
+    while (
+      i < lines.length &&
+      !underline() &&
+      !isBlockStart(lines[i]!, lines[i + 1])
+    ) {
+      pLines.push(lines[i]!.trimStart());
       i++;
     }
 
-    // Preserve explicit two-space hard breaks; join soft-wrapped lines with spaces
+    // Preserve explicit two-space or backslash hard breaks; join soft-wrapped lines with spaces
     const joined = pLines
       .map((l, idx) => {
         if (idx === pLines.length - 1) return l;
-        if (/\s{2}$/.test(l)) return l.trimEnd() + '\n';
+        if (/\s{2}$/.test(l) || (idx === 0 && ALERT.test(l)))
+          return l.trimEnd() + '\n';
+
+        if (/(?<!\\)\\$/.test(l)) return l.slice(0, -1) + '\n';
 
         return l + ' ';
       })
       .join('');
 
+    const setext = underline();
+    if (setext) i++;
+
     blocks.push({
-      node: paragraphOf(joined),
+      node: setext
+        ? {
+            type: 'heading',
+            attrs: {level: setext[1] ? 1 : 2},
+            content: parseInlineMarkdown(joined),
+          }
+        : paragraphOf(joined),
       startLine,
       endLine: i,
     });
@@ -1095,6 +1175,7 @@ function parseBlocks(
  */
 export function parseMarkdownWithSource(
   markdown: string,
+  previous?: MarkdownDocumentSource,
 ): ParsedMarkdownDocument {
   const eol: '\n' | '\r\n' = markdown.includes('\r\n') ? '\r\n' : '\n';
   const normalized = markdown.replace(/\r\n/g, '\n');
@@ -1109,6 +1190,7 @@ export function parseMarkdownWithSource(
         leading: '',
         trailing: normalized,
         blocks: [],
+        compared: new Map(),
       },
     };
   }
@@ -1121,8 +1203,27 @@ export function parseMarkdownWithSource(
   const trailing =
     lastEnd < lines.length ? `\n${lines.slice(lastEnd).join('\n')}` : '';
 
+  const content: JSONContent[] = [];
+  const compared = new Map<string, boolean>();
+
   const blocks: MarkdownSourceBlock[] = parsed.map((b, idx) => {
     const raw = lines.slice(b.startLine, b.endLine).join('\n');
+    const written = serializeBlock(b.node);
+    const pair = `${raw}\0${written}`;
+    let same = written === raw;
+
+    if (!same) {
+      same = previous?.compared.get(pair) ?? sameMeaning(written, raw);
+      compared.set(pair, same);
+    }
+
+    // A block that an edit would change the meaning of is edited as its source instead. So is indented code.
+    const node =
+      same && !/^(?: {4}|\t)/.test(raw)
+        ? b.node
+        : {type: 'rawMarkdown', attrs: {content: raw}};
+
+    content.push(node);
     let separatorAfter = '\n\n';
 
     if (idx + 1 < parsed.length) {
@@ -1134,13 +1235,13 @@ export function parseMarkdownWithSource(
     return {
       raw,
       separatorAfter,
-      canonical: blockStructuralKey(b.node),
+      canonical: blockStructuralKey(node),
     };
   });
 
   return {
-    doc: {type: 'doc', content: parsed.map(b => b.node)},
-    source: {eol, leading, trailing, blocks},
+    doc: {type: 'doc', content},
+    source: {eol, leading, trailing, blocks, compared},
   };
 }
 
@@ -1156,31 +1257,27 @@ export function parseMarkdownToDoc(markdown: string): JSONContent {
 function escapeInlineMarkdown(text: string): string {
   let out = text;
 
-  // Escape backslashes that precede another escapable Markdown character
-  out = out.replace(/\\(?=[\\`*_{}[\]()#+.!~|<>-])/g, '\\\\');
+  // Escape backslashes that precede another escapable Markdown character, or whatever follows this text
+  out = out.replace(/\\(?=[\\`*_{}[\]()#+.!~|<>=-]|$)/g, '\\\\');
 
   // Escape backticks
   out = out.replace(/`/g, '\\`');
 
-  // Escape asterisks adjacent to non-whitespace (leaves `2 * 3 = 6` untouched)
-  out = out.replace(/(?<=\S)\*|\*(?=\S)/g, '\\*');
+  // Escape asterisks unless there is whitespace on both sides (leaves `2 * 3 = 6` untouched)
+  out = out.replace(/(?<!\s)\*|\*(?!\s)/g, '\\*');
 
-  // Escape double underscores
-  out = out.replace(/__/g, '\\_\\_');
+  // Escape word-boundary underscores when at least two exist (leaves snake_case, foo__bar & _private untouched)
+  const edges =
+    /(?<![\p{L}\p{N}_])_+(?=[^\s_])|(?<=[^\s_])_+(?![\p{L}\p{N}_])/gu;
 
-  // Escape word-boundary single underscores when at least two exist (leaves snake_case & _private untouched)
-  if ((out.match(/(?<!\\)_/g)?.length ?? 0) >= 2) {
-    out = out.replace(
-      /(?<![A-Za-z0-9\\])_(?=[^\s_])|(?<=[^\s_])_(?![A-Za-z0-9])/g,
-      '\\_',
-    );
-  }
+  if ((out.match(edges)?.length ?? 0) >= 2)
+    out = out.replace(edges, run => '\\_'.repeat(run.length));
 
   // Escape strikethrough tildes
   out = out.replace(/~~/g, '\\~\\~');
 
-  // Escape link/image openers that would parse as a Markdown link
-  out = out.replace(/\[(?=[^\]]*\]\()/g, '\\[');
+  // Escape brackets that would parse as a Markdown link or image
+  out = out.replace(/\](?=\()/g, '\\]');
 
   // Escape inline HTML tags that our parser interprets as marks/breaks
   out = out.replace(/<(?=\/?(?:br|sub|sup|kbd)(?:\s|\/?>))/gi, '\\<');
@@ -1222,78 +1319,139 @@ function serializeLinkDest(url: string): string {
   return out;
 }
 
-/** Serialize inline Tiptap nodes to Markdown. */
-function serializeInline(nodes?: JSONContent[]): string {
-  if (!nodes || nodes.length === 0) return '';
+const serializeTitle = (title: unknown) =>
+  title ? ` "${String(title).replace(/["\\]/g, '\\$&')}"` : '';
 
-  return nodes
-    .map(node => {
-      if (node.type === 'hardBreak') return '  \n';
+function wrapInMark(text: string, mark: Mark): string {
+  if (mark.type === 'bold') return `**${text}**`;
+  if (mark.type === 'italic') return `*${text}*`;
+  if (mark.type === 'strike') return `~~${text}~~`;
+  if (mark.type === 'subscript') return `<sub>${text}</sub>`;
+  if (mark.type === 'superscript') return `<sup>${text}</sup>`;
+  if (mark.type === 'kbd') return `<kbd>${text}</kbd>`;
 
-      if (node.type === 'image' || node.type === 'inlineImage') {
-        const alt = String(node.attrs?.alt ?? '');
-        const src = serializeLinkDest(String(node.attrs?.src ?? ''));
-        const title = node.attrs?.title ? ` "${String(node.attrs.title)}"` : '';
+  if (mark.type === 'link') {
+    const href = serializeLinkDest(String(mark.attrs?.href ?? ''));
 
-        return `![${alt}](${src}${title})`;
-      }
+    return `[${text}](${href}${serializeTitle(mark.attrs?.title)})`;
+  }
 
-      if (node.type !== 'text') return '';
-
-      let out = node.text ?? '';
-      const marks = node.marks ?? [];
-      const hasCode = marks.some(m => m.type === 'code');
-
-      // Keep surrounding spaces outside the markers: `**Bold. **` isn't bold in
-      // CommonMark (GitHub prints the asterisks), but `**Bold.** ` is.
-      let lead = '';
-      let trail = '';
-
-      if (!hasCode && marks.length > 0) {
-        lead = /^\s*/.exec(out)![0];
-        if (lead.length === out.length) return out;
-        trail = /\s*$/.exec(out)![0];
-        out = out.slice(lead.length, out.length - trail.length);
-      }
-
-      if (hasCode) {
-        const runs = out.match(/`+/g) ?? [];
-        const maxTicks = runs.reduce((m, r) => Math.max(m, r.length), 0);
-        const fence = '`'.repeat(maxTicks + 1);
-        const needsPad =
-          out.startsWith('`') ||
-          out.endsWith('`') ||
-          (out.startsWith(' ') && out.endsWith(' ') && out.trim().length > 0);
-
-        const pad = needsPad ? ' ' : '';
-        out = `${fence}${pad}${out}${pad}${fence}`;
-      } else {
-        out = escapeInlineMarkdown(out);
-      }
-
-      for (const m of marks) {
-        if (m.type === 'code') continue;
-
-        if (m.type === 'bold') out = `**${out}**`;
-        else if (m.type === 'italic') out = `*${out}*`;
-        else if (m.type === 'strike') out = `~~${out}~~`;
-        else if (m.type === 'subscript') out = `<sub>${out}</sub>`;
-        else if (m.type === 'superscript') out = `<sup>${out}</sup>`;
-        else if (m.type === 'kbd') out = `<kbd>${out}</kbd>`;
-        else if (m.type === 'link') {
-          const href = serializeLinkDest(String(m.attrs?.href ?? ''));
-          out = `[${out}](${href})`;
-        }
-      }
-
-      return lead + out + trail;
-    })
-    .join('');
+  return text;
 }
 
-function serializeList(node: JSONContent, indent = 0): string {
+/** The mark of `nodes[from]` that covers the most nodes after it too, and where it ends. */
+function widestMark(
+  nodes: JSONContent[],
+  from: number,
+): {mark: Mark; end: number} | null {
+  let widest: {mark: Mark; end: number} | null = null;
+  if (nodes[from]!.type === 'hardBreak') return null;
+
+  for (const mark of nodes[from]!.marks ?? []) {
+    if (mark.type === 'code') continue;
+    let end = from + 1;
+    while (end < nodes.length && hasMark(nodes[end]!, mark)) end++;
+    while (nodes[end - 1]!.type === 'hardBreak') end--;
+    if (!widest || end >= widest.end) widest = {mark, end};
+  }
+
+  return widest;
+}
+
+const hasMark = (node: JSONContent, mark: Mark) =>
+  !!node.marks?.some(m => JSON.stringify(m) === JSON.stringify(mark));
+
+function serializeInlineNode(node: JSONContent, hardBreak: string): string {
+  if (node.type === 'hardBreak') return hardBreak;
+
+  if (node.type === 'image' || node.type === 'inlineImage') {
+    const alt = String(node.attrs?.alt ?? '');
+    const src = serializeLinkDest(String(node.attrs?.src ?? ''));
+
+    return `![${alt}](${src}${serializeTitle(node.attrs?.title)})`;
+  }
+
+  if (node.type !== 'text') return '';
+  const text = node.text ?? '';
+
+  if (!node.marks?.some(m => m.type === 'code'))
+    return escapeInlineMarkdown(text);
+
+  const runs = text.match(/`+/g) ?? [];
+  const maxTicks = runs.reduce((m, r) => Math.max(m, r.length), 0);
+  const fence = '`'.repeat(maxTicks + 1);
+  const needsPad =
+    text.startsWith('`') ||
+    text.endsWith('`') ||
+    (text.startsWith(' ') && text.endsWith(' ') && text.trim().length > 0);
+
+  const pad = needsPad ? ' ' : '';
+
+  return `${fence}${pad}${text}${pad}${fence}`;
+}
+
+/** Serialize inline Tiptap nodes to Markdown. `hardBreak` is `<br>` where the text has to stay on one line. */
+function serializeInline(
+  nodes: JSONContent[] = [],
+  hardBreak = '  \n',
+): string {
+  let out = '';
+  let i = 0;
+
+  while (i < nodes.length) {
+    const widest = widestMark(nodes, i);
+
+    if (!widest) {
+      // A line break with no text after it on its line would end the paragraph
+      const next = nodes[i + 1];
+      const lineBreak = next && next.type !== 'hardBreak' ? hardBreak : '<br>';
+      out += serializeInlineNode(nodes[i]!, lineBreak);
+      i++;
+      continue;
+    }
+
+    const {mark, end} = widest;
+    const inner = serializeInline(
+      nodes.slice(i, end).map(n => ({
+        ...n,
+        marks: n.marks?.filter(m => !hasMark({marks: [mark]}, m)),
+      })),
+      hardBreak,
+    );
+
+    // Keep surrounding spaces outside the markers: `**Bold. **` isn't bold in
+    // CommonMark (GitHub prints the asterisks), but `**Bold.** ` is.
+    const text = inner.trim();
+    const lead = inner.slice(0, inner.length - inner.trimStart().length);
+    const trail = inner.slice(inner.trimEnd().length);
+    out += text ? lead + wrapInMark(text, mark) + trail : inner;
+    i = end;
+  }
+
+  return out;
+}
+
+/** Escape text at the start of a line that would turn the line into another kind of block. */
+function escapeLineStart(line: string): string {
+  if (isTableSeparator(line)) return line.replace('-', '\\-');
+
+  return line
+    .replace(
+      /^(\s*)(?=#{1,6}(?:\s|$)|[-+*]\s|[+*]$|>|~{3}|_(?:\s*_){2,}\s*$|=+\s*$|\[[ xX]\]\s|\[[^\]]+\]:)/,
+      '$1\\',
+    )
+    .replace(/^(\s*\d+)(?=[.)](?:\s|$))/, '$1\\');
+}
+
+function serializeParagraph(node: JSONContent): string {
+  return serializeInline(node.content)
+    .split('\n')
+    .map(escapeLineStart)
+    .join('\n');
+}
+
+function serializeList(node: JSONContent, pad = ''): string {
   const items = node.content ?? [];
-  const pad = '  '.repeat(indent);
   const start =
     node.type === 'orderedList' ? Number(node.attrs?.start ?? 1) : 1;
 
@@ -1313,7 +1471,10 @@ function serializeList(node: JSONContent, indent = 0): string {
     const children = item.content ?? [];
     children.forEach((child, cIdx) => {
       if (child.type === 'paragraph') {
-        const text = serializeInline(child.content);
+        const text = serializeParagraph(child).replace(
+          /\n/g,
+          `\n${pad}${childIndent}`,
+        );
 
         if (cIdx === 0) {
           lines.push(`${pad}${marker}${text}`);
@@ -1326,18 +1487,28 @@ function serializeList(node: JSONContent, indent = 0): string {
         child.type === 'orderedList' ||
         child.type === 'taskList'
       ) {
-        lines.push(serializeList(child, indent + 1));
+        // Only a list that starts at 1 can follow the text on the line above it
+        if (child.type === 'orderedList' && (child.attrs?.start ?? 1) !== 1)
+          lines.push('');
+
+        lines.push(serializeList(child, pad + childIndent));
       } else {
         const rendered = serializeBlock(child);
 
         if (rendered) {
-          if (cIdx > 0) lines.push('');
-          lines.push(
-            rendered
-              .split('\n')
-              .map(l => (l ? `${pad}${childIndent}${l}` : ''))
-              .join('\n'),
-          );
+          const body = rendered
+            .split('\n')
+            .map(l => (l ? `${pad}${childIndent}${l}` : ''))
+            .join('\n');
+
+          // An item can't start with a blank line, so a block goes on the marker's line when no text does
+          if (
+            cIdx === 1 &&
+            !children[0]!.content?.length &&
+            node.type !== 'taskList'
+          )
+            lines.push(lines.pop()! + body.trimStart());
+          else lines.push('', body);
         }
       }
     });
@@ -1360,7 +1531,7 @@ function serializeTable(node: JSONContent): string {
   const matrix = rows.map(r =>
     (r.content ?? []).map(cell =>
       (cell.content ?? [])
-        .map(p => serializeInline(p.content))
+        .map(p => serializeInline(p.content, '<br>'))
         .join(' ')
         .replace(/\|/g, '\\|'),
     ),
@@ -1401,25 +1572,25 @@ export function serializeBlock(node: JSONContent): string {
     }
 
     case 'rawHtml':
+    case 'rawMarkdown':
       return String(node.attrs?.content ?? '');
 
     case 'heading': {
       const level = Math.min(6, Math.max(1, Number(node.attrs?.level ?? 1)));
 
-      return `${'#'.repeat(level)} ${serializeInline(node.content)}`;
+      return `${'#'.repeat(level)} ${serializeInline(node.content, '<br>')}`;
     }
 
     case 'paragraph':
-      return serializeInline(node.content);
+      return serializeParagraph(node);
     case 'horizontalRule':
       return '---';
 
     case 'image': {
       const alt = String(node.attrs?.alt ?? '');
       const src = serializeLinkDest(String(node.attrs?.src ?? ''));
-      const title = node.attrs?.title ? ` "${String(node.attrs.title)}"` : '';
 
-      return `![${alt}](${src}${title})`;
+      return `![${alt}](${src}${serializeTitle(node.attrs?.title)})`;
     }
 
     case 'codeBlock': {
@@ -1442,7 +1613,8 @@ export function serializeBlock(node: JSONContent): string {
       const inner = (node.content ?? [])
         .map(serializeBlock)
         .filter(Boolean)
-        .join('\n\n');
+        .join('\n\n')
+        .replace(/^(\[!\w+\]) +\n/, '$1\n');
 
       return inner
         .split('\n')
@@ -1453,7 +1625,7 @@ export function serializeBlock(node: JSONContent): string {
     case 'bulletList':
     case 'orderedList':
     case 'taskList':
-      return serializeList(node, 0);
+      return serializeList(node);
     case 'table':
       return serializeTable(node);
     default:
@@ -1548,17 +1720,25 @@ function matchBlocksByCanonical(orig: string[], curr: string[]): number[] {
  * When `source` (from `parseMarkdownWithSource`) is provided, untouched top-level
  * blocks keep their exact original Markdown, separators, and line endings.
  */
+function marksKey(marks: Mark[] = []) {
+  return marks
+    .map(m =>
+      m.type === 'link'
+        ? {
+            type: 'link',
+            href: String(m.attrs?.href ?? ''),
+            ...(m.attrs?.title ? {title: String(m.attrs.title)} : {}),
+          }
+        : {type: m.type},
+    )
+    .sort((a, b) => a.type.localeCompare(b.type));
+}
+
 function normalizeNodeForKey(node: JSONContent): unknown {
   const type = node.type ?? '';
 
   if (type === 'text') {
-    const marks = (node.marks ?? [])
-      .map(m =>
-        m.type === 'link'
-          ? {type: 'link', href: String(m.attrs?.href ?? '')}
-          : {type: m.type},
-      )
-      .sort((a, b) => a.type.localeCompare(b.type));
+    const marks = marksKey(node.marks);
 
     return marks.length > 0
       ? {t: 'text', v: node.text ?? '', m: marks}
@@ -1567,6 +1747,8 @@ function normalizeNodeForKey(node: JSONContent): unknown {
 
   const attrs: Record<string, unknown> = {};
   const raw = node.attrs ?? {};
+  // A linked image
+  if (node.marks?.length) attrs.marks = marksKey(node.marks);
 
   if (type === 'heading') attrs.level = Number(raw.level ?? 1);
   else if (type === 'codeBlock') attrs.language = raw.language ?? null;
@@ -1581,7 +1763,8 @@ function normalizeNodeForKey(node: JSONContent): unknown {
   } else if (
     type === 'frontmatter' ||
     type === 'htmlComment' ||
-    type === 'rawHtml'
+    type === 'rawHtml' ||
+    type === 'rawMarkdown'
   ) {
     attrs.content = String(raw.content ?? '');
   }

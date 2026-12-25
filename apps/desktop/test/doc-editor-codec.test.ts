@@ -3,6 +3,8 @@ import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import test from 'node:test';
 
+import type {JSONContent} from '@tiptap/react';
+
 import {
   parseInlineMarkdown,
   parseMarkdownToDoc,
@@ -380,7 +382,7 @@ test('does not hang on 4-space indented blockquote-like lines', () => {
   const md = '    > indented quote\n';
   const doc = parseMarkdownToDoc(md);
   assert.equal(doc.content?.length, 1);
-  assert.equal(doc.content?.[0]?.type, 'paragraph');
+  assert.equal(doc.content?.[0]?.type, 'rawMarkdown');
 });
 
 test('deleting escaped-hash paragraph before heading keeps heading intact', () => {
@@ -505,4 +507,307 @@ test('separates tilde fence from info strings starting with ~', () => {
   assert.equal(reparsed.content?.length, 2);
   assert.equal(reparsed.content?.[0]?.type, 'codeBlock');
   assert.equal(reparsed.content?.[1]?.type, 'heading');
+});
+
+/** What a file holds after a letter is typed at the start of the text of its first block. */
+function typeInFirstBlock(md: string): string {
+  const {doc, source} = parseMarkdownWithSource(md);
+
+  const type = (node: JSONContent): boolean => {
+    if (node.type === 'text') node.text = `Q${node.text}`;
+
+    return node.type === 'text' || !!node.content?.some(type);
+  };
+
+  assert.ok(type(doc), 'the first block has text to type in');
+
+  return serializeDocToMarkdown(doc, source);
+}
+
+for (const [name, md, edited] of [
+  [
+    'a line break in a table cell',
+    '| h | i |\n| --- | --- |\n| x<br>y | z |\n',
+    '| Qh | i |\n| --- | --- |\n| x<br>y | z |\n',
+  ],
+  ['a line break in a heading', '# a<br>b\n', '# Qa<br>b\n'],
+  ['a line break in a list item', '- a  \n  b\n', '- Qa  \n  b\n'],
+  ['a line break after a backslash', 'a\\\nb\n', 'Qa  \nb\n'],
+  ['two line breaks in a row', 'a<br><br>b\n', 'Qa<br>  \nb\n'],
+  [
+    'a linked image',
+    'a [![CI](i.svg)](https://a.example)\n',
+    'Qa [![CI](i.svg)](https://a.example)\n',
+  ],
+  ['brackets in a link', '[`a(b[, c])`](u)\n', '[`Qa(b[, c])`](u)\n'],
+  ['a quoted line without its mark', '> a\nb\n', '> Qa b\n'],
+  ['a link title', '[a](u "t \\"q\\"")\n', '[Qa](u "t \\"q\\"")\n'],
+  ['underscores inside a word', 'a foo__bar__baz\n', 'Qa foo__bar__baz\n'],
+  ['escaped underscores', 'a \\_\\_init\\_\\_\n', 'Qa \\_\\_init\\_\\_\n'],
+  ['an underlined heading', 'Title\n---\n\ntext\n', '## QTitle\n\ntext\n'],
+  ['a heading underlined twice', 'Two\nlines\n===\n', '# QTwo lines\n'],
+  ['a heading in a list item', '- # a\n- b\n', '- # Qa\n- b\n'],
+  [
+    'code in a list item',
+    '1. ```js\n   a\n\n   b\n   ```\n2. c\n',
+    '1. ```js\n   Qa\n\n   b\n   ```\n2. c\n',
+  ],
+  [
+    'a list in a numbered list',
+    '1. a\n   - b\n   - c\n2. d\n',
+    '1. Qa\n   - b\n   - c\n2. d\n',
+  ],
+  [
+    'code in bold text in a link',
+    '[**a `b` c**](u) *d **e***\n',
+    '[**Qa `b` c**](u) *d **e***\n',
+  ],
+] as const) {
+  test(`typing in a block keeps ${name}`, () => {
+    assert.equal(typeInFirstBlock(md), edited);
+  });
+}
+
+test('typing in an alert keeps its marker on a line of its own', () => {
+  const md = '> [!NOTE]\n> Be careful.\n';
+  const {doc, source} = parseMarkdownWithSource(md);
+  const texts = doc.content![0]!.content![0]!.content!;
+  texts.at(-1)!.text = 'Be very careful.';
+
+  assert.equal(
+    serializeDocToMarkdown(doc, source),
+    '> [!NOTE]\n> Be very careful.\n',
+  );
+});
+
+test('text that looks like the start of another block stays text', () => {
+  const lines = [
+    '1. a',
+    '1) a',
+    '# a',
+    '- a',
+    '+ a',
+    '* a',
+    '> a',
+    '---',
+    '___',
+    '_ _ _',
+    '![a](b)',
+    '[a [b]](c)',
+    '===',
+    '~~~',
+    '[ ] a',
+    '[a]: b',
+  ];
+
+  for (const first of ['', 'before']) {
+    for (const line of lines) {
+      const content = [
+        ...(first ? [{type: 'text', text: first}, {type: 'hardBreak'}] : []),
+        {type: 'text', text: line},
+      ];
+
+      const paragraph = {type: 'paragraph', content};
+
+      for (const block of [
+        paragraph,
+        {
+          type: 'bulletList',
+          content: [{type: 'listItem', content: [paragraph]}],
+        },
+        {type: 'blockquote', content: [paragraph]},
+      ]) {
+        const doc = {type: 'doc', content: [block]};
+        const md = serializeDocToMarkdown(doc);
+        assert.deepEqual(parseMarkdownToDoc(md), doc, md);
+      }
+    }
+  }
+});
+
+test('blocks the editor would change the meaning of are edited as their source', () => {
+  for (const block of [
+    '[1]: https://a.example\n[2]: https://b.example "B"',
+    '[^1]: A footnote\n    on two lines',
+    '    indented code\n    more',
+    '    **not bold**',
+    '    <br/>',
+    '1) one\n2) two',
+    '<!-- a --> tail',
+    '<!-- a\nb --> tail',
+    'a \\<b> tag',
+    '`a  \nb`',
+  ]) {
+    const md = `Intro\n\n${block}\n`;
+    const {doc, source} = parseMarkdownWithSource(md);
+    assert.deepEqual(doc.content![1], {
+      type: 'rawMarkdown',
+      attrs: {content: block},
+    });
+
+    assert.equal(serializeDocToMarkdown(doc, source), md);
+    doc.content![1]!.attrs!.content += '\nmore';
+    assert.equal(
+      serializeDocToMarkdown(doc, source),
+      `Intro\n\n${block}\nmore\n`,
+    );
+  }
+});
+
+test('blocks that only look different when written back stay rich text', () => {
+  for (const md of [
+    '* star\n* bullets',
+    '__bold__ and _italic_',
+    'wrapped\ntext with `code\nin it`',
+    '**a *b* c**<br/>d',
+    '<!--more-->',
+    '[*a*](u)[b](u)',
+    '**x<br>y**',
+    '***a** b*',
+    'café_foo_ bar',
+    '|a|b|\n|-|:-:|\n|1|2|',
+    '***',
+  ]) {
+    const {doc} = parseMarkdownWithSource(md);
+    assert.notEqual(doc.content![0]!.type, 'rawMarkdown', md);
+  }
+});
+
+test('reads nested and escaped emphasis the way CommonMark does', () => {
+  const read = (md: string) =>
+    parseInlineMarkdown(md).map(n => [
+      n.text,
+      ...(n.marks ?? []).map(m => m.type),
+    ]);
+
+  assert.deepEqual(read('*a **b** c*'), [
+    ['a ', 'italic'],
+    ['b', 'bold', 'italic'],
+    [' c', 'italic'],
+  ]);
+
+  assert.deepEqual(read('**a \\*\\*b**'), [['a **b', 'bold']]);
+  assert.deepEqual(read('*a \\**'), [['a *', 'italic']]);
+  assert.deepEqual(read('__a__b__'), [['a__b', 'bold']]);
+  assert.deepEqual(read('a__b__ c'), [['a__b__ c']]);
+});
+
+test('formatting and lists made in the editor read back the same', () => {
+  const bold = [{type: 'bold'}];
+  const text = (value: string) => ({
+    type: 'paragraph',
+    content: [{type: 'text', text: value}],
+  });
+
+  for (const [md, block] of [
+    [
+      'C:\\\\**x**',
+      {
+        type: 'paragraph',
+        content: [
+          {type: 'text', text: 'C:\\'},
+          {type: 'text', text: 'x', marks: bold},
+        ],
+      },
+    ],
+    [
+      '**\\*** a',
+      {
+        type: 'paragraph',
+        content: [
+          {type: 'text', text: '*', marks: bold},
+          {type: 'text', text: ' a'},
+        ],
+      },
+    ],
+    [
+      '2. a\n\n   5. b',
+      {
+        type: 'orderedList',
+        attrs: {start: 2},
+        content: [
+          {
+            type: 'listItem',
+            content: [
+              text('a'),
+              {
+                type: 'orderedList',
+                attrs: {start: 5},
+                content: [{type: 'listItem', content: [text('b')]}],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  ] as const) {
+    const doc = {type: 'doc', content: [block]} as unknown as JSONContent;
+    assert.equal(serializeDocToMarkdown(doc), `${md}\n`);
+    assert.deepEqual(parseMarkdownToDoc(md), doc);
+  }
+});
+
+test('bold text ends before a line break at its end', () => {
+  const bold = [{type: 'bold'}];
+
+  assert.equal(
+    serializeDocToMarkdown({
+      type: 'doc',
+      content: [
+        {
+          type: 'heading',
+          attrs: {level: 1},
+          content: [
+            {type: 'text', text: 'a', marks: bold},
+            {type: 'hardBreak', marks: bold},
+            {type: 'text', text: 'b'},
+          ],
+        },
+      ],
+    }),
+    '# **a**<br>b\n',
+  );
+});
+
+test('changing where a linked image goes is written to the file', () => {
+  const {doc, source} = parseMarkdownWithSource('a [![CI](i.svg)](u)\n');
+  const image = doc.content![0]!.content![1]!;
+  image.marks = [{type: 'link', attrs: {href: 'v'}}];
+  assert.equal(serializeDocToMarkdown(doc, source), 'a [![CI](i.svg)](v)\n');
+
+  image.marks = [{type: 'link', attrs: {href: 'u', title: 't'}}];
+  assert.equal(
+    serializeDocToMarkdown(doc, source),
+    'a [![CI](i.svg)](u "t")\n',
+  );
+});
+
+test('a line after a quote joins it only when the quote ends in a paragraph', () => {
+  const types = (md: string) =>
+    parseMarkdownToDoc(md).content!.map(b => b.type);
+
+  for (const quote of ['> a', '> - a', '> > a'])
+    assert.deepEqual(types(`${quote}\nnext`), ['blockquote'], quote);
+
+  for (const quote of [
+    '> - ',
+    '> a\nlazy\n> # b',
+    '> # a',
+    '> ---',
+    '> ```\n> a\n> ```',
+    '> <div>a</div>',
+  ])
+    assert.deepEqual(
+      types(`${quote}\nnext`),
+      ['blockquote', 'paragraph'],
+      quote,
+    );
+});
+
+test('parsing again with what the last parse found gives the same document', () => {
+  const md = '* a\n\n[1]: u\n\n__b__\n';
+  const first = parseMarkdownWithSource(md);
+  const again = parseMarkdownWithSource(md, first.source);
+  assert.deepEqual(again, first);
+  assert.ok(first.source.compared.size > 0);
 });

@@ -87,7 +87,8 @@ export function FrontmatterView({
   );
 }
 
-export function HtmlCommentView({
+/** An HTML comment, or a block of Markdown source (`rawMarkdown`), in a field of its own. */
+export function SourceView({
   node,
   updateAttributes,
   deleteNode,
@@ -96,6 +97,7 @@ export function HtmlCommentView({
   selected,
 }: ReactNodeViewProps) {
   const content = String(node.attrs.content ?? '');
+  const label = node.type.name === 'rawMarkdown' ? 'Markdown' : 'comment';
   const hasNewline = content.includes('\n');
   const [keepMultiline, setKeepMultiline] = useState(hasNewline);
   const isMultiline = hasNewline || keepMultiline;
@@ -112,10 +114,10 @@ export function HtmlCommentView({
         >
           <div className="mb-1 flex items-center gap-1.5">
             <MessageSquareCodeIcon size={12} className="shrink-0" />
-            <span className="font-mono text-[11px] opacity-70">comment</span>
+            <span className="font-mono text-[11px] opacity-70">{label}</span>
             <button
               type="button"
-              title="Delete comment"
+              title={`Delete ${label}`}
               onClick={() => deleteNode()}
               className="ml-auto flex size-4 cursor-pointer items-center justify-center rounded text-muted-soft hover:text-ink"
             >
@@ -126,7 +128,7 @@ export function HtmlCommentView({
             value={content}
             rows={Math.max(2, Math.min(10, lineCount))}
             spellCheck={false}
-            placeholder="HTML comment…"
+            placeholder={`${label === 'comment' ? 'HTML comment' : label}…`}
             onChange={e => {
               const next = e.target.value;
               if (next.includes('\n')) setKeepMultiline(true);
@@ -161,12 +163,12 @@ export function HtmlCommentView({
       >
         <MessageSquareCodeIcon size={12} className="shrink-0" />
         <span className="shrink-0 font-mono text-[11px] opacity-70">
-          comment
+          {label}
         </span>
         <input
           type="text"
           value={content}
-          placeholder="HTML comment…"
+          placeholder={`${label === 'comment' ? 'HTML comment' : label}…`}
           size={Math.max(12, Math.min(64, content.length + 2))}
           onChange={e => updateAttributes({content: e.target.value})}
           onKeyDown={e => {
@@ -182,7 +184,7 @@ export function HtmlCommentView({
         />
         <button
           type="button"
-          title="Delete comment"
+          title={`Delete ${label}`}
           onClick={() => deleteNode()}
           className="ml-0.5 flex size-4 cursor-pointer items-center justify-center rounded text-muted-soft hover:text-ink"
         >
