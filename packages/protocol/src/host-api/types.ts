@@ -716,6 +716,8 @@ export interface WorktreeResult {
   blocked: MergeBlocked | null;
   /** Things that went through but need a look, e.g. a stash that didn't apply cleanly and was kept. */
   warnings: string[];
+  /** Git itself failed at part of it, as `warnings` say, so an agent can look into it. */
+  gitFailed?: boolean;
   /** Files that conflict while updating; the worktree is left mid-merge for the agent or the user to resolve. */
   conflicts: string[];
   /** The worktree that was created, if any. */

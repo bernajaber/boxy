@@ -1566,6 +1566,7 @@ export function worktreeService(ctx: AppContext) {
           const conflicts: string[] = [];
           let pulled = 0;
           let tried = 0;
+          let gitFailed = false;
 
           try {
             for (const root of roots) {
@@ -1618,8 +1619,10 @@ export function worktreeService(ctx: AppContext) {
                   err instanceof Error ? err.message : String(err);
 
                 // Still locked after the retries: say what happened rather than show git's own wording.
+                const locked = isRefLockError(message);
+                gitFailed ||= !locked;
                 warnings.push(
-                  isRefLockError(message)
+                  locked
                     ? `Another git process was updating ${name}, so it wasn't pulled. Try again in a moment.`
                     : `${name}: ${message}`,
                 );
@@ -1658,7 +1661,7 @@ export function worktreeService(ctx: AppContext) {
               ? 'Nothing was pulled.'
               : 'Already up to date.';
 
-          return result(message, {warnings});
+          return result(message, {warnings, gitFailed});
         }),
     );
   };

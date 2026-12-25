@@ -8,11 +8,11 @@ import type {
 import {type Dispatch, type SetStateAction, useEffect, useState} from 'react';
 
 import {host} from '@/lib/host';
-import {ipcErrorMessage} from '@/lib/ipc-error';
+import {ipcErrorMessage, isGitFailure} from '@/lib/ipc-error';
 import {openPlace, resolveConflictsRequest, returnToPlace} from '@/lib/places';
 
 import type {Activity} from './activity-line';
-import type {Again, Notice} from './git-notice';
+import {type Again, FETCH_FAILED, type Notice} from './git-notice';
 
 /** How a git action runs: the row that says so while it does, and where its result's notice sends you. */
 interface RunOptions {
@@ -70,7 +70,10 @@ export interface GitActions {
   fetchAll: (at: string, placement: Placement) => Promise<void>;
   /** Hands a git job in a main checkout to the agent, in a new thread there. */
   askAgentHere: (placement: Placement, text: string) => Promise<void>;
-  /** Checks a branch out in a main checkout; if git refuses (a clash with uncommitted work…), the agent takes over. */
+  /**
+   * Checks a branch out in a main checkout; if git refuses (a clash with uncommitted work…), the agent takes over. A
+   * refusal by the host (a thread is working there…) is only shown.
+   */
   switchLocal: (
     placement: Placement,
     branch: string,
@@ -225,12 +228,10 @@ export function useGitActions(
 
     try {
       const result = await host.pullCurrent(project.id, pl);
-      const warnings = result.warnings ?? [];
-      if (warnings.length && !result.conflicts?.length)
-        problem = warnings.join('\n\n');
+      if (result.gitFailed) problem = result.warnings.join('\n\n');
       else setNotice({result, worktreeId: null, inLocal: true, placement: pl});
     } catch (err) {
-      problem = ipcErrorMessage(err);
+      setNotice({error: ipcErrorMessage(err), placement: pl});
     } finally {
       await reload();
       setActivity(null);
@@ -324,9 +325,11 @@ export function useGitActions(
     });
 
     try {
-      await host.fetchBranches(project.id, pl);
+      const ok = await host.fetchBranches(project.id, pl);
       setNotice({
-        result: okResult('Fetched all remotes.'),
+        ...(ok
+          ? {result: okResult('Fetched all remotes.')}
+          : {error: FETCH_FAILED}),
         placement: pl,
       });
     } catch (err) {
@@ -374,7 +377,8 @@ export function useGitActions(
 
       setNotice({result, worktreeId: null, inLocal: false, placement: pl});
     } catch (err) {
-      problem = ipcErrorMessage(err);
+      if (isGitFailure(err)) problem = ipcErrorMessage(err);
+      else setNotice({error: ipcErrorMessage(err), placement: pl});
     } finally {
       await reload();
       setActivity(null);
