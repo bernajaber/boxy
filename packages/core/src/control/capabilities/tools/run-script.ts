@@ -4,15 +4,21 @@ import {stripTypeScriptTypes} from 'node:module';
 import path from 'node:path';
 import {Script, createContext} from 'node:vm';
 
-import type {ScriptStep, ToolFileEdit} from '@n8n-werk/protocol';
+import {
+  CALL_TOOL,
+  type ScriptStep,
+  type ToolFileEdit,
+} from '@n8n-werk/protocol';
 import {z} from 'zod';
 
 import {withFileLock} from '../../../execution/file-lock.ts';
 import type {Job} from '../../../execution/jobs.ts';
 import {TOOL_OUTPUT_DIR, isToolOutput} from '../../../execution/tool-output.ts';
+import type {NoteCall} from '../../../intelligence/context/notes.ts';
 import {imageType, looksBinaryText} from '../../../shared/file-kind.ts';
 import {unlessAborted} from '../../../shared/signal.ts';
 import {safeSlice} from '../../../shared/text.ts';
+import {RUN_COMMAND} from '../../../shared/tool-names.ts';
 import type {
   ToolResultMeta,
   ToolSpillHint,
@@ -90,6 +96,7 @@ interface BgScriptRecord {
   logs: string[];
   fileEdits: ToolFileEdit[];
   failedEdits: FailedEdit[];
+  heldCalls: NoteCall[];
   images: ToolImage[];
   detachedJobs: Job[];
   result?: unknown;
@@ -427,6 +434,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
         deadline?: number,
         /** Jobs detached by `sh()` during this script, so timeouts/returns/errors never hide them. */
         detachedJobs: Job[] = [],
+        heldCalls: NoteCall[] = [],
       ): Promise<unknown> => {
         const track = async <T>(
           label: string,
@@ -551,6 +559,21 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           return {input: parsed.input, runCtx: nestedCtx};
         };
 
+        const waitForRules = async (
+          tool: string,
+          input: Record<string, unknown>,
+        ) => {
+          const call = {tool, input};
+          const held = await ctx.holdForRules?.(call);
+          checkAborted();
+          if (!held) return;
+          heldCalls.push(call);
+
+          throw new StepDeniedError(
+            "Paused before it ran, to review memory rules first. Those you haven't read yet come with the script's result: return, and carry on from this step, as what the script did before it stays done.",
+          );
+        };
+
         const authorizeAndRun = async (
           ...call: Parameters<typeof authorize>
         ) => {
@@ -599,6 +622,11 @@ export function runScriptTool(options: RunScriptOptions = {}) {
               `Invalid arguments for ${namespace}.${toolName}: ${parsed.error}. Schema: ${JSON.stringify(tool.spec.jsonSchema)}`,
             );
           }
+
+          await waitForRules(CALL_TOOL, {
+            namespace: ns.name,
+            tool: canonicalTool,
+          });
 
           let nestedCtx = scriptCtx;
 
@@ -1160,6 +1188,11 @@ export function runScriptTool(options: RunScriptOptions = {}) {
         }> => {
           bumpCalls();
           const cmd = normalizeShellCommand(command);
+          await waitForRules(RUN_COMMAND, {
+            command: cmd,
+            ...(opts?.cwd !== undefined && {cwd: opts.cwd}),
+          });
+
           const label = `sh(${cmd.length > 48 ? `${cmd.slice(0, 48)}…` : cmd})`;
           // With jobs, refuse to start a new command in the last few seconds before the script's timeout (which
           // would immediately detach as an accidental background job), and honor the script's remaining budget when
@@ -1332,14 +1365,16 @@ export function runScriptTool(options: RunScriptOptions = {}) {
             }));
 
         // Straight into this script's result, so it can't leave them out.
-        const takeFailedEdits = (s: BgScriptRecord) => {
+        const takeReports = (s: BgScriptRecord) => {
           for (const f of s.failedEdits)
             if (!failedEdits.includes(f)) failedEdits.push(f);
+          for (const c of s.heldCalls)
+            if (!heldCalls.includes(c)) heldCalls.push(c);
         };
 
         const stopBgScript = async (s: BgScriptRecord) => {
           // Now too, as this script can end before the other one does.
-          takeFailedEdits(s);
+          takeReports(s);
 
           if (s.status === 'running') {
             s.status = 'stopped';
@@ -1358,7 +1393,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
             if (grace) clearTimeout(grace);
           }
 
-          takeFailedEdits(s);
+          takeReports(s);
 
           const backgroundJobs = scriptDetachedJobs(s);
 
@@ -1410,7 +1445,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
                 );
               if (s.fileEdits.length) fileEdits.push(...s.fileEdits.splice(0));
               if (s.images.length) images.push(...s.images.splice(0));
-              takeFailedEdits(s);
+              takeReports(s);
 
               const backgroundJobs = scriptDetachedJobs(s);
 
@@ -1439,7 +1474,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
                   );
 
                 // Now too, as this script can end before the wait does.
-                takeFailedEdits(s);
+                takeReports(s);
                 let note: string | undefined;
 
                 if (s.status === 'running') {
@@ -1490,7 +1525,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
                 if (s.fileEdits.length)
                   fileEdits.push(...s.fileEdits.splice(0));
                 if (s.images.length) images.push(...s.images.splice(0));
-                takeFailedEdits(s);
+                takeReports(s);
 
                 const backgroundJobs = scriptDetachedJobs(s);
 
@@ -1696,6 +1731,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           logs: [],
           fileEdits: [],
           failedEdits: [],
+          heldCalls: [],
           images: [],
           detachedJobs: [],
           logFile,
@@ -1751,6 +1787,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           record.failedEdits,
           undefined,
           record.detachedJobs,
+          record.heldCalls,
         ).then(
           async value => {
             abort.abort();
@@ -1797,12 +1834,20 @@ export function runScriptTool(options: RunScriptOptions = {}) {
       const logs: string[] = [];
       const fileEdits: ToolFileEdit[] = [];
       const failedEdits: FailedEdit[] = [];
+      const heldCalls: NoteCall[] = [];
       const images: ToolImage[] = [];
 
       // Pending operations can settle after timeout or a parallel rejection.
       const metadata = (spill?: ToolSpillHint, value?: unknown) => {
-        if (!scriptSteps.length && !fileEdits.length && !spill) return {};
+        if (
+          !scriptSteps.length &&
+          !fileEdits.length &&
+          !heldCalls.length &&
+          !spill
+        )
+          return {};
         const meta: ToolResultMeta = {};
+        if (heldCalls.length) meta.heldCalls = [...heldCalls];
         if (spill) meta.spill = spill;
         if (fileEdits.length) meta.fileEdits = fileEdits;
         if (scriptSteps.length)
@@ -1875,6 +1920,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           failedEdits,
           startedAt + timeout_ms,
           detachedJobs,
+          heldCalls,
         );
 
         const value = await Promise.race([
