@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -62,6 +63,78 @@ function fakeRuntime(host: Host, work: string): void {
       label: 'fake',
     }) as never;
 }
+
+test('a turn is in the usage ledger once, recorded or imported from before the ledger', async () => {
+  const dataDir = realpathSync(mkdtempSync(join(tmpdir(), 'loop-storage-')));
+  const work = join(dataDir, 'project');
+  mkdirSync(work);
+  const storage = memoryStorage();
+
+  const open = () =>
+    createHost({env: testEnv(dataDir), loadCatalog: false, storage});
+
+  const host = await open();
+  fakeRuntime(host, work);
+  const client = connectInMemory(
+    host.dispatcher(() => ({}) as never),
+    host.events,
+  );
+
+  await client.invoke('createProject', {
+    name: 'demo',
+    sources: [{kind: 'folder', path: work}],
+  });
+
+  const projectId = host.context.store.projects[0]!.id;
+  const threadId = randomUUID();
+
+  const finished = new Promise<void>(resolve =>
+    client.on('event', e => {
+      if (e.type === 'turn.finished') resolve();
+    }),
+  );
+
+  // Started without opening it, as the CLI does: opening a thread loads the ledger, which imports too.
+  await client.invoke('startThread', {
+    projectId,
+    id: threadId,
+    text: 'hello',
+    attachments: [],
+  });
+
+  await finished;
+  // The fake model skips the metering middleware, so the call is recorded by hand.
+  host.context.usage.record({
+    v: 1,
+    at: Date.now(),
+    feature: 'agent',
+    threadId,
+    projectId,
+    modelId: 'fake/fake',
+    modelName: 'Fake',
+    providerId: 'fake',
+    apiModel: 'fake',
+    status: 'ok',
+    usage: null,
+    price: null,
+    cost: null,
+  });
+
+  assert.equal((await host.context.usage.spend(threadId))?.calls, 1);
+  await host.context.usage.flush();
+  client.close();
+  await host.dispose(1000);
+
+  // As an app from before the ledger left it: the call is only in its thread's log.
+  await storage.documents.write('usage/imported.json', '');
+  for (const stream of await storage.logs.streams('usage/'))
+    await storage.logs.replace(stream, []);
+
+  const upgraded = await open();
+  const spend = await upgraded.context.usage.spend(threadId);
+  assert.deepEqual([spend?.calls, spend?.approximate], [1, true]);
+  await upgraded.dispose(1000);
+});
 
 // The seam Postgres plugs into: a host given other storage keeps everything there, and none of it in the old files.
 test('a host on other storage keeps everything there and nothing in the data folder files', async () => {
