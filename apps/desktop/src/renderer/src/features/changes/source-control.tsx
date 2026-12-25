@@ -1884,6 +1884,10 @@ export const SourceControl = memo(function SourceControl({
             place={place}
             threadId={threadId}
             checks={checks}
+            onCreated={() => {
+              void checks.reload();
+              log?.reload();
+            }}
             branchPr={branchPr}
             onReviewBranch={
               onReviewBranch && branchFiles.length > 0

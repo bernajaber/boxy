@@ -58,10 +58,23 @@ export function lookUpBranchPr(root: string, branch: string): Lookup {
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.pr;
 
-  const pr = ghPr(root, branch);
+  const pr = ghPr(root, branch).then(answer => {
+    if (answer === undefined) cache.delete(key);
+
+    return answer;
+  });
+
   cache.set(key, {at: Date.now(), pr});
 
   return pr;
+}
+
+/** Forgets what was looked up about `branch`'s pull request, in every checkout, as after one was opened for it. */
+export function forgetBranchPr(branch: string): void {
+  for (const key of cache.keys())
+    if (key.endsWith(`\0${branch}`)) cache.delete(key);
+
+  prListCache.clear();
 }
 
 const localKey = (root: string, branch: string) => `${root}\0${branch}`;
@@ -572,12 +585,14 @@ function runGh(
 
 let cachedViewer: Promise<string | null> | null = null;
 
+/** The signed-in gh user's login, kept once found; null when it couldn't be told. */
 function ghViewer(root: string): Promise<string | null> {
-  if (!cachedViewer) {
-    cachedViewer = runGh(root, ['api', 'user', '--jq', '.login']).then(r =>
-      r.ok ? r.stdout.trim() || null : null,
-    );
-  }
+  cachedViewer ??= runGh(root, ['api', 'user', '--jq', '.login']).then(r => {
+    const login = r.ok ? r.stdout.trim() : '';
+    if (!login) cachedViewer = null;
+
+    return login || null;
+  });
 
   return cachedViewer;
 }
@@ -696,6 +711,8 @@ export function listPullRequests(root: string): Promise<PullRequestChoice[]> {
         PR_LIST_FIELDS,
       ]),
     ]);
+
+    if (!viewer || !rrRes.ok || !openRes.ok) prListCache.delete(root);
 
     const byNum = new Map<number, PullRequestChoice>();
 

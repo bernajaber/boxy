@@ -19,6 +19,7 @@ import {PostPrReviewInput} from '@n8n-werk/protocol/host-api/inputs';
 import {
   branchPr,
   failedAnswer,
+  listPullRequests,
   parsePr,
   postPullRequestReview,
   prMatchesCheckout,
@@ -383,9 +384,46 @@ test('branchPr follows a retargeted pull request, and keeps it while GitHub cann
   t.mock.timers.tick(60_001);
   assert.equal(await base(), 'main');
 
+  // It couldn't be asked, so the next look asks again rather than wait out the minute.
+  answer(pr({baseRefName: 'next'}));
+  assert.equal(await base(), 'next');
+
   answer('', 'no pull requests found for branch "feature"');
   t.mock.timers.tick(60_001);
   assert.equal(await base(), undefined);
+});
+
+test('listPullRequests asks again after gh was signed out, and then knows which are your own', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pr-list-'));
+  const path = process.env.PATH;
+  const item = {
+    number: 7,
+    title: 'T',
+    url: 'https://github.com/o/r/pull/7',
+    headRefName: 'feat',
+    baseRefName: 'main',
+    author: {login: 'octocat'},
+  };
+
+  writeFileSync(join(dir, 'list'), JSON.stringify([item]));
+  writeFileSync(
+    join(dir, 'gh'),
+    `#!/bin/sh\n[ -e "${dir}/signed-in" ] || { echo "run: gh auth login" >&2; exit 4; }\n` +
+      `[ "$1" = api ] && echo octocat || cat "${dir}/list"\n`,
+    {mode: 0o755},
+  );
+
+  process.env.PATH = `${dir}${delimiter}${path}`;
+  t.after(() => {
+    process.env.PATH = path;
+    rmSync(dir, {recursive: true, force: true});
+  });
+
+  assert.deepEqual(await listPullRequests(dir), []);
+  writeFileSync(join(dir, 'signed-in'), '');
+  const [mine] = await listPullRequests(dir);
+  assert.equal(mine?.number, 7);
+  assert.equal(mine?.authoredByMe, true);
 });
 
 const ghDir = realpathSync(mkdtempSync(join(tmpdir(), 'loop-pr-review-')));
