@@ -599,6 +599,25 @@ for (const [how, end] of [
     ]);
   });
 
+test('Stop while a message from the queue starts takes it back, and the queue does not keep it too', async t => {
+  const s = await setup(t, [{text: 'One'}, {text: 'Two'}]);
+  const id = await s.talk('one');
+  const {reached, go} = hold(t, s.ctx.store, 'acquireThreadLease');
+  const queued = s.client.invoke('queueMessage', {
+    text: 'two',
+    attachments: [],
+  });
+
+  await reached();
+  await s.stop();
+  go();
+  await queued;
+  await until(() => withdrawn(s.events) === 1);
+  await s.idle(id);
+  assert.deepEqual(s.ctx.queue.list(id), []);
+  assert.equal(s.model.doStreamCalls.length, 1);
+});
+
 for (const [who, archive] of [
   ['the user', (s, id) => s.client.invoke('archiveThreads', [id], true)],
   [

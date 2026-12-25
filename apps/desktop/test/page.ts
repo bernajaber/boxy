@@ -5,6 +5,7 @@
  * `window.n8nWerk` answered by the test.
  */
 import {mkdtempSync, realpathSync} from 'node:fs';
+import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {after, mock} from 'node:test';
@@ -27,8 +28,7 @@ for (const key of Object.getOwnPropertyNames(page))
 
 Object.assign(globalThis, {window: page, IS_REACT_ACT_ENVIRONMENT: true});
 
-export const rendererUrl = (path: string) =>
-  pathToFileURL(join(RENDERER, path)).href;
+const rendererUrl = (path: string) => pathToFileURL(join(RENDERER, path)).href;
 
 // These read what only Vite defines (`import.meta.env`, `import.meta.glob`) as they load.
 mock.module(rendererUrl('lib/telemetry.ts'), {
@@ -45,6 +45,9 @@ mock.module(rendererUrl('features/settings/provider-avatar.tsx'), {
 mock.module(rendererUrl('features/onboarding/import-step.tsx'), {
   exports: {ImportPicker: () => null, ImportStep: () => null},
 });
+
+// Stylesheets are the build's to read.
+createRequire(import.meta.url).extensions['.css'] = () => {};
 
 /** A renderer module by its path under `src`, since the tests are type-checked without JSX. */
 export const load = <T>(path: string) =>

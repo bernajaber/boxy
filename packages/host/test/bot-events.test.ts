@@ -241,6 +241,8 @@ test('approved app trigger survives a full queue, offline replay and a crash aft
   await wait(70);
   assert.equal(ctx.queue.list(id).length, 5);
   const cursor = inbox()!.cursor;
+  // They would be back after the restart, and go first.
+  ctx.queue.clear(id);
   await s.host.dispose();
   fx.emit({...book, since: yesterday}, 'a');
   fx.emit({...book, shelf: 'B', title: 'Twelfth Night', since: yesterday}, 'b');
@@ -320,6 +322,15 @@ test('a live event can use a write only after approval; self-origin events do no
     fx.calls.map(c => c.name),
     [write],
   );
+});
+
+test('a message the user left waiting does not hold up app events', async t => {
+  const {host, ctx, fx, inbox, input} = await setup(t);
+  const bot = await host.handlers.saveBot(null, input());
+  await until(() => !!inbox()?.cursor);
+  ctx.queue.add(bot.threadId, {text: 'mine', attachments: []}, {hold: true});
+  fx.emit(book, 'a');
+  await until(() => inbox()?.fired === 1);
 });
 
 test('gather survives restart and a denied snapshot never runs, even on a gap', async t => {

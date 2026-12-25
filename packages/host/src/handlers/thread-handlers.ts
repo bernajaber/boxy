@@ -475,6 +475,7 @@ export function threadHandlers(
 
       if (ctx.gitQueue.holds(id) && !stop.aborted) ctx.queue.add(id, message);
       else await ctx.startTurn(id, message, undefined, stop);
+      await ctx.queue.flush();
 
       if (turns > 0) void topicTracker.onMessageSent(id, trimmed);
     },
@@ -729,6 +730,7 @@ export function threadHandlers(
 
       if (ctx.gitQueue.holds(threadId)) ctx.queue.add(threadId, message);
       else await ctx.startTurn(threadId, message);
+      await ctx.queue.flush();
 
       if (!intent && ctx.bots?.ofThread(threadId)) {
         ctx.telemetry.track('bot_interacted', {action: 'message_sent'});
@@ -785,6 +787,8 @@ export function threadHandlers(
 
         ctx.queue.sendNow(threadId, id);
       }
+
+      await ctx.queue.flush();
     },
 
     queuedMessage(threadId, id, action) {
@@ -930,6 +934,7 @@ export function threadHandlers(
       if (stop.aborted) return false;
       if (ctx.gitQueue.holds(threadId)) ctx.queue.add(threadId, message);
       else await ctx.startTurn(threadId, message);
+      await ctx.queue.flush();
 
       if (!intent && ctx.bots?.ofThread(threadId)) {
         ctx.telemetry.track('bot_interacted', {action: 'message_sent'});
@@ -1009,6 +1014,7 @@ export function threadHandlers(
       const message = {text, attachments: saved, firstTurn};
       if (ctx.gitQueue.holds(threadId)) ctx.queue.add(threadId, message);
       else await ctx.startTurn(threadId, message);
+      await ctx.queue.flush();
       if (autoTitle !== false && text.trim()) void retitle(threadId, text);
 
       return threadId;
