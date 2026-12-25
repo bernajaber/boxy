@@ -29,7 +29,6 @@ import {
 import {passthroughImages, type HostEnv} from '../src/env.ts';
 import {plainCipher} from '../src/key-cipher.ts';
 import {
-  ARCHIVE_RETENTION_MS,
   ArchivePurger,
   purgeExpiredArchivedThreads,
   STORAGE_GC_DOC,
@@ -63,6 +62,10 @@ function initRepo(path: string): void {
   execFileSync('git', ['init', '-q', '-b', 'main', path]);
   git(path, 'commit', '-q', '--allow-empty', '-m', 'init');
 }
+
+/** The limit these tests set, as archived threads are kept without one. */
+const RETENTION_DAYS = 3;
+const RETENTION_MS = RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
 /** One pass of the purge, removing worktrees the way the host does. */
 const purge = (host: Awaited<ReturnType<typeof createHost>>, now: number) =>
@@ -153,7 +156,8 @@ describe('archived thread auto-purge', () => {
       });
 
       const now = 1_800_000_000_000;
-      const expiredAt = now - ARCHIVE_RETENTION_MS - 86_400_000;
+      host.context.settings.update({archiveRetentionDays: RETENTION_DAYS});
+      const expiredAt = now - RETENTION_MS - 86_400_000;
       const oneDayAgo = now - 86_400_000;
 
       const expiredMain = store.createThread(project.id, 'Old archived main');
@@ -352,7 +356,8 @@ describe('archived thread auto-purge', () => {
       });
 
       const now = 1_800_000_000_000;
-      const archivedAt = now - ARCHIVE_RETENTION_MS - 1;
+      host.context.settings.update({archiveRetentionDays: RETENTION_DAYS});
+      const archivedAt = now - RETENTION_MS - 1;
       const at = (id: string) =>
         join(dataDir, 'worktrees', project.id, id, 'app');
 
@@ -461,6 +466,7 @@ describe('archived thread auto-purge', () => {
     });
 
     try {
+      host.context.settings.update({archiveRetentionDays: RETENTION_DAYS});
       const {store} = host.context;
       const project = store.createProject({name: 'App', sources: []});
       const path = join(dataDir, 'worktrees', project.id, 'wt', 'app');
@@ -748,7 +754,8 @@ describe('archived thread auto-purge', () => {
       });
 
       const now = Date.now();
-      const oldArchived = now - ARCHIVE_RETENTION_MS - 86_400_000;
+      cloudHost.context.settings.update({archiveRetentionDays: RETENTION_DAYS});
+      const oldArchived = now - RETENTION_MS - 86_400_000;
       const expiredIds: string[] = [];
 
       for (let i = 0; i < 5; i++) {
@@ -922,7 +929,7 @@ describe('archived thread auto-purge', () => {
     }
   });
 
-  it('respects settings.archiveRetentionDays (including 0 to disable auto-purge)', async () => {
+  it('keeps archived threads by default, and respects settings.archiveRetentionDays (including 0 to disable auto-purge)', async () => {
     const root = await mkdtemp(join(tmpdir(), 'loop-archive-setting-'));
     const dataDir = join(root, 'data');
     mkdirSync(dataDir, {recursive: true});
@@ -943,9 +950,13 @@ describe('archived thread auto-purge', () => {
       const t = store.createThread(project.id, 'Archived 5 days ago');
       store.updateThread(t.id, {archivedAt: fiveDaysAgo});
 
-      // Default is 3 days -> kept if configured to 7 days
+      // Kept however long ago it was archived, until a limit is set
+      let res = await purge(host, now + 10 * 365 * 86_400_000);
+      assert.deepEqual(res.deletedThreads, []);
+      assert.ok(store.thread(t.id));
+
       settings.update({archiveRetentionDays: 7});
-      let res = await purge(host, now);
+      res = await purge(host, now);
       assert.deepEqual(res.deletedThreads, []);
       assert.ok(store.thread(t.id));
 
