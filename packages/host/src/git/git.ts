@@ -48,6 +48,9 @@ export function cachesUntracked(version: string): boolean {
   );
 }
 
+/** Takes the paths given to git as names, not patterns: `[id].tsx` must not also match `i.tsx`. */
+export const LITERAL = '--literal-pathspecs';
+
 const untrackedCacheOk = new WeakMap<GitHost, Promise<boolean>>();
 
 /**
@@ -733,10 +736,10 @@ export class Git {
     const flag =
       (side === 'mine') === (strategy !== 'rebase') ? '--ours' : '--theirs';
 
-    if (await this.ok(cwd, ['checkout', flag, '--', path]))
-      await this.git(cwd, ['add', '--', path]);
+    if (await this.ok(cwd, [LITERAL, 'checkout', flag, '--', path]))
+      await this.git(cwd, [LITERAL, 'add', '--', path]);
     // That side has no version of the file: it deleted it.
-    else await this.git(cwd, ['rm', '-q', '--', path]);
+    else await this.git(cwd, [LITERAL, 'rm', '-q', '--', path]);
   }
 }
 

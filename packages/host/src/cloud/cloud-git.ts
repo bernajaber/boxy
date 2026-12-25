@@ -10,7 +10,7 @@ import type {
 import type {CloudSandbox} from '@n8n-werk/sandbox';
 
 import {branchPrFromGitHub, prMatchesCheckout} from '../git/branch-pr';
-import {Git} from '../git/git';
+import {Git, LITERAL} from '../git/git';
 import {GitLocks} from '../git/git-locks';
 import {LOG_FORMAT, parseLog} from '../git/parse';
 import {canonicalRemote} from '../git/repo-identity';
@@ -85,7 +85,11 @@ export class CloudGit {
   }
 
   private git(root: string, args: readonly string[]): Promise<string> {
-    return this.box.git.git(root, args);
+    return this.box.git.git(root, [LITERAL, ...args]);
+  }
+
+  private gitRaw(root: string, args: readonly string[]): Promise<string> {
+    return this.box.git.gitRaw(root, [LITERAL, ...args]);
   }
 
   async state(paths: readonly string[]): Promise<GitState> {
@@ -94,16 +98,14 @@ export class CloudGit {
     for (const [root, files] of this.byRoot(paths)) {
       // Raw: a trimmed status loses the first entry's leading space. -z, as on Local: names come unquoted, and a rename
       // lists both its names.
-      const out = await this.box.git
-        .gitRaw(root, [
-          'status',
-          '--porcelain',
-          '-z',
-          '--untracked-files=all',
-          '--',
-          ...files.map(f => f.rel),
-        ])
-        .catch(() => '');
+      const out = await this.gitRaw(root, [
+        'status',
+        '--porcelain',
+        '-z',
+        '--untracked-files=all',
+        '--',
+        ...files.map(f => f.rel),
+      ]).catch(() => '');
 
       const changed = new Set(porcelainNames(out));
 
@@ -155,16 +157,14 @@ export class CloudGit {
     rels: readonly string[],
   ): Promise<string[]> {
     if (rels.length === 0) return [];
-    const out = await this.box.git
-      .gitRaw(root, [
-        'status',
-        '--porcelain',
-        '-z',
-        '--untracked-files=all',
-        '--',
-        ...rels,
-      ])
-      .catch(() => '');
+    const out = await this.gitRaw(root, [
+      'status',
+      '--porcelain',
+      '-z',
+      '--untracked-files=all',
+      '--',
+      ...rels,
+    ]).catch(() => '');
 
     const changed = new Set(porcelainNames(out));
 
@@ -219,12 +219,7 @@ export class CloudGit {
 
       if (rels.length > 0) await this.git(root, ['add', '-A', '--', ...rels]);
       const allStaged = (
-        await this.box.git.gitRaw(root, [
-          'diff',
-          '--cached',
-          '--name-only',
-          '-z',
-        ])
+        await this.gitRaw(root, ['diff', '--cached', '--name-only', '-z'])
       )
         .split('\0')
         .filter(Boolean);
@@ -287,33 +282,29 @@ export class CloudGit {
 
     await this.held(async () => {
       for (const [root, files] of byRoot) {
-        const out = await this.box.git
-          .gitRaw(root, [
-            'status',
-            '--porcelain',
-            '-z',
-            '--untracked-files=all',
-            '--',
-            ...files.map(f => f.rel),
-          ])
-          .catch(() => '');
+        const out = await this.gitRaw(root, [
+          'status',
+          '--porcelain',
+          '-z',
+          '--untracked-files=all',
+          '--',
+          ...files.map(f => f.rel),
+        ]).catch(() => '');
 
         const changed = new Set(porcelainNames(out));
         const rels = files.map(f => f.rel).filter(rel => changed.has(rel));
         if (rels.length === 0) continue;
 
         const tracked = (
-          await this.box.git
-            .gitRaw(root, [
-              'ls-tree',
-              '-r',
-              '-z',
-              '--name-only',
-              'HEAD',
-              '--',
-              ...rels,
-            ])
-            .catch(() => '')
+          await this.gitRaw(root, [
+            'ls-tree',
+            '-r',
+            '-z',
+            '--name-only',
+            'HEAD',
+            '--',
+            ...rels,
+          ]).catch(() => '')
         )
           .split('\0')
           .filter(Boolean);
