@@ -1,5 +1,13 @@
 import {existsSync, realpathSync, statSync} from 'node:fs';
-import {cp, mkdir, rename, rm, stat, writeFile} from 'node:fs/promises';
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {
   basename,
@@ -187,7 +195,7 @@ export function fileHandlers(
       .find(m => m.path === path || m.name === path)?.path;
   }
 
-  /** A saved `show_page` HTML file on disk, or null when the thread or page isn't there. */
+  /** The preview folder that has a saved `show_page` HTML page, or null when the thread or page isn't there. */
   function savedPage(
     threadId: string,
     callId: string,
@@ -203,7 +211,26 @@ export function fileHandlers(
     const file = join(root, normalize(page));
     if (!isInside(root, file) || !/\.html?$/i.test(file)) return null;
 
-    return previewHasFile(root, page) ? file : null;
+    return previewHasFile(root, page) ? root : null;
+  }
+
+  /**
+   * A saved page as a file other apps can open, or null when it isn't there. Previews keep their files compressed in a
+   * shared store, so the page is written out as one HTML file, in a new temporary folder.
+   */
+  async function pageFile(
+    threadId: string,
+    callId: string,
+    page: string,
+  ): Promise<string | null> {
+    const root = savedPage(threadId, callId, page);
+    if (!root) return null;
+    const html = await standalonePage(root, page);
+    const dir = await mkdtemp(join(tmpdir(), 'n8n-werk-page-'));
+    const file = join(dir, basename(page));
+    await writeFile(file, html, 'utf8');
+
+    return file;
   }
 
   /** Nearest existing entry at or above `abs`, stopping at `floor` so revealing an unsaved file opens its folder. */
@@ -403,37 +430,15 @@ export function fileHandlers(
     },
 
     pagePath(threadId, callId, page) {
-      return savedPage(threadId, callId, page);
+      return pageFile(threadId, callId, page);
     },
 
     async openPage(threadId, callId, page, action) {
-      const file = savedPage(threadId, callId, page);
-      if (!file) throw new Error("This page isn't saved on disk.");
       const shell = requireDesktop(ctx.env);
-      if (action === 'reveal') return shell.showItemInFolder(file);
-
-      if (basename(file) === 'manifest.json') {
-        const dir = join(
-          store.attachmentsDir(threadId),
-          'previews',
-          previewKey(callId),
-        );
-
-        const html = await standalonePage(dir, page);
-        const outDir = join(tmpdir(), 'n8n-werk-previews');
-        await mkdir(outDir, {recursive: true});
-        const outPath = join(
-          outDir,
-          `${previewKey(callId)}-${safeFileName(basename(page || 'index.html', '.html'))}.html`,
-        );
-
-        await writeFile(outPath, html, 'utf8');
-        await shell.openInBrowser(outPath);
-
-        return;
-      }
-
-      await shell.openInBrowser(file);
+      const file = await pageFile(threadId, callId, page);
+      if (!file) throw new Error("This page isn't saved on disk.");
+      if (action === 'reveal') shell.showItemInFolder(file);
+      else await shell.openInBrowser(file);
     },
 
     async listComments(threadId) {
@@ -462,15 +467,12 @@ export function fileHandlers(
     },
 
     async savePage(threadId, callId, page, title) {
-      const file = savedPage(threadId, callId, page);
-      if (!file) throw new Error("This page isn't saved on disk.");
+      const root = savedPage(threadId, callId, page);
+      if (!root) throw new Error("This page isn't saved on disk.");
       const shell = requireDesktop(ctx.env);
       if (!shell.pickSaveFile)
         throw new Error('Saving files needs the desktop app.');
-      const html = await standalonePage(
-        join(store.attachmentsDir(threadId), 'previews', previewKey(callId)),
-        page,
-      );
+      const html = await standalonePage(root, page);
 
       const name = safeFileName(title.replaceAll(/[/\\]/g, ' ')) || 'page';
       const path = await shell.pickSaveFile(
