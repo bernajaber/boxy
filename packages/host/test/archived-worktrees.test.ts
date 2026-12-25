@@ -347,6 +347,27 @@ for (const [what, use] of Object.entries({
     assert.equal(t.store.thread(id)!.worktreeId, wt.id);
   });
 
+test('a thread restored during the last look at its worktree keeps it', async () => {
+  await using t = await setup();
+  const wt = await t.worktree('feat');
+  const id = t.thread('Old', wt.id, 4);
+  t.store.setActive(t.projectId, null);
+
+  // The last look starts right after the hooks, and waits for git; this runs before git can answer.
+  const {scripts} = t.ctx;
+  const hooks = scripts.runHooksForTrigger.bind(scripts);
+
+  scripts.runHooksForTrigger = async (...args) => {
+    await hooks(...args);
+    if (args[1] === 'worktree:archive')
+      setImmediate(() => void t.h.archiveThreads([id], false));
+  };
+
+  assert.deepEqual(await releaseArchivedWorktrees(t.ctx), []);
+  assert.ok(existsSync(wt.path));
+  assert.equal(t.store.thread(id)!.worktreeId, wt.id);
+});
+
 test('a worktree stays while a turn starts in its archived thread', async () => {
   await using t = await setup();
   const wt = await t.worktree('feat');
