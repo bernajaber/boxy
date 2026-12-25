@@ -30,7 +30,7 @@ import {listAll, listFiles} from './list-files.ts';
 import {multiEdit} from './multi-edit.ts';
 import {readFile} from './read-file.ts';
 import {incompleteNote, ripgrep} from './ripgrep.ts';
-import {runCommandTool, settleStopped} from './run-command.ts';
+import {NO_SHELL_EDITS, runCommandTool, settleStopped} from './run-command.ts';
 import {search as searchTool} from './search.ts';
 import type {ToolNamespace} from './tool-catalog.ts';
 import {writeFile} from './write-file.ts';
@@ -279,6 +279,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
       "`bg.{list, status, wait, stop}` for background scripts and sh() jobs (`bg.wait(id, ms?)` returns a job's {status, exitCode, output since last read}), " +
       '`history.{list({turn?, threadId?, offset?, limit?, tail?}), search(pattern, {threadId?, role?, tool?, newestFirst?, limit?}), read({turn?, toolCallId?, steps?, threadId?, includeToolResults?})}` for compacted/past thread history (`history.read({toolCallId})` returns raw `{turn, step, toolCallId, tool, input, output}`), ' +
       '`log(...args)`, and `Promise.all(...)`. ' +
+      `${NO_SHELL_EDITS} Use the \`fs\` helpers. ` +
       'JSON MCP outputs are auto-parsed into JS objects. Store raw records in `state` and `return` only a compact summary.',
     concurrent: false,
     schema: z.object({
