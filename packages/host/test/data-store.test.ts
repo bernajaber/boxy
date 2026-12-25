@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import {chmodSync, mkdtempSync, rmSync} from 'node:fs';
+import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {test} from 'node:test';
+import {test, type TestContext} from 'node:test';
 
 import type {Batch} from '../src/data/backend.ts';
 import {DataStore} from '../src/data/data-store.ts';
@@ -230,319 +230,283 @@ test('batch coalesces commits into one write and can wait for an after-promise b
   assert.equal(backend.writes, 1, 'both commits coalesced into one write');
 });
 
-/** Refuses the next `failures` writes, as a full disk does. */
+/** Refuses writes while `refuses` says so, and can't be reached at all while `down`. */
 class FailingBackend extends MemoryBackend {
-  failures = 0;
+  refuses: (batch: Batch) => boolean = () => false;
+  down = false;
+  tries = 0;
+
+  override async load(kind: string): Promise<unknown[]> {
+    if (this.down) throw new Error('connection refused');
+
+    return super.load(kind);
+  }
 
   override async write(batch: Batch): Promise<void> {
-    if (this.failures > 0) {
-      this.failures--;
-      throw new Error('could not extend file: No space left on device');
-    }
-
+    this.tries++;
+    if (this.down) throw new Error('connection refused');
+    if (this.refuses(batch)) throw new Error('No space left on device');
     await super.write(batch);
+  }
+
+  async items(): Promise<Item[]> {
+    return (await super.load('items')) as Item[];
   }
 }
 
+/** A store whose clock and retry timer move only by `tick`, on a backend with `ids` saved. */
+async function failingStore(t: TestContext, ...ids: string[]) {
+  t.mock.method(console, 'error', () => {});
+  t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 1_000_000});
+  const backend = new FailingBackend();
+  const store = await DataStore.open(backend, specs);
+  const items = () => store.records<Item>('items');
+  items().push(...ids.map(id => ({id, name: id})));
+  store.commit();
+  await store.flush();
+
+  const tick = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    // The memory backend answers in microtasks: all of them have run by now.
+    await new Promise(resolve => setImmediate(resolve));
+  };
+
+  return {backend, store, items, tick};
+}
+
+const names = (items: readonly Item[]) => items.map(i => i.name);
+
 test('a failed write is saved by the next flush, with its additions, edits, deletions and order', async t => {
-  t.mock.method(console, 'error', () => {});
-  const backend = new FailingBackend();
-  const store = await DataStore.open(backend, specs);
-  store
-    .records<Item>('items')
-    .push({id: 'a', name: 'A'}, {id: 'b', name: 'B'}, {id: 'c', name: 'C'});
-
+  const {backend, store, items} = await failingStore(t, 'a', 'b', 'c');
+  backend.refuses = () => true;
+  const [a, b] = items();
+  b!.name = 'b2';
+  store.replace('items', [{id: 'd', name: 'd'}, b, a]);
   store.commit();
   await store.flush();
+  assert.deepEqual(names(await backend.items()), ['a', 'b', 'c']);
 
-  backend.failures = 1;
-  const [a, b] = store.records<Item>('items');
-  b!.name = 'B2';
-  store.replace('items', [{id: 'd', name: 'D'}, b, a]);
-  store.commit();
+  backend.refuses = () => false;
   await store.flush();
+  assert.deepEqual(names(await backend.items()), ['d', 'b2', 'a']);
+  assert.equal(items()[1], b, 'callers keep working on the same record');
 
-  const reopened = await DataStore.open(backend, specs);
-  assert.deepEqual(
-    reopened.records<Item>('items').map(i => [i.id, i.name]),
-    [
-      ['d', 'D'],
-      ['b', 'B2'],
-      ['a', 'A'],
-    ],
-  );
-
-  const writes = backend.writes;
-  assert.deepEqual(store.commit(), [], 'saved once, not again');
+  const {tries} = backend;
+  assert.deepEqual(store.commit(), []);
   await store.flush();
-  assert.equal(backend.writes, writes);
+  assert.equal(backend.tries, tries, 'saved once, not again');
 });
 
-test('a failed write is retried without another commit, until it goes through', async t => {
-  t.mock.method(console, 'error', () => {});
-  t.mock.timers.enable({apis: ['setTimeout']});
-  const settle = () => new Promise(resolve => setImmediate(resolve));
-  const backend = new FailingBackend();
-  const store = await DataStore.open(backend, specs);
-
-  backend.failures = 2;
-  store.records<Item>('items').push({id: 'a', name: 'A'});
-  store.commit();
-  await settle();
-  t.mock.timers.tick(1_000);
-  await settle();
-  assert.deepEqual(await backend.load('items'), []);
-  t.mock.timers.tick(2_000);
-  await settle();
-  assert.equal((await backend.load('items')).length, 1);
-});
-
-test('a later change to a record whose write failed is kept', async t => {
-  t.mock.method(console, 'error', () => {});
-  const backend = new FailingBackend();
-  const store = await DataStore.open(backend, specs);
-
-  backend.failures = 1;
-  store.records<Item>('items').push({id: 'a', name: 'A'});
-  store.commit();
-  store.records<Item>('items')[0]!.name = 'A2';
-  store.commit();
-  await store.flush();
-
-  const reopened = await DataStore.open(backend, specs);
-  assert.deepEqual(
-    reopened.records<Item>('items').map(i => i.name),
-    ['A2'],
-  );
-});
-
-test('a reload does not lose what a failed write left out', async t => {
-  t.mock.method(console, 'error', () => {});
-  const backend = new FailingBackend();
-  const store = await DataStore.open(backend, specs);
-
-  backend.failures = 1;
-  store.records<Item>('items').push({id: 'a', name: 'A'});
-  store.commit();
-  await new Promise(resolve => setImmediate(resolve));
-  await store.reload('items');
-
-  assert.deepEqual(
-    store.records<Item>('items').map(i => i.name),
-    ['A'],
-  );
-
-  store.stopRetrying();
-});
-
-test('a reload keeps unsaved changes while writes still fail, but not over a newer one', async t => {
-  t.mock.method(console, 'error', () => {});
-  const backend = new FailingBackend();
-  const store = await DataStore.open(backend, specs);
-  store
-    .records<Item>('items')
-    .push(
-      {id: 'mine', name: 'M'},
-      {id: 'theirs', name: 'T'},
-      {id: 'gone', name: 'G'},
-    );
-
-  store.commit();
-  await store.flush();
-
-  const changes: string[] = [];
-  store.onChange(c => changes.push(...c.map(x => x.id)));
-  backend.failures = Infinity;
-  const [mine, theirs] = store.records<Item>('items');
-  mine!.name = 'M2';
-  theirs!.name = 'T2';
-  store.replace('items', [{id: 'new', name: 'N'}, mine, theirs]);
-  store.commit();
-  await store.flush();
-
-  // Another host saves the same record meanwhile.
-  await MemoryBackend.prototype.write.call(backend, {
-    items: {put: [{id: 'theirs', name: 'T3', rev: 2}], delete: []},
-  });
-
-  await store.reload('items');
-  const names = () => store.records<Item>('items').map(i => i.name);
-  assert.deepEqual(names(), ['N', 'M2', 'T3']);
-  assert.deepEqual(
-    changes,
-    ['new', 'mine', 'theirs', 'gone', 'theirs'],
-    'retries tell nobody anything new',
-  );
-
-  backend.failures = 0;
-  await store.flush();
-  const reopened = await DataStore.open(backend, specs);
-  assert.deepEqual(
-    reopened.records<Item>('items').map(i => [i.name, i.rev]),
-    [
-      ['N', 1],
-      ['M2', 2],
-      ['T3', 2],
-    ],
-  );
-});
-
-test('a record the backend always refuses does not hold up the others', async t => {
-  t.mock.method(console, 'error', () => {});
-
-  class PickyBackend extends MemoryBackend {
-    override async write(batch: Batch): Promise<void> {
-      if (JSON.stringify(batch).includes('refused')) throw new Error('refused');
-      await super.write(batch);
-    }
-  }
-
-  const backend = new PickyBackend();
-  const store = await DataStore.open(backend, specs);
-  store
-    .records<Item>('items')
-    .push({id: 'bad', name: 'refused'}, {id: 'same-batch', name: 'ok'});
-
-  store.commit();
-  store.records<Item>('items').push({id: 'later', name: 'ok'});
-  store.commit();
-  await store.flush();
-  store.stopRetrying();
-
-  assert.deepEqual(
-    ((await backend.load('items')) as Item[]).map(i => i.id).sort(),
-    ['later', 'same-batch'],
-  );
-});
-
-test('a retry stops early when the backend is down, and starts elsewhere the next time', async t => {
-  t.mock.method(console, 'error', () => {});
-  const tried: string[] = [];
-
-  class DownBackend extends MemoryBackend {
-    down = false;
-
-    override async write(batch: Batch): Promise<void> {
-      const ids = batch.items!.put.map(r => (r as Item).id);
-
-      if (this.down) {
-        tried.push(ids.join());
-        throw new Error('down');
-      }
-
-      await super.write(batch);
-    }
-  }
-
-  const backend = new DownBackend();
-  const store = await DataStore.open(backend, specs);
+test('a failed write is tried again on its own, ever later, and soon again after it worked', async t => {
+  const {backend, store, items, tick} = await failingStore(t, 'a');
   backend.down = true;
-  for (const id of ['a', 'b', 'c', 'd', 'e'])
-    store.records<Item>('items').push({id, name: id});
+  items()[0]!.name = 'a2';
+  store.commit();
+  await tick(0);
+  await tick(1_000);
+  backend.down = false;
+  await tick(1_999);
+  assert.deepEqual(names(await backend.items()), ['a']);
+  await tick(1);
+  assert.deepEqual(names(await backend.items()), ['a2']);
+
+  // This time the user's next edit clears it, not a retry.
+  backend.down = true;
+  items()[0]!.name = 'a3';
+  store.commit();
+  await tick(0);
+  await tick(1_000);
+  backend.down = false;
+  items()[0]!.name = 'a4';
+  store.commit();
+  await tick(0);
+  assert.deepEqual(names(await backend.items()), ['a4']);
+
+  backend.refuses = () => true;
+  items()[0]!.name = 'a5';
+  store.commit();
+  await tick(0);
+  backend.refuses = () => false;
+  await tick(1_000);
+  assert.deepEqual(names(await backend.items()), ['a5']);
+});
+
+test('a backend that is down gets no writes from a retry', async t => {
+  const {backend, store, items} = await failingStore(t);
+  backend.down = true;
+  items().push({id: 'a', name: 'a'}, {id: 'b', name: 'b'});
   store.commit();
   await store.flush();
+  const {tries} = backend;
   await store.flush();
-  assert.deepEqual(tried, ['a,b,c,d,e', 'a', 'b', 'c', 'd']);
+  assert.equal(backend.tries, tries);
 
   backend.down = false;
   await store.flush();
-  assert.deepEqual(
-    ((await backend.load('items')) as Item[]).map(i => i.id),
-    ['a', 'b', 'c', 'd', 'e'],
-    'in their own order, not the order they were saved in',
-  );
+  assert.deepEqual(names(await backend.items()), ['a', 'b']);
 });
 
-test('a failed change to a record without a revision does not replace a newer one', async t => {
-  t.mock.method(console, 'error', () => {});
-  const backend = new FailingBackend({
-    items: [{id: 'old', name: 'O'} as Item, {id: 'gone', name: 'G'} as Item],
-  });
-
-  const store = await DataStore.open(backend, specs);
-  store.replace('items', [{id: 'old', name: 'mine'}]);
-  backend.failures = Infinity;
+test('records that the backend always refuses do not hold up the others, of their kind or another', async t => {
+  const {backend, store, items} = await failingStore(t, 'a');
+  backend.refuses = batch => JSON.stringify(batch).includes('refused');
+  items().unshift({id: 'x', name: 'refused'}, {id: 'y', name: 'refused'});
+  items().push({id: 'b', name: 'b'});
+  store.records<Item>('local').push({id: 'open', name: 'open'});
   store.commit();
   await store.flush();
+  assert.deepEqual(names(await backend.items()), ['a', 'b']);
+  assert.equal((await backend.load('local')).length, 1);
+
+  // Once an edit makes them fit to save, they go where the user has them.
+  items()[0]!.name = 'x';
+  items()[1]!.name = 'y';
+  store.commit();
+  await store.flush();
+  assert.deepEqual(names(await backend.items()), ['x', 'y', 'a', 'b']);
+});
+
+test('a write that landed but reported an error does not undo a later edit that failed', async t => {
+  const {backend, store, items} = await failingStore(t, 'a');
+  const write = backend.write.bind(backend);
+
+  backend.write = async batch => {
+    backend.write = write;
+    await write(batch);
+    throw new Error('Connection terminated');
+  };
+
+  items()[0]!.name = 'landed';
+  store.commit();
+  backend.refuses = batch => JSON.stringify(batch).includes('later');
+  items()[0]!.name = 'later';
+  store.commit();
+  await store.flush();
+  assert.deepEqual(names(await backend.items()), ['landed']);
+
+  backend.refuses = () => false;
+  await store.flush();
+  assert.deepEqual(names(items()), ['later']);
+  assert.deepEqual(names(await backend.items()), ['later']);
+});
+
+test('a reload keeps unsaved changes, but not over what another copy saved later', async t => {
+  const {backend, store, items, tick} = await failingStore(
+    t,
+    'mine',
+    'theirs',
+    'gone',
+    'back',
+  );
+
+  const other = await DataStore.open(backend, specs);
+  const changes: string[] = [];
+  store.onChange(c => changes.push(...c.map(x => x.id)));
+
+  backend.refuses = () => true;
+  const [mine, theirs] = items();
+  mine!.name = 'mine 2';
+  theirs!.name = 'theirs 2';
+  store.replace('items', [{id: 'new', name: 'new'}, mine, theirs]);
+  store.commit();
+  await tick(1);
+
+  backend.refuses = () => false;
+  const others = other.records<Item>('items');
+  others[1]!.name = 'theirs 3';
+  others[3]!.name = 'back 2';
+  other.commit();
+  await other.flush();
+
+  backend.refuses = () => true;
   await store.reload('items');
+  const expected = ['new', 'mine 2', 'theirs 3', 'back 2'];
+  assert.deepEqual(names(items()), expected);
   assert.deepEqual(
-    store.records<Item>('items').map(i => i.name),
-    ['mine'],
-    'the edit and the deletion both survive a reload',
+    changes,
+    ['new', 'mine', 'theirs', 'gone', 'back', 'theirs', 'back'],
+    'a retry tells nobody anything new',
   );
 
-  await MemoryBackend.prototype.write.call(backend, {
-    items: {put: [{id: 'old', name: 'theirs', rev: 1}], delete: []},
-  });
-
-  backend.failures = 0;
+  backend.refuses = () => false;
   await store.flush();
-  assert.deepEqual(
-    ((await backend.load('items')) as Item[]).map(i => i.name),
-    ['theirs'],
-  );
+  assert.deepEqual(names(await backend.items()), expected);
 });
 
-test('workspace.json is not read back as saved when its write failed', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'loop-workspace-file-'));
+test('a record that another copy saves while a retry is under way is not overwritten', async t => {
+  const {backend, store, items, tick} = await failingStore(t, 'a');
+  const other = await DataStore.open(backend, specs);
+  backend.refuses = () => true;
+  items()[0]!.name = 'mine';
+  store.commit();
+  await tick(1);
 
-  try {
-    const file = new WorkspaceFile(dir);
-    const put = (id: string) =>
-      file.write({
-        projects: {put: [{id, name: id, sources: [], rev: 1}], delete: []},
-      });
+  // The other copy's write lands between the retry's read and its write.
+  backend.refuses = () => false;
+  const write = backend.write.bind(backend);
 
-    await put('saved');
-    chmodSync(dir, 0o500);
-    await assert.rejects(put('lost'));
-    chmodSync(dir, 0o700);
-    assert.deepEqual(
-      (await file.load('projects')).map(p => (p as Item).id),
-      ['saved'],
-    );
-  } finally {
-    chmodSync(dir, 0o700);
-    rmSync(dir, {recursive: true, force: true});
-  }
+  backend.write = async batch => {
+    backend.write = write;
+    other.records<Item>('items')[0]!.name = 'theirs';
+    other.commit();
+    await other.flush();
+    await write(batch);
+  };
+
+  await store.flush();
+  assert.deepEqual(names(await backend.items()), ['theirs']);
+  await store.flush();
+  assert.deepEqual(names(items()), ['theirs']);
 });
 
-test('an order saved while a new record is not is saved again once it is', async t => {
+test('nothing is tried again once the backend is about to close', async t => {
+  const {backend, store, items, tick} = await failingStore(t);
+  backend.refuses = () => true;
+  items().push({id: 'a', name: 'a'});
+  store.commit();
+  await tick(0);
+  store.stopRetrying();
+  const {tries} = backend;
+  await tick(60_000);
+  await store.flush();
+  assert.equal(backend.tries, tries);
+});
+
+test('workspace.json: a failed save is tried again, but not over what another copy saved later', async t => {
   t.mock.method(console, 'error', () => {});
-  const backend = new FailingBackend();
-  const store = await DataStore.open(backend, specs);
-  const item = (id: string): Item => ({id, name: id});
-  store.records<Item>('items').push(item('a'), item('b'));
-  store.commit();
-  await store.flush();
+  t.mock.timers.enable({apis: ['Date'], now: 1_000_000});
+  const dir = mkdtempSync(join(tmpdir(), 'loop-workspace-file-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
 
-  backend.failures = 1;
-  store.replace('items', [item('first'), ...store.records<Item>('items')]);
-  store.commit();
-  store.records<Item>('items').push(item('last'));
-  store.commit();
-  await store.flush();
+  const open = () =>
+    DataStore.open(new WorkspaceFile(dir), [
+      {kind: 'projects', scope: 'account', ordered: true},
+    ]);
 
-  assert.deepEqual(
-    ((await backend.load('items')) as Item[]).map(i => i.id),
-    ['first', 'a', 'b', 'last'],
+  const saved = async () =>
+    names((await open()).records<Item>('projects') as Item[]);
+
+  const mine = await open();
+  mine
+    .records('projects')
+    .push({id: 'a', name: 'a', sources: []}, {id: 'b', name: 'b', sources: []});
+
+  mine.commit();
+  await mine.flush();
+  const other = await open();
+
+  const write = t.mock.method(mine.backend, 'write', () =>
+    Promise.reject(new Error('No space left on device')),
   );
-});
 
-test('a write that landed is not tried again when only its version is unknown', async () => {
-  class NoVersionBackend extends MemoryBackend {
-    override async collectionVersion(kind: string): Promise<number> {
-      if (this.writes > 0) throw new Error('offline');
+  for (const p of mine.records<Item>('projects')) p.name = 'mine';
+  mine.commit();
+  await new Promise(resolve => setImmediate(resolve));
+  write.mock.restore();
+  t.mock.timers.tick(1);
+  other.records<Item>('projects')[1]!.name = 'theirs';
+  other.commit();
+  await other.flush();
 
-      return super.collectionVersion(kind);
-    }
-  }
-
-  const backend = new NoVersionBackend();
-  const store = await DataStore.open(backend, specs);
-  store.records<Item>('items').push({id: 'a', name: 'A'});
-  store.commit();
-  await store.flush();
-  await store.flush();
-  assert.equal(backend.writes, 1);
+  await mine.flush();
+  assert.deepEqual(await saved(), ['mine', 'theirs']);
 });

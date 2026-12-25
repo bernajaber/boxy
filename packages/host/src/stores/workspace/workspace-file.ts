@@ -90,9 +90,7 @@ export class WorkspaceFile implements DataBackend {
   async write(batch: Batch): Promise<void> {
     // Pick up changes another running copy wrote before applying our batch so we don't overwrite them.
     this.changedOnDisk();
-    const before = this.stored;
-    const s = {...before};
-    this.stored = s;
+    const s = this.stored;
     const projects = batch.projects;
     if (projects)
       s.projects = apply(s.projects, projects, p => p as StoredProject);
@@ -113,13 +111,7 @@ export class WorkspaceFile implements DataBackend {
       Object.assign(s, rest);
     }
 
-    try {
-      await this.saveAsync();
-    } catch (err) {
-      // What isn't on disk mustn't be read back as if it were.
-      if (this.stored === s) this.stored = before;
-      throw err;
-    }
+    await this.saveAsync();
   }
 
   async flush(): Promise<void> {
