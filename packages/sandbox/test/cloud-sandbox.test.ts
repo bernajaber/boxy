@@ -32,6 +32,23 @@ function originRepo(): string {
   return dir;
 }
 
+test("a glob that matches nothing doesn't drop a command on a cloud machine", async () => {
+  const origin = originRepo();
+  const sandbox = new CloudSandbox({
+    provider: localBoxes(
+      realpathSync(mkdtempSync(path.join(tmpdir(), 'loop-box-'))),
+    ),
+    repos: [{name: 'app', origin: async () => ({url: origin})}],
+    branch: 'loop/t1',
+  });
+
+  const {exitCode, output} = await sandbox.exec(
+    'grep -rl one . --include=*.txt | head',
+  );
+
+  assert.deepEqual({exitCode, output}, {exitCode: 0, output: './a.txt\n'});
+});
+
 test('a cloud sandbox makes its box on first use, clones and works on the thread branch', async () => {
   const origin = originRepo();
   const provider = localBoxes(

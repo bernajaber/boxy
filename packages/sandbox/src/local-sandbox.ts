@@ -33,6 +33,15 @@ import {
 } from './windows-sandbox.ts';
 import {prepareWindowsShellCommand} from './windows-shell.ts';
 
+/**
+ * Agents write commands for bash. zsh drops a whole command when one of its globs matches nothing (an unquoted
+ * `--include=*.ts`), and reads startup files that may replace PATH (nix-darwin's /etc/zshenv does). When they lose a
+ * folder of the app's PATH (`:|` lists those not in `path`), it goes back in front. It comes through a variable, not in
+ * the command, so that `pkill -f` and `ps` don't find program names in every shell.
+ */
+const ZSH_START =
+  'setopt no_nomatch; (( ${#${(s.:.)WERK_APP_PATH}:|path} )) && PATH="$WERK_APP_PATH:$PATH"; unset WERK_APP_PATH; ';
+
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_OUTPUT = 64 * 1024;
 
@@ -410,14 +419,14 @@ export class LocalSandbox implements Sandbox {
                 return proc;
               }
 
-              const [file, args] = this.buildCommand(
+              const [file, args, env] = this.buildCommand(
                 command,
                 sandboxed && this.backend === 'seatbelt',
               );
 
               return spawn(file, args, {
                 cwd,
-                env: commandEnv(process.env),
+                env,
                 stdio: ['ignore', 'pipe', 'pipe'],
                 detached: true,
                 windowsHide: true,
@@ -484,11 +493,14 @@ export class LocalSandbox implements Sandbox {
   private buildCommand(
     command: string,
     sandboxed: boolean,
-  ): [string, string[]] {
+  ): [string, string[], NodeJS.ProcessEnv] {
+    const env = commandEnv(process.env);
+
     if (process.platform === 'win32') {
       return [
         process.env.ComSpec ?? 'cmd.exe',
         ['/d', '/s', '/c', `"${command}"`],
+        env,
       ];
     }
 
@@ -497,7 +509,12 @@ export class LocalSandbox implements Sandbox {
         ? process.env.SHELL
         : '/bin/sh';
 
-    if (!sandboxed) return [shell, ['-c', command]];
+    if (path.basename(shell) === 'zsh') {
+      command = ZSH_START + command;
+      env.WERK_APP_PATH = env.PATH;
+    }
+
+    if (!sandboxed) return [shell, ['-c', command], env];
 
     return [
       SEATBELT_BIN,
@@ -507,6 +524,7 @@ export class LocalSandbox implements Sandbox {
         [...this.mounts, ...[...this.allowed].map(d => ({name: d, path: d}))],
         this.network,
       ),
+      env,
     ];
   }
 }
