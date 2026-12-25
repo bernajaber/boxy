@@ -430,7 +430,7 @@ export function ServerRow({
         </form>
       )}
 
-      {(open === 'sign-in-file' ||
+      {((open === 'sign-in-file' && takesClient) ||
         (open === 'n8n-only' && !missingClient && n8nOnly)) &&
         !readOnly && (
           <div className="ml-11 flex flex-col gap-2">
