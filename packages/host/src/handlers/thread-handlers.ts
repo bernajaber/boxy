@@ -601,17 +601,36 @@ export function threadHandlers(
       run(session.handle(msg));
     },
 
-    async sendMessage({text, attachments, intent, freshWorktree, typed}) {
+    async sendMessage({to, text, attachments, intent, freshWorktree, typed}) {
       // Read before waiting on images or worktree creation, so the message goes where the user sent it even if they switch meanwhile.
-      let threadId = store.activeThreadId;
+      let threadId =
+        typeof to === 'object' ? null : (to ?? store.activeThreadId);
+
+      if (threadId && !store.thread(threadId))
+        throw new Error('Thread not found.');
       const stop = ctx.stopSignal(threadId);
       // The guess at this message is used up (or wasn't it); one still coming back is stale.
       if (threadId) ctx.promptSuggestions.clear(threadId);
-      const projectId = store.activeProjectId;
-      const draftWorktreeId = store.draftWorktreeId;
-      const placement = ctx.env.cloudOnly ? 'cloud' : store.draftPlacement;
-      const draftParentId = store.draftParentId;
-      const draftGroupId = store.draftGroupId;
+      const page =
+        typeof to === 'object'
+          ? to
+          : {
+              projectId: store.activeProjectId,
+              worktreeId: store.draftWorktreeId,
+              placement: store.draftPlacement,
+              parentId: store.draftParentId,
+              groupId: store.draftGroupId,
+            };
+
+      const {projectId, parentId: draftParentId, groupId: draftGroupId} = page;
+      const placement = ctx.env.cloudOnly ? 'cloud' : page.placement;
+      const onPage = () =>
+        store.activeProjectId === projectId &&
+        !store.activeThreadId &&
+        store.draftWorktreeId === page.worktreeId &&
+        store.draftParentId === draftParentId &&
+        store.draftGroupId === draftGroupId;
+
       const prepared = await prepareAttachments(attachments);
       if (stop.aborted) return false;
       const created = !threadId;
@@ -621,8 +640,10 @@ export function threadHandlers(
       if (!threadId) {
         // A blank thread becomes real with its first message.
         if (!projectId) throw new Error('Create a project to start.');
-        ctx.runtime(projectId, null);
-        let worktreeId = draftWorktreeId ?? undefined;
+        if (!store.project(projectId)) throw new Error('Project not found.');
+        // Says early why the agent can't run there, for the page that's open; for another, starting the turn does.
+        if (onPage()) ctx.runtime(projectId, null);
+        let worktreeId = page.worktreeId ?? undefined;
 
         // A sub-thread works where its parent does, so it never moves to a worktree of its own.
         if (
@@ -693,14 +714,7 @@ export function threadHandlers(
 
       if (created) {
         // Only switch to the new thread if the user is still on the blank draft they sent from; don't yank them back if they navigated away while a worktree was being created.
-        const stillOnDraft =
-          store.activeProjectId === projectId &&
-          !store.activeThreadId &&
-          store.draftWorktreeId === draftWorktreeId &&
-          store.draftParentId === draftParentId &&
-          store.draftGroupId === draftGroupId;
-
-        if (stillOnDraft) ctx.activate(projectId, threadId);
+        if (onPage()) ctx.activate(projectId, threadId);
         else ctx.broadcastWorkspace();
       } else {
         await claim(threadId);
