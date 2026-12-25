@@ -1359,7 +1359,7 @@ export class AppContext {
   stopTurn(threadId: string | null): void {
     this.stops.get(threadId)?.abort();
     this.stops.delete(threadId);
-    if (threadId) this.threads.liveSession(threadId)?.cancel();
+    if (threadId) this.threads.cancel(threadId);
   }
 
   /** The turn runs now, or couldn't start: then no end of it sets off a git change that waited for it. */

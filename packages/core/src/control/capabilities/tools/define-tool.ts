@@ -17,6 +17,7 @@ import type {Authorization} from '../../policy/approval-flow.ts';
 import type {Decision} from '../../policy/approval-policy.ts';
 import type {ReviewProfile} from '../../review-profile.ts';
 import type {HistoryAccess} from '../history-tool.ts';
+import type {Tools} from './registry.ts';
 
 /**
  * What a tool's approval check gets: the policy and a read-only look at the workspace. It decides; it can't write files
@@ -67,6 +68,8 @@ export interface RunContext {
     toolName: string,
     signal?: AbortSignal,
   ) => Promise<Authorization>;
+  /** What the thread may do and use now, for a script that goes on after its turn. */
+  now?: () => Promise<Rights & {tools: Tools}>;
   /**
    * Whether a call inside this one (e.g. in `run_script`) has to wait until the model has read the memory rules for it.
    * Named in the result's `meta.heldCalls`, it gets them to the model.
@@ -77,6 +80,9 @@ export interface RunContext {
   /** Access to this thread's raw history (and optional cross-thread reader) for `run_script`'s `history.*` API. */
   history?: HistoryAccess;
 }
+
+/** What a call may do: where it runs, and who allows it. */
+type Rights = Pick<RunContext, 'sandbox' | 'askApproval' | 'authorizeTool'>;
 
 /**
  * A run context that can start child runs, for tools whose execution is another loop (subagents). The session passes

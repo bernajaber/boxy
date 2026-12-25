@@ -159,12 +159,8 @@ export async function composeMods(ctx: AppContext): Promise<ModManager> {
 
       return undefined;
     },
-    respondApproval: (threadId, msg) => {
-      const session = ctx.threads.liveSession(threadId);
-      if (!session) throw new Error('Approval is no longer active.');
-
-      return session.handle(msg);
-    },
+    respondApproval: async (threadId, msg) =>
+      (await ctx.threads.session(threadId)).handle(msg),
     saveAttachment: (threadId, input) =>
       saveAttachment(
         ctx.store.attachmentsDir(threadId),

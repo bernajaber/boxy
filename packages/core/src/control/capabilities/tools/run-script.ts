@@ -110,6 +110,12 @@ interface BgScriptRecord {
 /** Background scripts by the process they run in, as a session that loads its tools again gets a new `run_script`. */
 const bgScriptsOf = new WeakMap<ScriptProcess, Map<string, BgScriptRecord>>();
 
+type Namespaces = () => ReadonlyMap<string, ToolNamespace>;
+const NO_NAMESPACES: Namespaces = () => new Map();
+
+/** What each `run_script` can call, for a script of an earlier one that is still running. */
+const namespacesOf = new WeakMap<Tool, Namespaces>();
+
 const countLines = (s: string) =>
   s === '' ? 0 : s.replace(/\n$/, '').split('\n').length;
 
@@ -251,7 +257,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
     return map;
   };
 
-  return toolFromDef({
+  const tool = toolFromDef({
     description:
       'Run an async JavaScript program to execute multi-step coding, search, edit, shell, or MCP workflows in ONE step so large raw payloads never bloat context. ' +
       'All `fs.*`, `sh`, `call`, `bg.*`, and `history.*` helpers are async - always `await` them. Inside the script you have: ' +
@@ -440,18 +446,53 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           }
         };
 
-        const {askApproval, authorizeTool} = ctx;
+        const isBackground = deadline === undefined;
+        let {askApproval, authorizeTool} = ctx;
+        let namespaces: Namespaces = currentByName;
+
+        /** A script in the background may do and use what its thread may by now. */
+        const follow = async () => {
+          if (!isBackground || !ctx.now) return;
+          const now = await ctx.now();
+          ({askApproval, authorizeTool} = now);
+          scriptCtx.sandbox = shCtx.sandbox = now.sandbox;
+          namespaces = namespacesOf.get(now.tools.run_script!) ?? NO_NAMESPACES;
+        };
 
         // Only sh() gets the thread's jobs (see shCtx); nested catalog tools run without them.
         const scriptCtx: RunContext = {
           ...ctx,
           signal: scriptSignal,
           // A card closes with the script that asked, which can end before its turn or outlive it.
-          askApproval: askApproval && (gate => askApproval(gate, scriptSignal)),
+          askApproval:
+            askApproval && (gate => askApproval!(gate, scriptSignal)),
           authorizeTool:
             authorizeTool &&
-            ((tool, input, name) =>
-              authorizeTool(tool, input, name, scriptSignal)),
+            (async (tool, input, name) => {
+              await follow();
+              const asked = scriptCtx.sandbox;
+              const shut = (tool.policy.paths?.(input) ?? []).map(path => ({
+                path,
+                folder: asked.outsideFolder?.(path),
+              }));
+
+              const auth = await authorizeTool!(
+                tool,
+                input,
+                name,
+                scriptSignal,
+              );
+
+              // A card can have waited long enough for them to change again.
+              await follow();
+
+              // The folders that the call was let into, and only those, are open where the script runs now too.
+              for (const {path, folder} of shut)
+                if (folder && !asked.outsideFolder?.(path))
+                  scriptCtx.sandbox.allowFolder?.(folder);
+
+              return auth;
+            }),
           jobs: undefined,
           onOutput: onOutput ?? (() => {}),
         };
@@ -466,7 +507,6 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           steered: undefined,
         };
 
-        const isBackground = deadline === undefined;
         // Scale the deadline reserve for short scripts (timeout_ms down to 1s) so they can still start a command,
         // while normal scripts keep the full DEADLINE_MARGIN_MS buffer.
         const deadlineMargin = Math.min(
@@ -572,20 +612,15 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           return call[0].run(input, runCtx);
         };
 
-        const runNamespaceTool = async (
-          namespace: string,
-          toolName: string,
-          args: Record<string, unknown> = {},
-        ): Promise<unknown> => {
-          bumpCalls();
-          const byName = currentByName();
+        const findTool = async (namespace: string, toolName: string) => {
+          const byName = namespaces();
           const ns =
             byName.get(namespace) ??
             [...byName.values()].find(n => n.aliases?.includes(namespace));
 
           if (!ns) {
             throw new Error(
-              `Unknown namespace "${namespace}". Available: ${[...currentByName().keys()].join(', ') || '(none)'}`,
+              `Unknown namespace "${namespace}". Available: ${[...byName.keys()].join(', ') || '(none)'}`,
             );
           }
 
@@ -599,6 +634,18 @@ export function runScriptTool(options: RunScriptOptions = {}) {
                 `Unknown tool "${toolName}" in namespace "${namespace}". Available: ${Object.keys(ns.tools).join(', ')}`,
             );
           }
+
+          return {ns, canonicalTool, tool};
+        };
+
+        const runNamespaceTool = async (
+          namespace: string,
+          toolName: string,
+          args: Record<string, unknown> = {},
+        ): Promise<unknown> => {
+          bumpCalls();
+          await follow();
+          const {ns, canonicalTool, tool} = await findTool(namespace, toolName);
 
           const normalizedArgs =
             args === undefined || args === null
@@ -640,8 +687,10 @@ export function runScriptTool(options: RunScriptOptions = {}) {
             );
           }
 
+          // The thread can have lost it while its card waited.
+          const {tool: now} = await findTool(namespace, toolName);
           const raw = await track(`${namespace}.${toolName}`, () =>
-            tool.run(parsed.input, nestedCtx),
+            now.run(parsed.input, nestedCtx),
           );
 
           if (raw.images?.length) {
@@ -1976,4 +2025,8 @@ export function runScriptTool(options: RunScriptOptions = {}) {
       }
     },
   });
+
+  namespacesOf.set(tool, currentByName);
+
+  return tool;
 }

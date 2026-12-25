@@ -4,6 +4,7 @@ import {
   type ExtraTools,
   estimateContextBreakdown,
   harnessSessionOptions,
+  type Cards,
   Jobs,
   ScriptProcess,
   MEMORY_EVENT,
@@ -210,6 +211,10 @@ export const KEEP_LOADED = 16;
 /** How much saved thread the recently used ones may add up to; a few very long threads count for many short ones. */
 const LOADED_BYTES = 48 * 1024 * 1024;
 
+/** The number for an event that no session of the thread gives one. */
+const nextSeq = (t: LiveThread): number =>
+  Math.max(t.events.at(-1)?.seq ?? -1, t.minNextSeq ?? -1) + 1;
+
 /**
  * Owns the sessions of recently opened threads, and keeps their history and events saved: a running turn step by
  * step in its journal, so a crash or quit loses at most the step in progress, and the whole thread when the turn ends.
@@ -220,6 +225,8 @@ export class ThreadRegistry {
   private readonly jobs = new Map<string, Jobs>();
   /** Where each thread's scripts run, for as long as `jobs`: a script can be left running in the background too. */
   private readonly scripts = new Map<string, ScriptProcess>();
+  /** Each thread's cards waiting for an answer: one that a background script shows can outlive its session too. */
+  private readonly cards = new Map<string, Cards>();
   /** Like jobs, saved output grants survive session rebuilds and live-thread eviction. */
   private readonly outputFiles = new Map<string, Set<string>>();
   /** How each thread's most recent turn ended in this host run, so the UI knows whether a finish was positive or negative. */
@@ -282,7 +289,7 @@ export class ThreadRegistry {
 
     try {
       if (!(await recovery)) return;
-      t?.session?.dispose();
+      this.letGo(id, t);
       this.live.delete(id);
       this.releaseScripts();
       this.tailCache.delete(id);
@@ -763,9 +770,7 @@ export class ThreadRegistry {
         sessionId: threadId,
         key,
         message,
-        seq:
-          t.session?.reserveEventSeq() ??
-          Math.max(t.events.at(-1)?.seq ?? -1, t.minNextSeq ?? -1) + 1,
+        seq: t.session?.reserveEventSeq() ?? nextSeq(t),
       };
 
       const events = [...t.events, event];
@@ -820,6 +825,8 @@ export class ThreadRegistry {
     if (t.session) return t.session;
     const files = this.outputFiles.get(threadId) ?? new Set<string>();
     this.outputFiles.set(threadId, files);
+    const cards: Cards = this.cards.get(threadId) ?? new Map();
+    this.cards.set(threadId, cards);
     const {
       model,
       modelId,
@@ -871,7 +878,7 @@ export class ThreadRegistry {
       harness.modelId,
     );
 
-    t.session = new Session({
+    const session: Session = new Session({
       ...harness,
       ...(this.deps.ephemeral && {ephemeral: true}),
       ...((readOnlyEphemeral || this.deps.reviewProfile) && {
@@ -883,6 +890,8 @@ export class ThreadRegistry {
       sandbox,
       jobs: this.jobsOf(threadId),
       scripts: this.scriptsOf(threadId),
+      cards,
+      current: () => this.session(threadId),
       readAttachment: attachmentReader(
         this.deps.store.attachmentsDir(threadId),
       ),
@@ -924,7 +933,7 @@ export class ThreadRegistry {
       history,
       ...(initialContextTokens !== undefined && {initialContextTokens}),
       loadThreadHistory: this.threadHistoryReader(),
-      firstSeq: Math.max(t.events.at(-1)?.seq ?? -1, t.minNextSeq ?? -1) + 1,
+      firstSeq: nextSeq(t),
       // Read at each turn: the policy and other app-wide settings change without the session being rebuilt.
       runtime: () =>
         changedTurnRuntime(
@@ -939,7 +948,14 @@ export class ThreadRegistry {
           ),
           this.live.get(threadId)?.events ?? [],
         ),
-      onEvent: event => this.onSessionEvent(threadId, event),
+      onEvent: event => {
+        const now = this.live.get(threadId);
+
+        // The card of a script that this session left running closes after another one took its place.
+        if (now && now.session !== session)
+          event.seq = now.session?.reserveEventSeq() ?? nextSeq(now);
+        this.onSessionEvent(threadId, event);
+      },
       onCheckpoint: checkpoint => this.journal(threadId, checkpoint),
       memory: {
         ...(typeof harness.memory === 'object' && harness.memory),
@@ -978,7 +994,9 @@ export class ThreadRegistry {
       ...(meta.reviewOf && reviewerSession),
     });
 
-    return t.session;
+    t.session = session;
+
+    return session;
   }
 
   /** What the model is sent in this thread: the current system prompt and tools, and the conversation so far. */
@@ -1079,6 +1097,25 @@ export class ThreadRegistry {
     return n;
   }
 
+  /** Stops the thread's turn, and refuses its cards: those of a background script are there without a turn too. */
+  cancel(id: string): void {
+    this.live.get(id)?.session?.cancel();
+    this.refuseCards(id, 'Cancelled by user');
+  }
+
+  private refuseCards(id: string, note: string): void {
+    const cards = this.cards.get(id);
+    for (const answer of cards?.values() ?? []) answer({approved: false, note});
+    cards?.clear();
+  }
+
+  /** Closes this copy of a thread, as a newer one is saved: the cards it shows aren't in that one, to be answered. */
+  private letGo(id: string, t: LiveThread | undefined): void {
+    if (!t) return;
+    this.refuseCards(id, 'The thread was changed elsewhere');
+    t.session?.dispose();
+  }
+
   /** Stops a thread's background commands and scripts, e.g. when it's archived. */
   stopJobs(id: string): void {
     this.jobs.get(id)?.stopAll();
@@ -1091,6 +1128,7 @@ export class ThreadRegistry {
     this.jobs.delete(id);
     this.scripts.get(id)?.dispose();
     this.scripts.delete(id);
+    this.cards.delete(id);
     this.outputFiles.delete(id);
     const session = this.live.get(id)?.session;
     session?.cancel();
@@ -1301,7 +1339,7 @@ export class ThreadRegistry {
           !live.session?.running &&
           !live.writing
         ) {
-          live.session?.dispose();
+          this.letGo(id, live);
           this.live.delete(id);
           this.releaseScripts();
         }
@@ -1425,7 +1463,7 @@ export class ThreadRegistry {
         return current;
 
       this.tailCache.delete(id);
-      current?.session?.dispose();
+      this.letGo(id, current);
       this.live.set(id, t);
 
       if (!t.missesTurn) {
@@ -1509,7 +1547,9 @@ export class ThreadRegistry {
     if (event.type === 'approval.request') t.asking.add(event.requestId);
     else if (event.type === 'approval.resolved')
       t.asking.delete(event.requestId);
-    else if (event.type === 'turn.finished') t.asking.clear();
+    // A script that goes on after the turn can still have a card open.
+    else if (event.type === 'turn.finished')
+      t.asking = new Set(this.cards.get(threadId)?.keys());
 
     // Still waiting while any card is open, whatever else the turn does meanwhile (a background command's output, a
     // parallel call finishing, a subagent working). With none open it's busy only during a turn: the card of a background
