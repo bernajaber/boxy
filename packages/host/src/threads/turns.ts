@@ -5,6 +5,8 @@ import {pathspecs} from '../git/snapshot.ts';
 export const DEFAULT_MAX_DIFF_FILE_BYTES = 1024 * 1024;
 
 const ZERO = /^0+$/;
+/** Paths given to one git command, so they fit on a command line. */
+const PATHS_PER_COMMAND = 100;
 
 /** A file a turn changed that its diff leaves out, because it's too big to carry. */
 export interface NotCarried {
@@ -55,15 +57,37 @@ export async function turnDiff({
 
   const parts = raw.split('\0').filter(Boolean);
   const files: string[] = [];
+  const present: string[] = [];
   const notCarried: NotCarried[] = [];
 
   for (let i = 0; i + 1 < parts.length; i += 2) {
     const blob = parts[i]!.split(' ')[3] ?? '';
     const path = parts[i + 1]!;
     files.push(path);
-    if (!blob || ZERO.test(blob)) continue;
-    const bytes = Number(await host.git(root, ['cat-file', '-s', blob]));
-    if (bytes > maxFileBytes) notCarried.push({path, blob, bytes});
+    // Not a deleted file: a folder in its place would be listed whole.
+    if (!ZERO.test(blob)) present.push(path);
+  }
+
+  for (let i = 0; i < present.length; i += PATHS_PER_COMMAND) {
+    const listed = await host.git(root, [
+      '--literal-pathspecs',
+      'ls-tree',
+      '-l',
+      '-z',
+      '--full-tree',
+      to,
+      '--',
+      ...present.slice(i, i + PATHS_PER_COMMAND),
+    ]);
+
+    for (const line of listed.split('\0').filter(Boolean)) {
+      const tab = line.indexOf('\t');
+      const [, , blob = '', size] = line.slice(0, tab).split(/ +/);
+      // A submodule has "-" for its size.
+      const bytes = Number(size);
+      if (bytes > maxFileBytes)
+        notCarried.push({path: line.slice(tab + 1), blob, bytes});
+    }
   }
 
   if (files.length === notCarried.length) return {patch: '', files, notCarried};
