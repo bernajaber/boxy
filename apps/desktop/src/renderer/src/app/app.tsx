@@ -1317,7 +1317,7 @@ export function App() {
   const currentModFocusContext = useLatest(modFocusContext);
   const openModBrowserTab = useCallback(
     async (origin: string | undefined, url: unknown) => {
-      if (!local) throw new Error('Browser tabs require Werk desktop.');
+      if (!local) throw new Error('Browser tabs require Boxy desktop.');
       if (!origin || origin !== threadId)
         throw new Error('Open a local thread first.');
       await openModTab(url, {

@@ -50,7 +50,7 @@ const PERMISSION_LABELS: Record<ModPermission, string> = {
   'bots.prompt': 'Add instructions to bots',
   'ui.slots': 'Add panels, pages, badges, and commands to Boxy',
   'browser.open':
-    'Open local URLs in your signed-in Werk browser without another prompt',
+    'Open local URLs in your signed-in Boxy browser without another prompt',
   'workspace.read': 'Read workspace and thread metadata',
   'mcp.read': 'Read data from connected MCP apps',
   network: 'Connect to the internet',
