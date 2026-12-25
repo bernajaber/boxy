@@ -102,6 +102,7 @@ test('a refused turn is still starting until its lease is back', async () => {
     startingTurns: new Set<string>(),
     threads: {
       running: () => false,
+      recoverTurn: async () => {},
       session: () => Promise.reject(new Error('No models are enabled.')),
     },
     store: {
