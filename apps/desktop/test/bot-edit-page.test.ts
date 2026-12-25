@@ -2,7 +2,9 @@
 import assert from 'node:assert/strict';
 import {before, test} from 'node:test';
 
+import {formatBotShareJson} from '@n8n-werk/protocol/host-api/bot-share';
 import type {Bot, BotInput, BotsView} from '@n8n-werk/protocol/host-api/bots';
+import {describeSchedule} from '@n8n-werk/protocol/host-api/schedule';
 import {type ComponentType, createElement} from 'react';
 
 import {load, openHost, render, settle, type} from './page.ts';
@@ -23,6 +25,13 @@ const scout: BotInput = {
   policy: 'ask',
   routines: [],
 };
+
+const click = (selector: string, words: string) =>
+  settle(() =>
+    [...document.querySelectorAll<HTMLElement>(selector)]
+      .find(el => el.textContent?.includes(words))!
+      .click(),
+  );
 
 /** The settings page of a bot on a real host that knows the apps Gmail and Linear. */
 async function openSettings({
@@ -78,9 +87,16 @@ async function openSettings({
 
       return {
         ...page,
+        /** Shows the bot as the host has it now, as a push from it does. */
+        refresh: async () => page.rerender(await node()),
         rename: (name: string) =>
           type(page.find<HTMLInputElement>('input[aria-label="Name"]')!, name),
         press: (label: string) => settle(() => page.button(label).click()),
+        /** Chooses an option of a menu. */
+        async pick(menu: string, option: string) {
+          await click('button', menu);
+          await click('[role="menuitemradio"]', option);
+        },
       };
     },
   };
@@ -145,5 +161,100 @@ test('a bot keeps an app that is off until the user removes it', async () => {
   const {mcpServers, access} = (await s.saved())!;
   assert.deepEqual(mcpServers, ['linear']);
   assert.deepEqual(access, {linear: 'read', browser: 'auto'});
+  await page.unmount();
+});
+
+test('what changed while the page was open stays, except for what the user changed there', async () => {
+  const daily = {kind: 'daily', time: '09:00'} as const;
+  const soon = new Date(Date.now() + 2 * 24 * 60 * 60_000);
+  const s = await openSettings({
+    bot: {
+      ...scout,
+      routines: [
+        {
+          prompt: 'Once',
+          schedule: {
+            kind: 'once',
+            date: soon.toISOString().slice(0, 10),
+            time: '12:00',
+          },
+          enabled: true,
+        },
+        {prompt: 'Daily', schedule: daily, enabled: true},
+      ],
+    },
+  });
+
+  /** What muting it, and then a run of its one-off, leave behind. */
+  const meanwhile = async () => {
+    await s.call('muteBot', s.id, true);
+    const {routines} = (await s.saved())!;
+    await s.call('saveBot', s.id, {
+      ...scout,
+      access: {...scout.access, linear: 'ask'},
+      muted: true,
+      routines: routines.filter(r => r.prompt !== 'Once'),
+    });
+  };
+
+  const page = await s.open();
+  await page.rename('Scout 2');
+  await settle(() =>
+    page.find(`[aria-label="${describeSchedule(daily)}"]`)!.click(),
+  );
+
+  await page.pick('What it may do in the browser', 'Reads only');
+  await meanwhile();
+  await page.refresh();
+  await page.press('Save');
+  const {name, muted, access, routines} = (await s.saved())!;
+  assert.deepEqual({name, muted}, {name: 'Scout 2', muted: true});
+  assert.deepEqual(access, {gmail: 'auto', linear: 'ask', browser: 'read'});
+  assert.deepEqual(
+    routines.map(r => [r.prompt, r.enabled]),
+    [['Daily', false]],
+  );
+
+  await page.unmount();
+});
+
+test('what one app may do changes nothing about the other apps', async () => {
+  const s = await openSettings({bot: scout});
+  const page = await s.open();
+  await page.pick('What it may do in gmail', 'Reads only');
+  await s.call('saveBot', s.id, {
+    ...scout,
+    mcpServers: ['gmail'],
+    access: {gmail: 'auto'},
+  });
+
+  await page.refresh();
+  await page.press('Save');
+  const {mcpServers, access} = (await s.saved())!;
+  assert.deepEqual(mcpServers, ['gmail']);
+  assert.deepEqual(access, {gmail: 'read', browser: 'auto'});
+  await page.unmount();
+});
+
+test('an imported bot brings nothing from the form it replaces', async () => {
+  const s = await openSettings({
+    start: {...scout, access: {gmail: 'auto', browser: 'read'}},
+  });
+
+  const page = await s.open();
+  await page.pick('What it may do in linear', 'Does it all');
+  await page.press('Import bot');
+  await type(
+    document.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Bot JSON"]',
+    )!,
+    formatBotShareJson({...scout, name: 'Shared', access: {}})!,
+  );
+
+  await click('button', 'Review & import');
+  await page.press('Create bot');
+  const {name, access} = (await s.saved())!;
+  assert.equal(name, 'Shared');
+  assert.deepEqual(access, {gmail: 'ask', linear: 'ask', browser: 'auto'});
   await page.unmount();
 });
