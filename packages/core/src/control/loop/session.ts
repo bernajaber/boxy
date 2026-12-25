@@ -830,9 +830,7 @@ export class Session {
       this.overflowed = false;
 
       if (over) {
-        condenseFailed = !(await this.memory.condense(turnStart, abort.signal));
-        if (abort.signal.aborted)
-          throw abort.signal.reason ?? new Error('Cancelled');
+        condenseFailed = !(await this.memory.condense(turnStart));
       }
 
       const resumed = await this.memory.resume(
@@ -886,7 +884,6 @@ export class Session {
           // is taken back so repeated clicks don't pile dead turns into the history.
           if (step === 0 && intent?.kind === 'resume') {
             this.messages.length = turnStart;
-            this.memory.tookBack();
             this.changedFrom(turnStart);
             this.checkpoint();
 
@@ -1161,6 +1158,7 @@ export class Session {
             )
           : new Map<string, ToolResultMeta>();
 
+        abort.signal.throwIfAborted();
         await this.watch?.afterTools();
         const order = new Map(calls.map((c, i) => [c.toolCallId, i]));
         pending.sort(
@@ -1215,6 +1213,7 @@ export class Session {
         this.messages.push(toldChanged ? withTold(results, told) : results);
         this.checkpoint();
         const steered = await this.takeSteers();
+        abort.signal.throwIfAborted();
 
         if (steered) {
           readLoop?.reset();
@@ -1234,7 +1233,6 @@ export class Session {
         this.seq === quietSeq
       ) {
         this.messages.length = turnStart;
-        this.memory.tookBack();
         this.changedFrom(turnStart);
         this.checkpoint();
 

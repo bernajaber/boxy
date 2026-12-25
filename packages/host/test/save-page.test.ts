@@ -153,6 +153,22 @@ test("a canvas page gets the kit's font, and a diagram library only when it draw
   assert.ok(!drawn.includes('rokura-preview://kit/mermaid.js'));
   assert.ok(drawn.includes(Buffer.from('MERMAID').toString('base64')));
   assert.ok(drawn.includes('rokura-preview://kit/elk.js'));
+
+  // Every kit call that lays out boxes and arrows brings the layout library.
+  for (const call of [
+    'canvas.diagram("#el", graph)',
+    'canvas.flowchart("#el", graph)',
+    'canvas.compare("#el", {before: {diagram: graph}, after: {html: ""}})',
+  ]) {
+    writeFileSync(
+      join(root, 'index.html'),
+      canvasDocument('Boxes', `<div id="el"></div><script>${call}</script>`),
+    );
+
+    const boxes = await standalonePage(root, 'index.html', kitDir);
+    assert.ok(boxes.includes(Buffer.from('ELK').toString('base64')), call);
+    assert.ok(!boxes.includes('rokura-preview://kit/elk.js'), call);
+  }
 });
 
 test('savePage asks where in Downloads under the title and writes the page there', async () => {

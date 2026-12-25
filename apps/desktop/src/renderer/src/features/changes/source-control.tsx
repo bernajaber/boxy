@@ -88,6 +88,11 @@ import {moveTabFocus} from '@/lib/tab-keys';
 import {telemetry} from '@/lib/telemetry';
 import {cn} from '@/lib/utils';
 
+import {
+  setCommitDraft,
+  suggestCommitDraft,
+  useCommitDraft,
+} from './commit-drafts';
 import {CommitTimeline, CompareBase, SectionHeading} from './commit-timeline';
 import {DiffMeter, LineStat} from './diff-meter';
 
@@ -101,7 +106,11 @@ import {
   sourceControlMenuItems,
 } from './source-control-action';
 import {PrTabStatus, SourceControlPrTab} from './source-control-pr';
-import {useBranchComparison, usePlaceStatus} from './use-branch-data';
+import {
+  refreshPrs,
+  useBranchComparison,
+  usePlaceStatus,
+} from './use-branch-data';
 import {type FileStatus, type LoadedDiff, lineStats} from './use-file-diffs';
 import type {GitActions} from './use-git-state';
 import {useIndex} from './use-index';
@@ -320,13 +329,9 @@ export const SourceControl = memo(function SourceControl({
   const [showBranch, setShowBranch] = useState(true);
   const [showUnpushed, setShowUnpushed] = useState(true);
   const [showOrigin, setShowOrigin] = useState(false);
-  const [message, setMessage] = useState('');
-  const generatedMessageRef = useRef(false);
-  const [note, setNote] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<Notice | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [fetching, setFetching] = useState(false);
-  const [writing, setWriting] = useState(false);
   const [filter, setFilter] = useState('');
   const [stagedMenuPath, setStagedMenuPath] = useState<string | null>(null);
   const [workingMenuPath, setWorkingMenuPath] = useState<string | null>(null);
@@ -343,6 +348,19 @@ export const SourceControl = memo(function SourceControl({
         ? at
         : `${at.projectId}:${at.worktreeId ?? ''}`
       : null;
+
+  const {text: message, generated, writing} = useCommitDraft(checkoutKey);
+  // What an action says belongs to the checkout it ran in, which may not be the one on screen when it's done.
+  const [noted, setNoted] = useState({
+    key: checkoutKey,
+    text: null as string | null,
+  });
+
+  const note = noted.key === checkoutKey ? noted.text : null;
+  const setNote = useCallback(
+    (text: string | null) => setNoted({key: checkoutKey, text}),
+    [checkoutKey],
+  );
 
   const {log, pr: branchPr} = useBranchComparison(
     at,
@@ -394,16 +412,14 @@ export const SourceControl = memo(function SourceControl({
 
   const writeMessage = async () => {
     if (!threadId) return;
-    setWriting(true);
     setNote(null);
 
     try {
-      setMessage(await host.suggestCommitMessage(threadId));
-      generatedMessageRef.current = true;
+      await suggestCommitDraft(checkoutKey, () =>
+        host.suggestCommitMessage(threadId),
+      );
     } catch (err) {
       setNote(ipcErrorMessage(err));
-    } finally {
-      setWriting(false);
     }
   };
 
@@ -530,12 +546,11 @@ export const SourceControl = memo(function SourceControl({
   const commit = async () => {
     if (await git.commitStaged(message)) {
       telemetry.track('commit_created', {
-        generated_message: generatedMessageRef.current,
+        generated_message: generated,
         source: 'user',
       });
 
-      generatedMessageRef.current = false;
-      setMessage('');
+      setCommitDraft(checkoutKey, {text: '', generated: false});
     }
   };
 
@@ -620,12 +635,11 @@ export const SourceControl = memo(function SourceControl({
       case 'commit-push':
         if (await git.commitStaged(message)) {
           telemetry.track('commit_created', {
-            generated_message: generatedMessageRef.current,
+            generated_message: generated,
             source: 'user',
           });
 
-          generatedMessageRef.current = false;
-          setMessage('');
+          setCommitDraft(checkoutKey, {text: '', generated: false});
 
           return git.push();
         }
@@ -865,7 +879,7 @@ export const SourceControl = memo(function SourceControl({
           : null,
       );
     },
-    [gitDiscard],
+    [gitDiscard, setNote],
   );
 
   const discardOne = useCallback(
@@ -1314,7 +1328,9 @@ export const SourceControl = memo(function SourceControl({
               placeholder="Write a commit message…"
               rows={4}
               value={message}
-              onChange={e => setMessage(e.target.value)}
+              onChange={e =>
+                setCommitDraft(checkoutKey, {text: e.target.value})
+              }
               onKeyDown={e => {
                 if (isShortcut('submit-field', e)) {
                   e.preventDefault();
@@ -1872,6 +1888,10 @@ export const SourceControl = memo(function SourceControl({
             place={place}
             threadId={threadId}
             checks={checks}
+            onCreated={() => {
+              void checks.reload();
+              refreshPrs();
+            }}
             branchPr={branchPr}
             onReviewBranch={
               onReviewBranch && branchFiles.length > 0
