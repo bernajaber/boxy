@@ -272,9 +272,9 @@ export class ServerSql implements Sql {
     url: string,
     schema?: string,
     accountId?: string,
-    options?: {createSchema?: boolean},
+    options?: {createSchema?: boolean; max?: number},
   ) {
-    this.shared = new SharedPgPool(url, {max: 8});
+    this.shared = new SharedPgPool(url, {max: options?.max ?? 8});
     const createSchema = options?.createSchema ?? Boolean(schema);
     this.inner = accountId
       ? this.shared.forAccount(accountId, schema, {createSchema})

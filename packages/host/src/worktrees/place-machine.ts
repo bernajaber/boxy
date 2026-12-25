@@ -13,6 +13,7 @@ import {gitRoots} from '../git/branch-sync';
 import {type Git, localRepos} from '../git/git';
 import {logger} from '../log';
 import type {StoredProject} from '../stores/workspace-store';
+import {parseWslUncPath, toWslUncPath} from '../wsl/wsl';
 import type {WorktreeDir} from './worktrees';
 
 const log = logger('worktrees');
@@ -78,6 +79,14 @@ export function placeMachine(
  * subfolder per repository); in each repository's `.worktrees` folder, or in a folder the user picked, under a folder
  * named for the branch.
  */
+function uniqueRepoName(base: string, used: Set<string>): string {
+  let n = base;
+  for (let i = 2; used.has(n); i++) n = `${base}-${i}`;
+  used.add(n);
+
+  return n;
+}
+
 function localPlace(
   dataDir: string,
   p: StoredProject,
@@ -85,17 +94,65 @@ function localPlace(
   branch: string,
 ): WorktreeDir {
   const at = p.worktreeLocation;
-  if (!at) return join(dataDir, 'worktrees', p.id, id);
   const leaf = branchFolder(branch);
+  const used = new Set<string>();
 
   return async root => {
+    // Keep WSL 2 worktrees on WSL 2's native ext4 filesystem rather than crossing into Windows AppData.
+    const wsl = parseWslUncPath(root);
+
+    if (wsl) {
+      if (!at || at.kind === 'repo') {
+        await excludeWorktrees(root);
+
+        return freePath(
+          toWslUncPath(
+            wsl.distro,
+            posix.join(wsl.linuxPath, '.worktrees', leaf),
+          ),
+        );
+      }
+
+      const destWsl = parseWslUncPath(at.path);
+
+      if (
+        !destWsl ||
+        destWsl.distro.toLowerCase() !== wsl.distro.toLowerCase()
+      ) {
+        throw new Error(
+          `Custom worktree folder "${at.path}" must be inside the same WSL 2 distribution (${wsl.distro}) as "${root}".`,
+        );
+      }
+
+      return freePath(
+        toWslUncPath(
+          destWsl.distro,
+          posix.join(
+            destWsl.linuxPath,
+            uniqueRepoName(posix.basename(wsl.linuxPath), used),
+            leaf,
+          ),
+        ),
+      );
+    }
+
+    if (!at) {
+      return join(
+        dataDir,
+        'worktrees',
+        p.id,
+        id,
+        uniqueRepoName(basename(root), used),
+      );
+    }
+
     if (at.kind === 'repo') {
       await excludeWorktrees(root);
 
       return freePath(join(root, '.worktrees', leaf));
     }
 
-    return freePath(join(at.path, basename(root), leaf));
+    return freePath(join(at.path, uniqueRepoName(basename(root), used), leaf));
   };
 }
 

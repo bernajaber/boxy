@@ -38,6 +38,71 @@ export function canonicalRemote(url: string): string {
   return `${host.toLowerCase()}/${path}`;
 }
 
+/**
+ * Canonical network remote parsed from a raw Git remote URL (no credentials, no `.git`), or null for empty,
+ * `file://`, or local/relative filesystem remotes that would only be meaningful on this machine.
+ */
+export function exportableRemote(url: string): string | null {
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+    try {
+      if (new URL(trimmed).protocol === 'file:') return null;
+    } catch {
+      return null;
+    }
+
+    return canonicalRemote(trimmed);
+  }
+
+  // Exclude Windows drive paths like C:\repo before matching SCP-style host:path remotes.
+  if (
+    !/^[a-z]:[/\\]/i.test(trimmed) &&
+    /^(?:[^@/]+@)?([^:/]+):(?!\/)(.+)$/.test(trimmed)
+  ) {
+    return canonicalRemote(trimmed);
+  }
+
+  return null;
+}
+
+/**
+ * Normalizes a repository identity stored in a bundle or workspace metadata (either a raw network remote URL or an
+ * already-canonical `host/path` identity, including single-label SSH hosts like `gitlab/team/repo`). Rejects local
+ * filesystem and `file://` paths.
+ */
+export function normalizeRepoIdentity(value: string): string | null {
+  const fromUrl = exportableRemote(value);
+  if (fromUrl) return fromUrl;
+
+  const trimmed = value.trim();
+
+  if (
+    !trimmed ||
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('.') ||
+    trimmed.startsWith('~') ||
+    /^[a-z]:[/\\]/i.test(trimmed) ||
+    /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ||
+    trimmed.includes('\\')
+  ) {
+    return null;
+  }
+
+  const slash = trimmed.indexOf('/');
+  if (slash <= 0) return null;
+  const host = trimmed.slice(0, slash);
+  const rest = trimmed
+    .slice(slash + 1)
+    .replace(/^\/+|\/+$/g, '')
+    .replace(/\.git$/i, '');
+
+  if (!host || !rest || /\s/.test(host)) return null;
+
+  return `${host.toLowerCase()}/${rest}`;
+}
+
 /** Which repository `dir` is a checkout of, or undefined when it isn't in one. */
 export async function repoIdentity(
   dir: string,

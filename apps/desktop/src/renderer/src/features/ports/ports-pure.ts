@@ -41,7 +41,7 @@ export function detailsJson(port: ListeningPort): string {
 }
 
 function cleanBinary(raw: string): string {
-  return raw.split('/').pop() ?? raw;
+  return (raw.split(/[\\/]+/).pop() ?? raw).replace(/\.exe$/i, '');
 }
 
 function isSystemPort(cmd: string, proc: string): boolean {
@@ -74,9 +74,13 @@ function describeScriptRun(
   const script = rest[0];
   if ((!isPython && bin !== 'node') || !script) return null;
 
-  const stripped = script
-    .replace(/^\/Users\/[^/]+\/Projects\/[^/]+\//, '')
-    .replace(/^\/Users\/[^/]+\//, '~/');
+  const normalized = script.replaceAll('\\', '/');
+  const stripped = normalized
+    .replace(
+      /^(?:\/Users\/[^/]+|[A-Za-z]:\/Users\/[^/]+)\/Projects\/[^/]+\//i,
+      '',
+    )
+    .replace(/^(?:\/Users\/[^/]+|[A-Za-z]:\/Users\/[^/]+)\//i, '~/');
 
   const binMatch = stripped.match(/node_modules\/\.bin\/([^/]+)$/);
   let label = stripped;
@@ -134,7 +138,7 @@ export function describePort(port: ListeningPort): PortMeta {
     };
   }
 
-  if (!first.startsWith('/')) {
+  if (!first.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(first)) {
     const isDevCmd =
       proc === 'node' ||
       cmd.startsWith('n8n') ||

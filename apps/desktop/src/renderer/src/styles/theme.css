@@ -262,6 +262,8 @@
 
 /* macOS draws its window controls over the top-left corner of the window. */
 @custom-variant darwin (&:where(body[data-platform="darwin"]:not([data-fullscreen]) *));
+/* Windows and Linux draw their Window Controls Overlay over the top bar. */
+@custom-variant wco (&:where(body:not([data-platform="darwin"]):not([data-platform="web"]):not([data-fullscreen]) *));
 /* While Vim-style navigation is on (features/vim/use-vim-navigation.ts marks the root), for how it shows the keyboard. */
 @custom-variant vim (&:where(:root[data-vim-navigation] *));
 

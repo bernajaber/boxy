@@ -79,7 +79,9 @@ export function BtwCard({
         ) : btw.answer ? (
           <Markdown text={btw.answer} streaming={streaming} />
         ) : (
-          <span className="text-muted-ink">Thinking…</span>
+          <span className="text-muted-ink">
+            {streaming ? 'Thinking…' : 'No answer.'}
+          </span>
         )}
       </div>
     </ComposerTab>
