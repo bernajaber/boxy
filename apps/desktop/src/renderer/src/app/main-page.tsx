@@ -638,11 +638,6 @@ export function MainPage(props: Props): ReactNode {
             }
             composer={props.composer}
             onSettings={() => nav.openHub({page: 'bot', id: bot.id})}
-            onRunRoutine={r =>
-              void host
-                .runBotRoutine(bot.id, r.id)
-                .catch((err: unknown) => console.error(err))
-            }
           />
         );
 
