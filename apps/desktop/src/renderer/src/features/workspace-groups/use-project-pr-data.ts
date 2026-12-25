@@ -1,6 +1,7 @@
 import type {Placement, Worktree} from '@n8n-werk/protocol/host-api/types';
 import {useCallback, useSyncExternalStore} from 'react';
 
+import {prLookups} from '@/features/changes/use-branch-data';
 import {cachedWorktreePrs} from '@/features/sidebar/use-worktree-status';
 import {host} from '@/lib/host';
 
@@ -26,11 +27,10 @@ function start(projectId: string, batches: [Placement, string[]][]) {
   }
 
   let snapshot: Snapshot = {prs, loading: batches.length > 0};
-  let refreshing = false;
+  let latest = 0;
 
   async function refresh() {
-    if (refreshing) return;
-    refreshing = true;
+    const mine = ++latest;
     let incomplete = false;
     await Promise.all(
       batches.map(async ([placement, ids]) => {
@@ -38,6 +38,7 @@ function start(projectId: string, batches: [Placement, string[]][]) {
           .getWorktreePrs(projectId, placement, ids)
           .catch(() => null);
 
+        if (mine !== latest) return;
         // Omitted keys are failed lookups; explicit null clears a cached PR.
         if (!next || ids.some(id => !(id in next))) incomplete = true;
 
@@ -48,13 +49,14 @@ function start(projectId: string, batches: [Placement, string[]][]) {
       }),
     );
 
-    refreshing = false;
+    if (mine !== latest) return;
     snapshot = {...snapshot, loading: false, incomplete};
     for (const notify of listeners) notify();
   }
 
   const initial = setTimeout(() => void refresh(), 0);
   window.addEventListener('focus', refresh);
+  prLookups.add(refresh);
   const interval = setInterval(() => {
     if (document.hasFocus()) void refresh();
   }, 65_000);
@@ -65,6 +67,7 @@ function start(projectId: string, batches: [Placement, string[]][]) {
     stop() {
       clearTimeout(initial);
       window.removeEventListener('focus', refresh);
+      prLookups.delete(refresh);
       clearInterval(interval);
     },
   };

@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -601,6 +602,130 @@ test('export scrubs secrets from attachment and page filenames, disambiguates co
       'utf8',
     ),
     '<p>page</p>',
+  );
+});
+
+test('an exported thread brings its shown pages to another computer, cleaned, and lists files that are gone', async () => {
+  const {deduplicatePreviewDir, readPreviewFileBytes} =
+    await import('../src/canvas/preview-cas.ts');
+
+  const {readThreadBundle, importThreadBundle} =
+    await import('../src/thread-bundle/import.ts');
+
+  const sam = await samsThread();
+  const data = path.join(sam.home, 'data');
+  const shown = path.join(
+    sam.store.attachmentsDir(sam.thread.id),
+    'previews/0123456789abcdef',
+  );
+
+  // As show_page saves a built page, one that has a manifest.json of its own.
+  mkdirSync(path.join(shown, 'assets'), {recursive: true});
+  writeFileSync(path.join(shown, 'index.html'), `<p>${sam.key} ${sam.repo}`);
+  writeFileSync(path.join(shown, 'manifest.json'), '{"name":"Shop"}');
+  writeFileSync(path.join(shown, 'assets/a.png'), Buffer.from([0x89, 0, 7]));
+  writeFileSync(path.join(shown, 'gone.js'), 'gone()');
+  const {files} = await deduplicatePreviewDir(shown, data);
+  rmSync(path.join(data, 'preview-assets', `${files['gone.js']!.sha256}.gz`));
+
+  const {bytes, summary} = await exportIt(sam);
+  assert.deepEqual(
+    summary.missing.filter(m => m.startsWith('attachments/')),
+    ['attachments/previews/0123456789abcdef/gone.js (unreadable)'],
+  );
+
+  const me = await myApp();
+  const added = await importThreadBundle(
+    {store: me.store, settings: me.settings, homeDir: me.home},
+    readThreadBundle(bytes),
+    me.project.id,
+  );
+
+  const root = path.join(
+    me.store.attachmentsDir(added.id),
+    'previews/0123456789abcdef',
+  );
+
+  const read = async (file: string) => readPreviewFileBytes(root, file);
+  const page = String(await read('index.html'));
+  assert.match(page, /^<p>/);
+  assert.ok(!page.includes(sam.key) && !page.includes(sam.home), page);
+  assert.deepEqual(JSON.parse(String(await read('manifest.json'))), {
+    name: 'Shop',
+  });
+
+  assert.deepEqual([...(await read('assets/a.png'))!], [0x89, 0, 7]);
+  assert.equal(await read('gone.js'), null);
+});
+
+test("a shown page's own manifest.json is never mixed up with the list of its files", async () => {
+  const {deduplicatePreviewDir, previewHasFile} =
+    await import('../src/canvas/preview-cas.ts');
+
+  const {readThreadBundle} = await import('../src/thread-bundle/import.ts');
+  const sam = await samsThread();
+  const data = path.join(sam.home, 'data');
+  const previews = path.join(
+    sam.store.attachmentsDir(sam.thread.id),
+    'previews',
+  );
+
+  const page = (key: string, manifest: string) => {
+    const dir = path.join(previews, key);
+    mkdirSync(dir, {recursive: true});
+    writeFileSync(path.join(dir, 'index.html'), '<p>hi</p>');
+    writeFileSync(path.join(dir, 'manifest.json'), manifest);
+
+    return dir;
+  };
+
+  // One whose own manifest.json is gone from the store: the list isn't sent in its place.
+  const {files} = await deduplicatePreviewDir(page('stored', '{"a":1}'), data);
+  rmSync(
+    path.join(data, 'preview-assets', `${files['manifest.json']!.sha256}.gz`),
+  );
+
+  // Plain folders, as an import leaves them, with a manifest.json that looks like the list.
+  const own = {
+    empty: {version: 1, files: []},
+    names: {version: 1, files: ['index.html']},
+    paths: {version: 1, files: {'/index.html': 'assets/index.js'}},
+  };
+
+  for (const [key, manifest] of Object.entries(own))
+    assert.ok(
+      previewHasFile(page(key, JSON.stringify(manifest)), 'index.html'),
+      key,
+    );
+
+  const {bytes, summary} = await exportIt(sam);
+  const bundle = readThreadBundle(bytes);
+  assert.deepEqual(
+    [...bundle.files.keys()].filter(n => n.includes('/previews/')).sort(),
+    [
+      'attachments/previews/empty/index.html',
+      'attachments/previews/empty/manifest.json',
+      'attachments/previews/names/index.html',
+      'attachments/previews/names/manifest.json',
+      'attachments/previews/paths/index.html',
+      'attachments/previews/paths/manifest.json',
+      'attachments/previews/stored/index.html',
+    ],
+  );
+
+  for (const [key, manifest] of Object.entries(own))
+    assert.deepEqual(
+      JSON.parse(
+        Buffer.from(
+          bundle.files.get(`attachments/previews/${key}/manifest.json`)!,
+        ).toString(),
+      ),
+      manifest,
+    );
+
+  assert.deepEqual(
+    summary.missing.filter(m => m.startsWith('attachments/')),
+    ['attachments/previews/stored/manifest.json (unreadable)'],
   );
 });
 
