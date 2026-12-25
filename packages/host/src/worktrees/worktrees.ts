@@ -493,13 +493,13 @@ function uniqueName(base: string, used: Set<string>): string {
  * with the base, or the stashed work no longer fits on top of it, that worktree is put back exactly as it was and
  * `blocked` is set: the user can commit the work first (`commit`), after which the conflicts are left to resolve in place.
  */
-/** Fails fast with a plain message when a checkout already has conflicts or an unfinished merge/rebase. */
+/** Fails fast with a plain message when a checkout has conflicts or an operation the user hasn't finished. */
 async function assertNoIntegrationInProgress(
   r: WorktreeRepo,
   g: Git,
 ): Promise<void> {
   const [inProgress, unmerged] = await Promise.all([
-    g.integrationInProgress(r.path),
+    g.operationInProgress(r.path),
     g.unmergedFiles(r.path),
   ]);
 
@@ -517,6 +517,23 @@ async function assertNoIntegrationInProgress(
 
   throw new Error(
     `${where} is in the middle of a ${inProgress}. Finish or abort it first.`,
+  );
+}
+
+/** The same for a repository's main checkout, on `branch`. */
+function assertMainCheckoutFree(
+  repoRoot: string,
+  branch: string | null,
+  g: Git,
+): Promise<void> {
+  return assertNoIntegrationInProgress(
+    {
+      repoRoot,
+      path: repoRoot,
+      branch: branch ?? 'detached HEAD',
+      baseBranch: null,
+    },
+    g,
   );
 }
 
@@ -679,13 +696,12 @@ export async function mergeWorktrees(
     await assertNoIntegrationInProgress(r, g);
     const here = await g.currentBranch(r.repoRoot);
 
-    // The merge runs in the main checkout, which may still hold an earlier one the user is finishing by hand.
-    await assertNoIntegrationInProgress(
-      {...r, path: r.repoRoot, branch: here ?? 'detached HEAD'},
-      g,
-    );
-
     const dirty = (await g.changedFiles(r.path)).length > 0;
+
+    // The merge runs in the main checkout, which may still hold an earlier one the user is finishing by hand. A
+    // repository with nothing to merge is left alone, whatever its main checkout is doing.
+    if (dirty || (await g.aheadBehind(r.repoRoot, target, r.branch)).ahead > 0)
+      await assertMainCheckoutFree(r.repoRoot, here, g);
 
     if (dirty && !options.commit) {
       needCommit = true;
@@ -805,6 +821,7 @@ export async function mergeCurrent(
 
   for (const root of roots) {
     const branch = await g.currentBranch(root);
+    await assertMainCheckoutFree(root, branch, g);
     if (!branch)
       throw new Error(
         `${name(root)} isn't on a branch (detached HEAD), so there is nothing to merge.`,
@@ -1196,6 +1213,17 @@ export async function swapWorktrees(
 ): Promise<{repos: WorktreeRepo[]} & Report> {
   const report: Report = {warnings: [], conflicts: []};
   const done: {was: WorktreeRepo; now: WorktreeRepo}[] = [];
+
+  // Both sides are stashed and switched, which drops the state of an unfinished merge.
+  for (const r of repos) {
+    if (!(await g.exists(r.path))) continue;
+    await assertNoIntegrationInProgress(r, g);
+    await assertMainCheckoutFree(
+      r.repoRoot,
+      await g.currentBranch(r.repoRoot),
+      g,
+    );
+  }
 
   try {
     for (const r of repos) {

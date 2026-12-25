@@ -522,7 +522,7 @@ export class Git {
     strategy: Strategy,
   ): Promise<string[]> {
     // Git refuses to start over an unfinished merge, and the abort below would then throw away the user's resolution.
-    const unfinished = await this.integrationInProgress(cwd);
+    const unfinished = await this.operationInProgress(cwd);
     if (unfinished)
       throw new Error(
         `This checkout has an unfinished ${unfinished}. Finish or abort it first.`,
@@ -552,6 +552,32 @@ export class Git {
       strategy === 'rebase' ? 'rebase' : 'merge',
       '--abort',
     ]).catch(() => undefined);
+  }
+
+  /**
+   * Whatever git operation waits to be finished in a checkout, if any. Wider than `integrationInProgress`, which only
+   * names what the app can continue itself: switching branches, stashing or merging loses the state of all of these.
+   */
+  async operationInProgress(
+    cwd: string,
+  ): Promise<Strategy | 'cherry-pick' | 'revert' | 'bisect' | null> {
+    const integration = await this.integrationInProgress(cwd);
+    if (integration) return integration;
+
+    const states = [
+      ['CHERRY_PICK_HEAD', 'cherry-pick'],
+      ['REVERT_HEAD', 'revert'],
+      ['BISECT_LOG', 'bisect'],
+    ] as const;
+
+    for (const [file, operation] of states) {
+      const out = await this.git(cwd, ['rev-parse', '--git-path', file]);
+      const path = out.trim();
+      if (await this.host.exists(isAbsolute(path) ? path : join(cwd, path)))
+        return operation;
+    }
+
+    return null;
   }
 
   /** The merge or rebase waiting to be finished in a checkout, if any. */
