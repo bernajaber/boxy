@@ -11,6 +11,7 @@ import {withFileLock} from '../../../execution/file-lock.ts';
 import type {Job} from '../../../execution/jobs.ts';
 import {TOOL_OUTPUT_DIR, isToolOutput} from '../../../execution/tool-output.ts';
 import {imageType, looksBinaryText} from '../../../shared/file-kind.ts';
+import {unlessAborted} from '../../../shared/signal.ts';
 import type {
   ToolResultMeta,
   ToolSpillHint,
@@ -29,7 +30,7 @@ import {listAll, listFiles} from './list-files.ts';
 import {multiEdit} from './multi-edit.ts';
 import {readFile} from './read-file.ts';
 import {incompleteNote, ripgrep} from './ripgrep.ts';
-import {runCommandTool, settleStopped} from './run-command.ts';
+import {NO_SHELL_EDITS, runCommandTool, settleStopped} from './run-command.ts';
 import {search as searchTool} from './search.ts';
 import type {ToolNamespace} from './tool-catalog.ts';
 import {writeFile} from './write-file.ts';
@@ -278,6 +279,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
       "`bg.{list, status, wait, stop}` for background scripts and sh() jobs (`bg.wait(id, ms?)` returns a job's {status, exitCode, output since last read}), " +
       '`history.{list({turn?, threadId?, offset?, limit?, tail?}), search(pattern, {threadId?, role?, tool?, newestFirst?, limit?}), read({turn?, toolCallId?, steps?, threadId?, includeToolResults?})}` for compacted/past thread history (`history.read({toolCallId})` returns raw `{turn, step, toolCallId, tool, input, output}`), ' +
       '`log(...args)`, and `Promise.all(...)`. ' +
+      `${NO_SHELL_EDITS} Use the \`fs\` helpers. ` +
       'JSON MCP outputs are auto-parsed into JS objects. Store raw records in `state` and `return` only a compact summary.',
     concurrent: false,
     schema: z.object({
@@ -439,10 +441,18 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           }
         };
 
+        const {askApproval, authorizeTool} = ctx;
+
         // Only sh() gets the thread's jobs (see shCtx); nested catalog tools run without them.
         const scriptCtx: RunContext = {
           ...ctx,
           signal: scriptSignal,
+          // A card closes with the script that asked, which can end before its turn or outlive it.
+          askApproval: askApproval && (gate => askApproval(gate, scriptSignal)),
+          authorizeTool:
+            authorizeTool &&
+            ((tool, input, name) =>
+              authorizeTool(tool, input, name, scriptSignal)),
           jobs: undefined,
           onOutput: onOutput ?? (() => {}),
         };
@@ -565,7 +575,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
             );
           }
 
-          if (ns.ready) await ns.ready();
+          if (ns.ready) await unlessAborted(ns.ready(), scriptSignal);
           const canonicalTool = ns.toolAliases?.[toolName] ?? toolName;
           const tool = ns.tools[canonicalTool];
 
@@ -1742,6 +1752,8 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           record.detachedJobs,
         ).then(
           async value => {
+            abort.abort();
+
             if (record.status === 'running') {
               record.status = 'completed';
               record.result = value;

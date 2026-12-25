@@ -1,3 +1,10 @@
+import {
+  cut,
+  gitResult,
+  printedCommit,
+  type ShellStep,
+  shellSteps,
+} from './shell-steps';
 import type {Item} from './transcript-reducer';
 
 /** What became of a conflict-resolution request, read from the agent's git calls after it. */
@@ -32,76 +39,76 @@ export function resolveOutcomes(items: Item[]): Map<string, ResolveOutcome> {
     }
 
     if (!current || item.kind !== 'tool') continue;
-    const command = commandOf(item.tool, item.input);
-    if (!command) continue;
-
-    if (!current.operation) {
-      if (
-        /\bgit\s+rebase\b/.test(command) ||
-        /rebase in progress/i.test(item.output)
-      ) {
-        current.operation = 'rebase';
-      } else if (
-        /\bgit\s+merge\b/.test(command) ||
-        /still merging|fix conflicts and run "git commit"/i.test(item.output)
-      ) {
-        current.operation = 'merge';
-      }
-    }
-
-    const abort = command.match(/\bgit\s+(merge|rebase)\s+--abort\b/);
-
-    if (abort) {
-      current.operation = abort[1] as 'merge' | 'rebase';
-      if (item.status === 'ok') current.status = 'aborted';
-      continue;
-    }
-
-    if (/\bgit\s+rebase\s+--continue\b/.test(command)) {
-      current.operation = 'rebase';
-
-      if (item.status === 'ok' && !/\bCONFLICT\b/.test(item.output)) {
-        current.status = 'resolved';
-      } else if (item.status === 'error' && current.status !== 'resolved') {
-        current.status = 'failed';
-      }
-
-      continue;
-    }
-
-    if (/\bgit\s+(?:merge\s+--continue|commit)\b/.test(command)) {
-      if (/\bgit\s+merge\s+--continue\b/.test(command))
-        current.operation = 'merge';
-
-      if (item.status === 'ok') {
-        current.status = 'resolved';
-        current.hash =
-          item.output.match(
-            /^\[[^\]\s]+(?: \([^)]*\))? ([0-9a-f]{7,})\]/m,
-          )?.[1] ?? current.hash;
-      } else if (item.status === 'error' && current.status !== 'resolved') {
-        current.status = 'failed';
-      }
-    }
+    for (const step of shellSteps(item)) follow(current, step);
   }
 
   return outcomes;
 }
 
-function commandOf(tool: string, input: unknown): string {
-  if (!input || typeof input !== 'object') return '';
+function follow(current: ResolveOutcome, step: ShellStep) {
+  const {output} = step;
 
-  if (tool === 'run_command') {
-    const c = (input as {command?: unknown}).command;
-
-    return typeof c === 'string' ? c : '';
+  if (!current.operation) {
+    // A rebase commits on no branch.
+    if (
+      gitResult(step, 'rebase') ||
+      /rebase in progress|^\[detached HEAD /im.test(output)
+    ) {
+      current.operation = 'rebase';
+    } else if (
+      gitResult(step, 'merge') ||
+      /still merging|fix conflicts and run "git commit"/i.test(output)
+    ) {
+      current.operation = 'merge';
+    }
   }
 
-  if (tool === 'run_script') {
-    const c = (input as {code?: unknown}).code;
+  for (const operation of ['merge', 'rebase'] as const) {
+    const aborted = gitResult(step, operation, '--abort');
+    if (!aborted) continue;
+    current.operation = operation;
+    if (aborted === 'ok') current.status = 'aborted';
 
-    return typeof c === 'string' ? c : '';
+    return;
   }
 
-  return '';
+  const continued = gitResult(step, 'rebase', '--continue', '--skip');
+  const finished =
+    (continued || cut(step.command)) &&
+    /Successfully rebased and updated/.test(output);
+
+  if (continued || finished) {
+    current.operation = 'rebase';
+    if (continued === 'ok' || finished) current.status = 'resolved';
+    // Stopped at the next commit's conflicts, it isn't over.
+    else if (
+      continued === 'failed' &&
+      current.status !== 'resolved' &&
+      !/^CONFLICT /m.test(output)
+    )
+      current.status = 'failed';
+
+    return;
+  }
+
+  const ran =
+    gitResult(step, 'commit') ?? gitResult(step, 'merge', '--continue');
+
+  const made = ran || cut(step.command) ? printedCommit(output) : undefined;
+  const merged = made ? 'ok' : ran;
+
+  // A commit is only a step of a rebase: continuing is what finishes it, unless it was given up for a merge.
+  if (
+    !merged ||
+    (current.operation === 'rebase' && current.status !== 'aborted')
+  )
+    return;
+
+  if (merged === 'ok') {
+    current.status = 'resolved';
+    current.operation &&= 'merge';
+    if (made) current.hash = made.hash;
+  } else if (merged === 'failed' && current.status !== 'resolved') {
+    current.status = 'failed';
+  }
 }
