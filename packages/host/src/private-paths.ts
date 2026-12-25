@@ -18,6 +18,10 @@ export const privatePaths = (dataDir: string): string[] => [
     'cli-session.json',
     DATABASE_DIR,
     'host.sock',
+    'mcp/servers.json',
+    // The sign-ins of the built-in browsers, the CLI's and the app's.
+    'cli-browser',
+    'Partitions/rokura-browser',
   ].map(name => join(dataDir, name)),
   join(loopHome(), 'mcp-auth.json'),
 ];
