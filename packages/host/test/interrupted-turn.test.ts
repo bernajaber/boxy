@@ -254,3 +254,48 @@ test('a turn this host still has in memory is not replaced by its journal', asyn
     await killed.cleanUp();
   }
 });
+
+test('a turn withdrawn before its first step is not taken for one that was cut off', async () => {
+  const shared = memoryStorage();
+  const dir = mkdtempSync(join(tmpdir(), 'loop-withdrawn-'));
+  const host = await createHost({
+    env: testEnv(dir),
+    loadCatalog: false,
+    storage: {...shared, close: async () => {}},
+  });
+
+  try {
+    const {store, threads} = host.context;
+    const project = store.createProject({name: 'Site', sources: []});
+    const {id} = store.createThread(project.id, 'Deploy');
+    await threads.events(id);
+
+    // What a session reports: it starts, and the user takes the message back before the model answers.
+    const report = (event: object) =>
+      (
+        threads as unknown as {
+          onSessionEvent(id: string, event: CoreEvent): void;
+        }
+      ).onSessionEvent(id, {sessionId: id, ...event} as CoreEvent);
+
+    const started = {type: 'turn.started', seq: 0, at: 1, text: REQUEST};
+    report(started);
+    report({
+      type: 'turn.finished',
+      seq: 1,
+      status: 'cancelled',
+      withdrawn: true,
+    });
+
+    await threads.flush(id);
+    assert.deepEqual(await threads.events(id), []);
+
+    // Its journal is still there: clearing it is under way, or failed.
+    const journal = {events: [{sessionId: id, ...started} as CoreEvent]};
+    await store.appendJournal(id, journal);
+    assert.equal(await threads.missesTurn(id), false);
+  } finally {
+    await host.dispose();
+    rmSync(dir, {recursive: true, force: true});
+  }
+});

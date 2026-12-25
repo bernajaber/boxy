@@ -115,6 +115,8 @@ interface LiveThread {
   writing: boolean;
   /** Just created empty on this host; avoids redundant DB reads before its first turn. */
   fresh?: boolean;
+  /** The turns that started in this copy, by `turnKey`: also ones withdrawn or edited since, so not in `events`. */
+  begun?: Set<string>;
   /** Periodic lease-renewal timer while a turn is running. */
   leaseTimer?: ReturnType<typeof setInterval>;
   renewal?: Promise<void>;
@@ -124,6 +126,12 @@ interface LiveThread {
   updating?: Promise<void>;
   /** The thread's catch-up as it was before the running turn started, put back if that turn is withdrawn. */
   catchUpBefore?: ThreadMeta['catchUp'];
+}
+
+/** Tells turns apart, also two that different hosts started at the same place in a thread. */
+function turnKey(start: Extract<CoreEvent, {type: 'turn.started'}>): string {
+  // Only threads saved long ago have turns without a time.
+  return `${start.seq}:${start.at ?? start.text}`;
 }
 
 export interface ThreadRegistryDeps {
@@ -253,25 +261,25 @@ export class ThreadRegistry {
   }
 
   /**
-   * Whether storage has a turn that was cut off and the loaded copy lacks. Ask while holding the thread's lease. A
-   * journal can also be of a turn this copy has, whose save is under way or failed: this copy is then the newer one.
+   * Whether storage has a turn that was cut off and the loaded copy knows nothing of. Ask while holding the thread's
+   * lease. A journal can also be of a turn this copy has or withdrew, whose save is under way or failed: this copy is
+   * then the newer one.
    */
   async missesTurn(id: string): Promise<boolean> {
     const kept = (await this.deps.store.journal(id)).flatMap(e => e.events);
-    const last =
-      kept.findLast(e => e.type === 'turn.started') ?? kept.at(-1) ?? null;
-
+    const last = kept.at(-1);
     if (!last) return false;
-    // Two hosts can both have a turn at the same place. Only threads saved long ago have turns without a time.
-    const when = (e: CoreEvent) =>
-      e.type === 'turn.started' ? (e.at ?? e.text) : undefined;
+    const t = this.live.get(id);
+    if (!t) return true;
+    const start = kept.findLast(e => e.type === 'turn.started');
+    if (!start)
+      return !t.events.some(e => e.seq === last.seq && e.type === last.type);
+    const key = turnKey(start);
 
-    return !this.live
-      .get(id)
-      ?.events.some(
-        e =>
-          e.seq === last.seq && e.type === last.type && when(e) === when(last),
-      );
+    return !(
+      t.begun?.has(key) ||
+      t.events.some(e => e.type === 'turn.started' && turnKey(e) === key)
+    );
   }
 
   /** Loads a thread from storage again, which recovers a turn that was cut off if no host holds the thread's lease. */
@@ -1411,6 +1419,8 @@ export class ThreadRegistry {
     const t = this.live.get(threadId);
     if (!t) return;
     t.events.push(event);
+    if (event.type === 'turn.started')
+      (t.begun ??= new Set()).add(turnKey(event));
     this.deps.onEvent(event);
     this.deps.onThreadEvent?.(threadId, event);
 
