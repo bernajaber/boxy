@@ -1,6 +1,5 @@
 import {createHash} from 'node:crypto';
-import {mkdirSync, realpathSync} from 'node:fs';
-import {rm} from 'node:fs/promises';
+import {mkdirSync} from 'node:fs';
 import path from 'node:path';
 
 import {memoryScopeKey} from '@n8n-werk/protocol';
@@ -28,6 +27,7 @@ import type {WorkspaceStore} from '../stores/workspace-store';
 import {destroyThread, pruneThreadDrafts} from '../threads/archive-purge';
 import {threadOwnSettings} from '../threads/thread-defaults';
 import {listProjectThreadsView} from '../views/workspace';
+import {removeProjectWorktrees} from '../worktrees/remove-clean';
 import {listWslDistros, toWslUncPath} from '../wsl/wsl';
 
 type ProjectHandlers = Pick<
@@ -497,34 +497,10 @@ export function projectHandlers(ctx: AppContext): ProjectHandlers {
         });
       }
 
-      if (project?.worktrees?.length) {
-        const resolveReal = (p: string) => {
-          try {
-            return realpathSync(p);
-          } catch {
-            return path.resolve(p);
-          }
-        };
-
-        const worktreesRoot = resolveReal(
-          path.join(ctx.env.dataDir, 'worktrees'),
-        );
-
-        for (const wt of project.worktrees) {
-          if ((wt.placement ?? 'local') !== 'local') continue;
-
-          for (const repo of wt.repos) {
-            const target = resolveReal(repo.path);
-
-            if (target.startsWith(worktreesRoot + path.sep)) {
-              void rm(target, {recursive: true, force: true}).catch(() => {});
-            }
-          }
-        }
-      }
-
       ctx.places?.closeProject(id);
       ctx.terminals.closeProject(id);
+      // After its tabs, shells and threads were told to stop, so they don't write to what's being deleted.
+      void removeProjectWorktrees(ctx, id, project?.worktrees ?? []);
       if (wasActive) ctx.activate(store.activeProjectId, null);
       else ctx.broadcastWorkspace();
     },

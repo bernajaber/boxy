@@ -79,7 +79,7 @@ function SidebarSection({
   children: React.ReactNode;
 }) {
   return (
-    <section className="border-b border-line px-4 py-3.5">
+    <section className="border-b border-hairline px-4 py-3.5">
       <div className="mb-2.5 flex items-center justify-between gap-2">
         <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-soft">
           {title}
@@ -384,9 +384,9 @@ function TodoRightSidebarBody({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-panel">
+    <div className="flex h-full min-h-0 flex-col">
       {/* Header: source + ticket key + primary Open in <Source> action */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-4 py-2.5">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline px-4 py-2.5">
         <div className="flex min-w-0 items-center gap-2">
           <SourceIcon source={task.source} size={14} className="shrink-0" />
           <span className="truncate text-[12px] font-medium text-ink">
@@ -398,7 +398,7 @@ function TodoRightSidebarBody({
             href={task.url}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[5px] border border-line bg-surface-1 px-2 text-[11px] font-medium text-ink no-underline transition-colors hover:bg-hover"
+            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[5px] border border-hairline bg-surface px-2 text-[11px] font-medium text-ink no-underline transition-colors hover:bg-floor-hover"
           >
             Open in {sourceLabel}
             <ExternalLinkIcon size={11} className="text-muted-soft" />
@@ -409,7 +409,7 @@ function TodoRightSidebarBody({
       {/* Scrollable body */}
       <div className="min-h-0 flex-1 overflow-y-auto">
         {/* 1. Overview */}
-        <section className="border-b border-line px-4 py-3.5">
+        <section className="border-b border-hairline px-4 py-3.5">
           <h2 className="text-[14px] font-semibold leading-snug text-ink">
             {task.title}
           </h2>
@@ -463,7 +463,7 @@ function TodoRightSidebarBody({
                   type="button"
                   disabled={busyAction === 'complete'}
                   onClick={() => void handleToggleCompleted()}
-                  className="inline-flex h-6 items-center gap-1.5 rounded-[5px] border border-line bg-surface-1 px-2 text-[11.5px] font-medium text-ink transition-colors hover:bg-hover disabled:opacity-50"
+                  className="inline-flex h-6 items-center gap-1.5 rounded-[5px] border border-hairline bg-surface px-2 text-[11.5px] font-medium text-ink transition-colors hover:bg-floor-hover disabled:opacity-50"
                 >
                   {task.completed ? (
                     <>
@@ -503,7 +503,7 @@ function TodoRightSidebarBody({
                   {task.labels.map(label => (
                     <span
                       key={label}
-                      className="rounded border border-line bg-surface-1 px-1.5 py-0.5 text-[10.5px] text-muted-ink"
+                      className="rounded border border-hairline bg-surface px-1.5 py-0.5 text-[10.5px] text-muted-ink"
                     >
                       {label}
                     </span>
@@ -530,7 +530,7 @@ function TodoRightSidebarBody({
         <SidebarSection title="Planning" hint="Boxy only">
           <div className="flex flex-col gap-1.5">
             <DetailRow label="When">
-              <div className="inline-flex rounded-[6px] border border-line bg-surface-1 p-0.5">
+              <div className="inline-flex rounded-[6px] border border-hairline bg-surface p-0.5">
                 {(
                   [
                     {id: 'today', label: 'Today'},
@@ -583,7 +583,7 @@ function TodoRightSidebarBody({
           </div>
 
           {/* Collapsible private checklist */}
-          <div className="mt-3 pt-2.5 border-t border-line/60">
+          <div className="mt-3 pt-2.5 border-t border-hairline/60">
             <button
               type="button"
               onClick={() => setChecklistOpen(v => !v)}
@@ -620,7 +620,7 @@ function TodoRightSidebarBody({
                       className={cn(
                         'flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border transition-colors',
                         step.done
-                          ? 'border-ink bg-ink text-panel'
+                          ? 'border-ink bg-ink text-canvas'
                           : 'border-muted-soft hover:border-ink',
                       )}
                       aria-label={
@@ -752,13 +752,13 @@ function TodoRightSidebarBody({
       </div>
 
       {/* Footer: Delete or Dismiss */}
-      <div className="flex shrink-0 items-center justify-between border-t border-line px-4 py-2">
+      <div className="flex shrink-0 items-center justify-between border-t border-hairline px-4 py-2">
         {canDelete ? (
           <button
             type="button"
             disabled={busyAction === 'delete'}
             onClick={() => void handleDelete()}
-            className="inline-flex items-center gap-1.5 rounded-[5px] px-2 py-1 text-[11.5px] text-muted-soft transition-colors hover:bg-hover hover:text-danger disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-[5px] px-2 py-1 text-[11.5px] text-muted-soft transition-colors hover:bg-floor-hover hover:text-danger disabled:opacity-50"
           >
             <Trash2Icon size={12} />
             Delete task
@@ -768,7 +768,7 @@ function TodoRightSidebarBody({
             type="button"
             disabled={busyAction === 'dismiss'}
             onClick={() => void handleDismissToggle()}
-            className="inline-flex items-center gap-1.5 rounded-[5px] px-2 py-1 text-[11.5px] text-muted-soft transition-colors hover:bg-hover hover:text-ink disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-[5px] px-2 py-1 text-[11.5px] text-muted-soft transition-colors hover:bg-floor-hover hover:text-ink disabled:opacity-50"
           >
             {task.dismissed ? (
               <>

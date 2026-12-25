@@ -389,7 +389,7 @@ function ModelStatusNote({
         : 'retrying';
 
     return (
-      <span className="inline-flex items-center gap-1.5 text-warn tabular-nums">
+      <span className="inline-flex items-center gap-1.5 text-warning-ink tabular-nums">
         <span aria-hidden="true" className="text-muted-soft">
           ·
         </span>
@@ -1407,7 +1407,7 @@ export function TranscriptView({
                                                     loadingEarlierEvents
                                                   }
                                                   onClick={handleLoadEarlier}
-                                                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface-raised px-3 py-1 type-small text-muted-ink transition-colors hover:bg-surface-hover hover:text-ink disabled:cursor-default disabled:opacity-60"
+                                                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-hairline bg-surface-card px-3 py-1 type-small text-muted-ink transition-colors hover:bg-floor-hover hover:text-ink disabled:cursor-default disabled:opacity-60"
                                                 >
                                                   {loadingEarlierEvents && (
                                                     <SpinnerIcon size={12} />

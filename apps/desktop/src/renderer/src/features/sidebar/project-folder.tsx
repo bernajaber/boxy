@@ -378,7 +378,7 @@ function ProjectFolder({
             className={cn(
               headerClass,
               sortable?.lifted &&
-                'bg-surface-raised/90 shadow-xs ring-1 ring-hairline-soft',
+                'bg-surface-card/90 shadow-xs ring-1 ring-hairline-soft',
             )}
             // The row is the handle; its + and menu keep their own presses.
             onPointerDown={e => {

@@ -123,7 +123,15 @@ function ServerProposalCard({
   if (!view) return null;
 
   if (status === 'approved')
-    return <Applied request={request} view={view} run={run} result={result} />;
+    return (
+      <Applied
+        request={request}
+        view={view}
+        run={run}
+        send={send}
+        result={result}
+      />
+    );
 
   if (request.type === 'mcp.trust')
     return <PendingTrust request={request} view={view} onAnswer={onAnswer} />;
@@ -157,11 +165,13 @@ function Applied({
   request,
   view,
   run,
+  send,
   result,
 }: {
   request: McpRequest;
   view: McpView;
   run: (req: McpRequest) => Promise<boolean>;
+  send: (req: McpRequest) => Promise<void>;
   result?: ProposalCardProps<McpProposal>['result'];
 }) {
   const [editing, setEditing] = useState(false);
@@ -201,6 +211,7 @@ function Applied({
       <ServerRow
         server={server}
         canSaveSecrets={view.canSaveSecrets}
+        signInFile={signInFileOf(view, send)}
         readOnly
         actions={serverRowActions(server, run, () => setEditing(true))}
       />
@@ -220,6 +231,7 @@ function Applied({
             if (entry.name !== server.name)
               await host.mcp({type: 'mcp.remove', name: server.name});
           }}
+          taken={view.servers.map(s => s.name)}
         />
       )}
     </SettingsCard>
@@ -382,7 +394,9 @@ function PendingSave({
           {existing ? 'Update' : 'Add'} {info?.name ?? draft.name}
         </span>
         <McpBadge />
-        {isN8nOnlyClient(client) && <N8nOnlyBadge client={client} />}
+        {isN8nOnlyClient(client, view.importedClients) && (
+          <N8nOnlyBadge client={client} />
+        )}
         <Button
           size="sm"
           variant="ghost"
@@ -435,7 +449,7 @@ function PendingSave({
         )}
         {client &&
           !needsFile &&
-          (isN8nOnlyClient(client) ? (
+          (isN8nOnlyClient(client, view.importedClients) ? (
             <N8nOnlyNotice client={client} />
           ) : (
             <p className="type-caption text-muted-ink">
@@ -520,6 +534,7 @@ function PendingSave({
             if (entry)
               setEdited({...draft, name: entry.name, config: entry.config});
           }}
+          taken={view.servers.map(s => s.name).filter(n => n !== request.name)}
         />
       )}
     </div>
@@ -617,6 +632,9 @@ function PendingSignIn({
   // Signs in with a client from the n8n sign-in file, which has to be imported first.
   const client = server?.client;
   const needsFile = Boolean(client && !view.clients.includes(client));
+  const n8nOnly = isN8nOnlyClient(client, view.importedClients)
+    ? client
+    : undefined;
 
   const signIn = () => {
     if (server?.state === 'authorizing' && server.authorizationUrl) {
@@ -751,7 +769,7 @@ function PendingSignIn({
           )}
         </span>
         <McpBadge />
-        {isN8nOnlyClient(client) && <N8nOnlyBadge client={client} />}
+        {n8nOnly && <N8nOnlyBadge client={n8nOnly} />}
         {aside && (
           <span
             className={cn(
@@ -798,15 +816,15 @@ function PendingSignIn({
             {server.error}
           </pre>
         )}
-        {client && needsFile && (
+        {client && !connected && (needsFile || client !== 'github') && (
           <SignInFileField
             client={client}
             file={signInFileOf(view, send)}
             disabled={busy || starting}
           />
         )}
-        {isN8nOnlyClient(client) && !needsFile && !connected && (
-          <N8nOnlyNotice client={client} />
+        {n8nOnly && !needsFile && !connected && (
+          <N8nOnlyNotice client={n8nOnly} />
         )}
         {asks.length > 0 && (
           <SecretFields

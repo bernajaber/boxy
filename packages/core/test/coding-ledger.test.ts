@@ -296,7 +296,7 @@ describe('coding-ledger deterministic reducer', () => {
     const rendered = renderCodingLedger(ledger) ?? '';
     assert.match(rendered, /cmd-to.*-> TIMED OUT/);
     assert.match(rendered, /cmd-stop.*-> STOPPED/);
-    assert.match(rendered, /cmd-bg.*-> RUNNING/);
+    assert.match(rendered, /cmd-bg.*-> STARTED IN THE BACKGROUND/);
   });
 
   it('records nested file and shell operations from run_script scriptSteps', () => {

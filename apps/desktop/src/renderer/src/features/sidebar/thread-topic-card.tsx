@@ -126,7 +126,7 @@ export function ThreadTopicHoverCard({
                     renameTo(cp.label);
                   }}
                   className={cn(
-                    'flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-[4px] text-faint-ink transition-all hover:bg-floor-hover hover:text-ink',
+                    'flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-[4px] text-muted-soft transition-all hover:bg-floor-hover hover:text-ink',
                     isLatest
                       ? 'opacity-45 group-hover/topic:opacity-100'
                       : 'opacity-0 group-hover/topic:opacity-100 focus-visible:opacity-100',
@@ -148,7 +148,7 @@ export function ThreadTopicHoverCard({
               e.stopPropagation();
               setExpanded(v => !v);
             }}
-            className="cursor-pointer rounded-[4px] px-1 py-0.5 text-[11px] text-faint-ink transition-colors hover:text-ink"
+            className="cursor-pointer rounded-[4px] px-1 py-0.5 text-[11px] text-muted-soft transition-colors hover:text-ink"
           >
             {expanded ? 'Show less' : `+ ${hiddenCount} earlier`}
           </button>
