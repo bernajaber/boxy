@@ -15,6 +15,9 @@ const GH_TIMEOUT_MS = 10_000;
 /** The panel asks again after every commit and push; GitHub is asked at most this often per branch. */
 const CACHE_MS = 60_000;
 
+/** After a failure it's asked again sooner: the user may be signing in, or back online. */
+const RETRY_MS = 10_000;
+
 /** A lookup's answer: the pull request, null when there is none, undefined when it couldn't be told. */
 type Lookup = Promise<BranchPr | null | undefined>;
 
@@ -58,10 +61,21 @@ export function lookUpBranchPr(root: string, branch: string): Lookup {
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.pr;
 
-  const pr = ghPr(root, branch);
-  cache.set(key, {at: Date.now(), pr});
+  const entry = {at: Date.now(), pr: ghPr(root, branch)};
+  cache.set(key, entry);
+  void entry.pr.then(pr => {
+    if (pr === undefined) entry.at = Date.now() - CACHE_MS + RETRY_MS;
+  });
 
-  return pr;
+  return entry.pr;
+}
+
+/** Forgets what was looked up about `branch`'s pull request, in every checkout, as after one was opened for it. */
+export function forgetBranchPr(branch: string): void {
+  for (const key of cache.keys())
+    if (key.endsWith(`\0${branch}`)) cache.delete(key);
+
+  prListCache.clear();
 }
 
 const localKey = (root: string, branch: string) => `${root}\0${branch}`;
@@ -572,12 +586,14 @@ function runGh(
 
 let cachedViewer: Promise<string | null> | null = null;
 
+/** The signed-in gh user's login, kept once found; null when it couldn't be told. */
 function ghViewer(root: string): Promise<string | null> {
-  if (!cachedViewer) {
-    cachedViewer = runGh(root, ['api', 'user', '--jq', '.login']).then(r =>
-      r.ok ? r.stdout.trim() || null : null,
-    );
-  }
+  cachedViewer ??= runGh(root, ['api', 'user', '--jq', '.login']).then(r => {
+    const login = r.ok ? r.stdout.trim() : '';
+    if (!login) cachedViewer = null;
+
+    return login || null;
+  });
 
   return cachedViewer;
 }
@@ -670,7 +686,7 @@ export function listPullRequests(root: string): Promise<PullRequestChoice[]> {
   const hit = prListCache.get(root);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.list;
 
-  const list = (async () => {
+  const ask = async () => {
     const [viewer, rrRes, openRes] = await Promise.all([
       ghViewer(root),
       runGh(root, [
@@ -697,6 +713,9 @@ export function listPullRequests(root: string): Promise<PullRequestChoice[]> {
       ]),
     ]);
 
+    if (!viewer || !rrRes.ok || !openRes.ok)
+      entry.at = Date.now() - CACHE_MS + RETRY_MS;
+
     const byNum = new Map<number, PullRequestChoice>();
 
     if (openRes.ok) {
@@ -720,11 +739,12 @@ export function listPullRequests(root: string): Promise<PullRequestChoice[]> {
     return [...byNum.values()].sort(
       (a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt,
     );
-  })();
+  };
 
-  prListCache.set(root, {at: Date.now(), list});
+  const entry = {at: Date.now(), list: ask()};
+  prListCache.set(root, entry);
 
-  return list;
+  return entry.list;
 }
 
 /** Reads minimal PR metadata needed to create a worktree for `prNumber`. */

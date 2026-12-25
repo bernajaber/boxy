@@ -12,16 +12,18 @@ import {
 } from '../../intelligence/attachments.ts';
 import {DEFAULT_MODEL_INPUTS, OUTPUT, PART} from '../../shared/constants.ts';
 import {errorMessage} from '../../shared/errors.ts';
+import {unlessAborted} from '../../shared/signal.ts';
 import type {ToolResultMeta} from '../../shared/tool-result.ts';
 import type {HistoryAccess} from '../capabilities/history-tool.ts';
 import {
   fail,
   type SpawnContext,
+  type Tool,
   type ToolImage,
   type ToolResult,
 } from '../capabilities/tools/define-tool.ts';
 import type {Tools} from '../capabilities/tools/registry.ts';
-import type {ApprovalFlow} from '../policy/approval-flow.ts';
+import type {ApprovalFlow, Authorization} from '../policy/approval-flow.ts';
 import type {ReviewProfile} from '../review-profile.ts';
 import {chain, type Middleware, type ToolCallInfo} from './middleware.ts';
 import type {ChildOptions, ChildRun} from './types.ts';
@@ -84,7 +86,8 @@ export class ToolRunner {
   /**
    * Runs a model reply's calls, adding each result to `pending` (and checkpointing) as it comes in. Consecutive calls to
    * tools that allow it run at the same time - stopping before any call whose target file path overlaps a write in the
-   * current batch - while the rest run one by one so approvals and conflicting writes stay ordered.
+   * current batch - while the rest run one by one so approvals and conflicting writes stay ordered. Throws once the
+   * turn is stopped: no call starts after that.
    */
   async runTools(
     calls: PendingCall[],
@@ -104,6 +107,7 @@ export class ToolRunner {
     let i = 0;
 
     while (i < calls.length) {
+      signal.throwIfAborted();
       let end = i;
       const batchWrites = new Set<string>();
       const batchPaths = new Set<string>();
@@ -209,6 +213,18 @@ export class ToolRunner {
     const tools = this.host.tools();
 
     return Object.hasOwn(tools, name) ? tools[name] : undefined;
+  }
+
+  /** Whether a call may run. Throws once `info.signal` aborts, whatever deciding still waits for. */
+  private authorize(
+    def: Tool,
+    input: unknown,
+    info: ToolCallInfo,
+  ): Promise<Authorization> {
+    return unlessAborted(
+      this.host.approvals.authorize(def, input, info),
+      info.signal,
+    );
   }
 
   private concurrencyInfo(call: PendingCall): {
@@ -420,15 +436,15 @@ export class ToolRunner {
       ...(jobs && {jobs}),
       ...(history && {history}),
       ...(this.host.approvals.parentPolicy && {subagent: true}),
-      askApproval: gate =>
-        this.host.approvals.request(gate, toolCallId, signal),
-      authorizeTool: (nestedDef, nestedInput, nestedToolName) =>
-        this.host.approvals.authorize(nestedDef, nestedInput, {
+      askApproval: (gate, own = signal) =>
+        this.host.approvals.request(gate, toolCallId, own),
+      authorizeTool: (nestedDef, nestedInput, nestedToolName, own = signal) =>
+        this.authorize(nestedDef, nestedInput, {
           sessionId: this.host.id,
           callId: toolCallId,
           toolName: nestedToolName,
           input: nestedInput,
-          signal,
+          signal: own,
         }),
       approvalScope: this.host.opts.approvalScope ?? this.host.id,
       steered: () => this.host.steered(),
@@ -454,7 +470,7 @@ export class ToolRunner {
     };
 
     try {
-      const auth = await this.host.approvals.authorize(def, input, info);
+      const auth = await this.authorize(def, input, info);
 
       if ('refused' in auth) {
         emit({
@@ -478,6 +494,7 @@ export class ToolRunner {
           m => m.tool,
           info,
           async () => {
+            signal.throwIfAborted();
             const startedAt = Date.now();
 
             try {

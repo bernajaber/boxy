@@ -11,6 +11,7 @@ import {withFileLock} from '../../../execution/file-lock.ts';
 import type {Job} from '../../../execution/jobs.ts';
 import {TOOL_OUTPUT_DIR, isToolOutput} from '../../../execution/tool-output.ts';
 import {imageType, looksBinaryText} from '../../../shared/file-kind.ts';
+import {unlessAborted} from '../../../shared/signal.ts';
 import type {
   ToolResultMeta,
   ToolSpillHint,
@@ -439,10 +440,18 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           }
         };
 
+        const {askApproval, authorizeTool} = ctx;
+
         // Only sh() gets the thread's jobs (see shCtx); nested catalog tools run without them.
         const scriptCtx: RunContext = {
           ...ctx,
           signal: scriptSignal,
+          // A card closes with the script that asked, which can end before its turn or outlive it.
+          askApproval: askApproval && (gate => askApproval(gate, scriptSignal)),
+          authorizeTool:
+            authorizeTool &&
+            ((tool, input, name) =>
+              authorizeTool(tool, input, name, scriptSignal)),
           jobs: undefined,
           onOutput: onOutput ?? (() => {}),
         };
@@ -565,7 +574,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
             );
           }
 
-          if (ns.ready) await ns.ready();
+          if (ns.ready) await unlessAborted(ns.ready(), scriptSignal);
           const canonicalTool = ns.toolAliases?.[toolName] ?? toolName;
           const tool = ns.tools[canonicalTool];
 
@@ -1742,6 +1751,8 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           record.detachedJobs,
         ).then(
           async value => {
+            abort.abort();
+
             if (record.status === 'running') {
               record.status = 'completed';
               record.result = value;
