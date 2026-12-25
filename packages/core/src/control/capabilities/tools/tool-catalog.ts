@@ -4,6 +4,7 @@ import {z} from 'zod';
 import type {CatalogEntry} from '../../../intelligence/context/catalog.ts';
 import {rankBM25} from '../../../shared/bm25.ts';
 import {errorMessage} from '../../../shared/errors.ts';
+import {unlessAborted} from '../../../shared/signal.ts';
 import {decideMcp} from '../../policy/approval-policy.ts';
 import {
   clip,
@@ -74,7 +75,10 @@ export function catalogTools(
   /** Namespaces whose tools have finished loading. */
   const loaded = new Set<ToolNamespace>(namespaces.filter(ns => !ns.ready));
 
-  async function load(scope: readonly ToolNamespace[]): Promise<void> {
+  async function load(
+    scope: readonly ToolNamespace[],
+    signal: AbortSignal,
+  ): Promise<void> {
     await Promise.all(
       scope.map(async ns => {
         if (loaded.has(ns) || !ns.ready) {
@@ -83,7 +87,7 @@ export function catalogTools(
           return;
         }
 
-        await ns.ready();
+        await unlessAborted(ns.ready(), signal);
         loaded.add(ns);
       }),
     );
@@ -118,9 +122,9 @@ export function catalogTools(
   };
 
   /** Waits for the namespace a `call_tool` input names, if it's still loading. */
-  async function loadFor(input: unknown): Promise<void> {
+  async function loadFor(input: unknown, signal: AbortSignal): Promise<void> {
     const ns = namespaceOf(input);
-    if (ns) await load([ns]);
+    if (ns) await load([ns], signal);
   }
 
   const find = toolFromDef({
@@ -154,7 +158,7 @@ A lookup that lists ${FULL_UP_TO} tools or fewer gives their full schemas. The f
           'Regular expression matched against tool names and descriptions',
         ),
     }),
-    async run({namespace, tools, query, pattern}) {
+    async run({namespace, tools, query, pattern}, {signal}) {
       const byName = currentByName();
       const scope =
         namespace === undefined
@@ -165,8 +169,11 @@ A lookup that lists ${FULL_UP_TO} tools or fewer gives their full schemas. The f
         return fail(
           `No namespace "${namespace}" in the catalog. Namespaces: ${namespaceList()}`,
         );
-      await load(scope);
-      await Promise.all(scope.map(ns => ns.refresh?.(namespace !== undefined)));
+      await load(scope, signal);
+      await unlessAborted(
+        Promise.all(scope.map(ns => ns.refresh?.(namespace !== undefined))),
+        signal,
+      );
 
       if (
         !tools?.length &&
@@ -368,7 +375,7 @@ A lookup that lists ${FULL_UP_TO} tools or fewer gives their full schemas. The f
     },
     // The tool's own approval, so the user is asked about it as if the model had called it directly.
     async approval(input, ctx) {
-      await loadFor(input);
+      await loadFor(input, ctx.signal);
       const target = resolve(input);
       if (!target.ok || !target.parsed.ok || !target.tool.policy.approval)
         return null; // run says what's wrong
@@ -383,7 +390,7 @@ A lookup that lists ${FULL_UP_TO} tools or fewer gives their full schemas. The f
       return target.tool.policy.paths(target.parsed.input);
     },
     async run(input, ctx) {
-      await loadFor(input);
+      await loadFor(input, ctx.signal);
       const target = resolve(input);
 
       if (!target.ok) {

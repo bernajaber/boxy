@@ -102,9 +102,11 @@ export function CommitRequestCard({
           </p>
         ) : (
           <p className="type-small text-muted-ink">
-            {status === 'failed'
-              ? "The commit didn't go through."
-              : 'No commit was made.'}
+            {status === 'committed'
+              ? 'The commit went through.'
+              : status === 'failed'
+                ? "The commit didn't go through."
+                : 'No commit was made.'}
           </p>
         )}
 
