@@ -1,7 +1,9 @@
+import {execFile} from 'node:child_process';
 import {createReadStream} from 'node:fs';
 import {readdir, stat} from 'node:fs/promises';
 import {basename, join, relative} from 'node:path';
 import {createInterface} from 'node:readline';
+import {promisify} from 'node:util';
 
 import {
   AGENT_SESSION_ID_PATTERN,
@@ -13,6 +15,10 @@ import {
   type AgentSessionTranscriptEntry,
 } from '@n8n-werk/protocol/host-api/agent-sessions';
 
+import {bundledBinDir} from '../platform';
+
+const execFileAsync = promisify(execFile);
+
 /** Lines read per session file before giving up on finding a title: cheap even for very long transcripts. */
 const HEAD_LINE_CAP = 400;
 /** Sessions returned per scan, across both agents: bounds how many files get parsed. */
@@ -23,6 +29,10 @@ const SEARCH_LINE_CAP = 4000;
 const SEARCH_MATCH_CAP = 50;
 /** A raw JSONL line longer than this is almost certainly a big tool result or file dump: skip it unparsed. */
 const SEARCH_LINE_MAX_CHARS = 20_000;
+/** Files one ripgrep run looks through: common words stop after the first runs, and the paths fit a command line. */
+const SEARCH_FILE_BATCH = 100;
+/** Parsed session files kept between scans: more than the MAX_SESSIONS per agent that both scopes look at. */
+const MAX_PARSED_FILES = 1000;
 /** Lines read per file for a transcript, and entries built from them, before giving up on a huge session. */
 const TRANSCRIPT_LINE_CAP = 5000;
 const TRANSCRIPT_ENTRY_CAP = 500;
@@ -270,8 +280,44 @@ export async function parseCodexSessionFile(
   };
 }
 
-async function statMtime(filePath: string): Promise<number> {
-  return (await stat(filePath)).mtimeMs;
+interface SessionFile {
+  path: string;
+  mtimeMs: number;
+  size: number;
+}
+
+async function statSessionFile(path: string): Promise<SessionFile> {
+  const {mtimeMs, size} = await stat(path).catch(() => ({mtimeMs: 0, size: 0}));
+
+  return {path, mtimeMs, size};
+}
+
+/** Parsed session files by path, least recently used first; one that has changed since is parsed again. */
+const parsedFiles = new Map<
+  string,
+  {mtimeMs: number; size: number; session: AgentSession | null}
+>();
+
+async function parseCached(
+  {path, mtimeMs, size}: SessionFile,
+  parse: typeof parseClaudeSessionFile,
+): Promise<AgentSession | null> {
+  const known = parsedFiles.get(path);
+  // Copied, since a title cut from a long prompt keeps the whole prompt in memory.
+  const session =
+    known?.mtimeMs === mtimeMs && known.size === size
+      ? known.session
+      : structuredClone(await parse(path, mtimeMs));
+
+  parsedFiles.delete(path);
+  parsedFiles.set(path, {mtimeMs, size, session});
+
+  for (const oldest of parsedFiles.keys()) {
+    if (parsedFiles.size <= MAX_PARSED_FILES) break;
+    parsedFiles.delete(oldest);
+  }
+
+  return session;
 }
 
 /** Scans `~/.claude/projects`: bucket folders are named from their cwd, so scope filters cheaply before any file is read. */
@@ -289,7 +335,7 @@ async function scanClaudeSessions(
       (opts.scope === 'all' || bucketMatchesScope(b.name, opts.checkoutDirs)),
   );
 
-  const files: {path: string; mtimeMs: number}[] = [];
+  const files: SessionFile[] = [];
 
   for (const bucket of matching) {
     const dir = join(claudeDir, bucket.name);
@@ -297,15 +343,14 @@ async function scanClaudeSessions(
 
     for (const entry of entries) {
       if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
-      const path = join(dir, entry.name);
-      files.push({path, mtimeMs: await statMtime(path).catch(() => 0)});
+      files.push(await statSessionFile(join(dir, entry.name)));
     }
   }
 
   files.sort((a, b) => b.mtimeMs - a.mtimeMs);
   const capped = files.slice(0, MAX_SESSIONS);
   const parsed = await Promise.all(
-    capped.map(f => parseClaudeSessionFile(f.path, f.mtimeMs)),
+    capped.map(f => parseCached(f, parseClaudeSessionFile)),
   );
 
   return parsed.filter((s): s is AgentSession => s !== null);
@@ -321,7 +366,7 @@ async function scanCodexSessions(
     withFileTypes: true,
   }).catch(() => []);
 
-  const files: {path: string; mtimeMs: number}[] = [];
+  const files: SessionFile[] = [];
 
   for (const entry of entries) {
     if (
@@ -330,8 +375,7 @@ async function scanCodexSessions(
       !entry.name.endsWith('.jsonl')
     )
       continue;
-    const path = join(entry.parentPath, entry.name);
-    files.push({path, mtimeMs: await statMtime(path).catch(() => 0)});
+    files.push(await statSessionFile(join(entry.parentPath, entry.name)));
   }
 
   files.sort((a, b) => b.mtimeMs - a.mtimeMs);
@@ -339,7 +383,7 @@ async function scanCodexSessions(
   // more than MAX_SESSIONS newer out-of-scope ones; upgrade by walking further back when that's reported as an issue.
   const capped = files.slice(0, MAX_SESSIONS);
   const parsed = await Promise.all(
-    capped.map(f => parseCodexSessionFile(f.path, f.mtimeMs)),
+    capped.map(f => parseCached(f, parseCodexSessionFile)),
   );
 
   const sessions = parsed.filter((s): s is AgentSession => s !== null);
@@ -391,6 +435,66 @@ function recordText(
     : '';
 }
 
+/** Whether JSON escapes some of `query`, so a line holding it doesn't hold it as written. */
+function hasJsonEscapes(query: string): boolean {
+  return /["\\\p{Cc}]/u.test(query);
+}
+
+/**
+ * A ripgrep pattern (case-insensitive) found in every file `searchSessionText` finds `query` in, and in some it
+ * doesn't. Null when there's none: a newline also matches between two text parts, and ripgrep can't be given half a
+ * surrogate pair or find the U+FFFD that a broken byte is read as.
+ */
+function candidatePattern(query: string): string | null {
+  if (/[\n\uFFFD\p{Cs}]/u.test(query)) return null;
+  const escaped = hasJsonEscapes(query);
+
+  return [...query.toLowerCase()]
+    .map(char => {
+      // The uppercase form is for letters newer than ripgrep's Unicode tables.
+      const forms = [char, char.toUpperCase()].map(form =>
+        JSON.stringify(form)
+          .slice(1, -1)
+          .replace(/[\\^$.*+?()[\]{}|]/g, '\\$&'),
+      );
+
+      // İ lowercases to an i and a combining dot, which ripgrep doesn't know.
+      if (char === 'i') forms.push('İ');
+      if (escaped) forms.push('(?:\\\\u[0-9a-f]{4}){1,2}');
+      if (escaped && char === '/') forms.push('\\\\/');
+
+      return `(?:${[...new Set(forms)].join('|')})${char === '\u0307' ? '?' : ''}`;
+    })
+    .join('');
+}
+
+/** The files `pattern` is found in, by the bundled ripgrep; null when it's missing or fails. */
+async function filesMatching(
+  pattern: string,
+  files: readonly string[],
+  rg: string,
+): Promise<Set<string> | null> {
+  try {
+    const {stdout} = await execFileAsync(rg, [
+      '--no-config',
+      '--files-with-matches',
+      '--null',
+      '--ignore-case',
+      '--text',
+      '--encoding=none',
+      '-e',
+      pattern,
+      '--',
+      ...files,
+    ]);
+
+    return new Set(stdout.split('\0'));
+  } catch (error) {
+    // 1 is "found nothing"; 2 can also mean one file couldn't be read.
+    return (error as {code?: unknown}).code === 1 ? new Set() : null;
+  }
+}
+
 /** The first snippet of `filePath`'s user/assistant text matching `query` (case-insensitive), or null. */
 async function searchSessionText(
   filePath: string,
@@ -400,7 +504,7 @@ async function searchSessionText(
   const lines = await readHead(filePath, SEARCH_LINE_CAP);
   const needle = query.toLowerCase();
   // A JSON line holds text as written unless it has characters JSON escapes, so most lines can be skipped unparsed.
-  const rawCheck = !/["\\\p{Cc}]/u.test(query);
+  const rawCheck = !hasJsonEscapes(query);
 
   for (const line of lines) {
     if (line.length > SEARCH_LINE_MAX_CHARS) continue;
@@ -417,21 +521,36 @@ async function searchSessionText(
 
 /**
  * Sessions in `opts`'s scope whose body text matches `query` (case-insensitive); the title match itself is done by
- * the caller. Stops after SEARCH_MATCH_CAP matches; a query with few hits reads every session's head (seconds on ~1 GB).
+ * the caller. Stops after SEARCH_MATCH_CAP matches. ripgrep picks the files worth reading; without it (`rg` missing or
+ * failing) every session's head is read (seconds on ~1 GB).
  */
 export async function searchAgentSessions(
   homeDir: string,
   opts: {scope: AgentSessionScope; checkoutDirs: readonly string[]},
   query: string,
+  rg = join(bundledBinDir() ?? '', 'rg'),
 ): Promise<AgentSessionMatch[]> {
   const q = query.trim();
   if (!q) return [];
 
   const sessions = await scanAgentSessions(homeDir, opts);
+  const pattern = candidatePattern(q);
   const results: AgentSessionMatch[] = [];
+  let candidates: Set<string> | null = null;
 
-  for (const session of sessions) {
+  for (const [i, session] of sessions.entries()) {
     if (results.length >= SEARCH_MATCH_CAP) break;
+
+    if (pattern && i % SEARCH_FILE_BATCH === 0) {
+      const batch = sessions.slice(i, i + SEARCH_FILE_BATCH);
+      candidates = await filesMatching(
+        pattern,
+        batch.map(s => s.filePath),
+        rg,
+      );
+    }
+
+    if (candidates && !candidates.has(session.filePath)) continue;
     const snippet = await searchSessionText(session.filePath, session.agent, q);
     if (snippet) results.push({id: session.id, agent: session.agent, snippet});
   }

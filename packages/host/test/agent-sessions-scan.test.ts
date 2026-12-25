@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
-import {mkdirSync, mkdtempSync, realpathSync, writeFileSync} from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -10,6 +16,7 @@ import {
   parseClaudeSessionFile,
   parseCodexSessionFile,
   readSessionTranscript,
+  scanAgentSessions,
   searchAgentSessions,
   sessionInScope,
 } from '../src/handlers/agent-sessions-scan.ts';
@@ -335,6 +342,107 @@ test('searchAgentSessions returns nothing for a query no session body contains',
   );
 
   assert.deepEqual(matches, []);
+});
+
+const EVERYTHING = {scope: 'all', checkoutDirs: []} as const;
+
+/** Writes a Claude session of one user turn per text; `escape` rewrites each line, e.g. to escape letters in it. */
+function writeSession(
+  home: string,
+  n: number,
+  texts: readonly string[],
+  escape = (line: string) => line,
+): string {
+  const dir = join(home, '.claude', 'projects', 'bucket');
+  mkdirSync(dir, {recursive: true});
+  const file = join(dir, `session-${n}.jsonl`);
+  writeFileSync(
+    file,
+    texts
+      .map(content =>
+        escape(JSON.stringify({type: 'user', message: {content}})),
+      )
+      .join('\n') + '\n',
+  );
+
+  return file;
+}
+
+test('searchAgentSessions finds the same sessions with ripgrep as without it', async () => {
+  const home = tmp('loop-home-');
+  writeSession(home, 1, ['run C:\\new "now" a.*b [x](y) --help']);
+  writeSession(home, 2, ['TAKSİ ΟΔΟΣ Straße CAFÉ 日本語 😀']);
+
+  writeSession(home, 3, ['caf\u00e9 "x" and/or'], line =>
+    line.replace('\u00e9', '\\u00e9').replace('/', '\\/'),
+  );
+
+  writeSession(home, 4, [...Array<string>(4000).fill('filler'), 'too late']);
+  writeSession(home, 5, [`${'long '.repeat(5000)} hidden`]);
+
+  const expected: Record<string, number[]> = {
+    now: [1],
+    'c:\\NEW "NOW"': [1],
+    'a.*b [x](y)': [1],
+    'a.b': [],
+    '--help': [1],
+    taksi: [2],
+    'taksi\u0307': [2],
+    οδοσ: [],
+    οδος: [2],
+    STRAßE: [2],
+    café: [2],
+    'café "x"': [3],
+    '"x" and/or': [3],
+    'and/or': [],
+    '日本語 😀': [2],
+    'too late': [],
+    hidden: [],
+    absent: [],
+  };
+
+  for (const rg of [undefined, join(home, 'no-such-rg')])
+    for (const [query, sessions] of Object.entries(expected)) {
+      const found = await searchAgentSessions(home, EVERYTHING, query, rg);
+      assert.deepEqual(
+        found.map(m => m.id).sort(),
+        sessions.map(n => `session-${n}`),
+        `${query} (${rg ? 'without' : 'with'} ripgrep)`,
+      );
+    }
+});
+
+test('searchAgentSessions still finds sessions when ripgrep fails after printing some of them', async () => {
+  const home = tmp('loop-home-');
+  writeSession(home, 1, ['the frobnicator']);
+  const rg = join(home, 'rg');
+  writeFileSync(rg, "#!/bin/sh\nprintf 'other.jsonl\\0'\nexit 2\n", {
+    mode: 0o755,
+  });
+
+  const found = await searchAgentSessions(home, EVERYTHING, 'frob', rg);
+  assert.equal(found.length, 1);
+});
+
+test('a session file that changed since the last scan is read again', async () => {
+  const home = tmp('loop-home-');
+  const file = writeSession(home, 1, ['first title']);
+  const titles = async () =>
+    (await scanAgentSessions(home, EVERYTHING)).map(s => s.title);
+
+  assert.deepEqual(await titles(), ['first title']);
+
+  // Same time, another size; then the same size, another time.
+  utimesSync(file, 1000, 1000);
+  assert.deepEqual(await titles(), ['first title']);
+
+  writeSession(home, 1, ['a longer title']);
+  utimesSync(file, 1000, 1000);
+  assert.deepEqual(await titles(), ['a longer title']);
+
+  writeSession(home, 1, ['another title!']);
+  utimesSync(file, 2000, 2000);
+  assert.deepEqual(await titles(), ['another title!']);
 });
 
 test('readSessionTranscript collapses a tool call to one line and keeps user/assistant text', async () => {
