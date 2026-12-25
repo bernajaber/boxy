@@ -17,6 +17,7 @@ import {fileView} from '@n8n-werk/protocol/host-api/preview';
 import type {AppContext} from '../app-context';
 import {locateFile} from '../locate-file';
 import {ripgrepArgs} from '../search-args';
+import {parseWslUncPath} from '../wsl/wsl';
 import {
   listLocalFiles,
   MAX_FILE_MATCHES,
@@ -187,17 +188,32 @@ async function classifyFileArtifact(opts: {
   return {...where, type: 'text', text};
 }
 
+function normalizeRelativeOutputPath(p: string): string {
+  return p.replace(/^\.[\\/]/, '').replaceAll('\\', '/');
+}
+
 /** ripgrep over a local folder (see ripgrepArgs), stopped after MAX_MATCHES lines. Paths come back relative to cwd. */
 function ripgrep(
   cwd: string,
   query: string,
   options?: SearchOptions,
   hidden = true,
+  forceLocal = false,
 ): Promise<CodeMatch[]> {
+  const wsl =
+    !forceLocal && process.platform === 'win32' ? parseWslUncPath(cwd) : null;
+
+  const rgArgs = ripgrepArgs(query, options, {hidden});
+  const cmd = wsl ? 'wsl.exe' : 'rg';
+  const argv = wsl
+    ? ['-d', wsl.distro, '--cd', wsl.linuxPath, '--exec', 'rg', ...rgArgs]
+    : rgArgs;
+
   return new Promise((resolve, reject) => {
-    const rg = spawn('rg', ripgrepArgs(query, options, {hidden}), {
-      cwd,
+    const rg = spawn(cmd, argv, {
+      ...(wsl ? {} : {cwd}),
       stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
     });
 
     const matches: CodeMatch[] = [];
@@ -206,14 +222,14 @@ function ripgrep(
 
     rg.stdout.setEncoding('utf8').on('data', (chunk: string) => {
       if (matches.length >= MAX_MATCHES) return;
-      const lines = (rest + chunk).split('\n');
+      const lines = (rest + chunk).split(/\r?\n/);
       rest = lines.pop() ?? '';
 
       for (const l of lines) {
         const m = /^(.*?):(\d+):(.*)$/.exec(l);
         if (!m) continue;
         matches.push({
-          path: m[1]!.replace(/^\.\//, ''),
+          path: normalizeRelativeOutputPath(m[1]!),
           line: Number(m[2]),
           text: m[3]!.trim(),
         });
@@ -235,11 +251,21 @@ function ripgrep(
     );
 
     // 0: matches, 1: none, a signal: we had enough and stopped it.
-    rg.on('close', (code, signal) =>
-      code === 0 || code === 1 || signal
-        ? resolve(matches)
-        : reject(new Error(stderr.trim() || `ripgrep exited with ${code}`)),
-    );
+    // Note: wsl.exe --exec exits 1 with "execvpe(rg) failed" when rg isn't installed in the distro.
+    rg.on('close', (code, signal) => {
+      if (
+        wsl &&
+        (code === 127 ||
+          (code !== 0 && /execvp|no such file|not found/i.test(stderr)))
+      ) {
+        void ripgrep(cwd, query, options, hidden, true).then(resolve, reject);
+
+        return;
+      }
+
+      if (code === 0 || code === 1 || signal) resolve(matches);
+      else reject(new Error(stderr.trim() || `ripgrep exited with ${code}`));
+    });
   });
 }
 
@@ -272,15 +298,32 @@ function gitIgnored(dir: string, names: string[]): Promise<Set<string>> {
       }
     };
 
-    const git = spawn('git', ['check-ignore', '--stdin'], {
-      cwd: dir,
-      stdio: ['pipe', 'pipe', 'ignore'],
-    });
+    const wsl = process.platform === 'win32' ? parseWslUncPath(dir) : null;
+    const git = spawn(
+      wsl ? 'wsl.exe' : 'git',
+      wsl
+        ? [
+            '-d',
+            wsl.distro,
+            '--exec',
+            'git',
+            '-C',
+            wsl.linuxPath,
+            'check-ignore',
+            '--stdin',
+          ]
+        : ['check-ignore', '--stdin'],
+      {
+        ...(wsl ? {} : {cwd: dir}),
+        stdio: ['pipe', 'pipe', 'ignore'],
+        windowsHide: true,
+      },
+    );
 
     let out = '';
     git.stdout.setEncoding('utf8').on('data', (c: string) => (out += c));
     git.on('error', () => finish(new Set()));
-    git.on('close', () => finish(new Set(out.split('\n').filter(Boolean))));
+    git.on('close', () => finish(new Set(out.split(/\r?\n/).filter(Boolean))));
     git.stdin.write(`${names.join('\n')}\n`);
     git.stdin.end();
   });

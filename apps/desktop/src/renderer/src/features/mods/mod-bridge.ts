@@ -6,6 +6,7 @@ interface ModBridge {
   rpc(method: string, payload: unknown): Promise<unknown>;
   browserOpenModIds(): Promise<readonly string[] | undefined>;
   openBrowserTab(url: unknown): Promise<void>;
+  reportUiError?(message: string): void;
 }
 
 /** Authenticate the frame, then authorize against the host, never the message. */
@@ -21,10 +22,17 @@ export function modMessageHandler(
       reqId?: number;
       method?: string;
       payload?: unknown;
+      message?: string;
     } | null;
 
     if (data?.__loopModNonce !== bridge.nonce) return;
     if (data.type === 'ready') return bridge.ready();
+
+    if (data.type === 'ui-error' && typeof data.message === 'string') {
+      bridge.reportUiError?.(data.message);
+
+      return;
+    }
 
     const response = {
       __loopModNonce: bridge.nonce,

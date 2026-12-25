@@ -972,8 +972,8 @@ test('only active mods with browser.open get browser access in panel and rail HT
       parent: {
         postMessage: (data: unknown) => sent.push(structuredClone(data)),
       },
-      addEventListener: (_type: string, fn: typeof receive) => {
-        receive = fn;
+      addEventListener: (type: string, fn: typeof receive) => {
+        if (type === 'message') receive = fn;
       },
     };
 
@@ -2539,5 +2539,853 @@ test('keeps the order of what mods show when one restarts', async () => {
   await h.manager.setEnabled('another', false);
   await h.manager.setEnabled('another', true);
   assert.deepEqual(labels(), ['Another', 'Probe']);
+  await h.manager.stop();
+});
+
+test('ctx.mcp enforces mcp.read, server/tool allowlists, filters read-only tools, notifies onChange, and aborts on stop', async () => {
+  const calls: Array<{
+    server: string;
+    tool: string;
+    args: Record<string, unknown>;
+  }> = [];
+
+  let abortedInFlight = false;
+  let releaseSlow: (() => void) | undefined;
+
+  const h = await createHarness([], {
+    mcp: {
+      server: name => {
+        if (name === 'google-calendar') {
+          return {
+            name,
+            state: 'connected',
+            signedIn: true,
+            tools: [
+              {name: 'list_events', description: 'List events', readOnly: true},
+              {name: 'get_event', description: 'Get event', readOnly: true},
+              {
+                name: 'create_event',
+                description: 'Create event',
+                readOnly: false,
+              },
+            ],
+          };
+        }
+
+        if (name === 'hibob') {
+          return {
+            name,
+            state: 'needs-auth',
+            signedIn: false,
+            tools: [],
+          };
+        }
+
+        return {
+          name,
+          state: 'not-configured',
+          signedIn: false,
+          tools: [],
+        };
+      },
+      call: async (server, tool, args, signal) => {
+        calls.push({server, tool, args});
+
+        if (tool === 'slow_read') {
+          return await new Promise(resolve => {
+            signal?.addEventListener('abort', () => {
+              abortedInFlight = true;
+              resolve({ok: false, text: '', error: 'aborted'});
+            });
+
+            releaseSlow = () => resolve({ok: true, text: 'done'});
+          });
+        }
+
+        if (server === 'hibob') {
+          return {ok: false, text: '', needsAuth: true, error: 'Needs sign-in'};
+        }
+
+        return {
+          ok: true,
+          text: JSON.stringify({events: ['Standup']}),
+          structuredContent: {events: ['Standup']},
+        };
+      },
+    },
+  });
+
+  // Mod without mcp.read permission
+  const noPermDir = join(h.userDir, 'no-mcp');
+  mkdirSync(noPermDir, {recursive: true});
+  writeFileSync(
+    join(noPermDir, 'mod.json'),
+    JSON.stringify({
+      id: 'no-mcp',
+      name: 'No MCP',
+      description: 'Missing mcp.read',
+      host: 'host.mjs',
+      permissions: [],
+      mcp: {'google-calendar': ['list_events']},
+    }),
+  );
+
+  writeFileSync(
+    join(noPermDir, 'host.mjs'),
+    `export default {
+      onStart(ctx) {
+        ctx.rpc.handle('servers', () => ctx.mcp.servers());
+        ctx.rpc.handle('call', () => ctx.mcp.call('google-calendar', 'list_events'));
+      },
+    };`,
+  );
+
+  // Mod with granular mcp.read permissions
+  const dashDir = join(h.userDir, 'dashboard');
+  mkdirSync(dashDir, {recursive: true});
+  writeFileSync(
+    join(dashDir, 'mod.json'),
+    JSON.stringify({
+      id: 'dashboard',
+      name: 'Personal Dashboard',
+      description: 'Reads calendar and leave.',
+      host: 'host.mjs',
+      permissions: ['mcp.read'],
+      mcp: {
+        'google-calendar': ['list_events', 'slow_read'],
+        hibob: ['*'],
+        todoist: ['list_tasks'],
+      },
+    }),
+  );
+
+  writeFileSync(
+    join(dashDir, 'host.mjs'),
+    `export default {
+      onStart(ctx) {
+        let changeCount = 0;
+        const off = ctx.mcp.onChange(() => { changeCount++; });
+        ctx.rpc.handle('servers', () => ctx.mcp.servers());
+        ctx.rpc.handle('status', s => ctx.mcp.status(s));
+        ctx.rpc.handle('call', p => ctx.mcp.call(p.server, p.tool, p.args));
+        ctx.rpc.handle('changes', () => changeCount);
+        ctx.rpc.handle('unsub', () => { off(); return true; });
+      },
+    };`,
+  );
+
+  await h.manager.start();
+
+  // Permission enforcement
+  await assert.rejects(
+    () => h.manager.callRpc('no-mcp', 'servers', undefined),
+    /requires the "mcp.read" permission/,
+  );
+
+  await assert.rejects(
+    () => h.manager.callRpc('no-mcp', 'call', undefined),
+    /requires the "mcp.read" permission/,
+  );
+
+  // ModView exposes declared mcp map
+  const dashView = h.manager.view().mods.find(m => m.id === 'dashboard');
+  assert.deepEqual(dashView?.mcp, {
+    'google-calendar': ['list_events', 'slow_read'],
+    hibob: ['*'],
+    todoist: ['list_tasks'],
+  });
+
+  // servers() only returns declared servers and filters tools to allowed + readOnly
+  const servers = (await h.manager.callRpc(
+    'dashboard',
+    'servers',
+    undefined,
+  )) as Array<{
+    name: string;
+    state: string;
+    signedIn: boolean;
+    tools: Array<{name: string; readOnly: boolean}>;
+  }>;
+
+  assert.deepEqual(
+    servers.map(s => ({
+      name: s.name,
+      state: s.state,
+      signedIn: s.signedIn,
+      tools: s.tools.map(t => t.name),
+    })),
+    [
+      {
+        name: 'google-calendar',
+        state: 'connected',
+        signedIn: true,
+        tools: ['list_events'],
+      },
+      {name: 'hibob', state: 'needs-auth', signedIn: false, tools: []},
+      {name: 'todoist', state: 'not-configured', signedIn: false, tools: []},
+    ],
+  );
+
+  // Undeclared server or tool is rejected
+  await assert.rejects(
+    () => h.manager.callRpc('dashboard', 'status', 'slack'),
+    /must declare "slack" in mod.json "mcp"/,
+  );
+
+  await assert.rejects(
+    () =>
+      h.manager.callRpc('dashboard', 'call', {
+        server: 'google-calendar',
+        tool: 'get_event',
+      }),
+    /must declare "google-calendar\/get_event" in mod\.json "mcp"/,
+  );
+
+  await assert.rejects(
+    () =>
+      h.manager.callRpc('dashboard', 'call', {
+        server: 'google-calendar',
+        tool: 'create_event',
+      }),
+    /must declare "google-calendar\/create_event" in mod\.json "mcp"/,
+  );
+
+  // Allowed call succeeds and forwards args
+  const res = await h.manager.callRpc('dashboard', 'call', {
+    server: 'google-calendar',
+    tool: 'list_events',
+    args: {calendarId: 'primary'},
+  });
+
+  assert.deepEqual(res, {
+    ok: true,
+    text: JSON.stringify({events: ['Standup']}),
+    structuredContent: {events: ['Standup']},
+  });
+
+  assert.deepEqual(calls[0], {
+    server: 'google-calendar',
+    tool: 'list_events',
+    args: {calendarId: 'primary'},
+  });
+
+  // Wildcard server passes through and returns needsAuth cleanly
+  const hibobRes = await h.manager.callRpc('dashboard', 'call', {
+    server: 'hibob',
+    tool: 'timeoff_getOutOfOffice',
+  });
+
+  assert.deepEqual(hibobRes, {
+    ok: false,
+    text: '',
+    needsAuth: true,
+    error: 'Needs sign-in',
+  });
+
+  // onChange fires on manager.onMcpChanged() and respects unsubscribe
+  h.manager.onMcpChanged();
+  assert.equal(await h.manager.callRpc('dashboard', 'changes', undefined), 1);
+  await h.manager.callRpc('dashboard', 'unsub', undefined);
+  h.manager.onMcpChanged();
+  assert.equal(await h.manager.callRpc('dashboard', 'changes', undefined), 1);
+
+  // Stopping the mod aborts in-flight MCP calls
+  const slowPromise = h.manager
+    .callRpc('dashboard', 'call', {
+      server: 'google-calendar',
+      tool: 'slow_read',
+    })
+    .catch(() => 'stopped');
+
+  await new Promise(r => setTimeout(r, 10));
+  await h.manager.stop();
+  await slowPromise;
+  releaseSlow?.();
+  assert.equal(abortedInFlight, true);
+});
+
+test('workspace mod declaring mcp requires approval and re-review when mcp tools change', async () => {
+  const wsRoot = makeTempDir();
+  const h = await createHarness([
+    {workspaceId: 'ws-1', workspaceName: 'Demo', dir: wsRoot},
+  ]);
+
+  const modDir = join(wsRoot, '.boxy', 'mods', 'ws-dash');
+  mkdirSync(modDir, {recursive: true});
+  const writeManifest = (tools: string[]) =>
+    writeFileSync(
+      join(modDir, 'mod.json'),
+      JSON.stringify({
+        id: 'ws-dash',
+        name: 'Workspace Dashboard',
+        description: 'Reads MCP',
+        host: 'host.mjs',
+        permissions: ['mcp.read'],
+        mcp: {'google-calendar': tools},
+      }),
+    );
+
+  writeManifest(['list_events']);
+  writeFileSync(join(modDir, 'host.mjs'), 'export default {onStart() {}};');
+
+  await h.manager.start();
+  const get = () => h.manager.view().mods.find(m => m.id === 'ws-dash')!;
+  assert.equal(get().status, 'needs-review');
+  assert.deepEqual(get().mcp, {'google-calendar': ['list_events']});
+
+  await h.manager.approve('ws-dash');
+  assert.equal(get().status, 'active');
+
+  // Adding a new MCP tool in mod.json invalidates approval and requires re-review
+  writeManifest(['list_events', 'list_calendars']);
+  await h.manager.refresh();
+  assert.equal(get().status, 'needs-review');
+
+  await h.manager.stop();
+});
+
+test('declarative mod settings: defaults, validation, persistence, reset, and live onChange without restart', async () => {
+  const h = await createHarness();
+  const modDir = join(h.userDir, 'configurable');
+  mkdirSync(modDir, {recursive: true});
+
+  writeFileSync(
+    join(modDir, 'mod.json'),
+    JSON.stringify({
+      id: 'configurable',
+      name: 'Configurable',
+      description: 'Tests declarative settings',
+      host: 'host.mjs',
+      settings: [
+        {
+          key: 'team',
+          type: 'string',
+          label: 'Team',
+          default: 'core',
+        },
+        {
+          key: 'pollSeconds',
+          type: 'number',
+          label: 'Poll interval',
+          default: 30,
+          min: 5,
+          max: 300,
+        },
+        {
+          key: 'verbose',
+          type: 'boolean',
+          label: 'Verbose',
+          default: false,
+        },
+        {
+          key: 'mode',
+          type: 'select',
+          label: 'Mode',
+          options: [
+            {value: 'fast', label: 'Fast'},
+            {value: 'thorough', label: 'Thorough'},
+          ],
+          default: 'fast',
+        },
+      ],
+    }),
+  );
+
+  writeFileSync(
+    join(modDir, 'host.mjs'),
+    `
+    let starts = 0;
+    const changeEvents = [];
+    export default {
+      onStart(ctx) {
+        starts += 1;
+        ctx.settings.onChange(changed => {
+          changeEvents.push(changed);
+        });
+        ctx.rpc.handle('snapshot', () => ({
+          starts,
+          team: ctx.settings.get('team'),
+          pollSeconds: ctx.settings.get('pollSeconds'),
+          verbose: ctx.settings.get('verbose'),
+          mode: ctx.settings.get('mode'),
+          unknown: ctx.settings.get('doesNotExist'),
+          all: ctx.settings.all(),
+          changeEvents,
+        }));
+      },
+    };
+    `,
+  );
+
+  await h.manager.start();
+
+  // Defaults resolved in ModView and ctx.settings
+  const initialView = h.manager.view().mods.find(m => m.id === 'configurable')!;
+  assert.equal(initialView.settings.length, 4);
+  assert.deepEqual(
+    initialView.settings.map(s => ({
+      key: s.key,
+      value: s.value,
+      isSet: s.isSet,
+    })),
+    [
+      {key: 'team', value: 'core', isSet: false},
+      {key: 'pollSeconds', value: 30, isSet: false},
+      {key: 'verbose', value: false, isSet: false},
+      {key: 'mode', value: 'fast', isSet: false},
+    ],
+  );
+
+  const snap1 = (await h.manager.callRpc(
+    'configurable',
+    'snapshot',
+    undefined,
+  )) as Record<string, unknown>;
+
+  assert.equal(snap1.starts, 1);
+  assert.equal(snap1.team, 'core');
+  assert.equal(snap1.pollSeconds, 30);
+  assert.equal(snap1.verbose, false);
+  assert.equal(snap1.mode, 'fast');
+  assert.equal(snap1.unknown, undefined);
+
+  // Saving valid settings fires onChange WITHOUT restarting the mod
+  h.manager.setSettings('configurable', {
+    team: 'platform',
+    pollSeconds: 60,
+    verbose: true,
+    mode: 'thorough',
+  });
+
+  const snap2 = (await h.manager.callRpc(
+    'configurable',
+    'snapshot',
+    undefined,
+  )) as Record<string, unknown>;
+
+  assert.equal(snap2.starts, 1);
+  assert.equal(snap2.team, 'platform');
+  assert.equal(snap2.pollSeconds, 60);
+  assert.equal(snap2.verbose, true);
+  assert.equal(snap2.mode, 'thorough');
+  assert.deepEqual(snap2.changeEvents, [
+    {team: 'platform', pollSeconds: 60, verbose: true, mode: 'thorough'},
+  ]);
+
+  // Resetting a key with null restores manifest default and clears isSet
+  h.manager.setSettings('configurable', {team: null});
+  const afterReset = h.manager.view().mods.find(m => m.id === 'configurable')!;
+  const teamSetting = afterReset.settings.find(s => s.key === 'team')!;
+  assert.equal(teamSetting.value, 'core');
+  assert.equal(teamSetting.isSet, false);
+
+  // Validation rejects unknown keys, out-of-range numbers, wrong types, and invalid options
+  assert.throws(
+    () => h.manager.setSettings('configurable', {nope: 'x'}),
+    /has no setting/,
+  );
+
+  assert.throws(
+    () => h.manager.setSettings('configurable', {pollSeconds: 2}),
+    /at least 5/,
+  );
+
+  assert.throws(
+    () => h.manager.setSettings('configurable', {pollSeconds: 999}),
+    /at most 300/,
+  );
+
+  assert.throws(
+    () => h.manager.setSettings('configurable', {verbose: 'yes' as never}),
+    /boolean/,
+  );
+
+  assert.throws(
+    () => h.manager.setSettings('configurable', {mode: 'turbo'}),
+    /invalid option/,
+  );
+
+  await h.manager.stop();
+});
+
+test('agent tools and extendThreadPrompt: permissions, catalog namespace, approvals, execution, and error isolation', async () => {
+  const h = await createHarness();
+  let toolChangeCount = 0;
+  const offTools = h.manager.onToolsChanged(() => {
+    toolChangeCount += 1;
+  });
+
+  // Mod without permissions cannot register tools or thread prompts
+  const blockedDir = join(h.userDir, 'no-tool-perm');
+  mkdirSync(blockedDir, {recursive: true});
+  writeFileSync(
+    join(blockedDir, 'mod.json'),
+    JSON.stringify({
+      id: 'no-tool-perm',
+      name: 'No Tool Perm',
+      description: 'Missing permissions',
+      host: 'host.mjs',
+      permissions: [],
+    }),
+  );
+
+  writeFileSync(
+    join(blockedDir, 'host.mjs'),
+    `
+    export default {
+      onStart(ctx) {
+        ctx.rpc.handle('tryTool', () => {
+          try { ctx.tools.register({name: 'x', description: 'x', run: () => 'ok'}); return 'allowed'; }
+          catch (e) { return e.message; }
+        });
+        ctx.rpc.handle('tryPrompt', () => {
+          try { ctx.extendThreadPrompt(() => 'hi'); return 'allowed'; }
+          catch (e) { return e.message; }
+        });
+      },
+    };
+    `,
+  );
+
+  // Mod with agent.tools and threads.prompt
+  const toolDir = join(h.userDir, 'release-helper');
+  mkdirSync(toolDir, {recursive: true});
+  writeFileSync(
+    join(toolDir, 'mod.json'),
+    JSON.stringify({
+      id: 'release-helper',
+      name: 'Release Helper',
+      description: 'Inspects and tags local releases',
+      host: 'host.mjs',
+      permissions: ['agent.tools', 'threads.prompt'],
+    }),
+  );
+
+  writeFileSync(
+    join(toolDir, 'host.mjs'),
+    `
+    export default {
+      onStart(ctx) {
+        ctx.extendThreadPrompt(tctx => {
+          return 'Active branch: ' + (tctx.branch ?? 'main') + ' (project ' + tctx.projectId + ')';
+        });
+        ctx.tools.register({
+          name: 'current_version',
+          description: 'Returns the current release version.',
+          inputSchema: {
+            type: 'object',
+            properties: {prefix: {type: 'string'}},
+          },
+          readOnly: true,
+          run(input, rctx) {
+            return {
+              version: (input.prefix ?? 'v') + '2.4.0',
+              threadId: rctx.threadId,
+              isBot: rctx.isBot,
+            };
+          },
+        });
+        ctx.tools.register({
+          name: 'bump_version',
+          description: 'Bumps the version number.',
+          inputSchema: {
+            type: 'object',
+            properties: {version: {type: 'string'}},
+            required: ['version'],
+          },
+          readOnly: false,
+          run(input) {
+            return 'Bumped to ' + input.version;
+          },
+        });
+      },
+    };
+    `,
+  );
+
+  await h.manager.start();
+  assert.ok(toolChangeCount >= 1);
+
+  assert.match(
+    String(await h.manager.callRpc('no-tool-perm', 'tryTool', undefined)),
+    /requires the "agent\.tools" permission/,
+  );
+
+  assert.match(
+    String(await h.manager.callRpc('no-tool-perm', 'tryPrompt', undefined)),
+    /requires the "threads\.prompt" permission/,
+  );
+
+  // ModView exposes registered tool names
+  const modView = h.manager.view().mods.find(m => m.id === 'release-helper')!;
+  assert.deepEqual(modView.tools, ['bump_version', 'current_version']);
+
+  // Thread prompt additions
+  const promptSections = h.manager.threadPromptAdditions({
+    threadId: 't-1',
+    projectId: 'p-1',
+    branch: 'feat/mods',
+    workspaceDirs: [],
+    isBot: false,
+  });
+
+  assert.equal(promptSections.length, 1);
+  assert.match(promptSections[0]!, /\[Release Helper\]/);
+  assert.match(promptSections[0]!, /Active branch: feat\/mods/);
+
+  // Tool namespace & execution
+  const namespaces = h.manager.toolNamespaces({
+    threadId: 't-1',
+    projectId: 'p-1',
+    isBot: false,
+  });
+
+  const ns = namespaces.find(n => n.name === 'mod:release-helper')!;
+  assert.ok(ns);
+  assert.ok(ns.tools.current_version);
+  assert.ok(ns.tools.bump_version);
+  assert.equal(ns.tools.current_version.policy?.readOnly, true);
+  assert.equal(ns.tools.bump_version.policy?.readOnly, false);
+
+  const policyCtx = {
+    policy: 'ask' as const,
+    workspace: {} as never,
+    signal: new AbortController().signal,
+  };
+
+  // Read-only and yolo paths return an explicit allow decision with action so saved deny rules still apply
+  const readAllow = await ns.tools.current_version.policy?.approval?.(
+    {},
+    policyCtx,
+  );
+
+  assert.equal(readAllow?.decision, 'allow');
+  assert.equal(readAllow?.readOnly, true);
+  assert.equal(readAllow?.action.kind, 'mcp');
+
+  const askGate = await ns.tools.bump_version.policy?.approval?.(
+    {version: '2.5.0'},
+    policyCtx,
+  );
+
+  assert.equal(askGate?.decision, 'ask');
+  const roGate = await ns.tools.bump_version.policy?.approval?.(
+    {version: '2.5.0'},
+    {...policyCtx, policy: 'read-only'},
+  );
+
+  assert.equal(roGate?.decision, 'deny');
+  const yoloAllow = await ns.tools.bump_version.policy?.approval?.(
+    {version: '2.5.0'},
+    {...policyCtx, policy: 'yolo'},
+  );
+
+  assert.equal(yoloAllow?.decision, 'allow');
+  assert.equal(yoloAllow?.action.kind, 'mcp');
+
+  const runCtx = {
+    sandbox: {} as never,
+    signal: new AbortController().signal,
+    onOutput: () => {},
+  };
+
+  const roRes = await ns.tools.current_version.run({prefix: 'rel-'}, runCtx);
+  assert.equal(roRes.ok, true);
+  assert.match(roRes.output, /"version": "rel-2\.4\.0"/);
+  assert.match(roRes.output, /"threadId": "t-1"/);
+
+  const mutRes = await ns.tools.bump_version.run({version: '2.5.0'}, runCtx);
+  assert.equal(mutRes.ok, true);
+  assert.equal(mutRes.output, 'Bumped to 2.5.0');
+
+  offTools();
+  await h.manager.stop();
+});
+
+test('ctx.ui navigation, notifications, and interactive prompts (confirm, pick, prompt)', async () => {
+  const effects: unknown[] = [];
+  const prompts: Array<{requestId: string; kind: string; title: string}> = [];
+
+  const h = await createHarness([], {
+    hasThread: id => id === 'thread-existing',
+    uiEffect: effect => {
+      effects.push(effect);
+    },
+    promptRequest: req => {
+      prompts.push({
+        requestId: req.requestId,
+        kind: req.kind,
+        title: req.title,
+      });
+    },
+    timeouts: {actionMs: 120},
+  });
+
+  const modDir = join(h.userDir, 'navigator');
+  mkdirSync(modDir, {recursive: true});
+  writeFileSync(
+    join(modDir, 'mod.json'),
+    JSON.stringify({
+      id: 'navigator',
+      name: 'Navigator',
+      description: 'Tests UI effects and interactive prompts',
+      host: 'host.mjs',
+      permissions: ['ui.slots'],
+    }),
+  );
+
+  writeFileSync(
+    join(modDir, 'host.mjs'),
+    `
+    export default {
+      onStart(ctx) {
+        ctx.ui.registerPanel({
+          id: 'overview',
+          title: 'Overview',
+          render: () => ({title: 'Overview', spec: {root: 't', elements: {t: {type: 'Text', props: {text: 'ok'}}}}}),
+        });
+        ctx.ui.registerRailPage({
+          id: 'board',
+          title: 'Board',
+          render: () => ({title: 'Board', spec: {root: 't', elements: {t: {type: 'Text', props: {text: 'ok'}}}}}),
+        });
+
+        // notify works outside an active user action (e.g. during onStart)
+        ctx.ui.notify({
+          id: 'boot',
+          title: 'Navigator ready',
+          detail: 'All systems nominal',
+          tone: 'done',
+          action: {label: 'Open', rpcMethod: 'openOverview'},
+        });
+
+        ctx.rpc.handle('openOverview', async () => {
+          await ctx.ui.openPanel('overview');
+          await ctx.ui.openRailPage('board');
+          await ctx.ui.openThread('thread-existing');
+          await ctx.ui.openFile('src/index.ts', {line: 42});
+          return 'navigated';
+        });
+
+        ctx.rpc.handle('openMissingThread', async () => {
+          await ctx.ui.openThread('thread-missing');
+        });
+
+        ctx.rpc.handle('askAll', async () => {
+          const ok = await ctx.ui.confirm({
+            title: 'Deploy now?',
+            message: 'Targets staging',
+            confirmLabel: 'Deploy',
+          });
+          const env = await ctx.ui.pick({
+            title: 'Pick environment',
+            options: [
+              {value: 'staging', label: 'Staging'},
+              {value: 'prod', label: 'Production'},
+            ],
+          });
+          const note = await ctx.ui.prompt({
+            title: 'Release note',
+            defaultValue: 'hotfix',
+          });
+          return {ok, env, note};
+        });
+      },
+    };
+    `,
+  );
+
+  await h.manager.start();
+
+  // Notification emitted during onStart
+  assert.equal(effects.length, 1);
+  assert.deepEqual(effects[0], {
+    kind: 'notify',
+    modId: 'navigator',
+    modName: 'Navigator',
+    id: 'boot',
+    title: 'Navigator ready',
+    detail: 'All systems nominal',
+    tone: 'done',
+    action: {label: 'Open', rpcMethod: 'openOverview'},
+  });
+
+  // Navigation works during RPC handling
+  assert.equal(
+    await h.manager.callRpc('navigator', 'openOverview', undefined),
+    'navigated',
+  );
+
+  assert.deepEqual(effects.slice(1), [
+    {
+      kind: 'open-panel',
+      modId: 'navigator',
+      modName: 'Navigator',
+      panelId: 'overview',
+    },
+    {
+      kind: 'open-rail',
+      modId: 'navigator',
+      modName: 'Navigator',
+      pageId: 'board',
+    },
+    {
+      kind: 'open-thread',
+      modId: 'navigator',
+      modName: 'Navigator',
+      threadId: 'thread-existing',
+    },
+    {
+      kind: 'open-file',
+      modId: 'navigator',
+      modName: 'Navigator',
+      path: 'src/index.ts',
+      line: 42,
+    },
+  ]);
+
+  // Unknown thread rejected
+  await assert.rejects(
+    () => h.manager.callRpc('navigator', 'openMissingThread', undefined),
+    /no thread with id/,
+  );
+
+  // Interactive prompts: pause the short 120ms action timeout while awaiting user response!
+  const askPromise = h.manager.callRpc('navigator', 'askAll', undefined);
+
+  // Wait > actionMs (150ms) before answering confirm to prove timeout does NOT kill interactive prompt
+  await new Promise(r => setTimeout(r, 150));
+  assert.equal(prompts.length, 1);
+  assert.equal(prompts[0]!.kind, 'confirm');
+  h.manager.respondPrompt({
+    requestId: prompts[0]!.requestId,
+    cancelled: false,
+    value: true,
+  });
+
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(prompts.length, 2);
+  assert.equal(prompts[1]!.kind, 'pick');
+  h.manager.respondPrompt({
+    requestId: prompts[1]!.requestId,
+    cancelled: false,
+    value: 'staging',
+  });
+
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(prompts.length, 3);
+  assert.equal(prompts[2]!.kind, 'prompt');
+  h.manager.respondPrompt({
+    requestId: prompts[2]!.requestId,
+    cancelled: false,
+    value: 'Shipped!',
+  });
+
+  assert.deepEqual(await askPromise, {
+    ok: true,
+    env: 'staging',
+    note: 'Shipped!',
+  });
+
   await h.manager.stop();
 });

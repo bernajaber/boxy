@@ -9,6 +9,7 @@ import type {
   ThreadSummary,
 } from '@n8n-werk/protocol/host-api/types';
 import {
+  ArchiveIcon,
   ArrowLeftIcon,
   ArrowRightIcon,
   BotIcon,
@@ -88,6 +89,8 @@ export const THREADS_PAGE = 'threads';
 
 const THREADS_KEY = shortcutHint('switch-thread');
 const NEW_THREAD_KEY = shortcutHint('new-thread');
+const NEW_SUB_THREAD_KEY = shortcutHint('new-sub-thread');
+const ARCHIVE_THREAD_KEY = shortcutHint('archive-thread');
 const PREV_TAB_KEY = shortcutHint('prev-tab');
 const NEXT_TAB_KEY = shortcutHint('next-tab');
 
@@ -133,6 +136,8 @@ export interface AppCommandsInput {
   /** Set when the open thread has more than one tab to step between. */
   cycleTab?: (step: 1 | -1) => void;
   newThread?: () => void;
+  newSubThread?: () => void;
+  archiveThread?: () => void;
   /** Set when a thread other than the one in sight needs the user. */
   nextNeedy?: () => void;
   /** Set when the open project is a git repository: picks or names a branch for a new worktree. */
@@ -260,6 +265,28 @@ export function appCommands(a: AppCommandsInput): PaletteCommand[] {
       icon: <PlusIcon />,
       meta: NEW_THREAD_KEY,
       run: a.newThread,
+    });
+
+  if (a.newSubThread)
+    actions.push({
+      id: 'new-sub-thread',
+      group: 'Actions',
+      label: 'New sub-thread',
+      icon: <PlusIcon />,
+      keywords: 'subthread child branch',
+      meta: NEW_SUB_THREAD_KEY,
+      run: a.newSubThread,
+    });
+
+  if (a.archiveThread)
+    actions.push({
+      id: 'archive-thread',
+      group: 'Actions',
+      label: 'Archive thread',
+      icon: <ArchiveIcon />,
+      keywords: 'close hide done',
+      meta: ARCHIVE_THREAD_KEY,
+      run: a.archiveThread,
     });
 
   if (a.nextNeedy)

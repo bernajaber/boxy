@@ -51,6 +51,7 @@ function clip(value: string, limit: number): string {
 /** `sh()`: no `background` parameter, but a command still running at its timeout keeps running as a job. */
 const runCommandInScript = runCommandTool({
   background: false,
+  scriptMode: true,
   waitHint: id =>
     ` The user watches its output live. Wait for it with bg.wait("${id}", ms) in this or a later run_script; stop it with bg.stop("${id}") when you're done with it.`,
 });
@@ -78,6 +79,7 @@ interface BgScriptRecord {
   logs: string[];
   fileEdits: ToolFileEdit[];
   images: ToolImage[];
+  detachedJobs: Job[];
   result?: unknown;
   error?: string;
   logFile: string;
@@ -259,7 +261,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
       '`fs.batchEdit([{path, edits: [{old_string, new_string, replace_all?}]}])` -> Promise<{ok, applied, failed}> (preferred for multi-file edits), ' +
       '`fs.write(path, content)` -> Promise<string>, ' +
       "`sh(command | argv[], {cwd?, timeoutMs?}?)` -> Promise<{ok, exitCode, output, running?, job?}> (pass a string for shell syntax like pipes/redirects/`&&`, or a `string[]` argv like `sh(['gh', 'pr', 'create', '--body', body])` to pass variables/multi-line text safely without shell escaping — never `JSON.stringify` into a shell string; clean stdout/stderr; `ok` is `exitCode === 0`; " +
-      "a command still running at timeoutMs (default 120000) or near the script's own timeout keeps running as a background job and returns `{running: true, job}` instead of being killed: " +
+      "a command still running at timeoutMs (default: the script's remaining timeout_ms) or near the script's own timeout keeps running as a background job and returns `{running: true, job}` instead of being killed (check r.running before running dependent commands; any jobs left running are also listed in backgroundJobs): " +
       'for long test runs, builds and installs, wait on it with `bg.wait(job, ms)` in this or a later run_script rather than detaching with nohup or &), ' +
       '`call(namespace, tool, args)` (and shorthand `ns.tool(args)` for any catalog/MCP namespace), ' +
       'persistent `state` object (kept in memory across `run_script` calls in this session), ' +
@@ -408,6 +410,8 @@ export function runScriptTool(options: RunScriptOptions = {}) {
         failedEdits: Array<{path: string; error: string}> = [],
         /** When the script's timeout ends it; background scripts have none. */
         deadline?: number,
+        /** Jobs detached by `sh()` during this script, so timeouts/returns/errors never hide them. */
+        detachedJobs: Job[] = [],
       ): Promise<unknown> => {
         const track = async <T>(
           label: string,
@@ -441,11 +445,30 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           steered: undefined,
         };
 
-        /** Time left before the script's timeout, less a margin; Infinity for background scripts. */
-        const timeLeft = () =>
+        const isBackground = deadline === undefined;
+        // Scale the deadline reserve for short scripts (timeout_ms down to 1s) so they can still start a command,
+        // while normal scripts keep the full DEADLINE_MARGIN_MS buffer.
+        const deadlineMargin = Math.min(
+          DEADLINE_MARGIN_MS,
+          Math.max(0, Math.floor((timeout_ms - 1000) / 2)),
+        );
+
+        const minShRemaining = Math.min(1000, Math.floor(timeout_ms / 2));
+
+        /** Raw time left before the script's timeout, less a margin; Infinity for background scripts. */
+        const rawTimeLeft = () =>
           deadline === undefined
             ? Infinity
-            : Math.max(1000, deadline - Date.now() - DEADLINE_MARGIN_MS);
+            : deadline - Date.now() - deadlineMargin;
+
+        /** Time left before the script's timeout, less a margin, clamped to 1s for waits; Infinity for background scripts. */
+        const timeLeft = () => Math.max(1000, rawTimeLeft());
+
+        // Return early at most once per script for a pending user steer so a tight retry loop
+        // (e.g. while ((await bg.wait(id)).status === 'running') {}) cannot spin-block the host event loop.
+        let steerNotified = false;
+        const yieldMacrotask = () =>
+          new Promise<void>(resolve => setTimeout(resolve, 0));
 
         const checkAborted = () => {
           if (scriptSignal.aborted) {
@@ -1113,10 +1136,26 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           bumpCalls();
           const cmd = normalizeShellCommand(command);
           const label = `sh(${cmd.length > 48 ? `${cmd.slice(0, 48)}…` : cmd})`;
-          // With jobs, a command moves to the background before the script's own timeout would kill it.
-          const timeoutMs = ctx.jobs
-            ? Math.min(opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS, timeLeft())
-            : opts?.timeoutMs;
+          // With jobs, refuse to start a new command in the last few seconds before the script's timeout (which
+          // would immediately detach as an accidental background job), and honor the script's remaining budget when
+          // the caller didn't pass a shorter per-command timeoutMs.
+          let timeoutMs = opts?.timeoutMs;
+
+          if (ctx.jobs) {
+            const remaining = rawTimeLeft();
+
+            if (remaining < minShRemaining) {
+              throw new Error(
+                'Not enough time left before run_script timeout_ms to start another command; return what you have and continue in the next step.',
+              );
+            }
+
+            const requested =
+              opts?.timeoutMs ??
+              (Number.isFinite(remaining) ? remaining : DEFAULT_TIMEOUT_MS);
+
+            timeoutMs = Math.max(1000, Math.min(requested, remaining));
+          }
 
           const res = await track(label, () =>
             authorizeAndRun(
@@ -1132,7 +1171,10 @@ export function runScriptTool(options: RunScriptOptions = {}) {
             ),
           );
 
-          if (res.meta?.job)
+          if (res.meta?.job) {
+            const job = ctx.jobs?.get(res.meta.job);
+            if (job && !detachedJobs.includes(job)) detachedJobs.push(job);
+
             return {
               ok: false,
               exitCode: null,
@@ -1140,6 +1182,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
               running: true,
               job: res.meta.job,
             };
+          }
 
           const exitCode = res.meta?.exitCode ?? null;
 
@@ -1192,14 +1235,23 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           // Once its ending has been read here, the next turn doesn't announce it again.
           if (!job.running) job.reported = true;
 
+          const stoppedNote =
+            job.stoppedBy === 'user'
+              ? "The user stopped it: don't restart it unless they ask."
+              : undefined;
+
+          const mergedNote =
+            [note, stoppedNote].filter(Boolean).join(' ') || undefined;
+
           return {
             id: job.id,
             command: job.command,
             status: job.running ? 'running' : job.state,
+            ...(job.stoppedBy ? {stoppedBy: job.stoppedBy} : {}),
             exitCode: job.exitCode,
             elapsedMs: (job.endedAt ?? Date.now()) - job.startedAt,
             output,
-            ...(note ? {note} : {}),
+            ...(mergedNote ? {note: mergedNote} : {}),
             logFile: job.logFile,
           };
         };
@@ -1209,16 +1261,25 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           let note: string | undefined;
 
           if (job.running) {
-            const limit = Math.min(waitMs, MAX_TIMEOUT_MS, timeLeft());
-            ctx.jobs!.update(job, {waiting: true});
-            const r = await job.wait(limit, scriptSignal);
-            if (job.running) ctx.jobs!.update(job, {waiting: false});
-            note =
-              r === 'woken'
-                ? 'Stopped waiting because the user sent a message: return and reply to it before waiting again.'
-                : r === 'quiet'
-                  ? "It has printed nothing for 2 minutes; it may be waiting for input it can't get."
-                  : undefined;
+            if (!isBackground && !steerNotified && ctx.steered?.()) {
+              steerNotified = true;
+              await yieldMacrotask();
+              note =
+                'Stopped waiting because the user sent a message: return and reply to it before waiting again.';
+            } else {
+              const limit = Math.min(waitMs, MAX_TIMEOUT_MS, timeLeft());
+              const allowWake = !isBackground && !steerNotified;
+              ctx.jobs!.update(job, {waiting: true});
+              const r = await job.wait(limit, scriptSignal, {wake: allowWake});
+              if (job.running) ctx.jobs!.update(job, {waiting: false});
+              if (r === 'woken') steerNotified = true;
+              note =
+                r === 'woken'
+                  ? 'Stopped waiting because the user sent a message: return and reply to it before waiting again.'
+                  : r === 'quiet'
+                    ? "It has printed nothing for 2 minutes; it may be waiting for input it can't get."
+                    : undefined;
+            }
           }
 
           return jobView(job, job.read(), note);
@@ -1233,6 +1294,43 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           }
 
           return jobView(job, job.read());
+        };
+
+        const scriptDetachedJobs = (s: BgScriptRecord) =>
+          s.detachedJobs
+            .filter(j => j.running)
+            .map(j => ({
+              id: j.id,
+              command: j.command,
+              elapsedMs: Date.now() - j.startedAt,
+              logFile: j.logFile,
+            }));
+
+        const stopBgScript = async (s: BgScriptRecord) => {
+          if (s.status === 'running') {
+            s.status = 'stopped';
+            s.endedAt = Date.now();
+            s.abort.abort();
+
+            let grace: ReturnType<typeof setTimeout> | undefined;
+            await Promise.race([
+              s.done,
+              new Promise<void>(resolve => {
+                grace = setTimeout(resolve, 3_000);
+                grace.unref();
+              }),
+            ]);
+
+            if (grace) clearTimeout(grace);
+          }
+
+          const backgroundJobs = scriptDetachedJobs(s);
+
+          return {
+            id: s.id,
+            status: s.status,
+            ...(backgroundJobs.length > 0 ? {backgroundJobs} : {}),
+          };
         };
 
         const bgApi = Object.freeze(
@@ -1270,9 +1368,14 @@ export function runScriptTool(options: RunScriptOptions = {}) {
               }
 
               const s = bgScripts.get(id);
-              if (!s) throw new Error(`Unknown background script "${id}"`);
+              if (!s)
+                throw new Error(
+                  `Unknown background script "${id}" (if it was started before an app restart or settings change, it is no longer running).`,
+                );
               if (s.fileEdits.length) fileEdits.push(...s.fileEdits.splice(0));
               if (s.images.length) images.push(...s.images.splice(0));
+
+              const backgroundJobs = scriptDetachedJobs(s);
 
               return {
                 id: s.id,
@@ -1281,6 +1384,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
                 calls: s.calls,
                 elapsedMs: (s.endedAt ?? Date.now()) - s.startedAt,
                 logs: s.logs.slice(-50),
+                ...(backgroundJobs.length > 0 ? {backgroundJobs} : {}),
                 ...(s.status === 'completed' ? {result: s.result} : {}),
                 ...(s.error ? {error: s.error} : {}),
                 logFile: s.logFile,
@@ -1292,24 +1396,63 @@ export function runScriptTool(options: RunScriptOptions = {}) {
                 usedJobs = true;
                 if (isJobId(id)) return waitJob(id, waitMs);
                 const s = bgScripts.get(id);
-                if (!s) throw new Error(`Unknown background script "${id}"`);
+                if (!s)
+                  throw new Error(
+                    `Unknown background script "${id}" (if it was started before an app restart or settings change, it is no longer running).`,
+                  );
+
+                let note: string | undefined;
 
                 if (s.status === 'running') {
-                  let t: ReturnType<typeof setTimeout> | undefined;
-                  await Promise.race([
-                    s.done,
-                    new Promise<void>(resolve => {
-                      t = setTimeout(resolve, Math.min(waitMs, MAX_TIMEOUT_MS));
-                      t.unref();
-                    }),
-                  ]);
+                  if (!isBackground && !steerNotified && ctx.steered?.()) {
+                    steerNotified = true;
+                    await yieldMacrotask();
+                    note =
+                      'Stopped waiting because the user sent a message: return and reply to it before waiting again.';
+                  } else {
+                    const limit = Math.min(waitMs, MAX_TIMEOUT_MS, timeLeft());
+                    const allowWake = !isBackground && !steerNotified;
+                    let t: ReturnType<typeof setTimeout> | undefined;
+                    let offWake: (() => void) | undefined;
+                    let onAbort: (() => void) | undefined;
 
-                  if (t) clearTimeout(t);
+                    const reason = await Promise.race([
+                      s.done.then(() => 'done' as const),
+                      new Promise<'timeout' | 'woken' | 'aborted'>(resolve => {
+                        t = setTimeout(() => resolve('timeout'), limit);
+                        t.unref();
+
+                        if (allowWake) {
+                          offWake = ctx.jobs?.onWake(() => resolve('woken'));
+                        }
+
+                        onAbort = () => resolve('aborted');
+                        scriptSignal.addEventListener('abort', onAbort, {
+                          once: true,
+                        });
+                      }),
+                    ]);
+
+                    if (t) clearTimeout(t);
+                    offWake?.();
+
+                    if (onAbort) {
+                      scriptSignal.removeEventListener('abort', onAbort);
+                    }
+
+                    if (reason === 'woken') {
+                      steerNotified = true;
+                      note =
+                        'Stopped waiting because the user sent a message: return and reply to it before waiting again.';
+                    }
+                  }
                 }
 
                 if (s.fileEdits.length)
                   fileEdits.push(...s.fileEdits.splice(0));
                 if (s.images.length) images.push(...s.images.splice(0));
+
+                const backgroundJobs = scriptDetachedJobs(s);
 
                 return {
                   id: s.id,
@@ -1318,6 +1461,8 @@ export function runScriptTool(options: RunScriptOptions = {}) {
                   calls: s.calls,
                   elapsedMs: (s.endedAt ?? Date.now()) - s.startedAt,
                   logs: s.logs.slice(-50),
+                  ...(note ? {note} : {}),
+                  ...(backgroundJobs.length > 0 ? {backgroundJobs} : {}),
                   ...(s.status === 'completed' ? {result: s.result} : {}),
                   ...(s.error ? {error: s.error} : {}),
                   logFile: s.logFile,
@@ -1338,15 +1483,12 @@ export function runScriptTool(options: RunScriptOptions = {}) {
 
               if (isJobId(id)) return guarded(stopJob)(id);
               const s = bgScripts.get(id);
-              if (!s) throw new Error(`Unknown background script "${id}"`);
+              if (!s)
+                throw new Error(
+                  `Unknown background script "${id}" (if it was started before an app restart or settings change, it is no longer running).`,
+                );
 
-              if (s.status === 'running') {
-                s.status = 'stopped';
-                s.endedAt = Date.now();
-                s.abort.abort();
-              }
-
-              return {id: s.id, status: s.status};
+              return guarded(stopBgScript)(s);
             },
           }),
         );
@@ -1514,6 +1656,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           logs: [],
           fileEdits: [],
           images: [],
+          detachedJobs: [],
           logFile,
           abort,
           done: Promise.resolve(),
@@ -1561,6 +1704,11 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           record.logs,
           record.fileEdits,
           record.images,
+          undefined,
+          undefined,
+          [],
+          undefined,
+          record.detachedJobs,
         ).then(
           async value => {
             if (record.status === 'running') {
@@ -1635,6 +1783,17 @@ export function runScriptTool(options: RunScriptOptions = {}) {
       };
 
       const inFlight = new Set<string>();
+      const detachedJobs: Job[] = [];
+      const runningDetachedJobs = () =>
+        detachedJobs
+          .filter(j => j.running)
+          .map(j => ({
+            id: j.id,
+            command: j.command,
+            elapsedMs: Date.now() - j.startedAt,
+            logFile: j.logFile,
+          }));
+
       const runAbort = new AbortController();
       const onParentAbort = () => runAbort.abort();
       ctx.signal.addEventListener('abort', onParentAbort, {once: true});
@@ -1671,6 +1830,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           forwardOutput,
           failedEdits,
           startedAt + timeout_ms,
+          detachedJobs,
         );
 
         const value = await Promise.race([
@@ -1696,11 +1856,14 @@ export function runScriptTool(options: RunScriptOptions = {}) {
 
         const durationMs = Date.now() - startedAt;
 
+        const backgroundJobs = runningDetachedJobs();
+
         if (timedOut) {
           const payload = {
             timedOut: true,
             timeoutMs: timeout_ms,
             ...(inFlight.size > 0 ? {inFlight: [...inFlight]} : {}),
+            ...(backgroundJobs.length > 0 ? {backgroundJobs} : {}),
             logs,
             meta: {calls: callCount, durationMs},
           };
@@ -1719,6 +1882,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
 
         const payload = {
           result: value,
+          ...(backgroundJobs.length > 0 ? {backgroundJobs} : {}),
           ...(failedEdits.length > 0 ? {failedEdits} : {}),
           ...(logs.length > 0 ? {logs} : {}),
           meta: {calls: callCount, durationMs},
@@ -1742,12 +1906,17 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           ? `\nEdits already applied to disk before error (${appliedPaths.length} ${appliedPaths.length === 1 ? 'file' : 'files'}): ${appliedPaths.join(', ')}`
           : '';
 
+        const backgroundJobs = runningDetachedJobs();
+        const jobsTail = backgroundJobs.length
+          ? `\nBackground commands still running from this script (${backgroundJobs.length}) — wait with bg.wait(id) or stop with bg.stop(id):\n${backgroundJobs.map(j => `- ${j.id}: \`${j.command}\``).join('\n')}`
+          : '';
+
         const logTail = logs.length
           ? `\nLogs before error:\n${logs.join('\n')}`
           : '';
 
         const res = fail(
-          `run_script failed (${title}): ${msg}${loc}${appliedTail}${logTail}`,
+          `run_script failed (${title}): ${msg}${loc}${appliedTail}${jobsTail}${logTail}`,
         );
 
         return {...res, ...metadata()};

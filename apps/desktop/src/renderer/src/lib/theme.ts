@@ -100,6 +100,13 @@ function updateTheme(): void {
   root.dataset.colorMode = mode;
   root.classList.toggle('dark', mode === 'dark');
 
+  try {
+    const source = themeMode(themeCss) ?? preference;
+    void local()
+      ?.devAppearance(source)
+      .catch(() => {});
+  } catch {}
+
   // Unlayered, so it wins over the themes' layered tokens whatever the selectors' specificity.
   // Keep it before `#accessibility-contrast` so Increase contrast overrides user theme tokens too.
   if (themeCss && !style) {

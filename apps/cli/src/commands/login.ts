@@ -60,10 +60,10 @@ function openInBrowser(url: string): void {
     process.platform === 'darwin'
       ? ['open', url]
       : process.platform === 'win32'
-        ? ['cmd', '/c', 'start', '', url]
+        ? ['rundll32.exe', 'url.dll,FileProtocolHandler', url]
         : ['xdg-open', url];
 
-  spawn(command!, args, {stdio: 'ignore', detached: true})
+  spawn(command!, args, {stdio: 'ignore', detached: true, windowsHide: true})
     .on('error', () => {})
     .unref();
 }

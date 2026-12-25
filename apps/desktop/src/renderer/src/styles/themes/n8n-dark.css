@@ -66,12 +66,12 @@
   --color-error-soft: oklch(71% 0.17 15 / 0.13);
 
   --syntax-comment: var(--color-muted-soft);
-  --syntax-keyword: oklch(82.05% 0.1071 4.98);
-  --syntax-string: oklch(87.04% 0.149 154.62);
-  --syntax-function: var(--color-ink);
-  --syntax-number: var(--syntax-keyword);
-  --syntax-property: var(--color-muted);
-  --syntax-punctuation: var(--color-muted-soft);
+  --syntax-keyword: oklch(78% 0.13 310);
+  --syntax-string: oklch(82% 0.13 150);
+  --syntax-function: oklch(82% 0.11 232);
+  --syntax-number: oklch(82% 0.13 68);
+  --syntax-property: oklch(83% 0.08 198);
+  --syntax-punctuation: var(--color-muted);
   --color-code-bg: var(--color-surface);
   --color-code-gutter: var(--color-muted-soft);
   --color-code-hunk: var(--color-surface-card);

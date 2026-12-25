@@ -1390,3 +1390,24 @@ export interface StorageOptimizeResult {
   previewAssetsRemoved: number;
   durationMs: number;
 }
+
+/** One repository returned from the user's connected GitHub CLI for cloning into a new workspace. */
+export interface GitHubRepoSummary {
+  fullName: string;
+  owner: string;
+  name: string;
+  url: string;
+  isPrivate: boolean;
+  updatedAt: string;
+}
+
+/** Result of listing GitHub repositories for the New workspace picker, plus default App data locations. */
+export interface GitHubReposResult {
+  status: 'connected' | 'unauthenticated' | 'missing' | 'error';
+  repos: GitHubRepoSummary[];
+  /** Default App data directory where cloned repositories are stored. */
+  defaultCloneDir: string;
+  /** Default App data directory where newly created blank workspace folders are stored. */
+  defaultWorkspaceDir: string;
+  error?: string;
+}

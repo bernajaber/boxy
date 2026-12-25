@@ -9,13 +9,13 @@ import {
   writeFileSync,
 } from 'node:fs';
 import {copyFile} from 'node:fs/promises';
-import {dirname, isAbsolute, join, relative} from 'node:path';
+import {dirname, isAbsolute, join, posix, relative} from 'node:path';
 
 import {APP_DATA_DIR, LEGACY_APP_DATA_DIR} from '@n8n-werk/protocol/constants';
 import type {Sandbox} from '@n8n-werk/sandbox';
 
 /** Where threads build pages in a new project folder; ignored by git through the .gitignore the app puts there. */
-export const PAGES_DIR = join(APP_DATA_DIR, 'pages');
+export const PAGES_DIR = posix.join(APP_DATA_DIR, 'pages');
 
 /** The project's folder from when the app was called Rokura; it moves to `.n8n-werk` the first time it's used. */
 const LEGACY_DIR = '.rokura';
@@ -37,7 +37,7 @@ export function projectAppDataDir(projectDir: string): string {
 
 /** Relative pages folder for `projectDir` (`.n8n-werk/pages` or legacy `.n8n-loop/pages`). */
 export function projectPagesDir(projectDir: string): string {
-  return join(projectAppDataDir(projectDir), 'pages');
+  return posix.join(projectAppDataDir(projectDir), 'pages');
 }
 
 function moveIfFree(from: string, to: string): void {

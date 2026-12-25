@@ -4,8 +4,9 @@ import {cn} from '@/lib/utils';
 
 const BUTTON =
   // Quiet caption text on the titles' edge, so it reads as the list's end rather than one more thread. muted-soft is
-  // the quietest AA-safe grey (6.7:1 dark, 5.2:1 light).
-  'cursor-pointer rounded-(--radius-xs) type-caption text-muted-soft outline-none hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring';
+  // the quietest AA-safe grey (6.7:1 dark, 5.2:1 light). A 24px target whose padding the margin takes back, and the
+  // thin ring the thread rows have.
+  '-mx-1.5 h-6 cursor-pointer rounded-(--radius-xs) px-1.5 type-caption text-muted-soft hover:text-ink focus-visible:ring-1 focus-visible:ring-focus-ring/50 focus-visible:outline-none focus-visible:ring-inset';
 
 /**
  * The end of a paged sidebar list, in words: "Show 5 more" adds a page, "Show less" goes back to the first one.
