@@ -322,9 +322,22 @@ async function isOlderThan(path: string, cutoffMs: number): Promise<boolean> {
   }
 }
 
+/** Threads whose record was deleted. One that merely has no record can be a thread whose record was never saved. */
+async function deletedThreadIds(ctx: AppContext): Promise<Set<string>> {
+  try {
+    const deleted = (await ctx.storage.tombstones?.('threads')) ?? [];
+
+    return new Set(deleted.map(t => t.id));
+  } catch (err) {
+    console.warn('Orphaned threads sweep skipped:', err);
+
+    return new Set();
+  }
+}
+
 async function sweepOrphanThreadFiles(
   ctx: AppContext,
-  liveThreads: Set<string>,
+  deletedThreads: Set<string>,
   orphanCutoff: number,
 ): Promise<number> {
   const threadsRoot = join(ctx.env.dataDir, 'threads');
@@ -335,7 +348,7 @@ async function sweepOrphanThreadFiles(
       const match = THREAD_ENTRY_RE.exec(name);
       if (!match?.[1]) continue;
       const id = match[1];
-      if (liveThreads.has(id) || ctx.store.thread(id)) continue;
+      if (!deletedThreads.has(id) || ctx.store.thread(id)) continue;
       const full = join(threadsRoot, name);
       if (!(await isOlderThan(full, orphanCutoff))) continue;
       await rm(full, {recursive: true, force: true});
@@ -417,7 +430,7 @@ async function sweepStagedFiles(
 
 async function sweepOrphanCloudBlobs(
   ctx: AppContext,
-  liveThreads: Set<string>,
+  deletedThreads: Set<string>,
 ): Promise<number> {
   if (!ctx.storage.blobs) return 0;
   let removed = 0;
@@ -431,7 +444,7 @@ async function sweepOrphanCloudBlobs(
       if (!match?.[1]) continue;
       const id = match[1];
 
-      if (!liveThreads.has(id) && !ctx.store.thread(id)) {
+      if (deletedThreads.has(id) && !ctx.store.thread(id)) {
         orphanIds.add(id);
       }
     }
@@ -451,7 +464,7 @@ async function sweepOrphanCloudBlobs(
 
 async function sweepOrphanDbThreadLogs(
   ctx: AppContext,
-  liveThreads: Set<string>,
+  deletedThreads: Set<string>,
 ): Promise<number> {
   const threadLog = ctx.storage.threadLog as typeof ctx.storage.threadLog & {
     ids?: () => Promise<string[]>;
@@ -464,7 +477,7 @@ async function sweepOrphanDbThreadLogs(
     const storedIds = await threadLog.ids();
 
     for (const id of storedIds) {
-      if (liveThreads.has(id) || ctx.store.thread(id)) continue;
+      if (!deletedThreads.has(id) || ctx.store.thread(id)) continue;
       if (ctx.threads.status(id) !== 'idle') continue;
       await ctx.storage.threadLog.remove(id);
       removed++;
@@ -510,12 +523,12 @@ async function writeStorageGcState(
 }
 
 /**
- * Mark-and-sweep orphan reconciler against `ctx.store` as source of truth:
- * - Unreferenced `threads/<uuid>*` (folders, `.turns`, `.agents`, `.imported`, legacy `.json`/`.journal.jsonl`)
+ * Clears what deletions left behind:
+ * - Deleted threads' `threads/<uuid>*` (folders, `.turns`, `.agents`, `.imported`, legacy `.json`/`.journal.jsonl`)
  * - Unreferenced `worktrees/<projectId>/<worktreeId>` directories
  * - Stale `staged/` preview files (> 24h)
- * - Unreferenced cloud `BlobStore` prefixes under `threads/<uuid>*`
- * - Unreferenced `thread_logs` / `thread_messages` / `thread_events` DB rows
+ * - Deleted threads' cloud `BlobStore` prefixes under `threads/<uuid>*`
+ * - Deleted threads' `thread_logs` / `thread_messages` / `thread_events` DB rows
  */
 export async function sweepOrphanedStorage(
   ctx: AppContext,
@@ -525,7 +538,7 @@ export async function sweepOrphanedStorage(
   const orphanCutoff = now - (options.minAgeMs ?? ORPHAN_MIN_AGE_MS);
   const stagedCutoff = now - (options.stagedMaxAgeMs ?? STAGED_MAX_AGE_MS);
 
-  const liveThreads = new Set(ctx.store.threads.map(t => t.id));
+  const deletedThreads = await deletedThreadIds(ctx);
   const liveProjects = new Set(ctx.store.projects.map(p => p.id));
   const liveWorktrees = new Set<string>();
 
@@ -538,7 +551,7 @@ export async function sweepOrphanedStorage(
   return {
     removedThreadEntries: await sweepOrphanThreadFiles(
       ctx,
-      liveThreads,
+      deletedThreads,
       orphanCutoff,
     ),
     removedWorktreeDirs: await sweepOrphanWorktreeDirs(
@@ -548,8 +561,8 @@ export async function sweepOrphanedStorage(
       orphanCutoff,
     ),
     removedStagedEntries: await sweepStagedFiles(ctx.env.dataDir, stagedCutoff),
-    removedCloudBlobThreads: await sweepOrphanCloudBlobs(ctx, liveThreads),
-    removedDbThreadLogs: await sweepOrphanDbThreadLogs(ctx, liveThreads),
+    removedCloudBlobThreads: await sweepOrphanCloudBlobs(ctx, deletedThreads),
+    removedDbThreadLogs: await sweepOrphanDbThreadLogs(ctx, deletedThreads),
     removedPreviewAssets: ctx.storage.blobs
       ? 0
       : await sweepOrphanPreviewAssets(ctx.env.dataDir, {
