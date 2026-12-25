@@ -1,7 +1,4 @@
-import {
-  MAX_SELECTION,
-  type ReviewAsk,
-} from '@n8n-werk/protocol/host-api/review';
+import type {ReviewAsk} from '@n8n-werk/protocol/host-api/review';
 import type {ChangeStage, DiffScope} from '@n8n-werk/protocol/host-api/types';
 
 import {formatReviewMessage} from '../../lib/review-message';
@@ -84,7 +81,6 @@ export function newComment(
 ): ReviewComment {
   return {
     ...comment,
-    code: comment.code.slice(0, MAX_SELECTION),
     ...(!comment.stage && viewOf(scope)),
     id: crypto.randomUUID(),
     at: Date.now(),

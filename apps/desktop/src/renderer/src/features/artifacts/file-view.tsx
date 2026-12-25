@@ -50,7 +50,13 @@ import {deferred} from '@/lib/deferred';
 import {host, local as localApi, previewSrc} from '@/lib/host';
 import {shortcutHint} from '@/lib/shortcuts';
 
-import {changedLines, getDraft, setDraft, useDraft} from './file-drafts';
+import {
+  changedLines,
+  draftAgainst,
+  getDraft,
+  setDraft,
+  useDraft,
+} from './file-drafts';
 import {ArtifactIcon, IconButton} from './parts';
 import {tabDiffKey, tabDiffs} from './tab-diffs';
 import type {FileTab} from './use-file-tabs';
@@ -166,7 +172,7 @@ export function FileView({
 
   const [note, setNote] = useState<Note>(null);
   const [flash, setFlash] = useState<{start: number; end: number}[]>([]);
-  const [comparing, setComparing] = useState(false);
+  const [compareOpen, setComparing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reloadGen, setReloadGen] = useState(0);
   const root = useRef<HTMLDivElement>(null);
@@ -264,38 +270,22 @@ export function FileView({
 
           const {file: was, draft: d} = latest.current;
 
-          // A new file is on disk before the user saved it: the agent made it too. The same text, or something that
-          // can't be edited, is simply taken; otherwise the user picks which to keep.
-          if (d?.created) {
-            setFile(f);
-
-            if (f.type !== 'text' || f.text === d.text)
-              setDraft(scope, tab.path, null);
-            else if (f.text !== d.theirs) {
-              setDraft(scope, tab.path, {...d, theirs: f.text});
-              if (d.theirs !== undefined) setNote('updated');
-            }
+          // With unsaved edits, however the file came to be read again: the same text is simply taken, another is one
+          // to pick from. So is a new file's that's on disk before the user saved it: the agent made it too.
+          if (d && f.type === 'text') {
+            const next = draftAgainst(d, f.text);
+            if (!next || was?.type !== 'text') setFile(f);
+            if (next && next.theirs === d.theirs) return;
+            setDraft(scope, tab.path, next);
+            if (next && d.theirs !== undefined) setNote('updated');
 
             return;
           }
+
+          if (d?.created) setDraft(scope, tab.path, null);
 
           if (f.type !== 'text' || !quiet || was?.type !== 'text') {
             setFile(f);
-
-            return;
-          }
-
-          if (d) {
-            // The agent made the same change as the user: nothing is left to pick.
-            if (f.text === d.text) {
-              setFile(f);
-              setDraft(scope, tab.path, null);
-            } else if (f.text !== (d.theirs ?? d.base)) {
-              // Back to what the edits began from, there's nothing to pick between any more.
-              const theirs = f.text === d.base ? undefined : f.text;
-              setDraft(scope, tab.path, {...d, theirs});
-              if (d.theirs !== undefined) setNote('updated');
-            }
 
             return;
           }
@@ -384,6 +374,7 @@ export function FileView({
   const dirty = !!draft && (draft.text !== draft.base || !!draft.created);
   const created = !!draft?.created;
   const conflict = draft?.theirs !== undefined;
+  const comparing = conflict && compareOpen;
   const richMarkdown = file?.type === 'text' && isRichMarkdown(file.relative);
   const markdown = file?.type === 'text' && isMarkdown(file.relative);
   const fileFolder = file?.type === 'text' ? file.folder : undefined;
@@ -654,7 +645,7 @@ export function FileView({
         </article>
       </div>
     );
-  } else if (conflict && comparing && draft) {
+  } else if (comparing && draft) {
     body = (
       <div className="size-full overflow-hidden bg-surface">
         <CompareEditor

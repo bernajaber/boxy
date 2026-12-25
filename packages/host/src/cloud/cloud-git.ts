@@ -132,9 +132,7 @@ export class CloudGit {
   }
 
   /** What each file's diff is made from: its repository's HEAD, and the file's checksum. */
-  private async stamps(
-    paths: readonly string[],
-  ): Promise<Record<string, string>> {
+  async stamps(paths: readonly string[]): Promise<Record<string, string>> {
     const stamps: Record<string, string> = {};
 
     for (const [root, files] of this.byRoot(paths)) {

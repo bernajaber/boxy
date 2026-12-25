@@ -316,13 +316,43 @@ test('a saved review that cannot be read just now is neither shown as empty nor 
 test('a state too big to read back is refused, and the saved one stays', async t => {
   const {handlers} = await reviewing(t, []);
   await handlers.saveReview('t1', {...EMPTY_REVIEW, comments: [comment]});
-  const text = 'x'.repeat(20_001);
   await assert.rejects(
     handlers.saveReview('t1', {
       ...EMPTY_REVIEW,
-      comments: [{...comment, text}],
+      comments: Array.from({length: 1001}, () => comment),
     }),
   );
 
   assert.deepEqual((await handlers.getReview('t1')).comments, [comment]);
+});
+
+test('text too long for a review is cut, and never costs the rest of it', async t => {
+  const {handlers} = await reviewing(t, []);
+  const long = 'x'.repeat(200_000);
+  await handlers.saveReview('t1', {
+    ...EMPTY_REVIEW,
+    comments: [comment, {...comment, id: 'c2', code: long, text: long}],
+    asks: [{id: 'a1', question: long, code: long, answer: long}],
+  });
+
+  const {comments, asks} = await handlers.getReview('t1');
+  assert.deepEqual(comments[0], comment);
+  assert.deepEqual(
+    [comments[1]!.code.length, comments[1]!.text.length],
+    [50_000, 20_000],
+  );
+
+  assert.equal(asks[0]!.question.length, 10_000);
+});
+
+test('a page saving with the guide it loaded does not undo one made since', async t => {
+  const {handlers} = await reviewing(t, []);
+  await handlers.generateReviewGuide('t1', ['a.ts'], 'before');
+  const loaded = await handlers.getReview('t1');
+  await handlers.generateReviewGuide('t1', ['a.ts'], 'after');
+  await handlers.saveReview('t1', {...loaded, comments: [comment]});
+
+  const {guide, comments} = await handlers.getReview('t1');
+  assert.equal(guide?.fingerprint, 'after');
+  assert.deepEqual(comments, [comment]);
 });

@@ -493,6 +493,8 @@ export interface BranchFileDiffResult {
   additions: number;
   deletions: number;
   binary?: true;
+  /** For a binary file, which has no text to tell one version's diff from another's: the commits it's between. */
+  stamp?: string;
 }
 
 /**
@@ -576,7 +578,12 @@ export async function forkAndHeadBatch(
           const stat = statsByRel.get(item.rel);
 
           if (stat?.binary) {
-            out.set(item.abs, {original: '', modified: '', ...stat});
+            out.set(item.abs, {
+              original: '',
+              modified: '',
+              ...stat,
+              stamp: `${fork}..${head}`,
+            });
           } else {
             textItems.push(item);
           }

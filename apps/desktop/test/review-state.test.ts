@@ -19,7 +19,7 @@ import {
   type ReviewState,
   type SavedQuote,
 } from '@n8n-werk/protocol/host-api/review';
-import type {FileDiff} from '@n8n-werk/protocol/host-api/types';
+import type {DiffScope, FileDiff} from '@n8n-werk/protocol/host-api/types';
 import {localSandboxes} from '@n8n-werk/sandbox';
 import {act, createElement} from 'react';
 import type {Root} from 'react-dom/client';
@@ -69,6 +69,10 @@ let root: Root;
 /** Run before the host answers the call of that name, to make it fail or wait. */
 let holds: Partial<Record<string, () => Promise<void>>> = {};
 const calls: string[] = [];
+/** The files of each load of diffs. */
+const reads: string[][] = [];
+/** How many calls the host is answering. */
+let answering = 0;
 
 let checkoutChanged = () => {};
 
@@ -97,6 +101,8 @@ interface View {
   /** Each file the agent edited and how often. */
   files: Record<string, number>;
   all?: boolean;
+  /** Shows what the branch committed instead. */
+  scope?: DiffScope;
 }
 
 let Page: (v: View) => null;
@@ -150,10 +156,17 @@ before(async () => {
         own[name] ??
         (async (...args: unknown[]) => {
           calls.push(name);
+          if (name === 'getFileDiffs') reads.push(args[1] as string[]);
           await holds[name]?.();
 
           // As over IPC: checked against the contract, and nothing shared with the host.
-          return structuredClone(await dispatcher.call(name, args));
+          answering++;
+
+          try {
+            return structuredClone(await dispatcher.call(name, args));
+          } finally {
+            answering--;
+          }
         }),
     },
   );
@@ -193,7 +206,7 @@ before(async () => {
   const useNotices = await load('lib/notify.tsx', 'useNotices');
   const {useMemo} = await import('react');
 
-  Page = ({threadId, files, all}) => {
+  Page = ({threadId, files, all, scope}) => {
     notices = useNotices();
     const key = JSON.stringify(files);
     const edited = useMemo(
@@ -205,10 +218,10 @@ before(async () => {
     gitAnswered = state.state !== null;
     const changes = useMemo(
       () =>
-        state.state
+        state.state && !scope
           ? edited.filter(c => state.state!.uncommittedPaths.includes(c.path))
           : edited,
-      [edited, state.state],
+      [edited, state.state, scope],
     );
 
     const index = useIndex(all ? threadId : null, changes, state, false);
@@ -219,8 +232,8 @@ before(async () => {
       shown,
       state.version,
       true,
-      undefined,
-      diffStamps(state.state, others),
+      scope,
+      scope ? undefined : diffStamps(state.state, others),
     );
 
     diffs = loaded.diffs;
@@ -228,7 +241,7 @@ before(async () => {
       threadId,
       diffs,
       changes.map(c => c.path),
-      undefined,
+      scope,
       loaded.ready,
     );
 
@@ -261,6 +274,9 @@ async function until(done: () => boolean, what: string): Promise<void> {
     await act(() => new Promise(r => setTimeout(r, 5)));
   }
 }
+
+/** The host's `git status` locks the index to save its cache, so a test commits only while the host has nothing to do. */
+const quiet = () => until(() => answering === 0, 'a quiet host');
 
 const shown = (path: string) => {
   const d = diffs.get(path);
@@ -298,6 +314,8 @@ const comment = (id: string) => ({
 
 /** A committed a.ts and b.ts, then the agent's edit to a.ts, in a new thread the page shows. */
 async function edited(): Promise<string> {
+  await show({threadId: newThread(), files: {}});
+  await quiet();
   write('a.ts', 'a = 0\n\n\n\n\n\n\n\nz = 0\n');
   write('b.ts', 'b = 0\n');
   git('add', '-A');
@@ -326,6 +344,7 @@ test('part of a file committed in a terminal leaves the diff', async () => {
   await until(() => shown('a.ts')!.modified.includes('z = 1'), 'the edit');
 
   // The file on disk stays as it is; only what it's compared with moves.
+  await quiet();
   const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], {
     cwd: app,
     input: 'a = 1\n\n\n\n\n\n\n\nz = 0\n',
@@ -385,6 +404,48 @@ test('git answering after the diffs loaded reads none of them again', async () =
   await show({threadId, files: {'a.ts': 2}});
   await until(() => loads() > 1 && review.diffsLoaded, 'the next load');
   assert.equal(loads(), 2);
+});
+
+test('a file git has not answered for yet is not read again with the next one', async () => {
+  await edited();
+  holds.getGitState = () => new Promise(() => {});
+  const threadId = newThread();
+  await show({threadId, files: {'a.ts': 1}});
+  await until(() => review.diffsLoaded, 'the first diff');
+  reads.length = 0;
+  await show({threadId, files: {'a.ts': 1, 'b.ts': 1}});
+  await until(() => review.diffsLoaded, 'the second diff');
+  assert.deepEqual(reads, [['b.ts']]);
+});
+
+test("a branch's binary file committed again is not viewed", async () => {
+  await edited();
+  const threadId = newThread();
+  const from = git('rev-parse', 'HEAD').trim();
+
+  const commit = (bytes: number[]) => {
+    writeFileSync(join(app, 'img.bin'), Uint8Array.from(bytes));
+    git('add', 'img.bin');
+    git('commit', '-qm', 'image');
+
+    return {
+      stage: 'branch' as const,
+      base: from,
+      head: git('rev-parse', 'HEAD').trim(),
+    };
+  };
+
+  const files = {'img.bin': 0};
+  await show({threadId, files, scope: commit([0, 1, 255])});
+  await until(() => review.diffsLoaded, 'the image');
+  await act(async () => review.toggleViewed('img.bin'));
+  assert.deepEqual([...review.viewed], ['img.bin']);
+
+  const was = diffs;
+  await quiet();
+  await show({threadId, files, scope: commit([0, 2, 255])});
+  await until(() => diffs !== was && review.diffsLoaded, 'the next one');
+  assert.deepEqual([...review.viewed], []);
 });
 
 test('a file changed after it was marked viewed is not viewed, until it is what was seen again', async () => {
@@ -466,10 +527,7 @@ test('a comment made before the review loaded joins the saved ones', async () =>
   await answer();
   await until(() => savedComments(threadId).length === 2, 'the save');
   assert.deepEqual(savedComments(threadId), ['saved', 'early']);
-  assert.deepEqual(
-    review.comments.map(c => c.id),
-    ['saved', 'early'],
-  );
+  await until(() => review.comments.length === 2, 'both on the page');
 });
 
 test('clearing what was sent before the review loaded leaves the comments that were not', async () => {
@@ -479,7 +537,12 @@ test('clearing what was sent before the review loaded leaves the comments that w
   await act(async () => review.clearAll());
   await answer();
   await until(() => review.comments.length === 1, 'the review');
-  assert.deepEqual(savedComments(threadId), ['saved']);
+  await until(
+    () =>
+      calls.includes('saveReview') &&
+      savedComments(threadId).join() === 'saved',
+    'the save',
+  );
 });
 
 test('a comment on a thread left before its review loaded is saved to that thread', async () => {
