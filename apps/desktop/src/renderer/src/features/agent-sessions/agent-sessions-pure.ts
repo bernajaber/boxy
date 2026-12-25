@@ -19,7 +19,11 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000;
 /** Shortens a session cwd to its last two path segments so it fits on a single metadata line. */
 export function shortCwd(cwd: string | null): string | null {
   if (!cwd) return null;
-  const parts = cwd.replace(/\/+$/, '').split('/').filter(Boolean);
+  const parts = cwd
+    .replace(/[\\/]+$/, '')
+    .split(/[\\/]+/)
+    .filter(Boolean);
+
   if (parts.length === 0) return cwd;
   if (parts.length <= 2) return parts.join('/');
 

@@ -26,8 +26,23 @@ import {formatTokens} from '@/lib/model-format';
 import {relativeTime} from '@/lib/relative-time';
 
 import {closeImport, listenForImports, useBundleState} from './bundle-store';
-import {compareSettings, exporterApp, repoAt, repoLine} from './compare';
+import {
+  compareSettings,
+  exporterApp,
+  repoAt,
+  repoLine,
+  repoName,
+} from './compare';
 import {NoteQuote, Row, Rows, Section} from './parts';
+
+function workspacePrompt(matchCount: number, repoLabel: string): string {
+  if (matchCount > 1)
+    return `Multiple local workspaces match ${repoLabel}. Choose which checkout to run against.`;
+  if (repoLabel)
+    return `No local workspace matches ${repoLabel}. Choose which checkout to run against.`;
+
+  return "This export doesn't identify its repository. Choose which checkout to run against.";
+}
 
 /** The folder an imported thread's `$project` paths would point at: the project's first folder on this computer. */
 const folderOf = (p: Project) =>
@@ -36,11 +51,9 @@ const folderOf = (p: Project) =>
 /** Import thread: what the picked file is, which project it runs against, and how their setup differs from ours. */
 export function ImportDialog({
   projects,
-  activeProjectId,
   settings,
 }: {
   projects: Project[];
-  activeProjectId: string | null;
   settings: AppSettings | null | undefined;
 }) {
   const {importing} = useBundleState();
@@ -53,7 +66,6 @@ export function ImportDialog({
           key={importing.token}
           preview={importing}
           projects={projects}
-          activeProjectId={activeProjectId}
           settings={settings}
         />
       )}
@@ -64,19 +76,29 @@ export function ImportDialog({
 function ImportContent({
   preview,
   projects,
-  activeProjectId,
   settings,
 }: {
   preview: ThreadImportPreview;
   projects: Project[];
-  activeProjectId: string | null;
   settings: AppSettings | null | undefined;
 }) {
-  // Imports go into a project's Local checkout, so it needs a folder on this computer.
-  const choices = projects.filter(p => folderOf(p));
+  // Imports go into a user workspace's Local checkout, so it needs a non-bot folder on this computer.
+  const choices = projects.filter(p => !p.botId && folderOf(p));
+  const matchedIds = new Set(preview.matchedProjectIds);
+  const matches = choices.filter(p => matchedIds.has(p.id));
+  const others = choices.filter(p => !matchedIds.has(p.id));
+  // Preselect only when a single local workspace matches the bundle's repository; otherwise require an explicit pick.
   const [projectId, setProjectId] = useState(
-    choices.find(p => p.id === activeProjectId)?.id ?? choices[0]?.id ?? '',
+    matches.length === 1 ? (matches[0]?.id ?? '') : '',
   );
+
+  const bundleRemotes = [
+    ...new Set(
+      preview.repos.map(r => r.remote).filter((r): r is string => Boolean(r)),
+    ),
+  ];
+
+  const bundleRepoLabel = bundleRemotes.map(repoName).join(', ');
 
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -135,27 +157,80 @@ function ImportContent({
         {preview.note && <NoteQuote note={preview.note} />}
 
         <Section title="Workspace">
-          {project ? (
-            <div className="flex items-center justify-between gap-3 rounded-(--radius-control) border border-hairline-soft bg-surface-card px-2.5 py-2">
-              <div className="min-w-0 type-small">
-                <div className="text-ink">Run it against</div>
-                <div className="type-caption break-words text-muted-soft">
-                  File tools read and change {folder}. Their{' '}
-                  <code>$project</code> paths point there.
+          {choices.length > 0 ? (
+            <div className="grid gap-1.5 rounded-(--radius-control) border border-hairline-soft bg-surface-card px-2.5 py-2">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0 type-small">
+                  <div className="text-ink">Run it against</div>
+                  <div className="type-caption break-words text-muted-soft">
+                    {project ? (
+                      <>
+                        File tools read and change {folder}. Their{' '}
+                        <code>$project</code> paths point there.
+                      </>
+                    ) : (
+                      workspacePrompt(matches.length, bundleRepoLabel)
+                    )}
+                  </div>
                 </div>
+                <SettingsSelect
+                  label={
+                    project ? (
+                      project.name
+                    ) : (
+                      <span className="text-muted-ink">Choose workspace</span>
+                    )
+                  }
+                  value={projectId}
+                  options={
+                    matches.length > 0 && others.length > 0
+                      ? undefined
+                      : choices.map(p => ({
+                          value: p.id,
+                          label: p.name,
+                          description: folderOf(p) ?? undefined,
+                          singleLineDescription: true,
+                        }))
+                  }
+                  groups={
+                    matches.length > 0 && others.length > 0
+                      ? [
+                          {
+                            label: 'Matches repository',
+                            options: matches.map(p => ({
+                              value: p.id,
+                              label: p.name,
+                              description: folderOf(p) ?? undefined,
+                              singleLineDescription: true,
+                            })),
+                          },
+                          {
+                            label: 'Other workspaces',
+                            options: others.map(p => ({
+                              value: p.id,
+                              label: p.name,
+                              description: folderOf(p) ?? undefined,
+                              singleLineDescription: true,
+                            })),
+                          },
+                        ]
+                      : undefined
+                  }
+                  onValueChange={setProjectId}
+                  aria-label="Workspace"
+                />
               </div>
-              <SettingsSelect
-                label={project.name}
-                value={project.id}
-                options={choices.map(p => ({
-                  value: p.id,
-                  label: p.name,
-                  description: folderOf(p) ?? undefined,
-                  singleLineDescription: true,
-                }))}
-                onValueChange={setProjectId}
-                aria-label="Workspace"
-              />
+              {project &&
+                bundleRemotes.length > 0 &&
+                !matchedIds.has(project.id) && (
+                  <div className="flex items-center gap-1.5 type-caption text-attention-ink">
+                    <TriangleAlertIcon size={12} className="shrink-0" />
+                    <span>
+                      This workspace is a different repository than{' '}
+                      {bundleRepoLabel}.
+                    </span>
+                  </div>
+                )}
             </div>
           ) : (
             <Alert>

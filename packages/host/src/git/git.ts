@@ -2,8 +2,10 @@ import {isAbsolute, join} from 'node:path';
 
 import {type GitHost, localGit} from './git-host';
 import {porcelainCounts, porcelainV2Summary, UNMERGED_CODES} from './parse';
+import {byRefs, readLocalBranch, readLocalIntegration} from './ref-cache';
 
 export type Strategy = 'merge' | 'rebase';
+export type Operation = Strategy | 'cherry-pick' | 'revert';
 
 /**
  * `git status` listing every untracked file, with git's untracked cache on. Finding untracked files is most of what
@@ -134,6 +136,11 @@ export class Git {
 
   /** The branch checked out, or null when HEAD is detached or the repository has no commits. */
   async currentBranch(cwd: string): Promise<string | null> {
+    if (this.host === localGit) {
+      const fast = readLocalBranch(cwd);
+      if (fast !== undefined) return fast;
+    }
+
     try {
       return (
         (
@@ -320,7 +327,8 @@ export class Git {
     base: string,
     branch: string,
   ): Promise<{ahead: number; behind: number}> {
-    try {
+    // Let errors reject out of byRefs() so transient git failures are never cached as {ahead: 0, behind: 0}.
+    const read = async () => {
       const [behind, ahead] = (
         await this.git(cwd, [
           'rev-list',
@@ -334,8 +342,44 @@ export class Git {
         .map(Number);
 
       return {ahead: ahead || 0, behind: behind || 0};
+    };
+
+    try {
+      return this.host === localGit
+        ? await byRefs(cwd, `aheadBehind:${base}...${branch}`, read)
+        : await read();
     } catch {
       return {ahead: 0, behind: 0};
+    }
+  }
+
+  /** Number of commits in `range` (e.g. `origin/feat..HEAD`), or `null` when either ref doesn't exist. */
+  async revListCount(cwd: string, range: string): Promise<number | null> {
+    const read = async () => {
+      try {
+        const out = await this.git(cwd, ['rev-list', '--count', range]);
+        const n = Number.parseInt(out.trim(), 10);
+
+        return Number.isNaN(n) ? null : n;
+      } catch (err) {
+        // Exit 128 ("unknown revision") is a deterministic ref-state answer (ref absent); rethrow other errors so
+        // byRefs() doesn't cache transient failures.
+        const msg = err instanceof Error ? err.message : String(err);
+
+        if (/unknown revision|bad revision|ambiguous argument/i.test(msg)) {
+          return null;
+        }
+
+        throw err;
+      }
+    };
+
+    try {
+      return this.host === localGit
+        ? await byRefs(cwd, `revListCount:${range}`, read)
+        : await read();
+    } catch {
+      return null;
     }
   }
 
@@ -554,28 +598,23 @@ export class Git {
     ]).catch(() => undefined);
   }
 
-  /**
-   * The operation waiting to be finished in a checkout, if any. Wider than `integrationInProgress`, which only names
-   * what the app can continue itself: switching branches, stashing or merging loses the state of all of these. A bisect
-   * isn't one, as its log survives them.
-   */
-  async operationInProgress(
-    cwd: string,
-  ): Promise<Strategy | 'cherry-pick' | 'revert' | null> {
-    // A rebase stopped on a conflict has a CHERRY_PICK_HEAD too, so it comes first.
-    const states = [
-      ['rebase-merge', 'rebase'],
-      ['rebase-apply', 'rebase'],
-      ['MERGE_HEAD', 'merge'],
-      ['CHERRY_PICK_HEAD', 'cherry-pick'],
-      ['REVERT_HEAD', 'revert'],
-    ] as const;
+  /** The merge or rebase waiting to be finished in a checkout, if any. */
+  async integrationInProgress(cwd: string): Promise<Strategy | null> {
+    if (this.host === localGit) {
+      const fast = readLocalIntegration(cwd);
+      if (fast !== undefined) return fast;
+    }
 
     try {
-      // One git call for all the paths, then the checks side by side.
+      // One git call for the three paths, then the checks side by side.
       const out = await this.git(cwd, [
         'rev-parse',
-        ...states.flatMap(([file]) => ['--git-path', file]),
+        '--git-path',
+        'rebase-merge',
+        '--git-path',
+        'rebase-apply',
+        '--git-path',
+        'MERGE_HEAD',
       ]);
 
       const paths = out
@@ -584,20 +623,34 @@ export class Git {
         .filter(Boolean)
         .map(p => (isAbsolute(p) ? p : join(cwd, p)));
 
-      if (paths.length !== states.length) return null;
-      const there = await Promise.all(paths.map(p => this.host.exists(p)));
+      if (paths.length !== 3) return null;
+      const [rebaseMerge, rebaseApply, merge] = await Promise.all(
+        paths.map(p => this.host.exists(p)),
+      );
 
-      return states.find((_, i) => there[i])?.[1] ?? null;
+      if (rebaseMerge || rebaseApply) return 'rebase';
+
+      return merge ? 'merge' : null;
     } catch {
       return null;
     }
   }
 
-  /** The merge or rebase waiting to be finished in a checkout, if any. */
-  async integrationInProgress(cwd: string): Promise<Strategy | null> {
-    const operation = await this.operationInProgress(cwd);
+  /**
+   * Any operation waiting to be finished in a checkout. Wider than `integrationInProgress`, which only names what the app
+   * can finish itself: switching branches, stashing or merging loses the state of all of these. A bisect isn't one, as
+   * its log survives them.
+   */
+  async operationInProgress(cwd: string): Promise<Operation | null> {
+    // A rebase stopped on a conflict can have a CHERRY_PICK_HEAD too, so it comes first.
+    const integration = await this.integrationInProgress(cwd);
+    if (integration) return integration;
+    const has = (ref: string) =>
+      this.ok(cwd, ['rev-parse', '--quiet', '--verify', ref]);
 
-    return operation === 'merge' || operation === 'rebase' ? operation : null;
+    if (await has('CHERRY_PICK_HEAD')) return 'cherry-pick';
+
+    return (await has('REVERT_HEAD')) ? 'revert' : null;
   }
 
   /**

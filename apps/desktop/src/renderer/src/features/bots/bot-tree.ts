@@ -22,6 +22,7 @@ export interface FlatBotNode<T extends BotNodeLike = Bot> {
   depth: number;
   parentId: string | null;
   hasChildren: boolean;
+  descendantCount: number;
   collapsed: boolean;
   siblingIndex: number;
   siblingCount: number;
@@ -71,6 +72,18 @@ export function buildBotTree<T extends BotNodeLike>(
   return build(null, 0);
 }
 
+function countDescendants<T extends BotNodeLike>(
+  nodes: readonly BotTreeNode<T>[],
+): number {
+  let total = 0;
+
+  for (const node of nodes) {
+    total += 1 + countDescendants(node.children);
+  }
+
+  return total;
+}
+
 export function flattenBotTree<T extends BotNodeLike>(
   roots: readonly BotTreeNode<T>[],
   folds: ReadonlySet<string>,
@@ -86,6 +99,7 @@ export function flattenBotTree<T extends BotNodeLike>(
         depth,
         parentId,
         hasChildren,
+        descendantCount: hasChildren ? countDescendants(children) : 0,
         collapsed,
         siblingIndex,
         siblingCount: nodes.length,

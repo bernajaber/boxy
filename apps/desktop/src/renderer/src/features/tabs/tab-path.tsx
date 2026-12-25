@@ -372,6 +372,9 @@ function ThreadStep({
                 >
                   <ArchiveIcon size={13} />
                   Archive
+                  <span className={cn(menuMetaClass, 'pl-4')}>
+                    {shortcutHint('archive-thread')}
+                  </span>
                 </DropdownMenuItem>
               )}
             </>

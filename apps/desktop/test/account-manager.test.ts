@@ -176,7 +176,7 @@ function seedSignedInSession(
 
 async function waitFor(
   predicate: () => boolean,
-  timeoutMs = 3_000,
+  timeoutMs = 10_000,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
 

@@ -202,7 +202,7 @@ export function LinkDrawer({
     >
       <DialogContent
         flush
-        className="top-0 right-0 left-auto flex h-dvh max-h-dvh w-full max-w-full translate-x-0 translate-y-0 flex-col rounded-none sm:max-w-[485px]"
+        className="top-0 right-0 left-auto flex h-dvh max-h-dvh w-full max-w-full translate-x-0 translate-y-0 flex-col rounded-none sm:max-w-[485px] wco:top-10 wco:h-[calc(100dvh-2.5rem)] wco:max-h-[calc(100dvh-2.5rem)]"
         overlayClassName="bg-black/30"
       >
         <DialogHeader className="p-6 pb-4">
