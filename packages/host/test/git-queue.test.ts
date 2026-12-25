@@ -33,6 +33,7 @@ function setup() {
     ran: [] as string[],
     finished: [] as GitJobOutcome[],
     released: [] as GitPlace[],
+    freed: [] as string[],
     cancelled: [] as string[],
   };
 
@@ -49,6 +50,7 @@ function setup() {
     onChanged: () => {},
     onFinished: o => state.finished.push(o),
     onReleased: p => state.released.push(p),
+    onFree: id => state.freed.push(id),
   });
 
   const add = (label: string, place = W1) =>
@@ -124,9 +126,11 @@ test('a change that runs at once holds messages and later jobs in its places unt
   await tick();
   assert.deepEqual(state.ran, []);
 
-  assert.deepEqual(release(), ['l'], 'the threads that were told to wait');
+  release();
+  assert.deepEqual(state.freed, [], 'the pull is next');
   await tick();
   assert.deepEqual(state.ran, ['pull']);
+  assert.deepEqual(state.freed, ['l']);
   assert.ok(!queue.holds('l'));
 });
 

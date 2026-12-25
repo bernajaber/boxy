@@ -10,7 +10,7 @@ export function composeThreadRoutines(
     busy: threadId =>
       ctx.threads.status(threadId) !== 'idle' ||
       ctx.isStartingTurn(threadId) ||
-      ctx.gitQueue.holds(threadId),
+      ctx.gitQueue.covers(threadId),
     contextFull: threadId =>
       ctx.threads.lastTurnStatus(threadId) === 'context-full',
     paused: threadId => Boolean(ctx.store.thread(threadId)?.archivedAt),

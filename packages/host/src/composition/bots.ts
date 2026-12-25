@@ -274,7 +274,7 @@ export async function composeBots(ctx: AppContext): Promise<Bots> {
     busy: threadId =>
       ctx.threads.status(threadId) !== 'idle' ||
       ctx.isStartingTurn(threadId) ||
-      ctx.gitQueue.holds(threadId),
+      ctx.gitQueue.covers(threadId),
     contextFull: threadId =>
       ctx.threads.lastTurnStatus(threadId) === 'context-full',
     send: (threadId, message) => {
