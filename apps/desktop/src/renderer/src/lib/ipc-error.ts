@@ -1,5 +1,6 @@
 import {
   decodeHostError,
+  GIT_FAILED,
   type HostErrorInfo,
   hostErrorInfo,
 } from '@n8n-werk/protocol/host-api/errors';
@@ -28,3 +29,7 @@ export function ipcError(err: unknown): {
 
   return info ? {message: decoded.message, info} : decoded;
 }
+
+/** Whether git itself failed. Anything else is the host refusing, e.g. as a thread is working there: only to be shown. */
+export const isGitFailure = (err: unknown): boolean =>
+  ipcError(err).info?.code === GIT_FAILED;

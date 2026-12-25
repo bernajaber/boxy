@@ -276,6 +276,8 @@ async function hostWith(
   });
 
   t.after(() => host.dispose());
+  // It reads threads too, before the host's first turn, which would be held at a test's gate.
+  await host.context.usage.ensureImported();
   const {store} = host.context;
   const project = store.createProject({
     name: 'Site',
