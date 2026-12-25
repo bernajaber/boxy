@@ -457,7 +457,9 @@ export async function clearStalePid(
 
   try {
     const lines = readFileSync(pidFile, 'utf8').split(/\r?\n/);
-    const pid = Number(lines[0]?.trim());
+    // Single-user mode (`postgres --single`) records a negative pid; take the magnitude so a live single-user
+    // backend counts as alive and its lock is left alone instead of being unlinked out from under it.
+    const pid = Math.abs(Number(lines[0]?.trim()));
     const recordedDir = lines[1]?.trim();
 
     if (!isProcessAlive(pid)) {
@@ -550,6 +552,10 @@ export async function clearStalePid(
  * kept only in memory, so nothing a same-user process can read - the source, the data folder, the environment, the
  * process arguments, the logs - lets it log in to the local database. The password is hex, so the SQL literal needs
  * no escaping.
+ *
+ * It also parks `loop_memory_reader` at `nologin` with no password: an older cluster may have left it able to log in
+ * with a password derived from the former superuser password, and `openReaders()` re-enables it with a fresh one the
+ * moment a memory query needs it.
  */
 async function resetSuperuserPassword(
   postgresBin: string,
@@ -571,6 +577,8 @@ async function resetSuperuserPassword(
       },
     );
 
+    registerPosixExitCleanup(child);
+
     let stderrOutput = '';
     child.stderr?.on('data', (chunk: Buffer) => {
       stderrOutput += chunk.toString('utf8');
@@ -584,14 +592,21 @@ async function resetSuperuserPassword(
         return;
       }
 
+      // Keep the generated password out of the error (single-user echoes the failing statement).
+      const detail = stderrOutput.split(password).join('***').trim();
+
       rejectReset(
         new Error(
-          `password reset failed (code: ${code ?? 'null'}, signal: ${signal ?? 'null'}): ${stderrOutput.trim()}`,
+          `password reset failed (code: ${code ?? 'null'}, signal: ${signal ?? 'null'}): ${detail}`,
         ),
       );
     });
 
-    child.stdin?.end(`alter role "${PG_USER}" password '${password}';\n`);
+    child.stdin?.end(
+      `alter role "${PG_USER}" password '${password}';\n` +
+        "do $$ begin if exists (select 1 from pg_roles where rolname = 'loop_memory_reader') " +
+        'then alter role loop_memory_reader nologin password null; end if; end $$;\n',
+    );
   });
 }
 
@@ -710,11 +725,16 @@ export async function startEmbeddedPostgres(options: {
   await ensurePostgresSymlinks(bins.postgres);
   const permissionIds = resolvePosixRootDropIds();
 
-  // A fresh random password, held only in memory, for this start. A new cluster gets it via initdb; an existing one
-  // (including older clusters still on the fixed `loop-local-pg`) has its on-disk password replaced below.
-  const password = randomBytes(24).toString('hex');
+  const freshCluster = !existsSync(join(databaseDir, 'PG_VERSION'));
 
-  if (!existsSync(join(databaseDir, 'PG_VERSION'))) {
+  // A fresh random password, held only in memory, for this start. On POSIX the real password never lands on disk: a
+  // new cluster is initialised with a throwaway password and an existing one is opened as it is, then single-user
+  // mode (below) sets the real password before any listener starts. Windows cannot run single-user mode under an
+  // elevated token, so a new Windows cluster takes the real password through initdb's short-lived private pwfile.
+  const password = randomBytes(24).toString('hex');
+  const initPassword = isWin ? password : randomBytes(24).toString('hex');
+
+  if (freshCluster) {
     await runPg('initialise', async () => {
       await ensureBinaryExecutable(bins.initdb);
       await ensureBinaryExecutable(bins.postgres);
@@ -724,7 +744,7 @@ export async function startEmbeddedPostgres(options: {
         `n8n-werk-pg-pw-${randomBytes(6).toString('hex')}`,
       );
 
-      await writeFile(passwordFile, `${password}\n`, {mode: 0o600});
+      await writeFile(passwordFile, `${initPassword}\n`, {mode: 0o600});
 
       try {
         if (permissionIds) {
@@ -783,7 +803,12 @@ export async function startEmbeddedPostgres(options: {
         await unlink(passwordFile).catch(() => {});
       }
     });
-  } else {
+  }
+
+  // Set the real in-memory password through single-user mode: always for an existing cluster (whatever it had on
+  // disk, including the former fixed password), and for a freshly initialised one on POSIX (where initdb only ever
+  // saw the throwaway). A fresh Windows cluster already holds the real password from initdb.
+  if (!freshCluster || !isWin) {
     await runPg('secure', () =>
       resetSuperuserPassword(
         bins.postgres,
