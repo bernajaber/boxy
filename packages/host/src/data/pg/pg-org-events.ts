@@ -85,6 +85,26 @@ export class PgOrgEventStore {
     };
   }
 
+  async removeSummary(threadId: string): Promise<void> {
+    await this.sql.query(
+      "delete from org_events where account_id = $1 and source_type = 'session_summary' and external_id = $2",
+      [this.accountId, threadId],
+    );
+  }
+
+  /** Deletes the summaries that earlier versions left when they deleted a thread. */
+  async removeOrphanSummaries(): Promise<void> {
+    await this.sql.query(
+      `delete from org_events e
+       where e.account_id = $1 and e.source_type = 'session_summary'
+         and not exists (
+           select 1 from thread_logs l
+           where l.account_id = e.account_id and l.thread_id = e.external_id
+         )`,
+      [this.accountId],
+    );
+  }
+
   /** Bulk ingests events in a single transaction. */
   async upsertBatch(inputs: readonly OrgEventInput[]): Promise<number> {
     if (inputs.length === 0) return 0;

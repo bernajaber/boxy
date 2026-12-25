@@ -203,9 +203,7 @@ function Step({
               done ? 'text-success-ink' : 'text-muted-ink',
             )}
             disabled={done}
-            onClick={() =>
-              review.setViewed(new Set([...review.viewed, ...paths]))
-            }
+            onClick={() => review.markViewed(paths)}
           >
             {done && <CheckIcon size={14} />}
             {done

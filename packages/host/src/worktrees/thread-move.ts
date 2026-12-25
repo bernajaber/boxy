@@ -380,7 +380,16 @@ export function threadWorktreeHost(
         return `Moved worktree ${nameOf(tree)} from ${from.name} to ${to.name}. Only project membership changed. All paths, checkouts and thread locations are unchanged.`;
       }
 
-      const {t} = here();
+      const {t, placement} = here();
+
+      if (
+        proposal.action === 'create' &&
+        !proposal.existing &&
+        (!proposal.base || proposal.base.startsWith('origin/'))
+      ) {
+        const m = machineFor(t.projectId, placement);
+        await wt.fetchForNewWorktree(await requireRoots(m), m.g);
+      }
 
       return exclusive(t.projectId, t.placement, async () => {
         const {p: proj, w: fromW, placement, mainLabel, label} = here();
@@ -407,14 +416,6 @@ export function threadWorktreeHost(
         if (proposal.action === 'create') {
           const roots = await requireRoots(m);
           const id = randomUUID();
-
-          if (
-            !proposal.existing &&
-            (!proposal.base || proposal.base.startsWith('origin/'))
-          ) {
-            await wt.fetchDefaultBranches(roots, m.g);
-          }
-
           const repos = proposal.existing
             ? await wt.existingBranchWorktrees(
                 roots,

@@ -29,8 +29,6 @@ export interface ArtifactsContextValue {
   onDraft?: (text: string) => void;
   /** Sends or queues a fix for a page that throws; absent hides the Fix it button. */
   fix?: ArtifactFix;
-  /** Changes whenever the transcript does, so comments the agent answered load again. */
-  commentsRevision?: string;
   /** Whether panes can be split (false on mobile). */
   canSplit?: boolean;
   /** Opens an artifact in its tab (or in a new split pane on `split`) and brings it to the front. */
@@ -50,3 +48,9 @@ export const ArtifactsContext = createContext<ArtifactsContextValue>({
 });
 
 export const useArtifacts = () => useContext(ArtifactsContext);
+
+/**
+ * Changes whenever the transcript does, so comments the agent answered load again. Apart from the rest, which every file
+ * header on the Changes page reads and would be drawn again for.
+ */
+export const CommentsRevisionContext = createContext('');

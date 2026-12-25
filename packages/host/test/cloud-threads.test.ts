@@ -85,6 +85,7 @@ test('a cloud thread works, commits and pushes in its box, never in the laptop c
   assert.deepEqual(state.uncommittedPaths, ['README.md']);
   const diff = await handlers.getFileDiff(threadId, 'README.md');
   assert.equal(diff.additions, 1);
+  assert.equal(diff.stamp, state.stamps['README.md']);
 
   const committed = await handlers.commitChanges(
     threadId,
@@ -540,6 +541,17 @@ test('cloud-only claim clears local-only worktreeId, blocks active remote lease,
   assert.equal(promoted.placement, 'cloud');
   assert.equal(promoted.worktreeId, null);
   await cloud.context.store.saveThread(thread.id, {history: [], events: []});
+
+  // The cloud turn can't start without a GitHub token, and gives its lease back.
+  const deadline = Date.now() + 10_000;
+
+  while (
+    cloud.context.isStartingTurn(thread.id) ||
+    (await cloud.context.store.threadLeaseOwner(thread.id))
+  ) {
+    assert.ok(Date.now() < deadline, 'the cloud turn still holds its lease');
+    await new Promise(resolve => setImmediate(resolve));
+  }
 
   // 4. Desktop reloads from storage: without reclaiming, desktop cannot write; messaging reclaims ownership cleanly.
   await desktop.context.syncFromDisk();

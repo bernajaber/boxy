@@ -19,6 +19,8 @@ export interface HostClient {
     listener: (payload: Pushes[K]) => void,
   ): () => void;
   close(): void;
+  /** Resolves once the connection is gone, whichever side ended it; never for a host in this process. */
+  closed: Promise<void>;
 }
 
 export interface InMemoryOptions extends DispatchOptions {
@@ -70,5 +72,6 @@ export function connectInMemory(
       return () => set.delete(listener as (payload: unknown) => void);
     },
     close: unsubscribe,
+    closed: new Promise(() => {}),
   };
 }

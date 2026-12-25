@@ -8,7 +8,9 @@ export function composeThreadRoutines(
   return ThreadRoutines.open({
     documents: ctx.storage.documents,
     busy: threadId =>
-      ctx.threads.status(threadId) !== 'idle' || ctx.isStartingTurn(threadId),
+      ctx.threads.status(threadId) !== 'idle' ||
+      ctx.isStartingTurn(threadId) ||
+      ctx.gitQueue.covers(threadId),
     contextFull: threadId =>
       ctx.threads.lastTurnStatus(threadId) === 'context-full',
     paused: threadId => Boolean(ctx.store.thread(threadId)?.archivedAt),

@@ -64,6 +64,10 @@ export class SharedPgPool {
     this.pool.on('error', err => {
       console.error('Postgres pool error:', err.message);
     });
+
+    // The pool only listens to idle clients. One that loses its connection while in use fails the query it runs, or
+    // the next one; without a listener its error would also end the process.
+    this.pool.on('connect', client => client.on('error', () => {}));
   }
 
   /** Live pool connection metrics for diagnostics and leak/saturation assertions. */
