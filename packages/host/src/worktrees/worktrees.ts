@@ -1,4 +1,5 @@
 import {basename, dirname, join} from 'node:path';
+import {setTimeout as wait} from 'node:timers/promises';
 
 import type {
   BranchStatus,
@@ -100,6 +101,24 @@ export async function fetchDefaultBranches(
       await sharedFetch(g, root, def);
     }),
   );
+}
+
+/** How long a new worktree waits for `origin`. */
+const NEW_WORKTREE_FETCH_MS = 10_000;
+
+/**
+ * `fetchDefaultBranches` for a worktree about to be made. Resolves with false when `origin` takes too long: the
+ * worktree then starts from what was last fetched. For before the project's lock is taken, so that a silent `origin`
+ * doesn't hold up other git work there.
+ */
+export function fetchForNewWorktree(
+  roots: string[],
+  g: Git = localRepos,
+): Promise<boolean> {
+  return Promise.race([
+    fetchDefaultBranches(roots, g).then(() => true),
+    wait(NEW_WORKTREE_FETCH_MS, false, {ref: false}),
+  ]);
 }
 
 /**
