@@ -2871,3 +2871,26 @@ test('new installs start on "auto", and a saved policy is kept', async () => {
   const saved = await SettingsStore.open(testEnv(fresh));
   assert.equal(saved.toPublic(catalog).policy, 'yolo');
 });
+
+test('archived threads are kept unless the user sets a time, and older versions can read that', async () => {
+  const {SettingsStore} = await load();
+  const dataDir = mkdtempSync(path.join(tmpdir(), 'loop-settings-'));
+  const saved = () =>
+    JSON.parse(readFileSync(path.join(dataDir, 'settings.json'), 'utf8'));
+
+  // As the version before this one leaves it, which deletes them after 3 days when it isn't there.
+  writeFileSync(
+    path.join(dataDir, 'settings.json'),
+    JSON.stringify({version: 5, maxSteps: 50}),
+  );
+
+  const store = await SettingsStore.open(testEnv(dataDir));
+  assert.equal(store.archiveRetentionDays, 0);
+  assert.equal(saved().maxSteps, 50);
+  assert.equal(saved().archiveRetentionDays, 0);
+
+  store.update({archiveRetentionDays: 7});
+  await store.flush();
+  const reopened = await SettingsStore.open(testEnv(dataDir));
+  assert.equal(reopened.archiveRetentionDays, 7);
+});
