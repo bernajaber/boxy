@@ -453,6 +453,7 @@ test('a pull does not send what a stopped turn left waiting', async t => {
   const hook = s.hook('post-merge');
   const pull = s.h.pullCurrent(s.projectId);
   await hook.reached();
+  assert.ok(s.ctx.gitQueue.holds(s.inLocal), 'asked, as a schedule does');
   hook.open();
   await pull;
 
@@ -484,16 +485,22 @@ test('a schedule waits for the git change in its thread', async t => {
   assert.equal(s.text(s.work), BOTH);
 });
 
-test('a bot whose thread ran out of context gets no message from a pull', async t => {
+test('a thread out of room gets what the user wrote during a pull, and not what a bot did', async t => {
   const s = await setup(t);
-  const status = s.ctx.threads.lastTurnStatus.bind(s.ctx.threads);
-  s.ctx.threads.lastTurnStatus = id =>
-    id === s.inLocal ? 'context-full' : status(id);
+  s.ctx.threads.lastTurnStatus = () => 'context-full';
+  const message = {text: 'Edit a.txt', attachments: []};
+  const written = s.thread('written');
+  const hook = s.hook('post-merge');
+  const pull = s.h.pullCurrent(s.projectId);
+  await hook.reached();
+  s.ctx.queue.addBotMessage(s.inLocal, message);
+  s.ctx.queue.add(written, {...message, typed: true});
+  hook.open();
+  await pull;
 
-  s.ctx.queue.addBotMessage(s.inLocal, {text: 'Edit a.txt', attachments: []});
-  await s.h.pullCurrent(s.projectId);
+  await until(() => s.turns(written) === 1, 'the turn ends');
   assert.equal(s.ctx.queue.list(s.inLocal).length, 1);
-  assert.ok(!s.ctx.isStartingTurn(s.inLocal));
+  assert.equal(s.turns(s.inLocal), 0);
 });
 
 test('an update asked for while Local switches branches runs after the switch', async t => {
@@ -523,6 +530,67 @@ test('an update asked for while Local switches branches runs after the switch', 
   hook.open();
   await switching;
   assert.equal((await outcome).error, null);
+});
+
+test('an update that waited in line keeps other git changes out while it asks the remote', async t => {
+  const s = await setup(t);
+  const lease = s.ctx.store.acquireThreadLease.bind(s.ctx.store);
+  let start!: () => void;
+  const started = new Promise<void>(resolve => (start = resolve));
+
+  s.ctx.store.acquireThreadLease = async (...args) => {
+    await started;
+
+    return lease(...args);
+  };
+
+  const sending = s.send(s.inFeat);
+  await until(() => s.ctx.isStartingTurn(s.inFeat), 'the turn is starting');
+  await s.h.syncWorktree(s.projectId, s.feat, {
+    strategy: 'merge',
+    commit: false,
+  });
+
+  const remote = join(s.dir, 'slow-remote');
+  const slow = s.gate(remote, 'exec git-upload-pack "$@"');
+  git(s.work, 'config', 'remote.origin.uploadpack', remote);
+  start();
+  await sending;
+  await slow.reached();
+  await assert.rejects(
+    async () => s.h.swapWithLocal(s.projectId, s.feat),
+    /Another worktree operation on this project is still running/,
+  );
+
+  slow.open();
+  await until(() => s.ctx.gitQueue.list().length === 0, 'the update runs');
+  assert.ok(existsSync(join(s.path, 'b.txt')));
+});
+
+test('a pull leaves alone what waits in other places, and what waits for room in a full thread', async t => {
+  const s = await setup(t);
+  const full = s.thread('full');
+  const status = s.ctx.threads.lastTurnStatus.bind(s.ctx.threads);
+  s.ctx.threads.lastTurnStatus = id =>
+    id === full ? 'context-full' : status(id);
+
+  const hook = s.hook('post-merge');
+  const pull = s.h.pullCurrent(s.projectId);
+  await hook.reached();
+  // Left waiting by a stopped turn of a thread that was started meanwhile, in another place.
+  const elsewhere = s.thread('elsewhere', s.feat);
+  const message = {text: 'Edit a.txt', attachments: []};
+  s.ctx.queue.add(elsewhere, message, {hold: true});
+  // As a bot's trigger does.
+  s.ctx.queue.add(full, message, {hold: true});
+  assert.ok(s.ctx.gitQueue.holds(full));
+  hook.open();
+  await pull;
+
+  for (const id of [elsewhere, full]) {
+    assert.equal(s.ctx.queue.list(id).length, 1);
+    assert.ok(!s.ctx.isStartingTurn(id));
+  }
 });
 
 test('a routine of a bot waits for the git change in its folders', async t => {

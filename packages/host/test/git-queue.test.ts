@@ -124,7 +124,7 @@ test('a change that runs at once holds messages and later jobs in its places unt
   await tick();
   assert.deepEqual(state.ran, []);
 
-  release();
+  assert.deepEqual(release(), ['l'], 'the threads that were told to wait');
   await tick();
   assert.deepEqual(state.ran, ['pull']);
   assert.ok(!queue.holds('l'));
