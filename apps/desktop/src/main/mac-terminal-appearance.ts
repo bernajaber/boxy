@@ -244,8 +244,7 @@ export async function macTerminalProfile(
       requested,
       ANSI.join(','),
     ],
-    // Takes a fraction of a second, but a busy Mac can need seconds to start it, and then no profile would be found.
-    {timeout: 10_000, maxBuffer: 256 * 1024},
+    {timeout: 1500, maxBuffer: 256 * 1024},
   );
 
   if (!stdout.trim()) return null;
