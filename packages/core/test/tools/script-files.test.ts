@@ -286,7 +286,7 @@ test('failed edits of a background script reach the model', async t => {
       code: `${FAILED} return 'all edited';`,
     },
     `const [{id}] = bg.list(); return (await bg.wait(id, 10_000)).result;`,
-    `const [{id}] = bg.list(); return bg.status(id).status;`,
+    `const [{id}] = bg.list(); await bg.wait(id); return bg.status(id).status;`,
   );
 
   for (const [res, result] of [
@@ -426,6 +426,24 @@ test(
     assert.match(found.output, /Not covered: api\/locked: /);
   },
 );
+
+test('results next to any other problem ripgrep meets are kept, and the problem is named', async t => {
+  const {dir, sandbox} = workspace(t);
+  writeFileSync(path.join(dir, 'a.txt'), 'needle\n');
+  // What ripgrep prints for a file deleted after it was found, too short a moment to hit on purpose.
+  const vanished = Object.create(sandbox, {
+    run: {
+      value: async (...args: Parameters<LocalSandbox['run']>) => ({
+        ...(await sandbox.run(...args)),
+        exitCode: 2,
+        stderr: 'rg: ./b.txt: No such file or directory (os error 2)\n',
+      }),
+    },
+  }) as LocalSandbox;
+
+  const found = await search.run({pattern: 'needle'}, toolCtx(vanished));
+  assert.match(found.output, /Not covered: b\.txt: No such file[^]*needle$/);
+});
 
 test('the line about what is left out names ten paths and counts the rest', () => {
   const paths = Array.from({length: 12}, (_, i) => `p${i}`);
