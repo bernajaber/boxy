@@ -69,7 +69,10 @@ async function samsThread() {
   return {home, repo, store, settings, thread, key};
 }
 
-async function exportIt(sam: Awaited<ReturnType<typeof samsThread>>) {
+async function exportIt(
+  sam: Awaited<ReturnType<typeof samsThread>>,
+  homeDir = sam.home,
+) {
   const {buildThreadExport, finishExport} =
     await import('../src/thread-bundle/export.ts');
 
@@ -80,7 +83,7 @@ async function exportIt(sam: Awaited<ReturnType<typeof samsThread>>) {
       catalog: {} as never,
       mcp: {servers: []} as never,
       memory: {get: async () => undefined} as never,
-      homeDir: sam.home,
+      homeDir,
       dataDir: path.join(sam.home, 'data'),
       app: {version: '0.1.5', os: 'darwin', arch: 'arm64'},
       context: async () => ({system: `cwd ${sam.repo}`}) as never,
@@ -144,6 +147,51 @@ test('an export hides folders, redacts secrets, keeps binaries and flags persona
   );
 
   assert.equal(JSON.parse(context).system, 'cwd $project');
+});
+
+test('an export cleans long text with no punctuation, and leaves image data as it is', async () => {
+  const sam = await samsThread();
+  const saved = 'k7Qm2Zx9Lw4Rt8Vb';
+
+  sam.settings.secretValues = function* () {
+    yield saved;
+  };
+
+  // No dot, dash or underscore, so it's made of the same characters as base64.
+  const home = '/Users/sam';
+  const aws = `AKIA${'Q7'.repeat(8)}`;
+  const listing = `${`${home}/code/app/src\n`.repeat(300)}${saved}\n${aws}\n`;
+  const image = Buffer.alloc(6000, 'image data').toString('base64');
+  const blob = `${image}${saved}${image}`;
+  const folders = `/opt/${'src/app/'.repeat(600)}${aws}/end`;
+  const token = `TOKEN=${'Ab1'.repeat(2000)}`;
+  await sam.store.saveThread(sam.thread.id, {
+    history: [listing, folders, image, blob, token].map(content => ({
+      role: 'user',
+      content,
+    })),
+    events: [],
+  });
+
+  const {bytes, summary} = await exportIt(sam, home);
+  const {readThreadBundle} = await import('../src/thread-bundle/import.ts');
+  const thread = JSON.parse(
+    new TextDecoder().decode(readThreadBundle(bytes).files.get('thread.json')),
+  ) as {history: {content: string}[]};
+
+  const hidden = '[redacted:secret]';
+  assert.deepEqual(
+    thread.history.map(m => m.content),
+    [
+      `${'~/code/app/src\n'.repeat(300)}${hidden}\n${hidden}\n`,
+      `/opt/${'src/app/'.repeat(600)}${hidden}/end`,
+      image,
+      `${image}${hidden}${image}`,
+      `TOKEN=${hidden}`,
+    ],
+  );
+
+  assert.equal(summary.secretsRedacted, 5);
 });
 
 test('an import is a new thread of mine, on my folders, with their turns kept out of my usage', async () => {
