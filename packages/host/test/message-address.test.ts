@@ -83,7 +83,7 @@ async function open(t: TestContext) {
   const page = {
     projectId: a,
     worktreeId: null as string | null,
-    placement: 'local' as const,
+    placement: 'local' as 'local' | 'cloud',
     parentId: null as string | null,
   };
 
@@ -96,7 +96,18 @@ async function open(t: TestContext) {
     return ctx.store.project(projectId)!.worktrees![0]!.id;
   };
 
-  return {dir, store: ctx.store, client, turns, a, b, page, send, worktree};
+  return {
+    dir,
+    ctx,
+    store: ctx.store,
+    client,
+    turns,
+    a,
+    b,
+    page,
+    send,
+    worktree,
+  };
 }
 
 test('a message goes to the thread it names, and the open one stays open', async t => {
@@ -163,5 +174,72 @@ test('the thread is opened when its page still is, and not made where the agent 
     /Project not found/,
   );
 
+  await assert.rejects(
+    send('fourth', {...page, worktreeId: 'gone', placement: 'cloud'}),
+    /Worktree not found/,
+  );
+
   assert.equal(store.threads.length, 1);
+});
+
+test("a page's message starts where it was written, also with the page of another place open", async t => {
+  const {store, turns, a, page, send} = await open(t);
+  store.setActive(a, null, null, 'cloud');
+  await send('here', page);
+  assert.equal(store.thread(turns[0]![0])!.placement ?? 'local', 'local');
+  assert.equal(store.activeThreadId, null, 'the open page stays');
+});
+
+test('a thread whose first turn cannot start is not left behind', async t => {
+  const {ctx, store, client, a, b, page, send, worktree} = await open(t);
+  const other = store.createThread(b, 'Other').id;
+  const worktreeId = await worktree(a);
+  t.mock.method(ctx, 'startTurn', async () => {
+    throw new Error('Not now.');
+  });
+
+  await client.invoke('newThread', a, worktreeId);
+  await assert.rejects(send('first', {...page, worktreeId}), /Not now/);
+  assert.deepEqual(
+    [store.activeProjectId, store.activeThreadId, store.draftWorktreeId],
+    [a, null, worktreeId],
+    'its page is still open',
+  );
+
+  await client.invoke('openThread', other);
+  await assert.rejects(send('second', page), /Not now/);
+  assert.equal(store.activeThreadId, other);
+  assert.deepEqual(
+    store.threads.map(({id}) => id),
+    [other],
+  );
+});
+
+test('a thread opened before its first turn failed to start gives way to its page', async t => {
+  const {ctx, store, client, a, page, send} = await open(t);
+  const parentId = store.createThread(a, 'Parent').id;
+  t.mock.method(ctx, 'startTurn', async (id: string) => {
+    await client.invoke('openThread', id);
+    throw new Error('Not now.');
+  });
+
+  await assert.rejects(send('first', {...page, parentId}), /Not now/);
+  const {threadId, projectId} = await client.invoke('getSession');
+  assert.deepEqual([projectId, threadId], [a, null]);
+  assert.equal(store.draftParentId, parentId);
+});
+
+test("a bot's place gets no second thread", async t => {
+  const {ctx, turns, page, send} = await open(t);
+  const {projectId} = ctx.bots.save(null, {
+    name: 'Helper',
+    job: 'Help.',
+    mcpServers: [],
+    access: {},
+    policy: 'read-only',
+    routines: [],
+  });
+
+  await assert.rejects(send('hello', {...page, projectId}), /one conversation/);
+  assert.deepEqual(turns, []);
 });
