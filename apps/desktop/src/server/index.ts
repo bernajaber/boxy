@@ -159,6 +159,8 @@ async function start(config: ServerStart): Promise<void> {
     // The server keeps its data in the database. Coming from files (the flag was off last launch), they're copied in
     // first and left in place, so turning the flag off again finds them.
     storage: 'database',
+    // Main starts another server, which starts the database again; this one could only fail every call.
+    onDatabaseDeath: err => quit(config, err),
     ...(config.remoteStorage && {
       account: {
         ...config.remoteStorage,
@@ -229,33 +231,40 @@ function writeStartupErrorLog(dataDir: string | undefined, err: unknown): void {
 
     appendFileSync(
       join(dataDir, 'server-error.log'),
-      `[${new Date().toISOString()}] [server] could not start: ${detail}${cause}\n\n`,
+      `[${new Date().toISOString()}] [server] quit: ${detail}${cause}\n\n`,
     );
   } catch {
     // Best-effort diagnostics only; never block reporting startError to main.
   }
 }
 
+/** Ends the server, which couldn't start or can't go on. */
+function quit(config: ServerStart, err: unknown): void {
+  // Main restarts the server after a while; report the error first so the window can show it if retries keep failing.
+  console.error('[server] quit:', err);
+  writeStartupErrorLog(config?.dataDir, err);
+  telemetry?.captureError(err, {
+    error_source: host ? 'utility_server' : 'startup',
+    handled: false,
+  });
+
+  void telemetry?.shutdown().catch(() => {});
+  let message = 'The local server failed to start.';
+
+  if (err instanceof Error && err.message) {
+    message = err.message;
+  } else if (err != null && String(err).trim()) {
+    message = String(err);
+  }
+
+  tell('startError', message);
+  setImmediate(() => process.exit(1));
+}
+
 function onPush(name: string, payload: unknown): void {
   if (name === 'start') {
     const config = payload as ServerStart;
-    start(config).catch((err: unknown) => {
-      // Main restarts the server after a while; report the error first so the window can show it if retries keep failing.
-      console.error('[server] could not start:', err);
-      writeStartupErrorLog(config?.dataDir, err);
-      telemetry?.captureError(err, {error_source: 'startup', handled: false});
-      void telemetry?.shutdown().catch(() => {});
-      let message = 'The local server failed to start.';
-
-      if (err instanceof Error && err.message) {
-        message = err.message;
-      } else if (err != null && String(err).trim()) {
-        message = String(err);
-      }
-
-      tell('startError', message);
-      setImmediate(() => process.exit(1));
-    });
+    start(config).catch((err: unknown) => quit(config, err));
   } else if (name === 'resume') host?.context.resume();
   else if (name === 'windowFocus') {
     focused = payload as boolean;
