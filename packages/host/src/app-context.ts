@@ -60,7 +60,7 @@ import {composeMods} from './composition/mods';
 import {composeThreadRoutines} from './composition/thread-routines';
 import {sessionTools} from './composition/tools';
 import {composeUsage, createTelemetryAiObserver} from './composition/usage';
-import {fileStorage} from './data/file-storage';
+import {FileDocuments, fileStorage} from './data/file-storage';
 import {PgOrgEventStore} from './data/pg/pg-org-events';
 import {isPgStorage} from './data/pg/pg-storage';
 import {DocumentScratchpadStorage} from './data/scratchpad-storage';
@@ -478,8 +478,9 @@ export class AppContext {
 
     this.triggers.add(this.loopEvents);
 
-    // A deleted thread's schedules go with it, however it was deleted.
+    // A deleted thread's schedules and waiting messages go with it, however it was deleted.
     store.onDeleted = id => {
+      this.queue.clear(id);
       this.threadRoutines?.removeThread(id);
       this.follows?.removeThread(id);
       this.commitTrackers.delete(id);
@@ -1107,7 +1108,6 @@ export class AppContext {
 
     /** Sends what waited for a git change. A bot's messages go on waiting in a thread that is out of room. */
     const resume = (threadId: string) => {
-      if (this.isStartingTurn(threadId)) return;
       const full = this.threads.lastTurnStatus(threadId) === 'context-full';
       if (!full || this.queue.list(threadId).some(m => !m.botQueue))
         this.queue.resume(threadId);
@@ -1142,6 +1142,7 @@ export class AppContext {
     const waitingFrom = new Map<string, string>();
     this.queue = new MessageQueue({
       running: threadId => this.threads.running(threadId),
+      starting: threadId => this.isStartingTurn(threadId),
       held: threadId => this.gitQueue.holds(threadId),
       botHeld: threadId =>
         this.store.thread(threadId)?.board?.botReview?.phase === 'waiting',
@@ -1152,17 +1153,15 @@ export class AppContext {
 
         return !meta || Boolean(meta.archivedAt);
       },
-      start: (threadId, message) => {
-        void this.startTurn(threadId, message).catch(err =>
-          console.error('Session error:', err),
-        );
-      },
+      start: (threadId, message) => this.startTurn(threadId, message),
       steer: (threadId, {text, attachments, intent}) =>
         this.threads.liveSession(threadId)?.steer(text, attachments, intent) ??
         false,
       unsteer: (threadId, index) =>
         this.threads.liveSession(threadId)?.unsteer(index) ?? false,
       cancel: threadId => void this.threads.liveSession(threadId)?.cancel(),
+      // In the data folder even with a shared database: only this host can send them.
+      ...(!env.ephemeral && {documents: new FileDocuments(env.dataDir)}),
       onChanged: (threadId, queued, botQueue) => {
         if (!queued.length) setImmediate(() => this.botEvents?.idle(threadId));
         push('queueChanged', {
@@ -1233,9 +1232,12 @@ export class AppContext {
     await todos.open();
     (ctx as {todos: TodoService}).todos = todos;
     moveOldAutomations(ctx);
-    ctx.bots.start();
     (ctx as {threadRoutines: ThreadRoutines}).threadRoutines =
       await composeThreadRoutines(ctx);
+
+    // Before anything can add to it.
+    await ctx.queue.restore();
+    ctx.bots.start();
 
     if (
       env.mcpEvents &&
@@ -1379,12 +1381,12 @@ export class AppContext {
         this.broadcastWorkspace();
       }
     } catch (err) {
-      this.doneStarting(threadId);
-
       if (leaseAcquired) {
         await this.store.releaseThreadLease(threadId).catch(() => {});
       }
 
+      // Not before: this would release the lease of a turn started meanwhile.
+      this.doneStarting(threadId);
       throw err;
     }
 

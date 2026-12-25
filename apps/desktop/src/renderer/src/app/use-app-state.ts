@@ -46,10 +46,12 @@ const SHELL_LAG_MS = 250;
 /** How long to wait for a navigation push before asking the host for the current state. */
 const OPEN_FALLBACK_MS = 3000;
 
-/** A message the user sent and then stopped before the agent did anything, to put back in the composer. */
+/** A message the user stopped before the agent did anything, or the host refused, to put back in the composer. */
 export interface Restored {
   text: string;
   files: PendingAttachment[];
+  /** The thread it was written in, whose composer takes it once open; absent, the composer that's open now does. */
+  threadId?: string | null;
 }
 
 interface Callbacks {
@@ -158,7 +160,16 @@ export function useAppState(callbacks: Callbacks) {
   // clears the composer; the message waits here until that blank thread is shown.
   const turns = useRef(0);
   const restoreOnShow = useRef<Restored | null>(null);
-  const [restored, setRestored] = useState<Restored | null>(null);
+  const [givenBack, setGivenBack] = useState<readonly Restored[]>([]);
+  const putBack = useCallback(
+    (message: Restored) => setGivenBack(all => [...all, message]),
+    [],
+  );
+
+  const restored =
+    givenBack.find(m => !m.threadId || m.threadId === session?.threadId) ??
+    null;
+
   // A thread opened here and shown at once, while main switches to it and sends its session.
   const opening = useRef<{
     thread: string;
@@ -288,7 +299,7 @@ export function useAppState(callbacks: Callbacks) {
       latest.current.onSessionShown(info, !first && navigated, replaced);
 
       if (restoreOnShow.current) {
-        setRestored(restoreOnShow.current);
+        putBack(restoreOnShow.current);
         restoreOnShow.current = null;
       }
     };
@@ -521,7 +532,7 @@ export function useAppState(callbacks: Callbacks) {
           const message = {text, files: sent?.text === text ? sent.files : []};
           turns.current = Math.max(0, turns.current - 1);
           if (turns.current === 0) restoreOnShow.current = message;
-          else setRestored(message);
+          else putBack(message);
         }
       }
     }
@@ -972,7 +983,7 @@ export function useAppState(callbacks: Callbacks) {
       offBots();
       offSettings();
     };
-  }, [dispatch, store]);
+  }, [dispatch, putBack, store]);
 
   /**
    * Sends a message. If the user stops it before a turn starts, the message is given back through `restored`; messages
@@ -993,8 +1004,10 @@ export function useAppState(callbacks: Callbacks) {
       attemptRef.current = attempt;
       setSending(true);
 
+      const from = threadId ?? openThread.current;
+
       const giveBack = () => {
-        if (!intent) setRestored({text, files: attachments});
+        if (!intent) putBack({text, files: attachments, threadId: from});
 
         return false;
       };
@@ -1058,21 +1071,24 @@ export function useAppState(callbacks: Callbacks) {
         }
       }
     },
-    [dispatch],
+    [dispatch, putBack],
   );
 
   /** The composer has taken the given-back message. */
-  const clearRestored = useCallback(() => setRestored(null), []);
+  const clearRestored = useCallback(
+    () => setGivenBack(all => all.filter(m => m !== restored)),
+    [restored],
+  );
 
   /** Puts text in the composer, ahead of anything already typed, for the user to finish and send. */
   const draft = useCallback(
-    (text: string) => setRestored({text, files: []}),
-    [],
+    (text: string) => putBack({text, files: []}),
+    [putBack],
   );
 
   /**
    * Queues a message for when the running turn finishes. Pass `mode: 'queue'` to always queue instead of following
-   * `messageWhileRunning`. Resolves whether the host took it.
+   * `messageWhileRunning`. Resolves whether the host took it; one it refused is given back, as `send` does.
    */
   const queue = useCallback(
     async (
@@ -1084,24 +1100,28 @@ export function useAppState(callbacks: Callbacks) {
       /** As for `send`: only the composer passes it. */
       typed?: boolean,
     ): Promise<boolean> => {
+      // Reading the files can take a while, and the user may open another thread meanwhile.
+      const target = threadId ?? openThread.current;
+
       try {
         await host.queueMessage({
           text,
           attachments: await toAttachmentInputs(attachments),
           ...(intent ? {intent} : {}),
           ...(mode ? {mode} : {}),
-          ...(threadId ? {threadId} : {}),
+          ...(target ? {threadId: target} : {}),
           ...(typed && !intent ? {typed: true as const} : {}),
         });
 
         return true;
       } catch (err) {
         dispatch({type: 'error', text: ipcErrorMessage(err)});
+        if (!intent) putBack({text, files: attachments, threadId: target});
 
         return false;
       }
     },
-    [dispatch],
+    [dispatch, putBack],
   );
 
   /** Sends a queued message now, steers the running turn with it, or drops it. */

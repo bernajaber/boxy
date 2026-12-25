@@ -60,6 +60,10 @@ interface Row {
 /** How many changes are kept for readers that fell behind; one further back loads afresh. */
 const KEPT_CHANGES = 2000;
 
+/** How long after a failed write it's tried again; doubles with each failed try, up to the longest. */
+const FIRST_RETRY_MS = 1_000;
+const LONGEST_RETRY_MS = 60_000;
+
 /**
  * Keeps a set of collections in memory and saves what changed to a backend. Callers change records in place (or
  * replace the arrays) and call `commit`; it finds the records whose content changed, gives each the next revision and
@@ -82,6 +86,15 @@ export class DataStore {
   private rows = new Map<string, Row[]>();
   /** Serialises backend writes so commits reach Postgres/files in the exact order they happened in memory. */
   private pendingWrite: Promise<void> = Promise.resolve();
+  /** The records (and `*` for the order) whose write failed, by kind, with the time they were changed. */
+  private unsaved = new Map<string, Map<string, number>>();
+  /** The records the backend had when last read or written, by kind. */
+  private stored = new Map<string, Set<string>>();
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private retryMs = FIRST_RETRY_MS;
+  private stopped = false;
+  /** Called after a retry took in what another copy of the app saved. */
+  onRetryReload: () => void = () => {};
   private batchDepth = 0;
   private batchDirty = false;
   private batchFullScan = false;
@@ -155,6 +168,9 @@ export class DataStore {
       ]);
     } while (written !== this.pendingWrite);
 
+    const stored = new Set(rows.map(r => r.id));
+    rows = this.withUnsaved(kind, rows);
+    this.stored.set(kind, stored);
     const upgrade = this.specs.find(s => s.kind === kind)?.upgrade;
     if (upgrade) for (const row of rows) upgrade(row as never);
 
@@ -270,20 +286,162 @@ export class DataStore {
   ): Change[] {
     const built = this.buildBatch(false, hints);
     if (!built) return [];
-    const {batch, changes, kinds} = built;
+    const {batch, changes} = built;
+    this.queueWrite(batch, Date.now(), {after});
+    this.publish(changes);
+
+    return changes;
+  }
+
+  /** Queues a write of what changed at `changedAt`; when it fails, it's tried again until it works. */
+  private queueWrite(
+    batch: Batch,
+    changedAt: number,
+    {after, retry}: {after?: Promise<unknown>; retry?: boolean} = {},
+  ): void {
     const wait = after
       ? this.pendingWrite.then(() => after.catch(() => undefined))
       : this.pendingWrite;
 
-    const next = wait.then(() => this.persistBatch(batch, kinds));
+    const next = wait.then(async () => {
+      // By now the storage may be closed, and another host may be running on it.
+      if (retry && this.stopped) return;
+      await this.persistBatch(batch, Object.keys(batch));
+    });
 
     this.pendingWrite = next.catch(err => {
       console.error('DataStore write failed:', err);
+
+      for (const [kind, write] of Object.entries(batch)) {
+        const unsaved = this.unsaved.get(kind) ?? new Map<string, number>();
+        this.unsaved.set(kind, unsaved);
+
+        for (const id of writtenIds(write)) {
+          // What fails for the first time doesn't wait as long as what keeps failing.
+          if (!unsaved.has(id)) this.resetRetry();
+          unsaved.set(id, changedAt);
+        }
+      }
+
+      this.scheduleRetry();
     });
+  }
 
-    this.publish(changes);
+  private resetRetry(): void {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    this.retryMs = FIRST_RETRY_MS;
+  }
 
-    return changes;
+  private scheduleRetry(): void {
+    if (this.retryTimer) return;
+
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined;
+      void this.retryUnsaved();
+    }, this.retryMs);
+
+    this.retryTimer.unref();
+    this.retryMs = Math.min(this.retryMs * 2, LONGEST_RETRY_MS);
+  }
+
+  /** Reading a kind again queues its failed writes. A backend that can't be read is down, and isn't written to. */
+  private async retryUnsaved(): Promise<void> {
+    let changed = false;
+
+    for (const {kind} of this.specs) {
+      if (this.stopped || !this.unsaved.has(kind)) continue;
+
+      try {
+        if ((await this.reload(kind)).length > 0) changed = true;
+      } catch (err) {
+        console.error(`DataStore couldn't retry saving ${kind}:`, err);
+        this.scheduleRetry();
+      }
+    }
+
+    if (changed) this.onRetryReload();
+  }
+
+  /**
+   * The rows just read, with the records whose write failed as they are in memory, and those writes queued again. A
+   * record that another copy of the app saved or deleted since stays as read. Each record is written alone, so one that
+   * the backend always refuses doesn't hold up the others.
+   */
+  private withUnsaved(kind: string, read: Row[]): Row[] {
+    const unsaved = this.unsaved.get(kind);
+    if (!unsaved || this.stopped) return read;
+    const mine = new Map(this.records<Row>(kind).map(r => [r.id, r]));
+    const rows = new Map(read.map(r => [r.id, r]));
+    const writes: {write: CollectionWrite; changedAt: number}[] = [];
+
+    for (const [id, changedAt] of unsaved) {
+      if (id === ORDER_ID) continue;
+      const row = mine.get(id);
+      const theirs = rows.get(id);
+
+      const outdated = theirs
+        ? (theirs.savedAt ?? 0) > changedAt
+        : row && this.stored.get(kind)!.has(id);
+
+      if (outdated) {
+        this.forgetUnsaved(kind, [id]);
+        continue;
+      }
+
+      if (row) {
+        if (theirs) row.rev = Math.max(row.rev ?? 0, (theirs.rev ?? 0) + 1);
+        rows.set(id, row);
+      } else rows.delete(id);
+
+      writes.push({
+        write: {
+          put: row ? [structuredClone(row)] : [],
+          delete: row ? [] : [id],
+          ...(theirs && {expectedRev: {[id]: theirs.rev ?? 0}}),
+        },
+        changedAt,
+      });
+    }
+
+    let merged = [...rows.values()];
+    let order: string[] | undefined;
+
+    if (unsaved.has(ORDER_ID)) {
+      const place = new Map([...mine.keys()].map((id, i) => [id, i]));
+      merged = merged.sort(
+        (a, b) =>
+          (place.get(a.id) ?? place.size) - (place.get(b.id) ?? place.size),
+      );
+
+      order = merged.map(r => r.id);
+      if (writes.length === 0)
+        writes.push({write: {put: [], delete: []}, changedAt: Date.now()});
+    }
+
+    for (const {write, changedAt} of writes)
+      this.queueWrite({[kind]: {...write, ...(order && {order})}}, changedAt, {
+        retry: true,
+      });
+
+    return merged;
+  }
+
+  private forgetUnsaved(kind: string, ids: readonly string[]): void {
+    const unsaved = this.unsaved.get(kind);
+    if (!unsaved) return;
+
+    for (const id of ids) {
+      // The backend can't place a record it doesn't have: the order is written again after the last one.
+      if (id !== ORDER_ID || unsaved.size === 1) unsaved.delete(id);
+    }
+
+    if (unsaved.size === 0) this.unsaved.delete(kind);
+  }
+
+  /** Stops trying failed writes again, before the backend closes. */
+  stopRetrying(): void {
+    this.stopped = true;
   }
 
   /**
@@ -347,6 +505,13 @@ export class DataStore {
   ): Promise<void> {
     await this.backend.write(batch);
 
+    for (const [kind, write] of Object.entries(batch)) {
+      const stored = this.stored.get(kind)!;
+      for (const row of write.put as Row[]) stored.add(row.id);
+      for (const id of write.delete) stored.delete(id);
+      this.forgetUnsaved(kind, writtenIds(write));
+    }
+
     if (this.backend.collectionVersion) {
       await Promise.all(
         kinds.map(async kind => {
@@ -357,6 +522,9 @@ export class DataStore {
   }
 
   async flush(): Promise<void> {
+    await this.pendingWrite;
+    // One more try for what failed, e.g. now that there's space on the disk again.
+    await this.retryUnsaved();
     await this.pendingWrite;
     await this.backend.flush();
   }
@@ -521,6 +689,15 @@ export class DataStore {
       this.log.splice(0, this.log.length - KEPT_CHANGES);
     for (const listener of this.listeners) listener(changes);
   }
+}
+
+/** What a write saves: its records' ids, and `*` for the order. */
+function writtenIds(write: CollectionWrite): string[] {
+  return [
+    ...(write.put as Row[]).map(r => r.id),
+    ...write.delete,
+    ...(write.order ? [ORDER_ID] : []),
+  ];
 }
 
 /** A record's content as JSON, without the store's meta, to tell whether it changed. */

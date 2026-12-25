@@ -25,6 +25,7 @@ import {
   type Connection,
 } from '../mcp-subscription';
 import {checkSnapshot, items} from '../threads/follow-updates';
+import {isUnattended} from '../threads/message-queue';
 
 const Pending = z.object({
   id: z.string(),
@@ -526,7 +527,8 @@ export class BotEvents {
       !threads.running(l.threadId) &&
       threads.status(l.threadId) === 'idle' &&
       threads.lastTurnStatus(l.threadId) !== 'context-full' &&
-      !queue.list(l.threadId).length &&
+      // What the user left waiting there doesn't hold up events, as it doesn't in the queue.
+      !queue.list(l.threadId).some(isUnattended) &&
       !gitQueue.holds(l.threadId)
     );
   }
@@ -561,7 +563,7 @@ export class BotEvents {
     };
 
     // Acknowledge an already-persisted delivery once its turn is no longer active,
-    // even if a queued user message or context-full status blocks starting the next turn.
+    // even if other events in the queue or context-full status block starting the next turn.
     if (
       row.batch &&
       !threads.running(l.threadId) &&
