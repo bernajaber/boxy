@@ -60,6 +60,47 @@ export function resolveRealPath(p: string): string {
   }
 }
 
+const quote = (s: string) =>
+  `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+
+/**
+ * Keeps commands from choosing what git runs in a folder. The app and the user run git there without the sandbox, and
+ * git starts the programs that its `config` and `hooks` name. `commondir` names the folder that both are read from, and
+ * `gitdir` where a worktree is. A lock file becomes the config when the app changes a setting.
+ */
+function gitRules(folder: string): string[] {
+  const dotGit = path.join(folder, '.git');
+  const dir = worktreeMetadata(folder) ?? dotGit;
+  const worktrees = `^${dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/worktrees`;
+
+  const fixed = [
+    dotGit,
+    ...[
+      'config',
+      'config.lock',
+      'config.worktree',
+      'config.worktree.lock',
+      'commondir',
+    ].map(name => path.join(dir, name)),
+  ];
+
+  // Moving a folder above these away would let a command put its own in that place.
+  const above = new Set<string>();
+  for (const p of fixed)
+    for (let d = path.dirname(p); d !== path.dirname(d); d = path.dirname(d))
+      above.add(d);
+
+  const literals = (paths: Iterable<string>) =>
+    [...paths].map(p => `(literal ${quote(p)})`).join(' ');
+
+  return [
+    `(deny file-write* ${literals(fixed)})`,
+    `(deny file-write* (subpath ${quote(path.join(dir, 'hooks'))}))`,
+    `(deny file-write* (regex ${quote(`${worktrees}(/[^/]+(/(commondir|gitdir|config\\.worktree(\\.lock)?))?)?$`)}))`,
+    `(deny file-write-unlink ${literals(above)})`,
+  ];
+}
+
 function seatbeltProfile(
   mounts: readonly Mount[],
   network: NetworkMode,
@@ -104,15 +145,13 @@ function seatbeltProfile(
     }
   }
 
-  const quote = (s: string) =>
-    `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-
   return [
     '(version 1)',
     '(allow default)',
     '(deny file-write*)',
     `(allow file-write* ${[...writable].map(p => `(subpath ${quote(p)})`).join(' ')})`,
     '(allow file-write* (regex #"^/dev/"))',
+    ...mounts.flatMap(m => gitRules(m.path)),
     ...networkRules(network),
   ].join('\n');
 }

@@ -131,7 +131,7 @@ export class LocalSandbox implements Sandbox {
 
       this.description = `Linux Bubblewrap required: workspace and approved folders writable, private home and temp dirs, network ${network}`;
     } else if (this.backend === 'seatbelt') {
-      this.description = `macOS seatbelt: writes limited to workspace and temp dirs, network ${{off: 'blocked', git: 'limited to SSH, HTTP(S) and git ports', full: 'allowed'}[this.network]}`;
+      this.description = `macOS seatbelt: writes limited to workspace (except git config and hooks) and temp dirs, network ${{off: 'blocked', git: 'limited to SSH, HTTP(S) and git ports', full: 'allowed'}[this.network]}`;
     } else if (this.backend === 'windows') {
       this.description =
         'Windows restricted sandbox: privileges dropped, job-object process containment, low-integrity read-only mode (writable mode does not isolate filesystem or network)';
@@ -190,7 +190,17 @@ export class LocalSandbox implements Sandbox {
   }
 
   async writeFile(workspacePath: string, data: string): Promise<void> {
-    const abs = this.resolve(workspacePath);
+    const {mount, abs} = this.locateOne(workspacePath);
+
+    // This runs outside the OS sandbox, which keeps commands from choosing what git runs.
+    if (
+      this.canEscalate &&
+      /(^|[\\/])\.git([\\/]|$)/i.test(path.relative(mount.path, abs))
+    )
+      throw new Error(
+        `File tools can't write in .git: ${workspacePath}. Use a git command.`,
+      );
+
     await mkdir(path.dirname(abs), {recursive: true});
     await writeFile(abs, data, {encoding: 'utf8', flag: WRITE_FLAGS});
   }
@@ -539,9 +549,9 @@ export class LocalSandbox implements Sandbox {
   }
 }
 
-/** How a write or nested-sandbox restriction refused by Seatbelt shows up in a command's output. */
+/** How a write or nested-sandbox restriction refused by Seatbelt shows up in a command's output (git's own words too). */
 const DENIED =
-  /operation not permitted|\bEPERM\b|read-only file system|\bEROFS\b|sandbox-exec|sandbox_init|cannot apply sandbox|deny\(\d+\)|Bootstrap look up|kCGErrorFailure|mach_port|Seatbelt/i;
+  /operation not permitted|\bEPERM\b|read-only file system|\bEROFS\b|sandbox-exec|sandbox_init|could not lock config file|cannot apply sandbox|deny\(\d+\)|Bootstrap look up|kCGErrorFailure|mach_port|Seatbelt/i;
 
 /** Signals commonly raised when Chromium/Electron or another nested sandbox crashes inside macOS Seatbelt. */
 const NESTED_SANDBOX_SIGNALS = new Set<NodeJS.Signals>(['SIGTRAP', 'SIGABRT']);

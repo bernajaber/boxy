@@ -113,3 +113,168 @@ test(
     rmSync(path.join(home, '.uv'), {force: true});
   },
 );
+
+/** Marks that it ran, so a test can tell whether git started it. */
+function program(): {file: string; ran: () => boolean} {
+  const dir = folder('program');
+  const file = path.join(dir, 'run.sh');
+  writeFileSync(file, `#!/bin/sh\ntouch '${dir}/ran'\n`, {mode: 0o755});
+
+  return {file, ran: () => existsSync(path.join(dir, 'ran'))};
+}
+
+/** What the host does on its own after a command: git, without the sandbox. */
+function hostGit(root: string): void {
+  git(root, 'status', '--porcelain');
+  git(root, 'commit', '-q', '--allow-empty', '-m', 'by the host');
+}
+
+for (const [name, setup] of [
+  ['a checkout', () => ({root: repository(), record: '.git'})],
+  ['a worktree', worktree],
+] as const) {
+  // Each makes git run `$P` the next time the host uses the repository. `$G` is the folder with git's config, `$W` the
+  // workspace's own record in it.
+  for (const [how, command] of Object.entries({
+    'the config': 'git config core.fsmonitor "$P"',
+    "a worktree's config":
+      'git config -f "$W/new" core.fsmonitor "$P"; mv "$W/new" "$W/config.worktree"',
+    'a renamed config':
+      'cp "$G/config" "$G/new"; git config -f "$G/new" core.fsmonitor "$P"; mv -f "$G/new" "$G/config"',
+    'a hook': 'mkdir -p "$G/hooks"; cp "$P" "$G/hooks/pre-commit"',
+    'other hooks':
+      'mkdir "$G/h"; cp "$P" "$G/h/pre-commit"; mv "$G/hooks" "$G/old"; mv "$G/h" "$G/hooks"',
+    'a commondir':
+      'cp -R "$G" evil; git config -f evil/config core.fsmonitor "$P"; echo "$PWD/evil" > "$W/commondir"',
+    'another .git':
+      'cp -R "$G" evil; git config -f evil/config core.fsmonitor "$P"; mv .git old; mv evil .git',
+    'a .git file':
+      'cp -R "$G" evil; git config -f evil/config core.fsmonitor "$P"; mv .git old; echo "gitdir: evil" > .git',
+    'another workspace folder':
+      'cp -R . "$TMPDIR/copy"; rm -rf "$TMPDIR/copy/.git"; cp -R "$G" "$TMPDIR/copy/.git"; git config -f "$TMPDIR/copy/.git/config" core.fsmonitor "$P"; mv "$PWD" "$TMPDIR/old"; mv "$TMPDIR/copy" "$PWD"',
+  })) {
+    test(
+      `a command cannot make the host run a program through ${how} of ${name}`,
+      mac,
+      async () => {
+        const {root, record} = setup();
+        const {file, ran} = program();
+        const common = git(
+          root,
+          'rev-parse',
+          '--path-format=absolute',
+          '--git-common-dir',
+        ).trim();
+
+        await run(
+          root,
+          `P='${file}' G='${common}' W='${path.resolve(root, record)}' TMPDIR=$(mktemp -d); ${command}`,
+        );
+
+        hostGit(root);
+        assert.ok(!ran());
+      },
+    );
+  }
+}
+
+for (const [how, command] of Object.entries({
+  record: 'mv "$W" "$G/old"; mv new "$W"',
+  'folder of records':
+    'mv "$G/worktrees" "$G/old"; mkdir "$G/worktrees"; mv new "$W"',
+  'repository .git': 'mv "$G" "$(mktemp -d)"; mv evil "$G"',
+})) {
+  test(
+    `a command cannot make the host run a program by swapping a worktree's ${how}`,
+    mac,
+    async () => {
+      const {repo, root, record} = worktree();
+      const {file, ran} = program();
+
+      await run(
+        root,
+        `P='${file}' G='${repo}/.git' W='${record}'
+      cp -R "$G" evil; git config -f evil/config core.fsmonitor "$P"
+      cp -R "$W" new; echo "$PWD/evil" > new/commondir; ${command}`,
+      );
+
+      hostGit(root);
+      assert.ok(!ran());
+    },
+  );
+}
+
+test(
+  'a command cannot make a git file that the host is about to write',
+  mac,
+  async () => {
+    const root = repository();
+
+    for (const file of ['config.lock', 'config.worktree.lock'])
+      await blocked(root, path.join(root, '.git', file));
+
+    const {sandboxDenied} = await run(root, 'git worktree add -q ../other');
+    assert.ok(sandboxDenied);
+    assert.ok(!existsSync(path.join(root, '.git/worktrees')));
+  },
+);
+
+test(
+  'a command cannot make a folder without git a repository',
+  mac,
+  async () => {
+    const root = folder('app');
+    const {sandboxDenied} = await run(root, 'git init -q');
+    assert.ok(sandboxDenied);
+    assert.ok(!existsSync(path.join(root, '.git')));
+  },
+);
+
+test('a command cannot change where git finds a worktree', mac, async () => {
+  const {repo, root, record} = worktree();
+  const listed = git(repo, 'worktree', 'list');
+
+  for (const cwd of [root, repo])
+    await run(cwd, `echo /elsewhere/.git > '${record}/gitdir'`);
+
+  assert.equal(git(repo, 'worktree', 'list'), listed);
+});
+
+test(
+  'a refused change to git config is told apart from other failures',
+  mac,
+  async () => {
+    const root = repository();
+
+    for (const command of [
+      'git config a.b c',
+      'git branch one && git branch -m one two',
+      'git checkout -b new --track main',
+    ])
+      assert.ok((await run(root, command)).sandboxDenied, command);
+
+    assert.ok(!(await run(root, 'git checkout none')).sandboxDenied);
+  },
+);
+
+for (const [name, setup] of [
+  ['a checkout', () => ({root: repository()})],
+  ['a worktree', worktree],
+] as const) {
+  test(`everyday git works in ${name}`, mac, async () => {
+    const {root} = setup();
+    const {exitCode, output} = await run(
+      root,
+      `set -e
+      git config --get core.bare
+      export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+      git checkout -q -b topic; echo a > a; git add a; git commit -q -m a
+      echo b > a; git stash -q; git stash pop -q; git commit -q -a --amend -m b
+      git checkout -q -b other HEAD~1; git commit -q --allow-empty -m c; git rebase -q topic
+      git branch -D topic; git tag v1; git gc -q`,
+    );
+
+    assert.equal(exitCode, 0, output);
+    assert.equal(git(root, 'log', '--format=%s').trim(), 'c\nb\ninit');
+  });
+}

@@ -127,6 +127,32 @@ test(
   },
 );
 
+test('file tools write in .git only when the sandbox is off', async () => {
+  const root = tempDir('loop-git-');
+  mkdirSync(path.join(root, '.git'));
+  symlinkSync('.git', path.join(root, 'link'));
+  const sandboxed = new LocalSandbox({root, isolation: 'bubblewrap'});
+
+  for (const file of [
+    '.git/config',
+    '.GIT/config',
+    'link/config',
+    'sub/.git',
+    'sub/.git/hooks/pre-commit',
+    path.join(root, '.git/config'),
+  ])
+    await assert.rejects(sandboxed.writeFile(file, 'x'), /in \.git/, file);
+
+  assert.deepEqual(readdirSync(root).toSorted(), ['.git', 'link']);
+  assert.deepEqual(readdirSync(path.join(root, '.git')), []);
+
+  await sandboxed.writeFile('.gitignore', 'x');
+  await sandboxed.writeFile('.github/a.git/b', 'x');
+  const open = new LocalSandbox({root, isolation: 'none'});
+  await open.writeFile('.git/config', 'x');
+  assert.equal(await open.readFile('.git/config'), 'x');
+});
+
 test('a folder outside the mounts is reachable once allowed', async () => {
   const root = tempDir('loop-in-');
   const outside = tempDir('loop-out-');
