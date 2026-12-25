@@ -63,7 +63,7 @@ execFileSync(
   {stdio: 'inherit', windowsVerbatimArguments: true},
 );
 
-const exe = join(installDir, 'n8n Werk.exe');
+const exe = join(installDir, 'Boxy.exe');
 assert.ok(existsSync(exe), `Expected installed executable at ${exe}`);
 
 async function launch(restart) {
@@ -262,7 +262,7 @@ try {
   await launch(true);
 } finally {
   fake.close();
-  const uninstaller = join(installDir, 'Uninstall n8n Werk.exe');
+  const uninstaller = join(installDir, 'Uninstall Boxy.exe');
 
   if (existsSync(uninstaller)) {
     try {

@@ -39,7 +39,7 @@ test('isPostgresCommand handles NUL-delimited Linux /proc cmdline argv[0]', () =
   );
 
   assert.equal(
-    isPostgresCommand('"C:\\Program Files\\n8n Werk\\postgres.exe" -D C:\\pg'),
+    isPostgresCommand('"C:\\Program Files\\Boxy\\postgres.exe" -D C:\\pg'),
     true,
   );
 });
@@ -47,7 +47,7 @@ test('isPostgresCommand handles NUL-delimited Linux /proc cmdline argv[0]', () =
 test('commandMatchesDataDir matches exact -D/--pgdata argument and rejects prefix collisions', () => {
   assert.equal(
     commandMatchesDataDir(
-      '"C:\\Program Files\\n8n Werk\\postgres.exe" -D "C:\\data\\pg" -p 5432',
+      '"C:\\Program Files\\Boxy\\postgres.exe" -D "C:\\data\\pg" -p 5432',
       'C:\\data\\pg',
       'C:\\data\\pg',
     ),
@@ -56,7 +56,7 @@ test('commandMatchesDataDir matches exact -D/--pgdata argument and rejects prefi
 
   assert.equal(
     commandMatchesDataDir(
-      '"C:\\Program Files\\n8n Werk\\postgres.exe" -D "C:\\data\\pg-backup" -p 5432',
+      '"C:\\Program Files\\Boxy\\postgres.exe" -D "C:\\data\\pg-backup" -p 5432',
       'C:\\data\\pg',
       'C:\\data\\pg',
     ),
@@ -75,7 +75,7 @@ test('commandMatchesDataDir matches exact -D/--pgdata argument and rejects prefi
   // Unquoted POSIX ps output without exact boundaries or liveCwd returns unknown (preserves lock).
   assert.equal(
     classifyPostgresDataDir(
-      '/Applications/n8n Werk.app/postgres -D /tmp/My Database - backup -p 5432',
+      '/Applications/Boxy.app/postgres -D /tmp/My Database - backup -p 5432',
       '/tmp/My Database',
       '/tmp/My Database',
     ),
@@ -85,7 +85,7 @@ test('commandMatchesDataDir matches exact -D/--pgdata argument and rejects prefi
   // Kernel-verified liveCwd distinguishes spaces + dashes unambiguously on macOS.
   assert.equal(
     classifyPostgresDataDir(
-      '/Applications/n8n Werk.app/postgres -D /tmp/My Database -p 5432',
+      '/Applications/Boxy.app/postgres -D /tmp/My Database -p 5432',
       '/tmp/My Database',
       '/tmp/My Database',
       '/tmp/My Database',
@@ -95,7 +95,7 @@ test('commandMatchesDataDir matches exact -D/--pgdata argument and rejects prefi
 
   assert.equal(
     classifyPostgresDataDir(
-      '/Applications/n8n Werk.app/postgres -D /tmp/My Database - backup -p 5432',
+      '/Applications/Boxy.app/postgres -D /tmp/My Database - backup -p 5432',
       '/tmp/My Database',
       '/tmp/My Database',
       '/tmp/My Database - backup',
@@ -122,8 +122,8 @@ test('commandMatchesDataDir matches exact -D/--pgdata argument and rejects prefi
   assert.equal(
     classifyPostgresDataDir(
       '/usr/bin/postgres',
-      '/Users/alice/Library/Application Support/n8n Werk/pg',
-      '/Users/alice/Library/Application Support/n8n Werk/pg',
+      '/Users/alice/Library/Application Support/Boxy/pg',
+      '/Users/alice/Library/Application Support/Boxy/pg',
     ),
     'unknown',
   );

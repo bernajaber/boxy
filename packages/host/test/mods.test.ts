@@ -2810,7 +2810,7 @@ test('workspace mod declaring mcp requires approval and re-review when mcp tools
     {workspaceId: 'ws-1', workspaceName: 'Demo', dir: wsRoot},
   ]);
 
-  const modDir = join(wsRoot, '.n8n-werk', 'mods', 'ws-dash');
+  const modDir = join(wsRoot, '.boxy', 'mods', 'ws-dash');
   mkdirSync(modDir, {recursive: true});
   const writeManifest = (tools: string[]) =>
     writeFileSync(

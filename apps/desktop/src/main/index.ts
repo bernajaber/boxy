@@ -119,7 +119,7 @@ if (
   !app.requestSingleInstanceLock()
 ) {
   console.error(
-    `n8n Werk: another instance holds the single-instance lock for ${app.getPath('userData')}; exiting.`,
+    `Boxy: another instance holds the single-instance lock for ${app.getPath('userData')}; exiting.`,
   );
 
   app.exit(0);
