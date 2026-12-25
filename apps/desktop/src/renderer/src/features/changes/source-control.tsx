@@ -850,6 +850,7 @@ export const SourceControl = memo(function SourceControl({
   }, [
     project,
     local,
+    git,
     currentBranch,
     panelWorktree,
     defaultBranch,
