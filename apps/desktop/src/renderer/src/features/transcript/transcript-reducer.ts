@@ -97,6 +97,8 @@ export type Item =
        */
       streamed?: number;
       status: 'running' | 'ok' | 'error';
+      /** What a `run_command` call's command exited with: the call itself is `ok` whatever it is. */
+      exitCode?: number;
       /** When the call started, in ms since the epoch. Absent in threads saved before it was recorded. */
       startedAt?: number;
       summary?: string;
@@ -1002,7 +1004,6 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
       const writing = !('input' in e);
       const dirty: SnapshotKey[] = [];
       if (e.tool === 'run_command') dirty.push('commits', 'resolves');
-      else if (e.tool === 'run_script') dirty.push('resolves');
 
       // A call shown while it was being written gets its input, and its final name, when it runs.
       if (hasTool(state.items, e.callId))
@@ -1066,10 +1067,7 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
 
         if (item.status !== 'running') return item;
 
-        if (
-          (item.tool === 'run_command' || item.tool === 'run_script') &&
-          inResolveTurn(state.items)
-        )
+        if (item.tool === 'run_command' && inResolveTurn(state.items))
           dirtyResolve = true;
 
         return {
@@ -1123,7 +1121,7 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
             },
           };
         }),
-        ['jobs'],
+        e.exitCode === undefined ? ['jobs'] : ['jobs', 'commits', 'resolves'],
       );
     }
 
@@ -1132,8 +1130,8 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
 
       const next = update(state, e.callId, item => {
         if (item.kind !== 'tool') return item;
-        if (item.tool === 'run_command') dirty.push('commits', 'resolves');
-        else if (item.tool === 'run_script') dirty.push('resolves');
+        if (item.tool === 'run_command' || item.tool === 'run_script')
+          dirty.push('commits', 'resolves');
 
         const raw = e.output ?? item.output;
         const output =
@@ -1144,6 +1142,7 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
         return {
           ...item,
           status: e.ok ? 'ok' : 'error',
+          ...(e.exitCode !== undefined && {exitCode: e.exitCode}),
           summary: e.summary,
           output,
           // A call stopped or rejected while still being written never gets a tool.started with input, so it
@@ -1428,8 +1427,6 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
           if (item.kind === 'approval') dirty.push('approvals');
           else if (item.kind === 'tool' && item.tool === 'run_command')
             dirty.push('commits', 'resolves');
-          else if (item.kind === 'tool' && item.tool === 'run_script')
-            dirty.push('resolves');
         }
 
         items[i] = updated;

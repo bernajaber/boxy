@@ -106,3 +106,26 @@ test('keeps steered user messages within the active resolve turn', () => {
     operation: 'rebase',
   });
 });
+
+test('a rebase that stops at the next conflict is not over, and skipping its last commit finishes it', () => {
+  const stopped: Item = {
+    ...cmd('t1', 'git rebase --continue', 'ok', 'CONFLICT (content): a.ts'),
+    exitCode: 1,
+  } as Item;
+
+  const items = [userResolve('u1', ['src/a.ts'], 'rebase'), stopped];
+  assert.equal(resolveOutcomes(items).get('u1')?.status, 'pending');
+
+  items.push(cmd('t2', 'git rebase --skip', 'ok', 'Successfully rebased'));
+  assert.equal(resolveOutcomes(items).get('u1')?.status, 'resolved');
+});
+
+test('a merge made after giving up the rebase shows as resolved', () => {
+  const outcomes = resolveOutcomes([
+    userResolve('u1', ['src/a.ts'], 'rebase'),
+    cmd('t1', 'git rebase --abort', 'ok'),
+    cmd('t2', 'git commit --no-edit', 'ok', "[feat 9c41f2a] Merge 'main'"),
+  ]);
+
+  assert.equal(outcomes.get('u1')?.status, 'resolved');
+});

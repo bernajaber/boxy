@@ -1,3 +1,4 @@
+import {printedCommit, runsGit, shellSteps} from './shell-steps';
 import type {Item} from './transcript-reducer';
 
 /** What became of a commit request, read from the agent's `git commit` and `git push` calls after it. */
@@ -13,49 +14,53 @@ export interface CommitOutcome {
 export function commitOutcomes(items: Item[]): Map<string, CommitOutcome> {
   const outcomes = new Map<string, CommitOutcome>();
   let current: CommitOutcome | null = null;
+  let request = '';
 
   for (const item of items) {
     if (item.kind === 'user') {
       // A message steered into the turn doesn't end the request it's working on.
       if (item.steered) continue;
       current = item.intent?.kind === 'commit' ? {status: 'pending'} : null;
-      if (current) outcomes.set(item.id, current);
+      request = item.id;
+      if (current) outcomes.set(request, current);
       continue;
     }
 
-    if (!current || item.kind !== 'tool' || item.tool !== 'run_command')
-      continue;
-    const command = commandOf(item.input);
+    if (!current || item.kind !== 'tool') continue;
 
-    if (/\bgit\s+commit\b/.test(command)) {
-      const message = commitMessage(command);
-      if (message) current.message = message;
+    for (const step of shellSteps(item)) {
+      if (runsGit(step.command, 'commit')) {
+        // With one printed it committed, whatever failed after it in the same command (`git commit … && git push`).
+        const made = printedCommit(step.output);
+        const message = messageOf(step.command, made?.subject);
 
-      if (item.status === 'ok') {
-        current.status = 'committed';
-        current.hash =
-          item.output.match(
-            /^\[[^\]\s]+(?: \([^)]*\))? ([0-9a-f]{7,})\]/m,
-          )?.[1] ?? current.hash;
-      } else if (item.status === 'error' && current.status !== 'committed') {
-        current.status = 'failed';
+        if (made || step.status === 'ok') {
+          current = {
+            status: 'committed',
+            ...(message && {message}),
+            ...(made && {hash: made.hash}),
+          };
+
+          outcomes.set(request, current);
+        } else if (current.status !== 'committed') {
+          if (message) current.message = message;
+          if (step.status === 'failed') current.status = 'failed';
+        }
       }
-    }
 
-    if (/\bgit\s+push\b/.test(command) && item.status === 'ok')
-      current.pushed = true;
+      if (runsGit(step.command, 'push') && step.status === 'ok')
+        current.pushed = true;
+    }
   }
 
   return outcomes;
 }
 
-function commandOf(input: unknown): string {
-  const c =
-    input && typeof input === 'object'
-      ? (input as {command?: unknown}).command
-      : undefined;
+/** A commit's message: as the command has it, unless git printed another subject for it (a file's, a variable's). */
+function messageOf(command: string, subject?: string): string | undefined {
+  const written = command.endsWith('…') ? undefined : commitMessage(command);
 
-  return typeof c === 'string' ? c : '';
+  return subject && !written?.startsWith(subject) ? subject : written;
 }
 
 /** The message a `git commit` command sets: its `-m` parts joined as git joins them, or a heredoc's text. */
@@ -64,13 +69,13 @@ function commitMessage(command: string): string | undefined {
   if (heredoc) return heredoc[2]!.trim();
   const parts: string[] = [];
   const re =
-    /(?:^|\s)(?:-m|--message)(?:\s+|=)("((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+))/g;
+    /(?:^|\s)(?:-m|--message)(?:\s+|=)("((?:[^"\\]|\\.)*)"|'((?:[^']|'\\'')*)'|(\S+))/g;
 
   for (const m of command.matchAll(re)) {
     const text =
       m[2] !== undefined
         ? m[2].replace(/\\(["\\$`])/g, '$1')
-        : (m[3] ?? m[4] ?? '');
+        : (m[3]?.replaceAll("'\\''", "'") ?? m[4] ?? '');
 
     parts.push(text.trim());
   }
