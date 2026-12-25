@@ -63,7 +63,7 @@ export function IssueHeading({
       className={cn(
         'h-[26px]',
         dragging &&
-          'bg-surface-raised/90 shadow-xs ring-1 ring-hairline-soft select-none',
+          'bg-surface-card/90 shadow-xs ring-1 ring-hairline-soft select-none',
       )}
     >
       {/* A click on the row folds its worktrees; the issue's link keeps its own. The keyboard reaches the same through

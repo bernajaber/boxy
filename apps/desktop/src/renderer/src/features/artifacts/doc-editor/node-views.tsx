@@ -332,7 +332,7 @@ export function RawHtmlView({
           type="button"
           title="Delete HTML block"
           onClick={() => deleteNode()}
-          className="flex size-6 cursor-pointer items-center justify-center rounded-[4px] text-muted-ink hover:bg-floor-hover hover:text-danger-ink"
+          className="flex size-6 cursor-pointer items-center justify-center rounded-[4px] text-muted-ink hover:bg-floor-hover hover:text-danger"
         >
           <Trash2Icon size={12} />
         </button>
@@ -411,7 +411,7 @@ export function WorkspaceImageView({
             type="button"
             title="Remove image"
             onClick={() => deleteNode()}
-            className="flex size-6 cursor-pointer items-center justify-center rounded-[4px] text-muted-ink hover:bg-floor-hover hover:text-danger-ink"
+            className="flex size-6 cursor-pointer items-center justify-center rounded-[4px] text-muted-ink hover:bg-floor-hover hover:text-danger"
           >
             <Trash2Icon size={12} />
           </button>
