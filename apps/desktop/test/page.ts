@@ -11,6 +11,8 @@ import {join} from 'node:path';
 import {after, mock} from 'node:test';
 import {pathToFileURL} from 'node:url';
 
+import type {PushName} from '@n8n-werk/host';
+import {pushChannels} from '@n8n-werk/protocol/host-api/ipc-channels';
 import {Window} from 'happy-dom';
 import {act, type ReactNode} from 'react';
 
@@ -26,7 +28,13 @@ for (const key of Object.getOwnPropertyNames(page))
       value: page[key as keyof Window],
     });
 
-Object.assign(globalThis, {window: page, IS_REACT_ACT_ENVIRONMENT: true});
+Object.assign(globalThis, {
+  window: page,
+  // The page's window doesn't take Node's own.
+  Event: page.Event,
+  CustomEvent: page.CustomEvent,
+  IS_REACT_ACT_ENVIRONMENT: true,
+});
 
 const rendererUrl = (path: string) => pathToFileURL(join(RENDERER, path)).href;
 
@@ -44,6 +52,14 @@ mock.module(rendererUrl('features/settings/provider-avatar.tsx'), {
 
 mock.module(rendererUrl('features/onboarding/import-step.tsx'), {
   exports: {ImportPicker: () => null, ImportStep: () => null},
+});
+
+mock.module(rendererUrl('lib/branding.ts'), {
+  exports: {setBranding: () => {}, useBranding: () => 'default'},
+});
+
+mock.module(rendererUrl('app/titlebar.tsx'), {
+  exports: {Titlebar: () => null},
 });
 
 // Stylesheets are the build's to read.
@@ -77,10 +93,12 @@ export async function settle(action: () => unknown = () => {}): Promise<void> {
 }
 
 /** Waits for what the host answers in its own time to reach the page. */
-export async function until(done: () => boolean): Promise<void> {
+export async function until(
+  done: () => boolean | Promise<boolean>,
+): Promise<void> {
   const deadline = Date.now() + 30_000;
 
-  while (!done()) {
+  while (!(await done())) {
     if (Date.now() > deadline)
       throw new Error(`Still waiting. The page: ${document.body.textContent}`);
     await settle();
@@ -134,7 +152,9 @@ export function type(
 
 /** A real host on an empty data folder of its own, answering the page's calls as the preload's do. */
 export async function openHost() {
-  const {createHost, passthroughImages} = await import('@n8n-werk/host');
+  const {connectInMemory, createHost, passthroughImages} =
+    await import('@n8n-werk/host');
+
   const {plainCipher} = await import('@n8n-werk/host/desktop');
   const {localSandboxes} = await import('@n8n-werk/sandbox');
   const dataDir = realpathSync(mkdtempSync(join(tmpdir(), 'boxy-page-')));
@@ -152,20 +172,34 @@ export async function openHost() {
   });
 
   after(() => host.dispose());
-  const dispatcher = host.dispatcher(() => ({}) as never);
+  const client = connectInMemory(
+    host.dispatcher(() => ({}) as never),
+    host.events,
+  );
+
   const call = (name: string, ...args: unknown[]): Promise<unknown> =>
-    dispatcher.call(name as never, args as never);
+    client.invoke(name as never, ...args);
+
+  // The preload's name for what the host pushes: `onEvent` for `event`.
+  const push = (name: string) =>
+    (name === 'onWorkspaceUpdate'
+      ? 'workspaceChanged'
+      : name.slice(2, 3).toLowerCase() + name.slice(3)) as PushName;
 
   Object.assign(window, {
     n8nWerk: new Proxy(
       {capabilities: {local: true}},
       {
-        get: (api, name: string) =>
-          name in api
-            ? api[name as 'capabilities']
-            : name.startsWith('on')
-              ? () => () => {}
-              : (...args: unknown[]) => call(name, ...args),
+        get: (api, name: string) => {
+          if (name in api) return api[name as 'capabilities'];
+          if (!name.startsWith('on'))
+            return (...args: unknown[]) => call(name, ...args);
+
+          if (push(name) in pushChannels)
+            return (listener: () => void) => client.on(push(name), listener);
+
+          return undefined;
+        },
       },
     ),
   });

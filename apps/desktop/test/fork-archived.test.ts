@@ -4,8 +4,7 @@ import {mkdirSync, writeFileSync} from 'node:fs';
 import type {Server} from 'node:http';
 import {registerHooks} from 'node:module';
 import {join} from 'node:path';
-import {mock, test, type TestContext} from 'node:test';
-import {pathToFileURL} from 'node:url';
+import {test, type TestContext} from 'node:test';
 
 import type {
   AppSettings,
@@ -16,20 +15,12 @@ import {type ComponentType, createElement} from 'react';
 
 import {load, openHost, render, settle, until} from './page.ts';
 
-const renderer = (path: string) =>
-  pathToFileURL(join(import.meta.dirname, '../src/renderer/src', path)).href;
-
-// The whole app is loaded: without its styles, and without what only Vite defines (see `page.ts`).
+// The whole app is loaded, without its styles.
 registerHooks({
   load: (url, context, next) =>
     url.endsWith('.css')
       ? {format: 'commonjs', source: '', shortCircuit: true}
       : next(url, context),
-});
-
-mock.module(renderer('app/titlebar.tsx'), {exports: {Titlebar: () => null}});
-mock.module(renderer('lib/branding.ts'), {
-  exports: {useBranding: () => 'default'},
 });
 
 const TURNS = 150;

@@ -230,7 +230,9 @@ export function useRightPanel(opts: UseRightPanelOptions) {
         />
       ),
       schedules: scheduleThreadId ? (
+        // Keyed by thread, so a schedule being typed isn't saved to the thread opened next.
         <SchedulesPanel
+          key={scheduleThreadId}
           threadId={scheduleThreadId}
           status={scheduleThreadStatus}
           archived={scheduleThreadArchived}
