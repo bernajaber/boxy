@@ -1778,16 +1778,18 @@ export function worktreeService(ctx: AppContext) {
     const roots = await m.roots();
     if (!roots.length) return {fetched: false, pulled: false};
 
-    // Under each checkout's own lock, so it waits for a pull or other git work already running there instead of
-    // racing it for the same refs. Other checkouts aren't held up.
+    // After a pull or other git work already running there, instead of racing it for the same refs, but not under the
+    // lock: `origin` may not answer, and what comes meanwhile tries again when it finds a ref locked.
     await ctx.gitLocks.run(
       roots.map(r =>
         effective === 'local'
           ? GitLocks.repo(r)
           : GitLocks.cloudRepo(projectId, r),
       ),
-      () => wt.fetchDefaultBranches(roots, m.g),
+      async () => {},
     );
+
+    await wt.fetchDefaultBranches(roots, m.g);
 
     let pulled = false;
 
