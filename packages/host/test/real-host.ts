@@ -83,7 +83,7 @@ export async function realHost(t: TestContext) {
 
   t.after(async () => {
     await host.dispose(1000);
-    rmSync(dir, {recursive: true, force: true});
+    rmSync(dir, {recursive: true, force: true, maxRetries: 10});
   });
 
   const {context: ctx} = host;
