@@ -40,8 +40,25 @@ export function savedFeatureFlags(
 ): Record<FeatureFlagId, boolean> {
   const out = {...HOST_FLAG_DEFAULTS};
 
-  for (const id of Object.keys(HOST_FLAG_DEFAULTS) as FeatureFlagId[]) {
-    out[id] = savedFlag(dataDir, id, HOST_FLAG_DEFAULTS[id]);
+  try {
+    const saved = JSON.parse(
+      readFileSync(join(dataDir, 'settings.json'), 'utf8'),
+    ) as {featureFlags?: unknown} | null;
+
+    const flags = saved?.featureFlags;
+
+    for (const id of Object.keys(HOST_FLAG_DEFAULTS) as FeatureFlagId[]) {
+      const fallback = HOST_FLAG_DEFAULTS[id];
+
+      if (Array.isArray(flags)) {
+        out[id] = flags.includes(id) || fallback;
+      } else {
+        const on = (flags as Record<string, unknown> | undefined)?.[id];
+        out[id] = typeof on === 'boolean' ? on : fallback;
+      }
+    }
+  } catch {
+    // Missing or unreadable settings.json: keep defaults.
   }
 
   return out;

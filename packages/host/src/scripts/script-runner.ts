@@ -1,4 +1,4 @@
-import {type ChildProcess, spawn} from 'node:child_process';
+import type {ChildProcess} from 'node:child_process';
 
 import type {Place} from '@n8n-werk/protocol/host-api/inputs';
 import type {
@@ -6,6 +6,7 @@ import type {
   ScriptRunState,
 } from '@n8n-werk/protocol/host-api/scripts';
 
+import {osPlatform} from '../platform';
 import type {WorkspaceStore} from '../stores/workspace-store';
 
 /** Max lines kept in memory per script/hook output buffer. */
@@ -381,19 +382,9 @@ export class ScriptRunner {
       existing.child = null;
     }
 
-    const isWin = process.platform === 'win32';
-    const shell = isWin
-      ? process.env.ComSpec || 'cmd.exe'
-      : process.env.SHELL || '/bin/zsh';
-
-    const args = isWin ? ['/c', command] : ['-lc', command];
-
-    const child = spawn(shell, args, {
+    const child = osPlatform.spawnShell(command, {
       cwd,
-      detached: !isWin,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
+      env: osPlatform.mergeEnv(process.env, {
         WERK_WORKSPACE_PATH: cwd,
         LOOP_WORKSPACE_PATH: cwd,
         ...(rootFolder && {
@@ -405,7 +396,7 @@ export class ScriptRunner {
           LOOP_WORKTREE_ID: place.worktreeId,
         }),
         ...extraEnv,
-      },
+      }),
     });
 
     const headerLine = capLine(`$ ${command}`);
@@ -553,19 +544,7 @@ export class ScriptRunner {
     if (!pid || child.exitCode !== null || child.signalCode !== null) return;
 
     const send = (signal: NodeJS.Signals) => {
-      try {
-        if (process.platform !== 'win32') {
-          process.kill(-pid, signal);
-        } else {
-          child.kill(signal);
-        }
-      } catch {
-        try {
-          child.kill(signal);
-        } catch {
-          // Process already exited.
-        }
-      }
+      osPlatform.killProcessTree(pid, signal);
     };
 
     send('SIGTERM');

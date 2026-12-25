@@ -3,11 +3,15 @@ import type {
   ClientMsg,
   CoreEvent,
   ExternalOrigin,
+  McpServerState,
 } from '@n8n-werk/protocol';
 import type {
   ModManifest,
+  ModNotifyTone,
   ModPanelWhen,
+  ModPickOptionView,
   ModRenderContext,
+  ModSettingValue,
   ModStatusPillSlot,
   ModUiTone,
 } from '@n8n-werk/protocol/host-api/mods';
@@ -35,6 +39,81 @@ export interface BotPromptAddition {
   text: string;
   /** When true, tells Loop this bot can reach the user outside the desktop app (e.g. via Telegram). */
   externalChannel?: boolean;
+}
+
+/** Context passed to a mod's `extendThreadPrompt` hook. */
+export interface ModThreadPromptContext {
+  threadId: string;
+  projectId: string;
+  branch?: string;
+  workspaceDirs: ModWorkspaceDir[];
+  isBot: boolean;
+}
+
+/** Context passed to a mod-registered agent tool's `run` handler. */
+export interface ModToolRunContext {
+  threadId: string;
+  projectId: string;
+  workspaceDirs: ModWorkspaceDir[];
+  isBot: boolean;
+  signal: AbortSignal;
+}
+
+/** One first-class agent tool registered by a host mod via `ctx.tools.register`. */
+export interface ModToolDef {
+  /** Tool name (lowercase letters, digits, underscores, hyphens; 1-64 chars). */
+  name: string;
+  /** Plain-language description shown to the model in the tool catalog. */
+  description: string;
+  /** JSON Schema (object) describing the tool's input parameters. Defaults to an empty object schema. */
+  inputSchema?: Record<string, unknown>;
+  /** True when the tool only reads and has no side effects. Defaults to false (subject to approval policy). */
+  readOnly?: boolean;
+  /** Runs when the model calls this tool. Return a string or plain JSON-serializable value. */
+  run: (
+    input: Record<string, unknown>,
+    context: ModToolRunContext,
+  ) => unknown | Promise<unknown>;
+}
+
+export interface ModNotifyInput {
+  /** Reuses/updates an open notice with the same id. */
+  id?: string;
+  title: string;
+  detail?: string;
+  tone?: ModNotifyTone;
+  durationMs?: number;
+  action?: {label: string; rpcMethod: string; rpcPayload?: unknown};
+}
+
+export interface ModOpenFileOptions {
+  /** 1-based line number to reveal in the editor. */
+  line?: number;
+  /** 1-based column number. */
+  column?: number;
+}
+
+export interface ModConfirmInput {
+  title: string;
+  message?: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  destructive?: boolean;
+}
+
+export interface ModPickInput {
+  title: string;
+  message?: string;
+  placeholder?: string;
+  options: ModPickOptionView[];
+}
+
+export interface ModPromptInput {
+  title: string;
+  message?: string;
+  placeholder?: string;
+  defaultValue?: string;
+  confirmLabel?: string;
 }
 
 export interface ModDeliverMessage {
@@ -82,6 +161,33 @@ export interface ModThreadInfo {
   branch?: string;
   running: boolean;
   updatedAt: number;
+}
+
+export interface ModMcpToolInfo {
+  name: string;
+  description?: string;
+  readOnly: boolean;
+}
+
+export interface ModMcpServerStatus {
+  name: string;
+  state: McpServerState | 'not-configured';
+  signedIn: boolean;
+  error?: string;
+  tools: ModMcpToolInfo[];
+}
+
+export interface ModMcpCallResult {
+  ok: boolean;
+  text: string;
+  structuredContent?: unknown;
+  needsAuth?: boolean;
+  error?: string;
+}
+
+export interface ModMcpCallOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export interface ModPanelDef {
@@ -177,6 +283,22 @@ export interface HostModContext {
     get(key: string): string | undefined;
     has(key: string): boolean;
   };
+  /** Typed settings declared in `mod.json` and configured by the user in Settings → Mods. */
+  readonly settings: {
+    get<T extends ModSettingValue = ModSettingValue>(
+      key: string,
+    ): T | undefined;
+    all(): Record<string, ModSettingValue | undefined>;
+    onChange(
+      fn: (
+        changed: Record<string, ModSettingValue | undefined>,
+      ) => void | Promise<void>,
+    ): () => void;
+  };
+  /** First-class tools exposed to agents in threads and bots via the tool catalog (`mod:<modId>`). Needs `agent.tools`. */
+  readonly tools: {
+    register(def: ModToolDef): () => void;
+  };
   readonly rpc: {
     handle(
       method: string,
@@ -190,6 +312,10 @@ export interface HostModContext {
   onBotEvent(fn: (event: BotModEvent) => void | Promise<void>): () => void;
   extendBotPrompt(
     fn: (bot: ModBotInfo) => string | BotPromptAddition | void,
+  ): () => void;
+  /** Adds dynamic context to threads (and optionally bots). Needs `threads.prompt`. */
+  extendThreadPrompt(
+    fn: (context: ModThreadPromptContext) => string | void,
   ): () => void;
   readonly bots: {
     all(): ModBotInfo[];
@@ -229,11 +355,39 @@ export interface HostModContext {
     setThreadBadge(threadId: string, badge: ModThreadBadgeInput | null): void;
     setStatusPill(id: string, pill: ModStatusPillInput | null): void;
     setComposerBanner(id: string, banner: ModComposerBannerInput | null): void;
+    /** Shows a native toast notification (with optional RPC action button). Needs `ui.slots`. */
+    notify(input: ModNotifyInput): void;
+    /** Navigates the window to an existing thread. Only works while handling a command, menu item or RPC call. Needs `ui.slots`. */
+    openThread(threadId: string): Promise<void>;
+    /** Opens a file tab in the active thread (optionally jumping to a 1-based line). Only works while handling a command, menu item or RPC call. Needs `ui.slots`. */
+    openFile(path: string, options?: ModOpenFileOptions): Promise<void>;
+    /** Opens one of this mod's registered right/bottom panels. Only works while handling a command, menu item or RPC call. Needs `ui.slots`. */
+    openPanel(panelId: string): Promise<void>;
+    /** Opens one of this mod's registered left rail pages. Only works while handling a command, menu item or RPC call. Needs `ui.slots`. */
+    openRailPage(pageId: string): Promise<void>;
+    /** Shows a native confirm dialog and resolves to true/false. Only works while handling a command, menu item or RPC call. Needs `ui.slots`. */
+    confirm(input: ModConfirmInput): Promise<boolean>;
+    /** Shows a native option picker dialog and resolves to the chosen value or null if cancelled. Only works while handling a command, menu item or RPC call. Needs `ui.slots`. */
+    pick(input: ModPickInput): Promise<string | null>;
+    /** Shows a native text input dialog and resolves to the entered string or null if cancelled. Only works while handling a command, menu item or RPC call. Needs `ui.slots`. */
+    prompt(input: ModPromptInput): Promise<string | null>;
   };
   /** Read-only workspace and thread metadata. */
   readonly workspace: {
     projects(): ModProjectInfo[];
     threads(projectId?: string): ModThreadInfo[];
+  };
+  /** Direct read-only access to connected MCP servers declared in `mod.json`. Needs `mcp.read`. */
+  readonly mcp: {
+    servers(): ModMcpServerStatus[];
+    status(server: string): ModMcpServerStatus;
+    call(
+      server: string,
+      tool: string,
+      args?: Record<string, unknown>,
+      options?: ModMcpCallOptions,
+    ): Promise<ModMcpCallResult>;
+    onChange(fn: () => void | Promise<void>): () => void;
   };
   readonly log: {
     info(...args: unknown[]): void;

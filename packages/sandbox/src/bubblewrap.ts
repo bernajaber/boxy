@@ -222,6 +222,20 @@ function mountFolders(
   for (const file of folders.readOnlyFiles ?? []) bindFile(args, fds, file);
 }
 
+// Bind-mount symlinked /etc/resolv.conf targets that live outside /etc
+// (systemd-resolved under /run/ and WSL 2's generated file under /mnt/wsl/),
+// without exposing arbitrary host paths such as /mnt/c/.
+export function resolvConfBindTarget(resolvedPath: string): string | undefined {
+  if (
+    resolvedPath.startsWith('/run/') ||
+    resolvedPath.startsWith('/mnt/wsl/')
+  ) {
+    return resolvedPath;
+  }
+
+  return undefined;
+}
+
 export function spawnBubblewrap(
   command: string,
   folders: BubblewrapFolders,
@@ -271,8 +285,8 @@ export function spawnBubblewrap(
   );
 
   if (network === 'full' && existsSync('/etc/resolv.conf')) {
-    const dns = realpathSync('/etc/resolv.conf');
-    if (dns.startsWith('/run/')) args.push('--ro-bind', dns, dns);
+    const dns = resolvConfBindTarget(realpathSync('/etc/resolv.conf'));
+    if (dns) args.push('--ro-bind', dns, dns);
   }
 
   const fds: number[] = [];

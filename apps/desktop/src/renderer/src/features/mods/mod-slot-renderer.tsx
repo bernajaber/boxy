@@ -201,6 +201,9 @@ function SandboxedModHtml({
         if (!openBrowserTab) throw new Error('Browser unavailable.');
         await openBrowserTab(threadId, url);
       },
+      reportUiError: message => {
+        void host.modsReportUiError({id: modId, message}).catch(() => {});
+      },
     });
 
     window.addEventListener('message', onMessage);
@@ -302,6 +305,7 @@ export function ModSlotRenderer({
 
     return () => {
       if (request !== requestRef.current) return;
+
       if (outcome.next) {
         setRendered({result: outcome.next, threadId: stableContext.threadId});
       }

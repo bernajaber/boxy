@@ -1,3 +1,4 @@
+import type {CoreEvent} from '@n8n-werk/protocol';
 import type {
   LocalApi,
   PortableApi,
@@ -19,6 +20,58 @@ interface RendererWorkspaceBridge {
 
 let rendererWorkspace: RendererWorkspaceBridge | null = null;
 
+interface RendererEventBridge {
+  api: N8nWerkApi;
+  listeners: Set<(event: CoreEvent) => void>;
+  off: () => void;
+}
+
+let rendererEvents: RendererEventBridge | null = null;
+
+function getRendererEvents(): RendererEventBridge | null {
+  const api = bridgeApi() as
+    | (N8nWerkApi & {
+        onEventBatch?: (
+          listener: (payload: CoreEvent | CoreEvent[]) => void,
+        ) => () => void;
+      })
+    | undefined;
+
+  if (!api?.onEventBatch) {
+    rendererEvents?.off();
+    rendererEvents = null;
+
+    return null;
+  }
+
+  if (rendererEvents?.api === api) return rendererEvents;
+  rendererEvents?.off();
+
+  const listeners = new Set<(event: CoreEvent) => void>();
+
+  const dispatch = (event: CoreEvent) => {
+    for (const listener of Array.from(listeners)) {
+      try {
+        listener(event);
+      } catch (err) {
+        console.error(err);
+      }
+    }
+  };
+
+  const off = api.onEventBatch(payload => {
+    if (Array.isArray(payload)) {
+      for (const event of payload) dispatch(event);
+    } else if (payload) {
+      dispatch(payload);
+    }
+  });
+
+  rendererEvents = {api, listeners, off};
+
+  return rendererEvents;
+}
+
 function bridgeApi(): N8nWerkApi {
   return window.n8nWerk ?? window.n8nLoop!;
 }
@@ -32,7 +85,13 @@ function getRendererWorkspace(): RendererWorkspaceBridge | null {
       })
     | undefined;
 
-  if (!api?.onWorkspaceUpdate || !api.getWorkspaceChanges) return null;
+  if (!api?.onWorkspaceUpdate || !api.getWorkspaceChanges) {
+    rendererWorkspace?.off();
+    rendererWorkspace = null;
+
+    return null;
+  }
+
   if (rendererWorkspace?.api === api) return rendererWorkspace;
   rendererWorkspace?.off();
 
@@ -40,7 +99,13 @@ function getRendererWorkspace(): RendererWorkspaceBridge | null {
   const listeners = new Set<(ws: Workspace) => void>();
   const off = api.onWorkspaceUpdate(update => {
     void client.received(update).then(ws => {
-      for (const listener of listeners) listener(ws);
+      for (const listener of Array.from(listeners)) {
+        try {
+          listener(ws);
+        } catch (err) {
+          console.error(err);
+        }
+      }
     });
   });
 
@@ -74,6 +139,20 @@ export const host: PortableApi = new Proxy({} as PortableApi, {
 
       if (bridge) {
         return (listener: (ws: Workspace) => void) => {
+          bridge.listeners.add(listener);
+
+          return () => {
+            bridge.listeners.delete(listener);
+          };
+        };
+      }
+    }
+
+    if (key === 'onEvent') {
+      const bridge = getRendererEvents();
+
+      if (bridge) {
+        return (listener: (event: CoreEvent) => void) => {
           bridge.listeners.add(listener);
 
           return () => {

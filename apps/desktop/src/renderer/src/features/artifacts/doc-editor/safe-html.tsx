@@ -100,7 +100,10 @@ function imageStyleFor(el: Element | null): CSSProperties | undefined {
   const width = parseHtmlDimension(el?.getAttribute('width') ?? null);
   const height = parseHtmlDimension(el?.getAttribute('height') ?? null);
 
-  return width || height ? {width, height} : undefined;
+  if (width) return {width, height: 'auto'};
+  if (height) return {width: 'auto', height};
+
+  return undefined;
 }
 
 function renderImg(

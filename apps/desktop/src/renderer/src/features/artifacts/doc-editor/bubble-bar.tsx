@@ -63,15 +63,18 @@ export function BubbleBar({
       setPos({top, left});
     };
 
+    const onBlur = () => {
+      if (!linkMode) setPos(null);
+    };
+
     editor.on('selectionUpdate', update);
     editor.on('transaction', update);
-    editor.on('blur', () => {
-      if (!linkMode) setPos(null);
-    });
+    editor.on('blur', onBlur);
 
     return () => {
       editor.off('selectionUpdate', update);
       editor.off('transaction', update);
+      editor.off('blur', onBlur);
     };
   }, [editor, containerRef, linkMode]);
 
@@ -176,7 +179,7 @@ export function BubbleBar({
           </BarBtn>
           <span className="mx-0.5 h-3.5 w-px bg-hairline-soft" />
           <BarBtn
-            label={`Link (${keyHint('K')})`}
+            label="Link"
             active={isLink}
             onClick={() => {
               const current = editor.getAttributes('link').href ?? '';

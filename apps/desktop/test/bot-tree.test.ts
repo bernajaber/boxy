@@ -32,12 +32,17 @@ const tree = buildBotTree(bots);
 test('preorder preserves sibling order, including when parent arrives later, and skips folded descendants', () => {
   const rows = flattenBotTree(tree, new Set(['lead', 'missing']));
   assert.deepEqual(
-    rows.map(row => [row.bot.id, row.depth, row.collapsed]),
+    rows.map(row => [
+      row.bot.id,
+      row.depth,
+      row.collapsed,
+      row.descendantCount,
+    ]),
     [
-      ['vp', 0, false],
-      ['lead', 1, true],
-      ['other', 1, false],
-      ['solo', 0, false],
+      ['vp', 0, false, 3],
+      ['lead', 1, true, 1],
+      ['other', 1, false, 0],
+      ['solo', 0, false, 0],
     ],
   );
 });

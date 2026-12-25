@@ -139,6 +139,7 @@ async function start(config: ServerStart): Promise<void> {
   telemetry = hostTelemetry({
     runtime: 'desktop-server',
     isProduction: Boolean(config.isPackaged) && isReleaseBuild,
+    isPackaged: Boolean(config.isPackaged),
     appVersion: config.app?.version,
     dataDir: config.dataDir,
   });

@@ -427,3 +427,20 @@ test('isToolOutput and isLexicalToolOutput recognize legacy n8n-loop-tool-output
     rmSync(legacyFile, {force: true});
   }
 });
+
+test('spillLargeOutput uses script-mode tool hints when scriptMode is true', async () => {
+  const text = 'x'.repeat(25_000);
+  const spilled = await spillLargeOutput(text, {
+    id: 'script-mode-spill',
+    maxChars: 24_000,
+    scriptMode: true,
+  });
+
+  const file = /saved at (\S+?): page/.exec(spilled)?.[1];
+  assert.ok(file);
+  assert.ok(spilled.includes('fs.read(path, {offset, limit})'));
+  assert.ok(spilled.includes('fs.search'));
+  assert.ok(spilled.includes('via sh()'));
+  assert.doesNotMatch(spilled, /read_file|run_command/);
+  rmSync(file, {force: true});
+});

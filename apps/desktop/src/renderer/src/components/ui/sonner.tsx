@@ -137,7 +137,7 @@ export function Toaster() {
       data-sonner-toaster
       role="region"
       aria-label="Notifications"
-      className="pointer-events-none fixed top-4 right-4 z-[9999] flex flex-col items-end"
+      className="pointer-events-none fixed top-4 right-4 z-[9999] flex flex-col items-end wco:top-12"
     >
       <div
         onFocus={() => setFocused(true)}
