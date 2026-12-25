@@ -372,7 +372,7 @@ export async function createHost({
     removeWorktree: (projectId, worktreeId) =>
       handlers.removeWorktree(projectId, worktreeId, {
         threads: 'local',
-        force: true,
+        force: false,
       }),
   });
 

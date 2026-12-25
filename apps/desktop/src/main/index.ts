@@ -41,12 +41,7 @@ import {AppBrowser} from './browser';
 import {cliInstallHandlers} from './cli-install';
 import {DataInUseError, DevData} from './dev-data';
 import {registerDevHubImports} from './devhub-import';
-import {
-  desktopShell,
-  electronEnv,
-  electronImages,
-  hostBasics,
-} from './electron-env';
+import {desktopShell, electronEnv, hostBasics} from './electron-env';
 import {
   emptyTrash,
   requestReset,
@@ -308,7 +303,6 @@ const server = useServer
           threadId => server?.push('notificationClicked', threadId),
           onAgentsWorking,
         ),
-        images: electronImages,
         closePlace: place => tabs?.closePlace(place as Place),
         closeProject: projectId => tabs?.closeProject(projectId),
         onAccountUnauthorized,

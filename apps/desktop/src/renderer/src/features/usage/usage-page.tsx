@@ -1,6 +1,5 @@
 import type {Bot} from '@n8n-werk/protocol/host-api/bots';
 import type {
-  AppSettings,
   UsageHourlyEntry,
   Workspace,
 } from '@n8n-werk/protocol/host-api/types';
@@ -21,7 +20,6 @@ import {Pager} from '@/components/pager';
 import {usePage} from '@/components/use-page';
 import {BotFace} from '@/features/bots/bot-face';
 import {ProjectGlyph} from '@/features/projects';
-import {isSubscriptionCredential} from '@/features/settings/credential-state';
 import {subscriptionCostNote, usd, usdCents} from '@/lib/cost';
 import {moveTabFocus} from '@/lib/tab-keys';
 import {telemetry} from '@/lib/telemetry';
@@ -144,7 +142,6 @@ interface UsageProps {
   hourlyError?: string | null;
   workspace: Workspace;
   bots: readonly Bot[];
-  settings?: AppSettings | null;
   onClose?: () => void;
   onOpenThread: (threadId: string) => void;
 }
@@ -204,32 +201,11 @@ function Explorer({
   hourlyError,
   workspace,
   bots,
-  settings,
   onClose,
   onOpenThread,
 }: Omit<UsageProps, 'entries' | 'error'> & {
   entries: PricedEntry[];
 }) {
-  const subscriptionModels = useMemo(() => {
-    const names = new Set<string>();
-    if (!settings) return names;
-    const subCredIds = new Set(
-      settings.credentials.filter(isSubscriptionCredential).map(c => c.id),
-    );
-
-    if (subCredIds.size === 0) return names;
-
-    for (const m of settings.models) {
-      if (m.credentialId && subCredIds.has(m.credentialId)) {
-        names.add(m.name);
-        names.add(m.modelId);
-        names.add(m.id);
-      }
-    }
-
-    return names;
-  }, [settings]);
-
   const [range, setRange] = useState<Range>('30');
   const [projectId, setProjectId] = useState<string | null>(null);
   const [botId, setBotId] = useState<string | null>(null);
@@ -895,9 +871,7 @@ function Explorer({
                       }
                       row={row}
                       total={b.total}
-                      subscriptionModels={subscriptionModels}
                       planModels={b.planModels}
-                      mixedModels={b.mixedModels}
                       icon={
                         activeTab.id === 'models' ? (
                           <CpuIcon
@@ -1266,9 +1240,7 @@ function BreakdownRow({
   dim,
   row,
   total,
-  subscriptionModels,
   planModels,
-  mixedModels,
   icon,
   muted,
   onClick,
@@ -1276,9 +1248,7 @@ function BreakdownRow({
   dim: 'models' | 'projects' | 'bots';
   row: Slice;
   total: number;
-  subscriptionModels?: ReadonlySet<string>;
   planModels?: ReadonlySet<string>;
-  mixedModels?: ReadonlySet<string>;
   icon: ReactNode;
   muted?: boolean;
   onClick: () => void;
@@ -1290,19 +1260,9 @@ function BreakdownRow({
       : '–';
 
   const isPlanModel =
-    dim === 'models' &&
-    row.tokens > 0 &&
-    Boolean(
-      planModels?.has(row.id) ||
-      (!mixedModels?.has(row.id) &&
-        (subscriptionModels?.has(row.id) ||
-          subscriptionModels?.has(row.label))),
-    );
+    dim === 'models' && row.tokens > 0 && planModels?.has(row.id);
 
-  const rowPlanNote = subscriptionCostNote(
-    row.cost,
-    row.planCost > 0 ? row.planCost : isPlanModel ? row.cost : 0,
-  );
+  const rowPlanNote = subscriptionCostNote(row.cost, row.planCost);
 
   return (
     <button

@@ -101,8 +101,7 @@ export interface BrowserControl {
 }
 
 /**
- * Image work for attachments. The desktop app uses Electron's `nativeImage`, which only main has, so in the server
- * process each call goes to main over the bridge; `passthroughImages` does none.
+ * Image work for attachments: `sharpImages` (node/images.ts) in the desktop app and the CLI; `passthroughImages` does none.
  */
 export interface ImageCodec {
   /**

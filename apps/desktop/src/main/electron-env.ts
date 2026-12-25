@@ -7,81 +7,16 @@ import {promisify} from 'node:util';
 import {
   type DesktopShell,
   type HostEnv,
-  type ImageCodec,
   plainCipher,
+  sharpImages,
 } from '@n8n-werk/host/desktop';
 import {localSandboxes} from '@n8n-werk/sandbox';
-import {
-  app,
-  dialog,
-  type NativeImage,
-  nativeImage,
-  Notification,
-  shell,
-} from 'electron';
+import {app, dialog, Notification, shell} from 'electron';
 
 import {takeDevHubImport} from './devhub-import';
 import {inspectPage} from './page-inspector';
 import {getMainTelemetry} from './telemetry';
 import type {MainWindow} from './window';
-
-/**
- * How far below the edge an image still too heavy is shrunk: one step of 3/4 (1568 to 1176). Models still read 11px text
- * at 1176 and lose it at 882, so past this an image is sent over its weight rather than unreadable; the request's own
- * image budget still holds.
- */
-const SHRINK = 0.75;
-
-function fit(image: NativeImage, edge: number): NativeImage {
-  const {width, height} = image.getSize();
-  if (Math.max(width, height) <= edge) return image;
-
-  return width >= height
-    ? image.resize({width: edge, quality: 'good'})
-    : image.resize({height: edge, quality: 'good'});
-}
-
-/**
- * Electron's image library, which also sniffs pasted images stored without an extension. Only main has `nativeImage`,
- * so the server process calls these over the bridge.
- */
-export const electronImages: ImageCodec = {
-  async downscale(bytes, mediaType, {edge, maxBytes}) {
-    const image = nativeImage.createFromBuffer(bytes);
-    if (image.isEmpty()) return {bytes, mediaType};
-    const {width, height} = image.getSize();
-    const longest = Math.max(width, height);
-    if (longest <= edge && bytes.length <= maxBytes) return {bytes, mediaType};
-
-    const small = fit(image, edge);
-    const same = mediaType === 'image/png' ? small.toPNG() : small.toJPEG(85);
-    if (same.length <= maxBytes) return {bytes: same, mediaType};
-
-    // Too heavy in its own format: a photo or noise saved as PNG. As a JPEG, at lower quality, then one step smaller,
-    // until it fits; the last try, the lightest, when nothing does.
-    let jpeg = same;
-    const floor = Math.min(Math.round(edge * SHRINK), longest);
-
-    for (
-      let e = Math.min(edge, longest);
-      e >= floor;
-      e = Math.round(e * SHRINK)
-    )
-      for (const quality of [80, 65, 50]) {
-        jpeg = fit(image, e).toJPEG(quality);
-        if (jpeg.length <= maxBytes)
-          return {bytes: jpeg, mediaType: 'image/jpeg'};
-      }
-
-    return {bytes: jpeg, mediaType: 'image/jpeg'};
-  },
-  async dataUrl(file, edge) {
-    const image = nativeImage.createFromPath(file);
-    if (image.isEmpty()) return null;
-
-    return (edge ? fit(image, edge) : image).toDataURL();
-  },
-};
 
 const exec = promisify(execFile);
 
@@ -211,7 +146,7 @@ export function electronEnv(
     ...hostBasics(),
     // Secrets live in auth.json, readable only by the user; the OS keychain is never used.
     cipher: plainCipher,
-    images: electronImages,
+    images: sharpImages,
     sandboxes: localSandboxes(
       process.platform === 'linux' ? 'bubblewrap' : 'auto',
     ),

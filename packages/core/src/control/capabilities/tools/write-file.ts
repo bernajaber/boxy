@@ -1,5 +1,6 @@
 import {z} from 'zod';
 
+import {withFileLock} from '../../../execution/file-lock.ts';
 import {decideWrite} from '../../policy/approval-policy.ts';
 import {clip, toolFromDef, ok} from './define-tool.ts';
 
@@ -21,8 +22,10 @@ export const writeFile = toolFromDef({
     };
   },
   files: ({path}) => [path],
-  async run({path: p, content}, {sandbox}) {
-    await sandbox.writeFile(p, content);
+  async run({path: p, content}, {sandbox, signal}) {
+    await withFileLock(sandbox.resolve(p), signal, () =>
+      sandbox.writeFile(p, content),
+    );
 
     return ok(`Wrote ${p}.`, `Wrote ${p}`);
   },
