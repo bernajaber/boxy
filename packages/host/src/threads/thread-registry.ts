@@ -1406,13 +1406,13 @@ export class ThreadRegistry {
     else if (event.type === 'turn.finished') t.asking.clear();
 
     // Still waiting while any card is open, whatever else the turn does meanwhile (a background command's output, a
-    // parallel call finishing, a subagent working).
-    const status: ThreadStatus =
-      event.type === 'turn.finished'
-        ? 'idle'
-        : t.asking.size
-          ? 'waiting'
-          : 'running';
+    // parallel call finishing, a subagent working). With none open it's busy only during a turn: the card of a background
+    // script can be answered after its turn ended.
+    const status: ThreadStatus = t.asking.size
+      ? 'waiting'
+      : t.session?.running && event.type !== 'turn.finished'
+        ? 'running'
+        : 'idle';
 
     if (event.type === 'turn.started') {
       t.catchUpBefore = this.deps.store.thread(threadId)?.catchUp;
