@@ -420,6 +420,23 @@ test('pulling brings origin into Local, and says when there is nothing to pull',
   host.dispose();
 });
 
+test('a pull whose changes clash with uncommitted work reports the conflicts and where the work is', async () => {
+  const {dir, origin, h, projectId, work, host} = await setup();
+  const other = join(dir, 'other');
+  git(dir, 'clone', '-q', origin, other);
+  commit(other, 'a.txt', 'from origin\n');
+  git(other, 'push', '-q');
+  writeFileSync(join(work, 'a.txt'), 'unsaved\n');
+
+  const pulled = await h.pullCurrent(projectId);
+  assert.match(pulled.message, /hit conflicts/);
+  assert.deepEqual(pulled.conflicts, ['app/a.txt']);
+  assert.match(pulled.warnings.join(), /git stash list/);
+  assert.equal(git(work, 'show', 'stash@{0}:a.txt'), 'unsaved');
+
+  host.dispose();
+});
+
 test('pulling waits for a merge or rebase in progress, and says so', async () => {
   const {h, projectId, work, host} = await setup();
 
@@ -431,11 +448,39 @@ test('pulling waits for a merge or rebase in progress, and says so', async () =>
 
   await assert.rejects(
     async () => h.pullCurrent(projectId),
-    /app is in the middle of a merge\. Finish or abort it, then pull\./,
+    /app is in the middle of a merge\. Finish or abort it first\./,
   );
 
   // Nothing was touched: the merge is still there to finish.
   assert.ok(existsSync(join(work, '.git', 'MERGE_HEAD')));
+
+  host.dispose();
+});
+
+test('pulling leaves a cherry-pick the user resolved alone, and names the way out', async () => {
+  const {dir, origin, h, projectId, work, host} = await setup();
+  git(work, 'checkout', '-q', '-b', 'side');
+  commit(work, 'a.txt', 'side\n');
+  git(work, 'checkout', '-q', 'main');
+  commit(work, 'a.txt', 'main\n');
+  assert.throws(() => git(work, 'cherry-pick', 'side'));
+  writeFileSync(join(work, 'a.txt'), 'resolved by hand\n');
+  git(work, 'add', 'a.txt');
+  const other = join(dir, 'other');
+  git(dir, 'clone', '-q', origin, other);
+  commit(other, 'remote.txt', 'from origin\n');
+  git(other, 'push', '-q');
+
+  const pull = async () => h.pullCurrent(projectId);
+  const refused = await pull().catch(String);
+
+  assert.equal(
+    git(work, 'rev-parse', 'CHERRY_PICK_HEAD'),
+    git(work, 'rev-parse', 'side'),
+  );
+
+  assert.equal(git(work, 'show', ':a.txt'), 'resolved by hand');
+  assert.match(String(refused), /git cherry-pick --continue/);
 
   host.dispose();
 });

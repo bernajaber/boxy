@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -286,5 +286,103 @@ test('runHooksForTrigger queues burst events FIFO without killing in-flight hook
     await store.flush();
     rmSync(dir, {recursive: true, force: true});
     rmSync(workDir, {recursive: true, force: true});
+  }
+});
+
+/** A runner over one project folder, with what a test needs to run a command in it. */
+async function scriptSetup() {
+  const dir = mkdtempSync(join(tmpdir(), 'loop-scripts-stop-'));
+  const store = await WorkspaceStore.open(null, join(dir, 'data'));
+  const project = store.createProject({
+    name: 'Stop Project',
+    sources: [{kind: 'folder', path: dir}],
+  });
+
+  const place: Place = {
+    projectId: project.id,
+    worktreeId: null,
+    placement: 'local',
+  };
+
+  const runner = new ScriptRunner(store, () => {});
+  const {createScript} = scriptsHandlers({
+    store,
+    scripts: runner,
+    events: new HostEvents(),
+  } as unknown as AppContext);
+
+  return {
+    dir,
+    runner,
+    place,
+    async start(command: string) {
+      const {id} = await createScript(project.id, {name: 'Script', command});
+      runner.run(place, {id, kind: 'script'});
+
+      return {id, state: () => runner.runsForPlace(place)[id]!};
+    },
+    async cleanup() {
+      runner.shutdown();
+      await store.flush();
+      rmSync(dir, {recursive: true, force: true});
+    },
+  };
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+for (const [title, trap] of [
+  ['a server its finished shell left running', ''],
+  ['one that ignores SIGTERM', "trap '' TERM; "],
+] as const) {
+  test(`stopping a script ends ${title}`, async () => {
+    const s = await scriptSetup();
+
+    try {
+      const script = await s.start(
+        `(${trap}while :; do sleep 0.1; done) & echo "pids $$ $!"`,
+      );
+
+      const pids = () =>
+        /^pids (\d+) (\d+)$/m.exec(script.state().output.join('\n'));
+
+      await waitFor(() => pids() !== null);
+      const [shell, server] = pids()!.slice(1).map(Number);
+      await waitFor(() => !alive(shell!));
+      assert.equal(script.state().status, 'running');
+
+      try {
+        assert.equal(s.runner.stop(s.place, script.id), true);
+        // SIGKILL follows SIGTERM after three seconds.
+        await waitFor(() => !alive(server!), 15_000);
+      } finally {
+        if (alive(server!)) process.kill(server!, 'SIGKILL');
+      }
+    } finally {
+      await s.cleanup();
+    }
+  });
+}
+
+test('script output keeps characters split between two reads whole', async () => {
+  const s = await scriptSetup();
+
+  try {
+    // Three bytes each, so no power-of-two read ends between two of them.
+    const line = '€'.repeat(1000);
+    writeFileSync(join(s.dir, 'euro.txt'), `${line}\n`.repeat(400));
+    const script = await s.start('cat euro.txt');
+    await waitFor(() => script.state().status === 'succeeded');
+    assert.doesNotMatch(script.state().output.join('\n'), /\uFFFD/);
+  } finally {
+    await s.cleanup();
   }
 });

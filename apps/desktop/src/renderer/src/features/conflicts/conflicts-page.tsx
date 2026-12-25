@@ -264,7 +264,8 @@ function FileConflict({
   const [editing, setEditing] = useState(false);
   const left = useMemo(() => countConflicts(draft), [draft]);
   const changed = draft !== original;
-  // A file one side deleted, a binary file or one too large has no blocks to pick from: it's one side or the other.
+  // A file one side deleted, or one that is binary, not UTF-8 or too large, has no blocks to pick from: it's one side
+  // or the other.
   const whole = file.deletedBy !== null || file.text === null;
 
   return (
@@ -413,7 +414,7 @@ function WholeFile({
       ? 'Both sides deleted this file.'
       : file.deletedBy
         ? `${nameOf(file.deletedBy)} deleted this file, and ${nameOf(file.deletedBy === 'mine' ? 'theirs' : 'mine').toLowerCase()} changed it.`
-        : "This file is binary or too large to merge here, so one side's version has to be taken whole.";
+        : "This file is binary, not UTF-8 or too large to merge here, so one side's version has to be taken whole.";
 
   return (
     <div className="flex flex-wrap items-center gap-3 px-3 py-3 type-small text-muted-ink">

@@ -164,6 +164,39 @@ test('conflicts are listed, resolved file by file, and the merge is committed on
   );
 });
 
+test("a file that isn't UTF-8 can only be resolved to one side, which keeps its characters", async () => {
+  const root = conflicted();
+  await abortConflicts([root]);
+
+  const write = (text: string) => {
+    writeFileSync(path.join(root, 'old.txt'), Buffer.from(text, 'latin1'));
+    sh(root, 'add', 'old.txt');
+    sh(root, 'commit', '-qm', 'old.txt');
+  };
+
+  sh(root, 'checkout', '-q', 'main');
+  // Windows-1252 for ñ“”: three bytes that decode to one replacement character, which takes three bytes too.
+  write('\xf1\x93\x94\ntheirs\n');
+  sh(root, 'checkout', '-q', 'feat');
+  write('\xf1\x93\x94\nmine\n');
+  assert.throws(() => sh(root, 'merge', 'main'));
+
+  const files = (await conflictState([root])).checkouts[0]!.files;
+  assert.equal(files.find(f => f.path === 'old.txt')?.text, null);
+  assert.match(files.find(f => f.path === 'a.txt')?.text ?? '', /<<<<<<</);
+
+  await resolveConflict([root], {
+    checkout: checkoutId(root),
+    path: 'old.txt',
+    resolution: {kind: 'theirs'},
+  });
+
+  assert.equal(
+    readFileSync(path.join(root, 'old.txt'), 'latin1'),
+    '\xf1\x93\x94\ntheirs\n',
+  );
+});
+
 test('aborting puts the checkout back as it was before the merge', async () => {
   const root = conflicted();
   const before = sh(root, 'rev-parse', 'HEAD');
