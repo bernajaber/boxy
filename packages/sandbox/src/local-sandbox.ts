@@ -148,7 +148,7 @@ export class LocalSandbox implements Sandbox {
         off: 'blocked',
       }[this.network];
 
-      this.description = `Linux Bubblewrap required: workspace and approved folders writable, private home and temp dirs, network ${network}`;
+      this.description = `Linux Bubblewrap required: workspace and approved folders writable (except .git), private home and temp dirs, network ${network}`;
     } else if (this.backend === 'seatbelt') {
       this.description = `macOS seatbelt: writes limited to workspace (except git config and hooks) and temp dirs, network ${{off: 'blocked', git: 'limited to SSH, HTTP(S) and git ports', full: 'allowed'}[this.network]}`;
     } else if (this.backend === 'windows') {
@@ -421,6 +421,7 @@ export class LocalSandbox implements Sandbox {
           {
             mounts: this.mounts.map(m => m.path),
             allowed: [...this.allowed],
+            noWrites: opts.readOnly,
             readOnly: this.readOnly,
             readOnlyFiles: [...(this.toolOutputFiles ?? [])],
           },
@@ -534,9 +535,12 @@ export class LocalSandbox implements Sandbox {
             (isSandboxDenied(code, signal, text) ||
               (linux &&
                 code !== 0 &&
-                /Permission denied|EACCES|Network is unreachable/i.test(
+                (/Permission denied|EACCES|Network is unreachable|Device or resource busy|EBUSY/i.test(
                   text,
-                ))) && {sandboxDenied: true}),
+                ) ||
+                  (!text && runsGitStash(command))))) && {
+              sandboxDenied: true,
+            }),
         });
       });
     });
@@ -590,6 +594,21 @@ const DENIED =
 
 /** Signals commonly raised when Chromium/Electron or another nested sandbox crashes inside macOS Seatbelt. */
 const NESTED_SANDBOX_SIGNALS = new Set<NodeJS.Signals>(['SIGTRAP', 'SIGABRT']);
+
+/** Older versions of `git stash` say nothing when they can't write. A listing, or a search for the word, writes nothing. */
+function runsGitStash(command: string): boolean {
+  return command.split(/[|;&\n]/).some(part => {
+    const words = part.split(/\s+/);
+    const next = words[words.indexOf('stash') + 1] ?? '';
+
+    return (
+      words.includes('git') &&
+      words.includes('stash') &&
+      !words.includes('grep') &&
+      !['list', 'show'].includes(next)
+    );
+  });
+}
 
 export function isSandboxDenied(
   exitCode: number | null,
