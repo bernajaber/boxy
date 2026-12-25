@@ -48,108 +48,128 @@ function passwordOf(url: string): string {
   return decodeURIComponent(new URL(url).password);
 }
 
-test('the bundled superuser password is not the old hardcoded constant', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'loop-pg-pw-'));
-  const cluster = await startEmbeddedPostgres({
-    databaseDir: dir,
-    persistent: false,
-  });
+// Windows keeps the former fixed password for now (single-user mode cannot run under its elevated token), so these
+// rotation guarantees only hold on macOS and Linux.
+const posixOnly = {
+  skip:
+    process.platform === 'win32' &&
+    'Windows keeps the fixed local database password for now',
+};
 
-  try {
-    assert.equal(
-      await canLogIn(cluster.port, FORMER_CONSTANT),
-      false,
-      'a process that only read the source constant must not be able to log in',
-    );
-
-    // The app, which holds this start's random password, still connects.
-    assert.equal(await canLogIn(cluster.port, passwordOf(cluster.url)), true);
-  } finally {
-    await cluster.stop();
-    rmSync(dir, {recursive: true, force: true});
-  }
-});
-
-test('an existing cluster with the old password and reader login is secured at the next start without losing data', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'loop-pg-rot-'));
-
-  try {
-    const first = await startEmbeddedPostgres({databaseDir: dir});
-
-    // Put the cluster into the shape an older build left on disk: the superuser on the fixed password, a
-    // loop_memory_reader that can log in with a known password, and a row of data to protect.
-    const seed = new Client({connectionString: first.url});
-    await seed.connect();
-    await seed.query('create table sentinel (x int)');
-    await seed.query('insert into sentinel values (42)');
-    await seed.query(
-      "create role loop_memory_reader login password 'reader-known'",
-    );
-
-    await seed.query(`alter role postgres password '${FORMER_CONSTANT}'`);
-    await seed.end();
-    await first.stop();
-
-    const second = await startEmbeddedPostgres({databaseDir: dir});
+test(
+  'the bundled superuser password is not the old hardcoded constant',
+  posixOnly,
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'loop-pg-pw-'));
+    const cluster = await startEmbeddedPostgres({
+      databaseDir: dir,
+      persistent: false,
+    });
 
     try {
       assert.equal(
-        await canLogIn(second.port, FORMER_CONSTANT),
+        await canLogIn(cluster.port, FORMER_CONSTANT),
         false,
-        'the former fixed password must no longer work',
+        'a process that only read the source constant must not be able to log in',
       );
 
-      assert.equal(
-        await canLogInAs(second.port, 'loop_memory_reader', 'reader-known'),
-        false,
-        'the reader role must not be left able to log in with a known password',
-      );
-
-      // The data the first start wrote is intact, and the app still connects.
-      const read = new Client({connectionString: second.url});
-      await read.connect();
-      const {rows} = await read.query('select x from sentinel');
-      await read.end();
-      assert.deepEqual(rows, [{x: 42}]);
+      // The app, which holds this start's random password, still connects.
+      assert.equal(await canLogIn(cluster.port, passwordOf(cluster.url)), true);
     } finally {
-      await second.stop();
+      await cluster.stop();
+      rmSync(dir, {recursive: true, force: true});
     }
-  } finally {
-    rmSync(dir, {recursive: true, force: true});
-  }
-});
+  },
+);
 
-test('the password changes between consecutive starts, so a leaked one stops working', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'loop-pg-roll-'));
-
-  try {
-    const first = await startEmbeddedPostgres({databaseDir: dir});
-    const firstPw = passwordOf(first.url);
-    assert.equal(await canLogIn(first.port, firstPw), true);
-    await first.stop();
-
-    const second = await startEmbeddedPostgres({databaseDir: dir});
+test(
+  'an existing cluster with the old password and reader login is secured at the next start without losing data',
+  posixOnly,
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'loop-pg-rot-'));
 
     try {
-      assert.notEqual(
-        passwordOf(second.url),
-        firstPw,
-        'the superuser password must change from one start to the next',
+      const first = await startEmbeddedPostgres({databaseDir: dir});
+
+      // Put the cluster into the shape an older build left on disk: the superuser on the fixed password, a
+      // loop_memory_reader that can log in with a known password, and a row of data to protect.
+      const seed = new Client({connectionString: first.url});
+      await seed.connect();
+      await seed.query('create table sentinel (x int)');
+      await seed.query('insert into sentinel values (42)');
+      await seed.query(
+        "create role loop_memory_reader login password 'reader-known'",
       );
 
-      // Nothing but the restart changed the password, so the first start's password no longer working proves it
-      // was rotated (not an artefact of the test editing it).
-      assert.equal(
-        await canLogIn(second.port, firstPw),
-        false,
-        "the previous start's password must no longer work",
-      );
+      await seed.query(`alter role postgres password '${FORMER_CONSTANT}'`);
+      await seed.end();
+      await first.stop();
 
-      assert.equal(await canLogIn(second.port, passwordOf(second.url)), true);
+      const second = await startEmbeddedPostgres({databaseDir: dir});
+
+      try {
+        assert.equal(
+          await canLogIn(second.port, FORMER_CONSTANT),
+          false,
+          'the former fixed password must no longer work',
+        );
+
+        assert.equal(
+          await canLogInAs(second.port, 'loop_memory_reader', 'reader-known'),
+          false,
+          'the reader role must not be left able to log in with a known password',
+        );
+
+        // The data the first start wrote is intact, and the app still connects.
+        const read = new Client({connectionString: second.url});
+        await read.connect();
+        const {rows} = await read.query('select x from sentinel');
+        await read.end();
+        assert.deepEqual(rows, [{x: 42}]);
+      } finally {
+        await second.stop();
+      }
     } finally {
-      await second.stop();
+      rmSync(dir, {recursive: true, force: true});
     }
-  } finally {
-    rmSync(dir, {recursive: true, force: true});
-  }
-});
+  },
+);
+
+test(
+  'the password changes between consecutive starts, so a leaked one stops working',
+  posixOnly,
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'loop-pg-roll-'));
+
+    try {
+      const first = await startEmbeddedPostgres({databaseDir: dir});
+      const firstPw = passwordOf(first.url);
+      assert.equal(await canLogIn(first.port, firstPw), true);
+      await first.stop();
+
+      const second = await startEmbeddedPostgres({databaseDir: dir});
+
+      try {
+        assert.notEqual(
+          passwordOf(second.url),
+          firstPw,
+          'the superuser password must change from one start to the next',
+        );
+
+        // Nothing but the restart changed the password, so the first start's password no longer working proves it
+        // was rotated (not an artefact of the test editing it).
+        assert.equal(
+          await canLogIn(second.port, firstPw),
+          false,
+          "the previous start's password must no longer work",
+        );
+
+        assert.equal(await canLogIn(second.port, passwordOf(second.url)), true);
+      } finally {
+        await second.stop();
+      }
+    } finally {
+      rmSync(dir, {recursive: true, force: true});
+    }
+  },
+);
