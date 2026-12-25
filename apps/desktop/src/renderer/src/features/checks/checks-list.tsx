@@ -45,7 +45,8 @@ export function ChecksList({
   checks,
   onFixCheck,
 }: {
-  checks: CheckRun[];
+  /** Null when they couldn't be read. */
+  checks: CheckRun[] | null;
   onFixCheck?: (check: CheckRun) => void;
 }) {
   const [collapsed, setCollapsed] = useStoredState(
@@ -54,9 +55,11 @@ export function ChecksList({
     isBoolean,
   );
 
-  if (checks.length === 0)
+  if (!checks?.length)
     return (
-      <p className="px-4 py-2 type-small text-muted-ink">No checks reported.</p>
+      <p className="px-4 py-2 type-small text-muted-ink">
+        {checks ? 'No checks reported.' : "Couldn't load the checks."}
+      </p>
     );
 
   const summary = checksSummary(checks);

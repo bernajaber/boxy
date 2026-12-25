@@ -123,7 +123,8 @@ export const ChecksView = z.discriminatedUnion('kind', [
     pr: PullRequestInfo,
     /** Set when the branch is part of a `gh stack` stack. */
     stack: PrStack.optional(),
-    checks: z.array(CheckRun),
+    /** Null when GitHub couldn't be asked for them; empty when the pull request has none. */
+    checks: z.array(CheckRun).nullable(),
     threads: z.array(PrThread),
     /** The pull request's top-level (issue) comments, not on a line of the diff. */
     comments: z.array(PrComment),
