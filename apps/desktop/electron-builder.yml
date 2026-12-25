@@ -81,11 +81,16 @@ dmg:
   sign: true
 win:
   icon: resources/icon.png
-  target: nsis
+  target:
+    - target: nsis
+      arch: [x64]
 nsis:
   artifactName: Boxy-${version}-setup.exe
   oneClick: false
+  perMachine: false
   allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  deleteAppDataOnUninstall: false
 linux:
   executableName: boxy
   syncDesktopName: true

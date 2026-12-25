@@ -955,8 +955,8 @@ class BrowserTabView {
       overlay?.setVisible(true);
       // Keys go to the veil, not the page, while the agent acts.
       if (overlay && view.webContents.isFocused()) overlay.webContents.focus();
-    } else {
-      this.overlay?.setVisible(false);
+    } else if (this.overlay) {
+      this.dropOverlay();
     }
   }
 

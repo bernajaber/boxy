@@ -1019,12 +1019,8 @@ async function unpushedCount(
   if (upstreamAhead !== null) return upstreamAhead;
 
   if (branch) {
-    const fromOrigin = await g
-      .git(path, ['rev-list', '--count', `origin/${branch}..HEAD`])
-      .then(out => Number.parseInt(out.trim(), 10))
-      .catch(() => Number.NaN);
-
-    if (!Number.isNaN(fromOrigin)) return fromOrigin;
+    const fromOrigin = await g.revListCount(path, `origin/${branch}..HEAD`);
+    if (fromOrigin !== null) return fromOrigin;
   }
 
   return ahead;

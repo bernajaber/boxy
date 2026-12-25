@@ -16,10 +16,28 @@ export type TelemetryRuntime =
 
 export type TelemetryEnvironment = 'production' | 'development' | 'test';
 
+export type TelemetryDistribution =
+  | 'dmg'
+  | 'mas'
+  | 'nsis'
+  | 'msix'
+  | 'appimage'
+  | 'flatpak'
+  | 'snap'
+  | 'linux-other'
+  | 'dev'
+  | 'web';
+
 export interface TelemetrySuperProperties {
   app_version?: string;
   runtime?: TelemetryRuntime;
   platform?: string;
+  /** Coarse OS version (major.minor on macOS, '11'/'10' on Windows, VERSION_ID on Linux). */
+  os_version?: string;
+  /** Normalized Linux distribution ID from `/etc/os-release` (e.g. 'ubuntu', 'fedora', 'arch'). */
+  os_distro?: string;
+  /** Packaging / distribution channel (e.g. 'dmg', 'nsis', 'appimage', 'dev', 'web'). */
+  distribution?: TelemetryDistribution;
   arch?: string;
   env?: TelemetryEnvironment;
   feature_flags?: Record<string, boolean>;

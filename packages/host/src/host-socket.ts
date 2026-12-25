@@ -1,6 +1,4 @@
-import {chmodSync, rmSync} from 'node:fs';
 import {createConnection, createServer, type Socket} from 'node:net';
-import {join} from 'node:path';
 
 import {RpcPeer, type RpcPort} from '@n8n-werk/protocol/host-api/port-rpc';
 import {
@@ -12,13 +10,15 @@ import {
 
 import type {Host} from './create-host.ts';
 import type {HostClient} from './memory/memory-transport.ts';
+import {osPlatform} from './platform.ts';
 import {servePort} from './port-server.ts';
 
 /**
  * The socket a data folder's host answers on, so a `loop` started while the app (or another `loop`) holds the folder
  * uses that host instead of opening a second one. The same calls and pushes as a window's port (`servePort`).
  */
-const hostSocketPath = (dataDir: string): string => join(dataDir, 'host.sock');
+const hostSocketPath = (dataDir: string): string =>
+  osPlatform.ipc.endpoint(dataDir);
 
 /** The first message on a connection: the host's contract version and the oldest client it serves. */
 const HELLO = 'hostHello';
@@ -102,7 +102,7 @@ export async function serveHostSocket(
   const path = hostSocketPath(dataDir);
   const dispatcher = host.dispatcher(() => ({}) as never);
   const sockets = new Set<Socket>();
-  rmSync(path, {force: true});
+  osPlatform.ipc.prepare(path);
 
   const server = createServer(socket => {
     sockets.add(socket);
@@ -147,14 +147,14 @@ export async function serveHostSocket(
     });
   });
 
-  chmodSync(path, 0o600);
+  osPlatform.ipc.secure(path);
 
   return {
     close: () =>
       new Promise(resolve => {
         for (const socket of sockets) socket.destroy();
         server.close(() => {
-          rmSync(path, {force: true});
+          osPlatform.ipc.cleanup(path);
           resolve();
         });
       }),

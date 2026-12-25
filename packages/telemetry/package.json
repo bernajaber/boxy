@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./os-info": "./src/os-info.ts",
     "./posthog-node": "./src/posthog-node.ts",
     "./posthog-browser": "./src/posthog-browser.ts",
     "./react": "./src/react.tsx"

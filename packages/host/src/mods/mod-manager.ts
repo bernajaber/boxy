@@ -1,4 +1,5 @@
-import {createHash} from 'node:crypto';
+import {AsyncLocalStorage} from 'node:async_hooks';
+import {createHash, randomUUID} from 'node:crypto';
 import {
   existsSync,
   lstatSync,
@@ -11,10 +12,19 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import {stripTypeScriptTypes} from 'node:module';
+import * as nodeModule from 'node:module';
 import {dirname, extname, isAbsolute, join, relative, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
+import {
+  fail,
+  jsonSchema,
+  type JSONSchema7,
+  ok,
+  type Tool,
+  type ToolNamespace,
+  type Tools,
+} from '@n8n-werk/core';
 import type {Attachment, ClientMsg, CoreEvent} from '@n8n-werk/protocol';
 import {
   type ModCommandContribution,
@@ -22,16 +32,24 @@ import {
   type ModEventPayload,
   type ModFile,
   ModManifest,
+  type ModNotifyTone,
   type ModPanelContribution,
   type ModPermission,
+  type ModPickOptionView,
+  type ModPromptRequest,
+  type ModPromptResponseInput,
   type ModRailContribution,
   type ModRenderContext,
   type ModScope,
+  type ModSettingSpec,
+  type ModSettingValue,
+  type ModSettingView,
   type ModStatus,
   type ModStatusPillContribution,
   type ModThreadBadgeContribution,
   type ModMenuContribution,
   type ModUiActionInput,
+  type ModUiEffect,
   type ModUiRenderInput,
   type ModUiRenderResult,
   type ModUiSnapshot,
@@ -60,15 +78,25 @@ import type {
   ModBotInfo,
   ModCommandDef,
   ModComposerBannerInput,
+  ModConfirmInput,
   ModDeliverMessage,
   ModDraftThreadInput,
+  ModNotifyInput,
+  ModOpenFileOptions,
   ModPanelDef,
+  ModPickInput,
   ModProjectInfo,
+  ModPromptInput,
   ModRailPageDef,
   ModSaveAttachmentInput,
   ModStatusPillInput,
   ModThreadBadgeInput,
   ModThreadInfo,
+  ModThreadPromptContext,
+  ModToolDef,
+  ModMcpCallOptions,
+  ModMcpCallResult,
+  ModMcpServerStatus,
   ModMenuDef,
   ModThreadOwner,
   ModWorkspaceDir,
@@ -116,7 +144,15 @@ export interface ModManagerDeps {
   /** Broadcasts a live event emitted by an active mod via ctx.emit(event, data). */
   emitEvent?(payload: ModEventPayload): void;
   /** Stages rendered mod HTML on disk so the preview protocol serves it across processes. */
-  stageHtml?(html: string): string;
+  stageHtml?(
+    html: string,
+    opts?: {
+      assetsDir?: string;
+      assetsRoot?: string;
+      exclude?: string[];
+      pinKey?: string;
+    },
+  ): string;
   projects?(): ModProjectInfo[];
   threads?(projectId?: string): ModThreadInfo[];
   allBots(): ModBotInfo[];
@@ -135,7 +171,21 @@ export interface ModManagerDeps {
     input: ModSaveAttachmentInput,
   ): Promise<Attachment>;
   workspaceDirs(threadId: string): ModWorkspaceDir[];
+  hasThread?(threadId: string): boolean;
   draftThread(input: ModDraftThreadInput, modName: string): void;
+  /** Pushes a one-shot UI effect (toast notification or navigation) to the renderer. */
+  uiEffect?(effect: ModUiEffect): void;
+  /** Pushes an interactive prompt dialog request (confirm/pick/prompt) to the renderer. */
+  promptRequest?(request: ModPromptRequest): void;
+  mcp?: {
+    server(name: string): ModMcpServerStatus;
+    call(
+      server: string,
+      tool: string,
+      args: Record<string, unknown>,
+      signal?: AbortSignal,
+    ): Promise<ModMcpCallResult>;
+  };
   /** Shorter waits for tests. */
   timeouts?: {renderMs?: number; actionMs?: number};
 }
@@ -160,9 +210,19 @@ interface ActiveMod {
   >;
   turnFinishedHandlers: Set<(threadId: string) => void | Promise<void>>;
   botEventHandlers: Set<(event: BotModEvent) => void | Promise<void>>;
+  mcpChangeHandlers: Set<() => void | Promise<void>>;
+  settingChangeHandlers: Set<
+    (
+      changed: Record<string, ModSettingValue | undefined>,
+    ) => void | Promise<void>
+  >;
   botPromptExtenders: Set<
     (bot: ModBotInfo) => string | BotPromptAddition | void
   >;
+  threadPromptExtenders: Set<
+    (context: ModThreadPromptContext) => string | void
+  >;
+  tools: Map<string, ModToolDef>;
   rpcHandlers: Map<string, (payload: unknown) => unknown | Promise<unknown>>;
   panels: Map<string, ModPanelDef>;
   railPages: Map<string, ModRailPageDef>;
@@ -176,6 +236,8 @@ interface ActiveMod {
   starting: boolean;
   /** Commands, menu items and RPC calls being handled now: what a user's click runs. */
   handling: number;
+  /** Interactive user prompts currently open for this mod (pauses the 30s action timeout). */
+  prompting: number;
   /** Changes when the mod starts or is reloaded, so its open panels draw again. */
   version: number;
   /** What is failing now, by what failed; cleared once the same thing works again. */
@@ -187,6 +249,296 @@ interface ActiveMod {
 }
 
 const MAX_DRAFT = 50_000;
+const MAX_TOOLS_PER_MOD = 25;
+const MAX_THREAD_PROMPT_CHARS = 4_000;
+const MAX_TOOL_OUTPUT_CHARS = 16_000;
+const PROMPT_TIMEOUT_MS = 5 * 60_000;
+const MOD_TOOL_NAME_RE = /^[a-z][a-z0-9_-]{0,63}$/;
+const MOD_NOTIFY_TONES = new Set<ModNotifyTone>([
+  'info',
+  'done',
+  'warn',
+  'error',
+]);
+
+function cleanPlainText(
+  value: unknown,
+  label: string,
+  maxLen: number,
+  required = true,
+): string | undefined {
+  if (value === undefined || value === null) {
+    if (required) throw new Error(`${label} is required.`);
+
+    return undefined;
+  }
+
+  if (typeof value !== 'string') {
+    throw new Error(`${label} must be a string.`);
+  }
+
+  const trimmed = value.trim();
+
+  if (!trimmed) {
+    if (required) throw new Error(`${label} cannot be empty.`);
+
+    return undefined;
+  }
+
+  return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
+}
+
+function resolveModSettings(
+  specs: readonly ModSettingSpec[] | undefined,
+  stored: Record<string, ModSettingValue>,
+): ModSettingView[] {
+  if (!specs || specs.length === 0) return [];
+
+  return specs.map(spec => {
+    const hasOverride = Object.prototype.hasOwnProperty.call(stored, spec.key);
+    const raw = hasOverride ? stored[spec.key] : spec.default;
+
+    return {
+      ...spec,
+      ...(raw !== undefined ? {value: raw} : {}),
+      isSet: hasOverride,
+    };
+  });
+}
+
+function validateSettingValue(
+  spec: ModSettingSpec,
+  value: ModSettingValue,
+): ModSettingValue {
+  if (spec.type === 'string') {
+    if (typeof value !== 'string') {
+      throw new Error(`Setting "${spec.key}" must be a string.`);
+    }
+
+    if (value.length > 2000) {
+      throw new Error(
+        `Setting "${spec.key}" is too long (max 2000 characters).`,
+      );
+    }
+
+    return value;
+  }
+
+  if (spec.type === 'number') {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      throw new Error(`Setting "${spec.key}" must be a finite number.`);
+    }
+
+    if (spec.min !== undefined && value < spec.min) {
+      throw new Error(`Setting "${spec.key}" must be at least ${spec.min}.`);
+    }
+
+    if (spec.max !== undefined && value > spec.max) {
+      throw new Error(`Setting "${spec.key}" must be at most ${spec.max}.`);
+    }
+
+    return value;
+  }
+
+  if (spec.type === 'boolean') {
+    if (typeof value !== 'boolean') {
+      throw new Error(`Setting "${spec.key}" must be a boolean.`);
+    }
+
+    return value;
+  }
+
+  if (typeof value !== 'string') {
+    throw new Error(`Setting "${spec.key}" must be one of its option values.`);
+  }
+
+  if (!spec.options.some(opt => opt.value === value)) {
+    throw new Error(`Setting "${spec.key}" has invalid option "${value}".`);
+  }
+
+  return value;
+}
+
+function cleanModToolDef(raw: unknown): ModToolDef {
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('tools.register: expected a tool definition object.');
+  }
+
+  const def = raw as Partial<ModToolDef>;
+
+  if (typeof def.name !== 'string' || !MOD_TOOL_NAME_RE.test(def.name)) {
+    throw new Error(
+      'tools.register: tool name must match /^[a-z][a-z0-9_-]{0,63}$/.',
+    );
+  }
+
+  const description = cleanPlainText(
+    def.description,
+    'tools.register: description',
+    500,
+    true,
+  )!;
+
+  if (typeof def.run !== 'function') {
+    throw new Error(`tools.register("${def.name}"): run must be a function.`);
+  }
+
+  let inputSchema: Record<string, unknown> = {type: 'object', properties: {}};
+
+  if (def.inputSchema !== undefined) {
+    if (
+      !def.inputSchema ||
+      typeof def.inputSchema !== 'object' ||
+      Array.isArray(def.inputSchema)
+    ) {
+      throw new Error(
+        `tools.register("${def.name}"): inputSchema must be a plain JSON Schema object.`,
+      );
+    }
+
+    try {
+      inputSchema = {
+        ...(structuredClone(def.inputSchema) as Record<string, unknown>),
+        type: 'object',
+      };
+    } catch {
+      throw new Error(
+        `tools.register("${def.name}"): inputSchema must be plain JSON data.`,
+      );
+    }
+  }
+
+  return {
+    name: def.name,
+    description,
+    inputSchema,
+    readOnly: Boolean(def.readOnly),
+    run: def.run,
+  };
+}
+
+function parseNotifyInput(
+  raw: unknown,
+  modId: string,
+  modName: string,
+): Extract<ModUiEffect, {kind: 'notify'}> {
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('ui.notify: expected an object with a title.');
+  }
+
+  const input = raw as Partial<ModNotifyInput>;
+  const title = cleanPlainText(input.title, 'ui.notify: title', 160, true)!;
+  const detail = cleanPlainText(input.detail, 'ui.notify: detail', 400, false);
+  const id = cleanPlainText(input.id, 'ui.notify: id', 80, false);
+  const tone: ModNotifyTone =
+    input.tone && MOD_NOTIFY_TONES.has(input.tone) ? input.tone : 'info';
+
+  const durationMs =
+    typeof input.durationMs === 'number' &&
+    Number.isFinite(input.durationMs) &&
+    input.durationMs > 0
+      ? Math.min(Math.max(Math.round(input.durationMs), 1_000), 30_000)
+      : undefined;
+
+  let action:
+    | {label: string; rpcMethod: string; rpcPayload?: unknown}
+    | undefined;
+
+  if (input.action !== undefined) {
+    if (!input.action || typeof input.action !== 'object') {
+      throw new Error('ui.notify: action must be an object.');
+    }
+
+    const label = cleanPlainText(
+      input.action.label,
+      'ui.notify: action.label',
+      48,
+      true,
+    )!;
+
+    const rpcMethod = cleanPlainText(
+      input.action.rpcMethod,
+      'ui.notify: action.rpcMethod',
+      80,
+      true,
+    )!;
+
+    let rpcPayload: unknown;
+
+    if (input.action.rpcPayload !== undefined) {
+      try {
+        rpcPayload = structuredClone(input.action.rpcPayload);
+      } catch {
+        throw new Error('ui.notify: action.rpcPayload must be plain data.');
+      }
+    }
+
+    action = {
+      label,
+      rpcMethod,
+      ...(rpcPayload !== undefined ? {rpcPayload} : {}),
+    };
+  }
+
+  return {
+    kind: 'notify',
+    modId,
+    modName,
+    ...(id ? {id} : {}),
+    title,
+    ...(detail ? {detail} : {}),
+    tone,
+    ...(durationMs !== undefined ? {durationMs} : {}),
+    ...(action ? {action} : {}),
+  };
+}
+
+function parseOpenFileInput(
+  path: unknown,
+  options?: unknown,
+): {path: string; line?: number; column?: number} {
+  const cleanPath = cleanPlainText(path, 'ui.openFile: path', 1000, true)!;
+  let line: number | undefined;
+  let column: number | undefined;
+
+  if (options !== undefined) {
+    if (!options || typeof options !== 'object') {
+      throw new Error('ui.openFile: options must be an object.');
+    }
+
+    const opts = options as Partial<ModOpenFileOptions>;
+
+    if (opts.line !== undefined) {
+      if (
+        typeof opts.line !== 'number' ||
+        !Number.isInteger(opts.line) ||
+        opts.line < 1
+      ) {
+        throw new Error('ui.openFile: line must be a positive integer.');
+      }
+
+      line = opts.line;
+    }
+
+    if (opts.column !== undefined) {
+      if (
+        typeof opts.column !== 'number' ||
+        !Number.isInteger(opts.column) ||
+        opts.column < 1
+      ) {
+        throw new Error('ui.openFile: column must be a positive integer.');
+      }
+
+      column = opts.column;
+    }
+  }
+
+  return {
+    path: cleanPath,
+    ...(line !== undefined ? {line} : {}),
+    ...(column !== undefined ? {column} : {}),
+  };
+}
 
 /** Checks what a mod passed to `ctx.threads.draft`, which arrives from untyped JS. */
 function parseDraftInput(input: unknown): ModDraftThreadInput {
@@ -266,6 +618,81 @@ function readModFiles(folderPath: string): ModFile[] {
 const MOD_CACHE_PREFIX = '.boxy-mod-cache-';
 const LEGACY_MOD_CACHE_PREFIX = '.n8n-loop-mod-cache-';
 const MOD_START_TIMEOUT_MS = 15_000;
+const MOD_RELOAD_PARAM = 'werkModV';
+let modResolveHookInstalled = false;
+
+/**
+ * Propagates `?werkModV=<n>` from a mod entrypoint to every local `file://` dependency it imports
+ * (excluding `node_modules`), so hot-reloading a mod also reloads edited helper modules.
+ */
+function ensureModResolveHook(): void {
+  if (modResolveHookInstalled || typeof nodeModule.registerHooks !== 'function')
+    return;
+  modResolveHookInstalled = true;
+  nodeModule.registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const res = nextResolve(specifier, context);
+      if (!context.parentURL || !res.url.startsWith('file:')) return res;
+
+      try {
+        const parent = new URL(context.parentURL);
+        const version = parent.searchParams.get(MOD_RELOAD_PARAM);
+        if (!version) return res;
+
+        const target = new URL(res.url);
+
+        if (
+          target.searchParams.has(MOD_RELOAD_PARAM) ||
+          target.pathname.toLowerCase().includes('/node_modules/')
+        ) {
+          return res;
+        }
+
+        target.searchParams.set(MOD_RELOAD_PARAM, version);
+
+        return {...res, url: target.href};
+      } catch {
+        return res;
+      }
+    },
+  });
+}
+
+const MAX_MOD_LOGS = 100;
+const MAX_MOD_LOG_MESSAGE_CHARS = 2_000;
+const FINGERPRINT_EXTS = new Set([
+  '.ts',
+  '.tsx',
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.json',
+]);
+
+const MAX_FINGERPRINT_DEPTH = 4;
+const MAX_FINGERPRINT_FILES = 200;
+
+export interface ModLogEntry {
+  at: number;
+  level: 'info' | 'warn' | 'error';
+  source: 'host' | 'ui';
+  message: string;
+}
+
+function formatLogArgs(args: unknown[]): string {
+  return args
+    .map(arg => {
+      if (typeof arg === 'string') return arg;
+      if (arg instanceof Error) return arg.stack ?? arg.message;
+
+      try {
+        return JSON.stringify(arg);
+      } catch {
+        return String(arg);
+      }
+    })
+    .join(' ');
+}
 
 function isInsideDir(root: string, target: string): boolean {
   const rel = relative(root, target);
@@ -390,6 +817,26 @@ function wrapModSlotHtml(
   };
   // Legacy alias for mods written before the n8n Loop -> n8n Werk rename.
   window.n8nLoopMod = window.n8nWerkMod;
+  var reportedErrors = 0;
+  function reportUiError(msg) {
+    if (!NONCE || reportedErrors >= 20) return;
+    reportedErrors++;
+    try {
+      window.parent.postMessage({ __loopModNonce: NONCE, type: 'ui-error', message: String(msg || 'Unknown error').slice(0, 1000) }, '*');
+    } catch (_) {}
+  }
+  window.addEventListener('error', function(e) {
+    var el = e.target;
+    if (el && el !== window && (el.src || el.href)) {
+      reportUiError('Failed to load asset: ' + (el.src || el.href));
+      return;
+    }
+    reportUiError(e.error ? (e.error.stack || e.error.message || e.error) : e.message);
+  }, true);
+  window.addEventListener('unhandledrejection', function(e) {
+    var r = e.reason;
+    reportUiError(r ? (r.stack || r.message || r) : 'Unhandled promise rejection');
+  });
   window.parent.postMessage({ __loopModNonce: NONCE, type: 'ready' }, '*');
 })();
 </script>`;
@@ -415,6 +862,7 @@ function wrapModSlotHtml(
 export class ModManager {
   private readonly discovered = new Map<string, DiscoveredMod>();
   private readonly active = new Map<string, ActiveMod>();
+  private readonly logs = new Map<string, ModLogEntry[]>();
   private readonly runtimeErrors = new Map<
     string,
     {
@@ -430,6 +878,23 @@ export class ModManager {
   private uiPushTimer: ReturnType<typeof setTimeout> | null = null;
   private uiPushWaiting = false;
   private started = false;
+  private readonly toolChangeListeners = new Set<() => void>();
+  private readonly actionTimerStorage = new AsyncLocalStorage<{
+    pause: () => void;
+    resume: () => void;
+  }>();
+
+  private readonly pendingPrompts = new Map<
+    string,
+    {
+      modId: string;
+      modName: string;
+      kind: 'confirm' | 'pick' | 'prompt';
+      resolve: (res: ModPromptResponseInput) => void;
+      reject: (err: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
 
   constructor(
     private readonly store: ModStore,
@@ -485,12 +950,13 @@ export class ModManager {
     this.deps.uiChanged?.();
   }
 
-  /** Rescans disk and reconciles active mods. */
-  async refresh(): Promise<ModsView> {
+  /** Rescans disk and reconciles active mods. Pass `forceIds` to force-restart specific mods even if mtimes match. */
+  async refresh(opts?: {forceIds?: string[]}): Promise<ModsView> {
     this.scan();
 
     if (this.started) {
-      await this.syncAllActive();
+      const force = opts?.forceIds?.length ? new Set(opts.forceIds) : undefined;
+      await this.syncAllActive(undefined, force);
 
       // A panel's HTML file isn't part of what restarts a mod, so a reload redraws them all.
       for (const active of this.active.values()) {
@@ -503,6 +969,164 @@ export class ModManager {
     this.deps.changed();
 
     return this.view();
+  }
+
+  private appendLog(
+    modId: string,
+    level: ModLogEntry['level'],
+    source: ModLogEntry['source'],
+    message: string,
+  ): void {
+    const trimmed =
+      message.length > MAX_MOD_LOG_MESSAGE_CHARS
+        ? `${message.slice(0, MAX_MOD_LOG_MESSAGE_CHARS)}…`
+        : message;
+
+    let buf = this.logs.get(modId);
+
+    if (!buf) {
+      buf = [];
+      this.logs.set(modId, buf);
+    }
+
+    buf.push({at: Date.now(), level, source, message: trimmed});
+
+    if (buf.length > MAX_MOD_LOGS) {
+      buf.splice(0, buf.length - MAX_MOD_LOGS);
+    }
+  }
+
+  /** Records a runtime error reported by a mod's sandboxed HTML UI slot. */
+  recordUiError(modId: string, message: string): void {
+    if (!this.discovered.has(modId)) return;
+    const text = String(message || 'Unknown UI error').trim();
+    if (!text) return;
+    this.appendLog(modId, 'error', 'ui', text);
+  }
+
+  /** Returns recent host logs and UI errors for one mod (or all mods when `modId` is omitted). */
+  getLogs(
+    modId?: string,
+    opts?: {limit?: number; clear?: boolean},
+  ): Array<ModLogEntry & {modId: string}> {
+    const limit = Math.max(1, Math.min(200, opts?.limit ?? 50));
+    const entries: Array<ModLogEntry & {modId: string}> = [];
+
+    if (modId) {
+      const buf = this.logs.get(modId) ?? [];
+      for (const e of buf) entries.push({...e, modId});
+      if (opts?.clear) this.logs.delete(modId);
+    } else {
+      for (const [id, buf] of this.logs.entries()) {
+        for (const e of buf) entries.push({...e, modId: id});
+      }
+
+      entries.sort((a, b) => a.at - b.at);
+      if (opts?.clear) this.logs.clear();
+    }
+
+    return entries.slice(-limit);
+  }
+
+  /** Asks the renderer to open a mod's rail page or panel (defaults to the first rail page, then first panel). */
+  openSlot(
+    modId: string,
+    opts?: {kind?: 'panel' | 'rail'; slotId?: string},
+  ): {kind: 'panel' | 'rail'; slotId: string; title: string} {
+    const active = this.active.get(modId);
+    const item = this.discovered.get(modId);
+
+    if (!active || !item) {
+      throw new Error(`Mod "${modId}" is not active.`);
+    }
+
+    const modName = item.manifest.name;
+
+    const pickRail = () => {
+      if (opts?.slotId) {
+        const def = active.railPages.get(opts.slotId);
+
+        if (!def) {
+          throw new Error(`Mod "${modId}" has no rail page "${opts.slotId}".`);
+        }
+
+        return def;
+      }
+
+      return active.railPages.values().next().value;
+    };
+
+    const pickPanel = () => {
+      if (opts?.slotId) {
+        const def = active.panels.get(opts.slotId);
+
+        if (!def) {
+          throw new Error(`Mod "${modId}" has no panel "${opts.slotId}".`);
+        }
+
+        return def;
+      }
+
+      return active.panels.values().next().value;
+    };
+
+    if (opts?.kind === 'rail') {
+      const rail = pickRail();
+      if (!rail) throw new Error(`Mod "${modId}" registers no rail pages.`);
+      this.deps.uiEffect?.({
+        kind: 'open-rail',
+        modId,
+        modName,
+        pageId: rail.id,
+      });
+
+      return {kind: 'rail', slotId: rail.id, title: rail.title};
+    }
+
+    if (opts?.kind === 'panel') {
+      const panel = pickPanel();
+      if (!panel) throw new Error(`Mod "${modId}" registers no panels.`);
+      this.deps.uiEffect?.({
+        kind: 'open-panel',
+        modId,
+        modName,
+        panelId: panel.id,
+      });
+
+      return {kind: 'panel', slotId: panel.id, title: panel.title};
+    }
+
+    const rail = opts?.slotId
+      ? active.railPages.get(opts.slotId)
+      : active.railPages.values().next().value;
+
+    if (rail) {
+      this.deps.uiEffect?.({
+        kind: 'open-rail',
+        modId,
+        modName,
+        pageId: rail.id,
+      });
+
+      return {kind: 'rail', slotId: rail.id, title: rail.title};
+    }
+
+    const panel = opts?.slotId
+      ? active.panels.get(opts.slotId)
+      : active.panels.values().next().value;
+
+    if (panel) {
+      this.deps.uiEffect?.({
+        kind: 'open-panel',
+        modId,
+        modName,
+        panelId: panel.id,
+      });
+
+      return {kind: 'panel', slotId: panel.id, title: panel.title};
+    }
+
+    throw new Error(`Mod "${modId}" registers no panels or rail pages.`);
   }
 
   /** Current snapshot of all mods, groups, and global pause state for the renderer. */
@@ -561,6 +1185,11 @@ export class ModManager {
         ...(error ? {error} : {}),
         errorCount,
         permissions: item.manifest.permissions ?? [],
+        ...(item.manifest.mcp ? {mcp: item.manifest.mcp} : {}),
+        settings: resolveModSettings(
+          item.manifest.settings,
+          this.store.allSettings(item.id),
+        ),
         secrets: (item.manifest.secrets ?? []).map(s => ({
           key: s.key,
           label: s.label,
@@ -570,6 +1199,7 @@ export class ModManager {
         })),
         hasHost: Boolean(item.manifest.host),
         rpcMethods: active ? [...active.rpcHandlers.keys()].sort() : [],
+        tools: active ? [...active.tools.keys()].sort() : [],
         files: item.files,
       });
     }
@@ -708,6 +1338,297 @@ export class ModManager {
     this.deps.changed();
 
     return this.view();
+  }
+
+  setSettings(
+    modId: string,
+    values: Record<string, ModSettingValue | null>,
+  ): ModsView {
+    const item = this.discovered.get(modId);
+    if (!item) throw new Error(`Mod "${modId}" not found.`);
+
+    const specs = item.manifest.settings ?? [];
+    const byKey = new Map(specs.map(spec => [spec.key, spec]));
+    const validated: Record<string, ModSettingValue | null> = {};
+    const changed: Record<string, ModSettingValue | undefined> = {};
+
+    for (const [key, raw] of Object.entries(values)) {
+      const spec = byKey.get(key);
+
+      if (!spec) {
+        throw new Error(`Mod "${modId}" has no setting "${key}".`);
+      }
+
+      if (raw === null) {
+        validated[key] = null;
+        changed[key] = spec.default;
+      } else {
+        const clean = validateSettingValue(spec, raw);
+        validated[key] = clean;
+        changed[key] = clean;
+      }
+    }
+
+    if (Object.keys(validated).length > 0) {
+      this.store.setSettings(modId, validated);
+      const active = this.active.get(modId);
+
+      if (active && !this.store.paused) {
+        const snapshot = {...changed};
+
+        for (const fn of active.settingChangeHandlers) {
+          this.runSafe(modId, active, fn, () => fn(snapshot));
+        }
+      }
+
+      this.deps.changed();
+    }
+
+    return this.view();
+  }
+
+  /** Delivers the user's response to an interactive mod prompt (confirm, pick, or prompt). */
+  respondPrompt(input: ModPromptResponseInput): void {
+    const entry = this.pendingPrompts.get(input.requestId);
+    if (!entry) return;
+    this.pendingPrompts.delete(input.requestId);
+    clearTimeout(entry.timer);
+    entry.resolve(input);
+  }
+
+  /** Subscribes to changes in mod-registered agent tools or thread prompt hooks. */
+  onToolsChanged(fn: () => void): () => void {
+    this.toolChangeListeners.add(fn);
+
+    return () => {
+      this.toolChangeListeners.delete(fn);
+    };
+  }
+
+  private pushTools(): void {
+    for (const fn of this.toolChangeListeners) {
+      try {
+        fn();
+      } catch (err) {
+        console.warn('[mods] tool change listener threw:', err);
+      }
+    }
+  }
+
+  /** Returns deferred ToolNamespaces for all active mods that registered agent tools. */
+  toolNamespaces(context: {
+    threadId: string;
+    projectId: string;
+    isBot: boolean;
+  }): ToolNamespace[] {
+    if (this.store.paused) return [];
+
+    const namespaces: ToolNamespace[] = [];
+
+    for (const [modId, active] of this.active) {
+      if (active.tools.size === 0) continue;
+      const item = this.discovered.get(modId);
+      const modName = item?.manifest.name ?? modId;
+      const modDesc = item?.manifest.description ?? '';
+      const tools: Tools = Object.create(null);
+
+      for (const [toolName, def] of active.tools) {
+        const schema = (def.inputSchema ?? {
+          type: 'object',
+          properties: {},
+        }) as JSONSchema7;
+
+        const readOnly = Boolean(def.readOnly);
+
+        const tool: Tool = {
+          spec: {
+            description: readOnly
+              ? `${def.description}\n(Read-only mod tool from "${modName}".)`
+              : `${def.description}\n(Mod tool from "${modName}".)`,
+            inputSchema: jsonSchema(schema),
+            jsonSchema: schema,
+            parse: input =>
+              input && typeof input === 'object' && !Array.isArray(input)
+                ? {ok: true, input}
+                : {ok: false, error: 'Expected an object.'},
+          },
+          policy: {
+            readOnly,
+            concurrent: readOnly,
+            approval: async (input, {policy, parentPolicy}) => {
+              const action = {
+                kind: 'mcp' as const,
+                server: `mod:${modId}`,
+                tool: toolName,
+                input,
+                summary: `${modName}: ${toolName}`,
+              };
+
+              if (readOnly) {
+                return {
+                  decision: 'allow',
+                  readOnly: true,
+                  action,
+                };
+              }
+
+              if (parentPolicy === 'read-only' || policy === 'read-only') {
+                return {
+                  decision: 'deny',
+                  readOnly: false,
+                  action,
+                  refusal: `The "read-only" policy does not allow running mod tool "${modName}/${toolName}".`,
+                };
+              }
+
+              if (policy === 'yolo') {
+                return {
+                  decision: 'allow',
+                  readOnly: false,
+                  action,
+                };
+              }
+
+              return {
+                decision: 'ask',
+                readOnly: false,
+                action,
+              };
+            },
+          },
+          run: async (input, coreRunCtx) => {
+            if (this.active.get(modId) !== active) {
+              return fail(`Mod "${modId}" is no longer active.`);
+            }
+
+            const ms = this.deps.timeouts?.actionMs ?? ACTION_TIMEOUT_MS;
+            const controller = new AbortController();
+            const onAbort = () => controller.abort(coreRunCtx.signal.reason);
+
+            if (coreRunCtx.signal.aborted) {
+              return fail('Tool call cancelled.');
+            }
+
+            coreRunCtx.signal.addEventListener('abort', onAbort, {once: true});
+
+            let end = () => {};
+
+            const stopped = new Promise<never>((_, reject) => {
+              end = () =>
+                reject(
+                  new ModStoppedError(
+                    `${modName} stopped before this finished.`,
+                  ),
+                );
+            });
+
+            active.running.add(end);
+
+            try {
+              const rawResult = await withTimeout(
+                Promise.race([
+                  Promise.resolve().then(() =>
+                    def.run(input as Record<string, unknown>, {
+                      threadId: context.threadId,
+                      projectId: context.projectId,
+                      workspaceDirs: this.deps.workspaceDirs(context.threadId),
+                      isBot: context.isBot,
+                      signal: controller.signal,
+                    }),
+                  ),
+                  stopped,
+                ]),
+                ms,
+                `tool:${toolName}`,
+                `${modName} tool "${toolName}" timed out after ${ms / 1000} seconds.`,
+              );
+
+              this.recordSuccess(modId, active, `tool:${toolName}`);
+
+              const text =
+                typeof rawResult === 'string'
+                  ? rawResult
+                  : rawResult === undefined
+                    ? 'ok'
+                    : (JSON.stringify(rawResult, null, 2) ?? 'ok');
+
+              const clipped =
+                text.length > MAX_TOOL_OUTPUT_CHARS
+                  ? `${text.slice(0, MAX_TOOL_OUTPUT_CHARS)}\n… (truncated)`
+                  : text;
+
+              return ok(clipped, `${modName}: ${toolName}`);
+            } catch (err) {
+              if (
+                !(err instanceof ModTimeoutError) &&
+                !(err instanceof ModStoppedError)
+              ) {
+                this.recordRuntimeError(modId, active, err, `tool:${toolName}`);
+              }
+
+              return fail(errorMessage(err));
+            } finally {
+              controller.abort();
+              coreRunCtx.signal.removeEventListener('abort', onAbort);
+              active.running.delete(end);
+            }
+          },
+        };
+
+        tools[toolName] = tool;
+      }
+
+      namespaces.push({
+        name: `mod:${modId}`,
+        summary: modDesc
+          ? `Mod "${modName}": ${modDesc}`
+          : `Tools provided by the "${modName}" mod`,
+        tools,
+        displayName: name => `${modName} › ${name}`,
+      });
+    }
+
+    return namespaces;
+  }
+
+  /** Collects dynamic prompt additions from active mods for a thread's system context. */
+  threadPromptAdditions(context: ModThreadPromptContext): string[] {
+    if (this.store.paused) return [];
+
+    const sections: string[] = [];
+
+    for (const [modId, active] of this.active) {
+      if (active.threadPromptExtenders.size === 0) continue;
+      const modName = this.discovered.get(modId)?.manifest.name ?? modId;
+
+      for (const fn of active.threadPromptExtenders) {
+        try {
+          const result = fn(context);
+
+          if (!result || typeof result !== 'string') {
+            this.recordSuccess(modId, active, fn);
+            continue;
+          }
+
+          const trimmed = result.trim();
+
+          if (trimmed) {
+            const bounded =
+              trimmed.length > MAX_THREAD_PROMPT_CHARS
+                ? `${trimmed.slice(0, MAX_THREAD_PROMPT_CHARS)}…`
+                : trimmed;
+
+            sections.push(`[${modName}]\n${bounded}`);
+          }
+
+          this.recordSuccess(modId, active, fn);
+        } catch (err) {
+          this.recordRuntimeError(modId, active, err, fn);
+        }
+      }
+    }
+
+    return sections;
   }
 
   async remove(modId: string): Promise<ModsView> {
@@ -939,8 +1860,11 @@ export class ModManager {
     };
   }
 
-  /** Renders a mod's registered panel or rail page. */
-  async renderUi(input: ModUiRenderInput): Promise<ModUiRenderResult> {
+  /** Renders a mod's registered panel or rail page. Pass `diagnostic: true` to skip mutating live failure counters or pinned staging keys. */
+  async renderUi(
+    input: ModUiRenderInput,
+    opts?: {diagnostic?: boolean},
+  ): Promise<ModUiRenderResult> {
     const active = this.active.get(input.modId);
     const item = this.discovered.get(input.modId);
 
@@ -960,21 +1884,22 @@ export class ModManager {
     }
 
     const key = `${input.kind}:${input.slotId}`;
+    const diagnostic = Boolean(opts?.diagnostic);
 
     try {
       const ms = this.deps.timeouts?.renderMs ?? RENDER_TIMEOUT_MS;
       const result = await withTimeout(
-        this.renderSlot(input, item, def, active.canOpenBrowserTab),
+        this.renderSlot(input, item, def, active.canOpenBrowserTab, diagnostic),
         ms,
         key,
         `${item.manifest.name} didn't answer within ${ms / 1000} seconds.`,
       );
 
-      this.recordSuccess(input.modId, active, key);
+      if (!diagnostic) this.recordSuccess(input.modId, active, key);
 
       return result;
     } catch (err) {
-      this.recordRuntimeError(input.modId, active, err, key);
+      if (!diagnostic) this.recordRuntimeError(input.modId, active, err, key);
       throw err;
     }
   }
@@ -984,8 +1909,19 @@ export class ModManager {
     item: DiscoveredMod,
     def: ModPanelDef | ModRailPageDef,
     canOpenBrowserTab: boolean,
+    diagnostic = false,
   ): Promise<ModUiRenderResult> {
     const context: ModRenderContext = input.context ?? {};
+
+    let hostExclude: string[] | undefined;
+
+    if (item.manifest.host) {
+      try {
+        hostExclude = [safeResolveEntry(item.folderPath, item.manifest.host)];
+      } catch {
+        // Ignore invalid host path here.
+      }
+    }
 
     if (def.render) {
       const out = (await def.render(context)) as
@@ -1003,10 +1939,19 @@ export class ModManager {
 
           const wrapped = wrapModSlotHtml(out.html, context, canOpenBrowserTab);
 
+          const pinKey = diagnostic
+            ? undefined
+            : `mod:${input.modId}:${input.kind}:${input.slotId}:${input.context?.threadId ?? ''}`;
+
           return {
             kind: 'html',
             html: wrapped,
-            url: this.deps.stageHtml?.(wrapped),
+            url: this.deps.stageHtml?.(wrapped, {
+              assetsDir: item.folderPath,
+              assetsRoot: item.folderPath,
+              exclude: hostExclude,
+              pinKey,
+            }),
           };
         }
 
@@ -1043,10 +1988,19 @@ export class ModManager {
 
       const wrapped = wrapModSlotHtml(raw, context, canOpenBrowserTab);
 
+      const pinKey = diagnostic
+        ? undefined
+        : `mod:${input.modId}:${input.kind}:${input.slotId}:${input.context?.threadId ?? ''}`;
+
       return {
         kind: 'html',
         html: wrapped,
-        url: this.deps.stageHtml?.(wrapped),
+        url: this.deps.stageHtml?.(wrapped, {
+          assetsDir: item.folderPath,
+          assetsRoot: item.folderPath,
+          exclude: hostExclude,
+          pinKey,
+        }),
       };
     }
 
@@ -1060,10 +2014,19 @@ export class ModManager {
       const raw = readFileSync(full, 'utf8');
       const wrapped = wrapModSlotHtml(raw, context, canOpenBrowserTab);
 
+      const pinKey = diagnostic
+        ? undefined
+        : `mod:${input.modId}:${input.kind}:${input.slotId}:${input.context?.threadId ?? ''}`;
+
       return {
         kind: 'html',
         html: wrapped,
-        url: this.deps.stageHtml?.(wrapped),
+        url: this.deps.stageHtml?.(wrapped, {
+          assetsDir: dirname(full),
+          assetsRoot: item.folderPath,
+          exclude: hostExclude,
+          pinKey,
+        }),
       };
     }
 
@@ -1123,11 +2086,85 @@ export class ModManager {
     active.handling += 1;
 
     try {
-      const result = await withTimeout(
-        Promise.race([(async () => run())(), stopped]),
-        ms,
-        key,
-        `${name} didn't answer within ${ms / 1000} seconds. It may still be running.`,
+      const result = await new Promise<unknown>(
+        (resolvePromise, rejectPromise) => {
+          let settled = false;
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          let remainingMs = ms;
+          let startedAt = Date.now();
+          let pauseDepth = 0;
+
+          const arm = () => {
+            if (settled || pauseDepth > 0) return;
+            startedAt = Date.now();
+            timer = setTimeout(
+              () => {
+                if (settled || pauseDepth > 0) return;
+                settled = true;
+                rejectPromise(
+                  new ModTimeoutError(
+                    `${name} didn't answer within ${ms / 1000} seconds. It may still be running.`,
+                  ),
+                );
+              },
+              Math.max(1, remainingMs),
+            );
+
+            timer.unref?.();
+          };
+
+          const actionTimer = {
+            pause: () => {
+              if (settled) return;
+
+              if (pauseDepth === 0) {
+                if (timer) {
+                  clearTimeout(timer);
+                  timer = undefined;
+                }
+
+                remainingMs = Math.max(
+                  1,
+                  remainingMs - Math.max(0, Date.now() - startedAt),
+                );
+              }
+
+              pauseDepth += 1;
+            },
+            resume: () => {
+              if (pauseDepth <= 0) return;
+              pauseDepth -= 1;
+
+              if (pauseDepth === 0 && !settled) {
+                arm();
+              }
+            },
+          };
+
+          arm();
+
+          const work = Promise.race([
+            this.actionTimerStorage.run(actionTimer, () =>
+              (async () => run())(),
+            ),
+            stopped,
+          ]);
+
+          work.then(
+            val => {
+              if (settled) return;
+              settled = true;
+              if (timer) clearTimeout(timer);
+              resolvePromise(val);
+            },
+            err => {
+              if (settled) return;
+              settled = true;
+              if (timer) clearTimeout(timer);
+              rejectPromise(err);
+            },
+          );
+        },
       );
 
       this.recordSuccess(modId, active, key);
@@ -1195,6 +2232,17 @@ export class ModManager {
     for (const [modId, active] of this.active) {
       for (const fn of active.botEventHandlers) {
         this.runSafe(modId, active, fn, () => fn(event));
+      }
+    }
+  }
+
+  /** Notifies active mods when any MCP server's connection or sign-in status changes. */
+  onMcpChanged(): void {
+    if (this.store.paused) return;
+
+    for (const [modId, active] of this.active) {
+      for (const fn of active.mcpChangeHandlers) {
+        this.runSafe(modId, active, fn, () => fn());
       }
     }
   }
@@ -1460,6 +2508,59 @@ export class ModManager {
       }
     }
 
+    // Also include sibling source/JSON files so multi-file host mods reload when helper modules change.
+    const seenFiles: Array<{rel: string; mtimeMs: number; size: number}> = [];
+
+    const walk = (dir: string, depth: number) => {
+      if (
+        depth > MAX_FINGERPRINT_DEPTH ||
+        seenFiles.length >= MAX_FINGERPRINT_FILES
+      )
+        return;
+      let entries;
+
+      try {
+        entries = readdirSync(dir, {withFileTypes: true});
+      } catch {
+        return;
+      }
+
+      for (const entry of entries) {
+        if (seenFiles.length >= MAX_FINGERPRINT_FILES) break;
+        if (
+          entry.name.startsWith('.') ||
+          entry.name.toLowerCase() === 'node_modules'
+        )
+          continue;
+        const full = join(dir, entry.name);
+
+        if (entry.isDirectory()) {
+          walk(full, depth + 1);
+        } else if (entry.isFile()) {
+          const ext = extname(entry.name).toLowerCase();
+          if (!FINGERPRINT_EXTS.has(ext)) continue;
+
+          try {
+            const st = statSync(full);
+            seenFiles.push({
+              rel: relative(item.folderPath, full).replace(/\\/g, '/'),
+              mtimeMs: st.mtimeMs,
+              size: st.size,
+            });
+          } catch {
+            // Skip unreadable files.
+          }
+        }
+      }
+    };
+
+    walk(item.folderPath, 0);
+    seenFiles.sort((a, b) => a.rel.localeCompare(b.rel));
+
+    for (const f of seenFiles) {
+      parts.push(`${f.rel}:${f.mtimeMs}:${f.size}`);
+    }
+
     return parts.join('|');
   }
 
@@ -1534,8 +2635,11 @@ export class ModManager {
     }
   }
 
-  private async syncAllActive(skipStartId?: string): Promise<void> {
-    // Stop mods that were removed, disabled, unapproved, or changed on disk.
+  private async syncAllActive(
+    skipStartId?: string,
+    forceIds?: ReadonlySet<string>,
+  ): Promise<void> {
+    // Stop mods that were removed, disabled, unapproved, changed on disk, or explicitly force-reloaded.
     for (const [id, active] of Array.from(this.active.entries())) {
       const item = this.discovered.get(id);
       const rec = this.store.record(id);
@@ -1545,6 +2649,7 @@ export class ModManager {
         item.parseError ||
         !rec?.enabled ||
         !this.isApproved(item, rec) ||
+        forceIds?.has(id) ||
         active.fingerprint !== this.modFingerprint(item)
       ) {
         await this.stopMod(id);
@@ -1567,7 +2672,7 @@ export class ModManager {
       const fp = this.modFingerprint(item);
 
       if (errState) {
-        if (errState.fingerprint === fp) continue;
+        if (errState.fingerprint === fp && !forceIds?.has(item.id)) continue;
         // Source changed on disk — clear stale error and re-enable if it was auto-disabled.
         this.runtimeErrors.delete(item.id);
 
@@ -1601,7 +2706,7 @@ export class ModManager {
       // Write next to the original entrypoint so relative imports (./lib.ts) resolve against the mod folder.
       const entryDir = dirname(entryPath);
       const source = readFileSync(entryPath, 'utf8');
-      const stripped = stripTypeScriptTypes(source, {mode: 'strip'});
+      const stripped = nodeModule.stripTypeScriptTypes(source, {mode: 'strip'});
       importPath = join(
         entryDir,
         `${MOD_CACHE_PREFIX}${item.id}-${version}.mjs`,
@@ -1612,7 +2717,8 @@ export class ModManager {
       this.pruneCacheForMod(item.id, importPath);
     }
 
-    const url = `${pathToFileURL(importPath).href}?v=${version}`;
+    ensureModResolveHook();
+    const url = `${pathToFileURL(importPath).href}?${MOD_RELOAD_PARAM}=${version}`;
     let mod: {
       default?: HostModDefinition;
     } & HostModDefinition;
@@ -1728,6 +2834,70 @@ export class ModManager {
         get: key => this.store.getSecret(modId, key),
         has: key => this.store.hasSecret(modId, key),
       },
+      settings: (() => {
+        const specs = item.manifest.settings ?? [];
+        const byKey = new Map(specs.map(spec => [spec.key, spec]));
+
+        return {
+          get: <T extends ModSettingValue = ModSettingValue>(
+            key: string,
+          ): T | undefined => {
+            const spec = byKey.get(key);
+            if (!spec) return undefined;
+
+            if (this.store.hasSetting(modId, key)) {
+              return this.store.getSetting(modId, key) as T | undefined;
+            }
+
+            return spec.default as T | undefined;
+          },
+          all: () => {
+            const out: Record<string, ModSettingValue | undefined> = {};
+
+            for (const spec of specs) {
+              out[spec.key] = this.store.hasSetting(modId, spec.key)
+                ? this.store.getSetting(modId, spec.key)
+                : spec.default;
+            }
+
+            return out;
+          },
+          onChange: fn => {
+            active.settingChangeHandlers.add(fn);
+
+            return () => active.settingChangeHandlers.delete(fn);
+          },
+        };
+      })(),
+      tools: {
+        register: def => {
+          requirePerm('agent.tools');
+          const clean = cleanModToolDef(def);
+
+          if (
+            !active.tools.has(clean.name) &&
+            active.tools.size >= MAX_TOOLS_PER_MOD
+          ) {
+            throw new Error(
+              `Mod "${modId}" can register at most ${MAX_TOOLS_PER_MOD} agent tools.`,
+            );
+          }
+
+          active.tools.set(clean.name, clean);
+
+          if (!active.starting) {
+            this.pushTools();
+            this.deps.changed();
+          }
+
+          return () => {
+            if (active.tools.get(clean.name) !== clean) return;
+            active.tools.delete(clean.name);
+            this.pushTools();
+            this.deps.changed();
+          };
+        },
+      },
       rpc: {
         handle: (method, fn) => {
           active.rpcHandlers.set(method, fn);
@@ -1762,6 +2932,17 @@ export class ModManager {
         active.botPromptExtenders.add(fn);
 
         return () => active.botPromptExtenders.delete(fn);
+      },
+      extendThreadPrompt: fn => {
+        requirePerm('threads.prompt');
+        active.threadPromptExtenders.add(fn);
+        if (!active.starting) this.pushTools();
+
+        return () => {
+          if (active.threadPromptExtenders.delete(fn)) {
+            this.pushTools();
+          }
+        };
       },
       bots: {
         all: () => {
@@ -1997,6 +3178,321 @@ export class ModManager {
             atMost(active.composerBanners, MOD_UI_LIMITS.banners),
           );
         },
+        notify: input => {
+          requirePerm('ui.slots');
+          if (this.active.get(modId) !== active) return;
+          const effect = parseNotifyInput(input, modId, item.manifest.name);
+          this.deps.uiEffect?.(effect);
+        },
+        openThread: async threadId => {
+          requirePerm('ui.slots');
+
+          if (!active.handling) {
+            throw new Error(
+              'ui.openThread only works while the mod handles a command, menu item or RPC call.',
+            );
+          }
+
+          const cleanId = cleanPlainText(
+            threadId,
+            'ui.openThread: threadId',
+            120,
+            true,
+          )!;
+
+          if (this.deps.hasThread && !this.deps.hasThread(cleanId)) {
+            throw new Error(`There is no thread with id "${cleanId}".`);
+          }
+
+          this.deps.uiEffect?.({
+            kind: 'open-thread',
+            modId,
+            modName: item.manifest.name,
+            threadId: cleanId,
+          });
+        },
+        openFile: async (path, options) => {
+          requirePerm('ui.slots');
+
+          if (!active.handling) {
+            throw new Error(
+              'ui.openFile only works while the mod handles a command, menu item or RPC call.',
+            );
+          }
+
+          const clean = parseOpenFileInput(path, options);
+          this.deps.uiEffect?.({
+            kind: 'open-file',
+            modId,
+            modName: item.manifest.name,
+            ...clean,
+          });
+        },
+        openPanel: async panelId => {
+          requirePerm('ui.slots');
+
+          if (!active.handling) {
+            throw new Error(
+              'ui.openPanel only works while the mod handles a command, menu item or RPC call.',
+            );
+          }
+
+          const cleanId = cleanPlainText(
+            panelId,
+            'ui.openPanel: panelId',
+            80,
+            true,
+          )!;
+
+          if (!active.panels.has(cleanId)) {
+            throw new Error(
+              `Mod "${modId}" has no registered panel "${cleanId}".`,
+            );
+          }
+
+          this.deps.uiEffect?.({
+            kind: 'open-panel',
+            modId,
+            modName: item.manifest.name,
+            panelId: cleanId,
+          });
+        },
+        openRailPage: async pageId => {
+          requirePerm('ui.slots');
+
+          if (!active.handling) {
+            throw new Error(
+              'ui.openRailPage only works while the mod handles a command, menu item or RPC call.',
+            );
+          }
+
+          const cleanId = cleanPlainText(
+            pageId,
+            'ui.openRailPage: pageId',
+            80,
+            true,
+          )!;
+
+          if (!active.railPages.has(cleanId)) {
+            throw new Error(
+              `Mod "${modId}" has no registered rail page "${cleanId}".`,
+            );
+          }
+
+          this.deps.uiEffect?.({
+            kind: 'open-rail',
+            modId,
+            modName: item.manifest.name,
+            pageId: cleanId,
+          });
+        },
+        confirm: async input => {
+          requirePerm('ui.slots');
+
+          if (!active.handling) {
+            throw new Error(
+              'ui.confirm only works while the mod handles a command, menu item or RPC call.',
+            );
+          }
+
+          if (!input || typeof input !== 'object') {
+            throw new Error('ui.confirm: expected an object with a title.');
+          }
+
+          const raw = input as Partial<ModConfirmInput>;
+          const title = cleanPlainText(
+            raw.title,
+            'ui.confirm: title',
+            160,
+            true,
+          )!;
+
+          const message = cleanPlainText(
+            raw.message,
+            'ui.confirm: message',
+            600,
+            false,
+          );
+
+          const confirmLabel = cleanPlainText(
+            raw.confirmLabel,
+            'ui.confirm: confirmLabel',
+            48,
+            false,
+          );
+
+          const cancelLabel = cleanPlainText(
+            raw.cancelLabel,
+            'ui.confirm: cancelLabel',
+            48,
+            false,
+          );
+
+          const res = await this.requestPrompt(
+            modId,
+            active,
+            'confirm',
+            id => ({
+              requestId: id,
+              modId,
+              modName: item.manifest.name,
+              kind: 'confirm',
+              title,
+              ...(message ? {message} : {}),
+              ...(confirmLabel ? {confirmLabel} : {}),
+              ...(cancelLabel ? {cancelLabel} : {}),
+              ...(raw.destructive ? {destructive: true} : {}),
+            }),
+          );
+
+          return !res.cancelled && res.value === true;
+        },
+        pick: async input => {
+          requirePerm('ui.slots');
+
+          if (!active.handling) {
+            throw new Error(
+              'ui.pick only works while the mod handles a command, menu item or RPC call.',
+            );
+          }
+
+          if (!input || typeof input !== 'object') {
+            throw new Error(
+              'ui.pick: expected an object with title and options.',
+            );
+          }
+
+          const raw = input as Partial<ModPickInput>;
+          const title = cleanPlainText(raw.title, 'ui.pick: title', 160, true)!;
+          const message = cleanPlainText(
+            raw.message,
+            'ui.pick: message',
+            600,
+            false,
+          );
+
+          const placeholder = cleanPlainText(
+            raw.placeholder,
+            'ui.pick: placeholder',
+            120,
+            false,
+          );
+
+          if (!Array.isArray(raw.options) || raw.options.length === 0) {
+            throw new Error('ui.pick: options must be a non-empty array.');
+          }
+
+          if (raw.options.length > 50) {
+            throw new Error('ui.pick: at most 50 options are allowed.');
+          }
+
+          const options: ModPickOptionView[] = raw.options.map((opt, idx) => {
+            if (!opt || typeof opt !== 'object') {
+              throw new Error(`ui.pick: option[${idx}] must be an object.`);
+            }
+
+            const value = cleanPlainText(
+              opt.value,
+              `ui.pick: option[${idx}].value`,
+              120,
+              true,
+            )!;
+
+            const label = cleanPlainText(
+              opt.label,
+              `ui.pick: option[${idx}].label`,
+              120,
+              true,
+            )!;
+
+            const description = cleanPlainText(
+              opt.description,
+              `ui.pick: option[${idx}].description`,
+              240,
+              false,
+            );
+
+            return {value, label, ...(description ? {description} : {})};
+          });
+
+          const res = await this.requestPrompt(modId, active, 'pick', id => ({
+            requestId: id,
+            modId,
+            modName: item.manifest.name,
+            kind: 'pick',
+            title,
+            ...(message ? {message} : {}),
+            ...(placeholder ? {placeholder} : {}),
+            options,
+          }));
+
+          if (res.cancelled || typeof res.value !== 'string') return null;
+
+          return options.some(o => o.value === res.value) ? res.value : null;
+        },
+        prompt: async input => {
+          requirePerm('ui.slots');
+
+          if (!active.handling) {
+            throw new Error(
+              'ui.prompt only works while the mod handles a command, menu item or RPC call.',
+            );
+          }
+
+          if (!input || typeof input !== 'object') {
+            throw new Error('ui.prompt: expected an object with a title.');
+          }
+
+          const raw = input as Partial<ModPromptInput>;
+          const title = cleanPlainText(
+            raw.title,
+            'ui.prompt: title',
+            160,
+            true,
+          )!;
+
+          const message = cleanPlainText(
+            raw.message,
+            'ui.prompt: message',
+            600,
+            false,
+          );
+
+          const placeholder = cleanPlainText(
+            raw.placeholder,
+            'ui.prompt: placeholder',
+            120,
+            false,
+          );
+
+          const defaultValue =
+            typeof raw.defaultValue === 'string'
+              ? raw.defaultValue.slice(0, 2000)
+              : undefined;
+
+          const confirmLabel = cleanPlainText(
+            raw.confirmLabel,
+            'ui.prompt: confirmLabel',
+            48,
+            false,
+          );
+
+          const res = await this.requestPrompt(modId, active, 'prompt', id => ({
+            requestId: id,
+            modId,
+            modName: item.manifest.name,
+            kind: 'prompt',
+            title,
+            ...(message ? {message} : {}),
+            ...(placeholder ? {placeholder} : {}),
+            ...(defaultValue !== undefined ? {defaultValue} : {}),
+            ...(confirmLabel ? {confirmLabel} : {}),
+          }));
+
+          if (res.cancelled || typeof res.value !== 'string') return null;
+
+          return res.value;
+        },
       },
       workspace: {
         projects: () => {
@@ -2010,10 +3506,173 @@ export class ModManager {
           return this.deps.threads?.(projectId) ?? [];
         },
       },
+      mcp: (() => {
+        const declared = item.manifest.mcp ?? {};
+
+        const isToolAllowed = (allowed: readonly string[], tool: string) =>
+          allowed.includes('*') || allowed.includes(tool);
+
+        const serverStatus = (server: string): ModMcpServerStatus => {
+          const allowed = declared[server];
+
+          if (!allowed) {
+            throw new Error(
+              `Mod "${modId}" must declare "${server}" in mod.json "mcp" to access it.`,
+            );
+          }
+
+          const raw: ModMcpServerStatus = this.deps.mcp
+            ? this.deps.mcp.server(server)
+            : {
+                name: server,
+                state: 'not-configured',
+                signedIn: false,
+                tools: [],
+              };
+
+          return {
+            ...raw,
+            tools: raw.tools.filter(
+              t => t.readOnly && isToolAllowed(allowed, t.name),
+            ),
+          };
+        };
+
+        return {
+          servers: () => {
+            requirePerm('mcp.read');
+
+            return Object.keys(declared).map(server => serverStatus(server));
+          },
+          status: (server: string) => {
+            requirePerm('mcp.read');
+
+            if (typeof server !== 'string' || !server) {
+              throw new Error('mcp.status: server name is required.');
+            }
+
+            return serverStatus(server);
+          },
+          call: async (
+            server: string,
+            tool: string,
+            args?: Record<string, unknown>,
+            options?: ModMcpCallOptions,
+          ): Promise<ModMcpCallResult> => {
+            requirePerm('mcp.read');
+
+            if (typeof server !== 'string' || !server) {
+              throw new Error('mcp.call: server name is required.');
+            }
+
+            if (typeof tool !== 'string' || !tool) {
+              throw new Error('mcp.call: tool name is required.');
+            }
+
+            if (
+              args !== undefined &&
+              (typeof args !== 'object' || args === null || Array.isArray(args))
+            ) {
+              throw new Error('mcp.call: args must be an object.');
+            }
+
+            const allowed = declared[server];
+
+            if (!allowed) {
+              throw new Error(
+                `Mod "${modId}" must declare "${server}" in mod.json "mcp" to call it.`,
+              );
+            }
+
+            if (!isToolAllowed(allowed, tool)) {
+              throw new Error(
+                `Mod "${modId}" must declare "${server}/${tool}" in mod.json "mcp" to call it.`,
+              );
+            }
+
+            if (!this.deps.mcp) {
+              return {
+                ok: false,
+                text: '',
+                error: 'MCP is not available in this host.',
+              };
+            }
+
+            const controller = new AbortController();
+            const rawTimeout = options?.timeoutMs;
+            const timeoutMs =
+              typeof rawTimeout === 'number' &&
+              Number.isFinite(rawTimeout) &&
+              rawTimeout > 0
+                ? Math.min(rawTimeout, 120_000)
+                : ACTION_TIMEOUT_MS;
+
+            const timer = setTimeout(
+              () =>
+                controller.abort(
+                  new Error(
+                    `MCP call ${server}/${tool} timed out after ${timeoutMs}ms.`,
+                  ),
+                ),
+              timeoutMs,
+            );
+
+            timer.unref?.();
+
+            const onCallerAbort = () =>
+              controller.abort(options?.signal?.reason);
+
+            const callerSignal = options?.signal;
+
+            if (callerSignal) {
+              if (callerSignal.aborted) {
+                controller.abort(callerSignal.reason);
+              } else {
+                callerSignal.addEventListener('abort', onCallerAbort, {
+                  once: true,
+                });
+              }
+            }
+
+            const onStop = () =>
+              controller.abort(new Error(`Mod "${modId}" stopped.`));
+
+            active.running.add(onStop);
+
+            try {
+              return await this.deps.mcp.call(
+                server,
+                tool,
+                args ?? {},
+                controller.signal,
+              );
+            } finally {
+              clearTimeout(timer);
+              active.running.delete(onStop);
+              callerSignal?.removeEventListener('abort', onCallerAbort);
+            }
+          },
+          onChange: (fn: () => void | Promise<void>) => {
+            requirePerm('mcp.read');
+            active.mcpChangeHandlers.add(fn);
+
+            return () => active.mcpChangeHandlers.delete(fn);
+          },
+        };
+      })(),
       log: {
-        info: (...args) => console.info(`[mod:${modId}]`, ...args),
-        warn: (...args) => console.warn(`[mod:${modId}]`, ...args),
-        error: (...args) => console.error(`[mod:${modId}]`, ...args),
+        info: (...args) => {
+          console.info(`[mod:${modId}]`, ...args);
+          this.appendLog(modId, 'info', 'host', formatLogArgs(args));
+        },
+        warn: (...args) => {
+          console.warn(`[mod:${modId}]`, ...args);
+          this.appendLog(modId, 'warn', 'host', formatLogArgs(args));
+        },
+        error: (...args) => {
+          console.error(`[mod:${modId}]`, ...args);
+          this.appendLog(modId, 'error', 'host', formatLogArgs(args));
+        },
       },
     };
   }
@@ -2036,7 +3695,11 @@ export class ModManager {
         threadEventHandlers: new Set(),
         turnFinishedHandlers: new Set(),
         botEventHandlers: new Set(),
+        mcpChangeHandlers: new Set(),
+        settingChangeHandlers: new Set(),
         botPromptExtenders: new Set(),
+        threadPromptExtenders: new Set(),
+        tools: new Map(),
         rpcHandlers: new Map(),
         panels: new Map(),
         railPages: new Map(),
@@ -2049,6 +3712,7 @@ export class ModManager {
         composerBanners: new Map(),
         starting: true,
         handling: 0,
+        prompting: 0,
         version: ++this.uiVersion,
         failures: new Map(),
         running: new Set(),
@@ -2069,6 +3733,10 @@ export class ModManager {
       active.starting = false;
       this.runtimeErrors.delete(item.id);
       this.pushUi();
+
+      if (active.tools.size > 0 || active.threadPromptExtenders.size > 0) {
+        this.pushTools();
+      }
     } catch (err) {
       if (loadedDef?.onStop) {
         try {
@@ -2092,6 +3760,7 @@ export class ModManager {
       });
 
       this.store.updateRecord(item.id, {enabled: false});
+      this.appendLog(item.id, 'error', 'host', `Failed to start: ${msg}`);
       console.error(`[mod:${item.id}] failed to start:`, err);
     }
   }
@@ -2105,7 +3774,29 @@ export class ModManager {
     active.threadEventHandlers.clear();
     active.turnFinishedHandlers.clear();
     active.botEventHandlers.clear();
+    active.mcpChangeHandlers.clear();
+    active.settingChangeHandlers.clear();
     active.botPromptExtenders.clear();
+    const hadTools =
+      active.tools.size > 0 || active.threadPromptExtenders.size > 0;
+
+    active.threadPromptExtenders.clear();
+    active.tools.clear();
+
+    for (const [reqId, pending] of this.pendingPrompts) {
+      if (pending.modId !== modId) continue;
+      this.pendingPrompts.delete(reqId);
+      clearTimeout(pending.timer);
+      this.deps.uiEffect?.({
+        kind: 'dismiss-prompt',
+        modId,
+        modName: pending.modName,
+        requestId: reqId,
+      });
+
+      pending.resolve({requestId: reqId, cancelled: true});
+    }
+
     const hadUi =
       active.panels.size > 0 ||
       active.railPages.size > 0 ||
@@ -2129,12 +3820,75 @@ export class ModManager {
     active.composerBanners.clear();
 
     if (hadUi) this.pushUi();
+    if (hadTools) this.pushTools();
 
     try {
       await active.def.onStop?.();
     } catch (err) {
       console.warn(`[mod:${modId}] onStop threw:`, err);
     }
+  }
+
+  private requestPrompt(
+    modId: string,
+    active: ActiveMod,
+    kind: 'confirm' | 'pick' | 'prompt',
+    build: (requestId: string) => ModPromptRequest,
+  ): Promise<ModPromptResponseInput> {
+    if (!this.deps.promptRequest) {
+      return Promise.resolve({requestId: '', cancelled: true});
+    }
+
+    const requestId = randomUUID();
+    const request = build(requestId);
+    const actionTimer = this.actionTimerStorage.getStore();
+    active.prompting += 1;
+    actionTimer?.pause();
+
+    let finished = false;
+
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      active.prompting = Math.max(0, active.prompting - 1);
+      actionTimer?.resume();
+    };
+
+    return new Promise<ModPromptResponseInput>(
+      (resolvePromise, rejectPromise) => {
+        const timer = setTimeout(() => {
+          if (!this.pendingPrompts.delete(requestId)) return;
+          finish();
+          this.deps.uiEffect?.({
+            kind: 'dismiss-prompt',
+            modId,
+            modName: request.modName,
+            requestId,
+          });
+
+          resolvePromise({requestId, cancelled: true});
+        }, PROMPT_TIMEOUT_MS);
+
+        timer.unref?.();
+
+        this.pendingPrompts.set(requestId, {
+          modId,
+          modName: request.modName,
+          kind,
+          resolve: res => {
+            finish();
+            resolvePromise(res);
+          },
+          reject: err => {
+            finish();
+            rejectPromise(err);
+          },
+          timer,
+        });
+
+        this.deps.promptRequest?.(request);
+      },
+    );
   }
 
   private runSafe(
@@ -2179,6 +3933,13 @@ export class ModManager {
     // Deleted first so the latest failure is the last one in the map.
     active.failures.delete(key);
     active.failures.set(key, {count, error: msg});
+    this.appendLog(
+      modId,
+      'error',
+      'host',
+      `Runtime error (${String(key)}): ${msg}`,
+    );
+
     console.error(`[mod:${modId}] runtime error (${count}):`, err);
 
     if (count >= MAX_RUNTIME_ERRORS) {
