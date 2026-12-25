@@ -17,11 +17,8 @@ import type {LineCount, SharedFile} from '@n8n-werk/protocol/host-api/types';
 
 import {locateFile} from '../locate-file';
 import {mapLimit} from '../map-limit';
-import {git} from './git';
+import {git, LITERAL} from './git';
 import {localGit, localGitWithInput, withOneGitSlot} from './git-host';
-
-/** Takes the paths given to git as names, not patterns: `[id].tsx` must not also match `i.tsx`. */
-const LITERAL = '--literal-pathspecs';
 
 interface Folder {
   name: string;
