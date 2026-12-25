@@ -17,7 +17,14 @@ const run = (id: string, job: Partial<JobInfo> & {id: string}): ToolItem => ({
   input: {command: 'bash ./scripts/fake-build.sh', background: true},
   output: `[${job.id} running in the background]`,
   status: 'ok',
-  job: {state: 'running', startedAt: 0, waiting: false, output: '', ...job},
+  job: {
+    command: 'bash ./scripts/fake-build.sh',
+    state: 'running',
+    startedAt: 0,
+    waiting: false,
+    output: '',
+    ...job,
+  },
 });
 
 const call = (

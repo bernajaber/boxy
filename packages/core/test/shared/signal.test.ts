@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
-import {withTimeout} from '../../src/shared/signal.ts';
+import {unlessAborted, withTimeout} from '../../src/shared/signal.ts';
 
 test('a caller signal keeps the deadline: it still aborts on time', async () => {
   const caller = new AbortController();
@@ -30,4 +30,21 @@ test('without a caller signal it is just the deadline', async () => {
   await new Promise(r => setTimeout(r, 60));
 
   assert.equal(signal.aborted, true);
+});
+
+test('unlessAborted settles as the wait does, and rejects once the signal aborts, even before it was called', async () => {
+  const abort = new AbortController();
+  const {signal} = abort;
+  const never = new Promise<void>(() => {});
+  assert.equal(await unlessAborted(Promise.resolve(1), signal), 1);
+  await assert.rejects(
+    unlessAborted(Promise.reject(new Error('failed')), signal),
+    /failed/,
+  );
+
+  const waiting = unlessAborted(never, signal);
+  abort.abort(new Error('stopped'));
+  await assert.rejects(waiting, /stopped/);
+  await assert.rejects(unlessAborted(never, signal), /stopped/);
+  await assert.rejects(unlessAborted(Promise.resolve(1), signal), /stopped/);
 });

@@ -70,7 +70,7 @@ export function chain<C, R>(
   return run(0);
 }
 
-/** Applies the middleware's gate hooks in order. A tool's "deny" stays a deny. */
+/** Applies the middleware's gate hooks in order. A tool's "deny" stays a deny. Throws once the call's signal aborts. */
 export async function applyGates(
   middleware: readonly Middleware[],
   call: ToolCallInfo,
@@ -80,6 +80,7 @@ export async function applyGates(
 
   for (const m of middleware) {
     if (!m.gate) continue;
+    call.signal.throwIfAborted();
     const next = await m.gate(call, current);
     if (current?.decision === 'deny' && next?.decision !== 'deny') continue;
     current = next;
