@@ -147,8 +147,9 @@ export class McpManager {
     return this.connections.get(key);
   }
 
+  /** Every connection's key, and those of replaced clients that are still finishing calls. */
   keys(): string[] {
-    return [...this.connections.keys()];
+    return [...new Set([...this.connections.keys(), ...this.retired.values()])];
   }
 
   /** The connection for `key`, started if there is none or its launch changed. */
@@ -310,39 +311,42 @@ export class McpManager {
 
   /** Closes the connection and every client it had, cutting off their calls. */
   async close(key: string): Promise<void> {
-    const conn = this.connections.get(key);
-    const clients = [...this.retired].flatMap(([c, k]) => (k === key ? c : []));
-    if (conn?.client) clients.push(conn.client);
-
-    if (conn) {
-      this.connections.delete(key);
-      this.onChange();
-    }
-
-    await Promise.all(clients.map(c => c.close().catch(() => {})));
+    const retired = [...this.retired].flatMap(([c, k]) => (k === key ? c : []));
+    const clients = [this.detach(key), ...retired];
+    await Promise.all(clients.map(c => c?.close().catch(() => {})));
   }
 
   /** Makes room for a new connection. Calls already sent to a URL server still get their answer. */
   async replace(key: string): Promise<void> {
+    if (!this.connections.get(key)?.url) return this.close(key);
+    const client = this.detach(key);
+    if (client) void this.retire(key, client);
+  }
+
+  /** Forgets the connection, and takes its client so that sessions still holding it send nothing more on it. */
+  private detach(key: string): Client | undefined {
     const conn = this.connections.get(key);
-    if (!conn?.url) return this.close(key);
+    if (!conn) return undefined;
+    const {client} = conn;
+    conn.client = undefined;
     this.connections.delete(key);
     this.onChange();
-    if (conn.client) void this.retire(key, conn.client);
+
+    return client;
   }
 
   /** Stops using `client`, but lets the calls already sent on it finish: cut off, a write may have run or not. */
   private async retire(key: string, client: Client): Promise<void> {
     client.onclose = undefined;
     this.retired.set(client, key);
-    await Promise.allSettled(running.get(client) ?? []);
+    while (running.get(client)?.size)
+      await Promise.allSettled(running.get(client)!);
     this.retired.delete(client);
     await client.close().catch(() => {});
   }
 
   async closeAll(): Promise<void> {
-    const keys = new Set([...this.keys(), ...this.retired.values()]);
-    await Promise.all([...keys].map(key => this.close(key)));
+    await Promise.all(this.keys().map(key => this.close(key)));
   }
 
   private async start(

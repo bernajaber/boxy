@@ -451,6 +451,50 @@ test('a write runs once when a parallel call has to sign in again', async () => 
   assert.deepEqual({calls: oauth.calls, asked}, {calls: 2, asked: 1});
 });
 
+test('a replaced connection takes no more calls while its last one finishes', async () => {
+  const {oauth, service} = await setupSignedIn({rotateRefreshTokens: true});
+  const [conn] = await service.connections();
+  assert.ok(conn);
+  const call = () =>
+    callTool(conn, 'ping', {n: 1}, new AbortController().signal);
+
+  const running = oauth.hold('tools/call');
+  const first = call();
+  await running.reached;
+  // Saved again, but not started: this session still holds the old connection.
+  await service.handle({
+    type: 'mcp.save',
+    name: 'gated',
+    config: {url: oauth.url},
+  });
+
+  assert.match((await call()).output, /isn't connected/);
+  running.release();
+  assert.match((await first).output, /^pong/);
+  assert.equal(oauth.calls, 1);
+});
+
+for (const how of ['mcp.remove', 'mcp.setDisabled', 'close'] as const)
+  test(`${how} cuts off a call whose server was saved but not started again`, async () => {
+    const {oauth, service} = await setupSignedIn({rotateRefreshTokens: true});
+    const running = oauth.hold('tools/call');
+    const call = service.callToolRaw('gated', 'ping', {n: 1});
+    await running.reached;
+    await service.handle({
+      type: 'mcp.save',
+      name: 'gated',
+      config: {url: oauth.url},
+    });
+
+    if (how === 'close') await service.close();
+    else if (how === 'mcp.remove')
+      await service.handle({type: how, name: 'gated'});
+    else await service.handle({type: how, name: 'gated', disabled: true});
+
+    assert.match((await call).error ?? '', /may have run/);
+    running.release();
+  });
+
 for (const type of ['mcp.signOut', 'mcp.remove'] as const)
   test(`${type} cuts off a running call, also on a client a sign-in replaced`, async () => {
     const {oauth, service} = await setupSignedIn({rotateRefreshTokens: true});

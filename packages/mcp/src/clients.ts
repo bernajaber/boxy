@@ -96,9 +96,10 @@ export function importSignInFile(
     McpSignInClient,
     ImportedClient,
   ][]) {
-    const before = importedClient(store, name);
+    // Without an imported client, sign-ins used n8n's own.
+    const before = importedClient(store, name) ?? BUILTIN_CLIENTS[name];
     store.set(clientKey(name), JSON.stringify(client));
-    if (before && before.client_id !== client.client_id)
+    if (before.client_id !== client.client_id)
       store.set(clientAuthKey(name), null);
   }
 

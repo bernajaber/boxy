@@ -1217,11 +1217,13 @@ export class McpService {
     await Promise.all(
       this.manager
         .keys()
-        .filter(
-          k =>
-            this.visible(k, project) &&
-            this.manager.get(k)?.hash !== wanted.get(k),
-        )
+        .filter(k => {
+          if (!this.visible(k, project)) return false;
+          const conn = this.manager.get(k);
+
+          // Without a connection, only a replaced client is left, finishing its calls.
+          return !wanted.has(k) || (conn && conn.hash !== wanted.get(k));
+        })
         .map(k => this.manager.close(k)),
     );
 

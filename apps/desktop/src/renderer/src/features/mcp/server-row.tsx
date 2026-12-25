@@ -161,6 +161,14 @@ export function ServerRow({
     s.client && signInFile && !signInFile.available.includes(s.client),
   );
 
+  // A server that is off can't sign in with it.
+  const takesClient = Boolean(
+    s.client && signInFile && s.state !== 'disabled' && s.state !== 'untrusted',
+  );
+
+  const hasMenu =
+    !trailing && !readOnly && (takesClient || hasMenuItems(s, actions));
+
   const n8nOnly = isN8nOnlyClient(s.client, signInFile?.imported)
     ? s.client
     : undefined;
@@ -335,7 +343,7 @@ export function ServerRow({
           </Button>
         )}
         {trailing}
-        {!trailing && !readOnly && hasMenuItems(s, actions) && (
+        {hasMenu && (
           <DropdownMenu>
             <DropdownMenuTrigger
               render={
@@ -368,8 +376,8 @@ export function ServerRow({
                   Sign out
                 </DropdownMenuItem>
               )}
-              {s.client && signInFile && (
-                <DropdownMenuItem onClick={() => setOpen('sign-in-file')}>
+              {takesClient && (
+                <DropdownMenuItem onClick={() => toggleOpen('sign-in-file')}>
                   <KeyIcon size={13} />
                   Use your own OAuth client
                 </DropdownMenuItem>
