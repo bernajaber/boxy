@@ -630,8 +630,14 @@ test(
     );
 
     execFileSync('/usr/bin/plutil', ['-convert', 'binary1', itermPath]);
-    // Its first start on a machine can take longer than the app waits for it.
-    execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', '1']);
+    // The first load of fonts and colours on a machine can take longer than the app waits for them.
+    execFileSync('/usr/bin/osascript', [
+      '-l',
+      'JavaScript',
+      '-e',
+      "ObjC.import('AppKit'); $.NSFont.fontWithNameSize('Menlo-Regular', 16); $.NSColor.blackColor.colorUsingColorSpace($.NSColorSpace.sRGBColorSpace); 1",
+    ]);
+
     const iterm = await read({}, 'darwin');
     assert.deepEqual(iterm, {
       source: 'iTerm2',
