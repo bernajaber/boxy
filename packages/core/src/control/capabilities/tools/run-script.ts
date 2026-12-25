@@ -544,7 +544,8 @@ export function runScriptTool(options: RunScriptOptions = {}) {
 
           if (!tool || typeof tool.run !== 'function') {
             throw new Error(
-              `Unknown tool "${toolName}" in namespace "${namespace}". Available: ${Object.keys(ns.tools).join(', ')}`,
+              ns.problem?.() ??
+                `Unknown tool "${toolName}" in namespace "${namespace}". Available: ${Object.keys(ns.tools).join(', ')}`,
             );
           }
 

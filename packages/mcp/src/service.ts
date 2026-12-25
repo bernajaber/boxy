@@ -812,6 +812,13 @@ export class McpService {
             return tools;
           },
           ...(conn.state === 'starting' && {ready: () => conn.ready}),
+          problem: () => {
+            const status = this.server(conn.server, project);
+
+            return status && status.state !== 'connected'
+              ? stateLine(status)[0]?.slice(2)
+              : undefined;
+          },
           refresh: async targeted => conn.refreshTools?.(targeted),
           displayName: tool => mcpToolName(conn.server, tool),
         };
@@ -861,7 +868,7 @@ export class McpService {
         }
       : undefined;
 
-    const lines = this.view(project).servers.flatMap(s => {
+    const stateLine = (s: McpServerStatus): string[] => {
       if (!picked(s.name)) return [];
 
       switch (s.state) {
@@ -894,7 +901,10 @@ export class McpService {
         default:
           return [`- ${s.name}: connecting`];
       }
-    });
+    };
+
+    const stateLines = () => this.view(project).servers.flatMap(stateLine);
+    const lines = stateLines();
 
     if (lines.length === 0)
       return {tools: {}, deferred, liveDeferred, ...(onChange && {onChange})};
@@ -914,7 +924,7 @@ export class McpService {
             if (waitMs > 0)
               await withinBudget(liveDeferred().map(ns => ns.refresh?.(false)));
 
-            return lines.join('\n');
+            return stateLines().join('\n');
           },
         },
       ],
