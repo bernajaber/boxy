@@ -1,4 +1,4 @@
-import {readdir, realpath, rm, stat} from 'node:fs/promises';
+import {readdir, realpath, rm, rmdir, stat} from 'node:fs/promises';
 import {join, resolve, sep} from 'node:path';
 
 import {DEFAULT_ARCHIVE_RETENTION_DAYS} from '@n8n-werk/protocol';
@@ -9,7 +9,6 @@ import {deleteThreadBlobs} from '../data/blob-sync';
 import {sweepOrphanPreviewAssets} from '../data/optimize-storage';
 import type {DocumentStore} from '../data/storage';
 import {VIEW_STATE_DOC} from '../view-state';
-import {holdsUnsavedWork} from '../worktrees/unsaved-work';
 
 /** Archived threads older than this are automatically purged along with their blobs and orphaned worktrees. */
 export const ARCHIVE_RETENTION_DAYS = DEFAULT_ARCHIVE_RETENTION_DAYS;
@@ -349,30 +348,25 @@ async function sweepOrphanThreadFiles(
   return removed;
 }
 
-/** Whether a thread still works in this worktree, or any project has a checkout inside its folder. */
-async function isInUse(
-  ctx: AppContext,
-  worktreeId: string,
-  dir: string,
-): Promise<boolean> {
-  if (ctx.store.threads.some(t => t.worktreeId === worktreeId)) return true;
-  const real = (path: string) => realpath(path).catch(() => resolve(path));
-  const root = await real(dir);
-
-  for (const project of ctx.store.projects) {
-    for (const wt of project.worktrees ?? []) {
-      if ((wt.placement ?? 'local') !== 'local') continue;
-
-      for (const repo of wt.repos) {
-        const path = await real(repo.path);
-        if (path === root || path.startsWith(root + sep)) return true;
-      }
-    }
-  }
+/** Whether there's anything but folders in `dir`, at any depth. */
+async function holdsFiles(dir: string): Promise<boolean> {
+  const entries = await readdir(dir, {withFileTypes: true});
+  if (entries.some(e => !e.isDirectory())) return true;
+  for (const e of entries) if (await holdsFiles(join(dir, e.name))) return true;
 
   return false;
 }
 
+/** Deletes a tree of empty folders. `rmdir` refuses one that got a file in the meantime, which `rm` would delete. */
+async function removeEmptyTree(dir: string): Promise<void> {
+  for (const name of await readdir(dir)) await removeEmptyTree(join(dir, name));
+  await rmdir(dir);
+}
+
+/**
+ * Clears what closed worktrees leave in the data folder. A folder with files in it stays, record or not: the record can
+ * be what was lost (a save that failed on a full disk), and git can't tell for sure that nothing in it matters.
+ */
 async function sweepOrphanWorktreeDirs(
   ctx: AppContext,
   liveProjects: Set<string>,
@@ -398,16 +392,14 @@ async function sweepOrphanWorktreeDirs(
         if (liveWorktrees.has(`${projectId}/${wtId}`)) continue;
         const wtDir = join(projectDir, wtId);
         if (!(await isOlderThan(wtDir, orphanCutoff))) continue;
-        // The record can be what's missing (a failed save), or the folder can be in use under another worktree's id.
-        if (await isInUse(ctx, wtId, wtDir)) continue;
 
-        if (await holdsUnsavedWork(wtDir)) {
-          console.warn(`Kept orphaned worktree with unsaved work: ${wtDir}`);
-          continue;
+        try {
+          if (await holdsFiles(wtDir)) continue;
+          await removeEmptyTree(wtDir);
+          removed++;
+        } catch {
+          // Unreadable, or in use again.
         }
-
-        await rm(wtDir, {recursive: true, force: true});
-        removed++;
       }
 
       if (!liveProjects.has(projectId)) {
