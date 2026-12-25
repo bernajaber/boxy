@@ -45,6 +45,8 @@ export interface ThreadMeta {
   workspaceGroupId?: string;
   /** Null for Local. */
   worktreeId: string | null;
+  /** The branch of the worktree it worked in, when that was removed while the thread was archived. */
+  formerBranch?: string;
   /** Where it runs: this computer, or a cloud machine. */
   placement: 'local' | 'cloud';
   /** The cloud thread's box, once it has one. */

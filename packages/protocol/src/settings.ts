@@ -370,8 +370,8 @@ export const SettingsView = z.object({
 });
 export type SettingsView = z.infer<typeof SettingsView>;
 
-/** Default number of days archived threads are kept before being permanently deleted. */
-export const DEFAULT_ARCHIVE_RETENTION_DAYS = 3;
+/** Default number of days archived threads are kept before being permanently deleted; 0 keeps them until the user deletes them. */
+export const DEFAULT_ARCHIVE_RETENTION_DAYS = 0;
 
 const apiKey = text(4096);
 const url = text(2048);
