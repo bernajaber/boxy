@@ -126,8 +126,9 @@ async function setup(t: TestContext) {
   t.after(async () => {
     // A failed test leaves git waiting in them.
     for (const open of gates) open();
-    await host.dispose(0);
-    rmSync(dir, {recursive: true, force: true});
+    await host.dispose();
+    // A snapshot of a finished turn may still be written.
+    rmSync(dir, {recursive: true, force: true, maxRetries: 10});
   });
 
   const {handlers: h, context: ctx} = host;
@@ -631,6 +632,57 @@ test('a message that waited for a change in line goes out after one that came in
   await until(() => s.turns(s.inFeat) === 1, 'the turn ends');
 });
 
+test('what a bot sends or resumes during a pull does not send what a stopped turn left waiting', async t => {
+  const s = await setup(t);
+  const message = {text: 'Edit a.txt', attachments: []};
+  const resumed = s.thread('resumed');
+
+  for (const id of [s.inLocal, resumed]) {
+    s.ctx.queue.add(id, message, {hold: true});
+    s.ctx.queue.setBotQueuePaused(id, false);
+  }
+
+  s.ctx.queue.addBotMessage(resumed, message);
+  const hook = s.hook('post-merge');
+  const pull = s.h.pullCurrent(s.projectId);
+  await hook.reached();
+  s.ctx.queue.addBotMessage(s.inLocal, message);
+  s.ctx.queue.setBotQueuePaused(resumed, false);
+  hook.open();
+  await pull;
+
+  for (const id of [s.inLocal, resumed]) {
+    assert.equal(s.ctx.queue.list(id).length, 2);
+    assert.ok(!s.ctx.isStartingTurn(id));
+  }
+});
+
+test('a change that waited in line leaves alone what waits for room or for the user', async t => {
+  const s = await setup(t);
+  const other = s.thread('other');
+  let working = true;
+  const status = s.ctx.threads.status.bind(s.ctx.threads);
+  s.ctx.threads.status = id =>
+    id === other && working ? 'running' : status(id);
+
+  s.ctx.threads.lastTurnStatus = () => 'context-full';
+
+  // As a bot's trigger does.
+  s.ctx.queue.add(
+    s.inLocal,
+    {text: 'Edit a.txt', attachments: []},
+    {hold: true},
+  );
+
+  assert.ok((await s.h.pullCurrent(s.projectId)).queued);
+  working = false;
+  s.ctx.gitQueue.check();
+  await until(() => s.ctx.gitQueue.list().length === 0, 'the pull runs');
+  assert.ok(existsSync(join(s.work, 'b.txt')));
+  assert.equal(s.ctx.queue.list(s.inLocal).length, 1);
+  assert.ok(!s.ctx.isStartingTurn(s.inLocal));
+});
+
 test('messages that waited for a change in line go out one after the other', async t => {
   const s = await setup(t);
   let working = true;
@@ -650,6 +702,34 @@ test('messages that waited for a change in line go out one after the other', asy
   working = false;
   s.ctx.gitQueue.check();
   await until(() => s.turns(s.inFeat) === 2, 'both turns end');
+});
+
+test('an update asks the remote once, at once or after waiting in line', async t => {
+  const s = await setup(t);
+  const [remote, asked] = [join(s.dir, 'remote'), join(s.dir, 'asked')];
+  writeFileSync(
+    remote,
+    `#!/bin/sh\necho asked >> '${asked}'\nexec git-upload-pack "$@"\n`,
+    {mode: 0o755},
+  );
+
+  git(s.work, 'config', 'remote.origin.uploadpack', remote);
+  const update = async () =>
+    s.h.syncWorktree(s.projectId, s.feat, {strategy: 'merge', commit: false});
+
+  await update();
+  assert.equal(readFileSync(asked, 'utf8'), 'asked\n');
+
+  let working = true;
+  const status = s.ctx.threads.status.bind(s.ctx.threads);
+  s.ctx.threads.status = id =>
+    id === s.inFeat && working ? 'running' : status(id);
+
+  assert.ok((await update()).queued);
+  working = false;
+  s.ctx.gitQueue.check();
+  await until(() => s.ctx.gitQueue.list().length === 0, 'the update runs');
+  assert.equal(readFileSync(asked, 'utf8'), 'asked\nasked\n');
 });
 
 test('an update whose worktree is removed while origin is asked says that it is gone', async t => {

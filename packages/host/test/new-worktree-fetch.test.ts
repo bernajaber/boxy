@@ -80,8 +80,9 @@ async function setup(t: TestContext) {
 
   t.after(async () => {
     writeFileSync(answer, '');
-    await host.dispose(0);
-    rmSync(dir, {recursive: true, force: true});
+    await host.dispose();
+    // A snapshot of a finished turn may still be written.
+    rmSync(dir, {recursive: true, force: true, maxRetries: 10});
   });
 
   const {handlers: h, context: ctx} = host;

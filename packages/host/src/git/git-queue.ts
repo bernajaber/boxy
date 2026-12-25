@@ -24,8 +24,6 @@ export interface GitQueueDeps {
   /** The queue changed: a job was added, started, removed or finished. */
   onChanged(): void;
   onFinished(outcome: GitJobOutcome): void;
-  /** A place's last job finished: messages its threads held back can go out. */
-  onReleased(place: GitPlace): void;
   /** Nothing holds the thread's messages any more. */
   onFree(threadId: string): void;
 }
@@ -152,9 +150,6 @@ export class GitQueue {
     if (!entry || entry.job.running) return;
     this.entries = this.entries.filter(e => e !== entry);
     this.deps.onChanged();
-
-    for (const place of jobPlaces(entry.job))
-      if (!this.pending(place)) this.deps.onReleased(place);
     this.goOn();
   }
 
@@ -168,6 +163,8 @@ export class GitQueue {
       for (const threadId of this.deps.busy(place)) {
         if (seen.has(threadId)) continue;
         seen.add(threadId);
+        // What waits in it goes on after the change, as the user stopped the turn only for that.
+        this.held.add(threadId);
         this.deps.cancel(threadId);
       }
     }
@@ -216,9 +213,6 @@ export class GitQueue {
     this.entries = this.entries.filter(e => e !== entry);
     this.deps.onFinished({job: {...entry.job, running: false}, result, error});
     this.deps.onChanged();
-
-    for (const place of jobPlaces(entry.job))
-      if (!this.pending(place)) this.deps.onReleased(place);
     this.goOn();
   }
 }
