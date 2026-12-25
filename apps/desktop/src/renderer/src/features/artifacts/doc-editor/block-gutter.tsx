@@ -329,7 +329,7 @@ function MenuBtn({
       onClick={onClick}
       className={
         danger
-          ? 'flex w-full cursor-pointer items-center gap-2 px-2.5 py-1 type-small text-danger-ink hover:bg-floor-hover disabled:opacity-40'
+          ? 'flex w-full cursor-pointer items-center gap-2 px-2.5 py-1 type-small text-danger hover:bg-floor-hover disabled:opacity-40'
           : 'flex w-full cursor-pointer items-center gap-2 px-2.5 py-1 type-small text-ink hover:bg-floor-hover disabled:cursor-default disabled:opacity-35'
       }
     >

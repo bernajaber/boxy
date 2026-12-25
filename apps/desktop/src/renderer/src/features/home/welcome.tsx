@@ -432,7 +432,7 @@ export function Welcome({
             {tab === 'bot' && <BotPanel onCreateBot={onCreateBot} />}
 
             {error && (
-              <div className="mt-3 rounded-md bg-danger-soft px-3 py-2 text-[12px] text-danger">
+              <div className="mt-3 rounded-md bg-error-soft px-3 py-2 text-[12px] text-danger">
                 {error}
               </div>
             )}
