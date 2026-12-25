@@ -4,15 +4,25 @@ export function copyReplySelection(event: ClipboardEvent): void {
   if (event.defaultPrevented || !event.clipboardData || !selection?.rangeCount)
     return;
   const range = selection.getRangeAt(0);
+  if (range.collapsed) return;
+
   const common = range.commonAncestorContainer;
   const el = common instanceof Element ? common : common.parentElement;
+  const inReply = Boolean(el?.closest('[data-quote="reply"]'));
+  const startEl =
+    range.startContainer instanceof Element
+      ? range.startContainer
+      : range.startContainer.parentElement;
+
+  // Triple-clicking a trailing code block at the end of a reply can land endContainer at
+  // offset 0 of the reply footer (outside [data-quote="reply"]); still allow the single-code check.
+  const trailingReplyEdge =
+    !inReply &&
+    range.endOffset === 0 &&
+    Boolean(startEl?.closest('[data-quote="reply"]'));
 
   // Keep native copy outside a single reply, for code on its own and for spreadsheet cells.
-  if (
-    range.collapsed ||
-    !el?.closest('[data-quote="reply"]') ||
-    el.closest('code, pre, table')
-  )
+  if ((!inReply && !trailingReplyEdge) || el?.closest('code, pre, table'))
     return;
 
   const box = document.createElement('div');
@@ -22,9 +32,11 @@ export function copyReplySelection(event: ClipboardEvent): void {
   // cloneContents leaves out the common ancestor, e.g. the list around two selected items.
   // Keep a whole link or bold phrase, but don't wrap a word taken out of it.
   if (
-    el.matches('ol, ul') ||
-    (el.matches('a, strong, em, del, h1, h2, h3, h4, h5, h6, blockquote') &&
-      range.toString() === el.textContent)
+    inReply &&
+    el &&
+    (el.matches('ol, ul') ||
+      (el.matches('a, strong, em, del, h1, h2, h3, h4, h5, h6, blockquote') &&
+        range.toString() === el.textContent))
   ) {
     const wrapper = el.cloneNode(false) as Element;
     wrapper.append(fragment);
@@ -36,30 +48,75 @@ export function copyReplySelection(event: ClipboardEvent): void {
   for (const button of box.querySelectorAll('button')) button.remove();
   if (!box.childElementCount) return;
 
-  // A selection can clip several nested lists. Walk up its left edge, then match
-  // each starting number to the cloned lists in document order (outermost first).
-  const starts: number[] = [];
+  if (inReply) {
+    // A selection can clip several nested lists. Walk up its left edge, then match
+    // each starting number to the cloned lists in document order (outermost first).
+    const starts: number[] = [];
 
-  for (
-    let n: Node | null = range.startContainer;
-    n && n !== el;
-    n = n.parentNode
-  ) {
-    const list = n.parentElement;
-    if (n instanceof HTMLLIElement && list instanceof HTMLOListElement)
-      starts.unshift(list.start + Array.from(list.children).indexOf(n));
+    for (
+      let n: Node | null = range.startContainer;
+      n && n !== el;
+      n = n.parentNode
+    ) {
+      const list = n.parentElement;
+      if (n instanceof HTMLLIElement && list instanceof HTMLOListElement)
+        starts.unshift(list.start + Array.from(list.children).indexOf(n));
+    }
+
+    const lists = box.querySelectorAll('ol');
+    starts.forEach((start, i) => {
+      if (lists[i]) lists[i].start = start;
+    });
   }
 
-  const lists = box.querySelectorAll('ol');
-  starts.forEach((start, i) => {
-    if (lists[i]) lists[i].start = start;
-  });
+  // Triple-clicking or dragging past a code block's edge can land the range boundary on an
+  // adjacent empty element, lifting commonAncestorContainer out of <pre>/<code>. Keep plain code.
+  const code = singleCode(box);
+
+  if (code) {
+    const text = code.textContent;
+    if (!text) return;
+    event.preventDefault();
+    event.clipboardData.setData('text/plain', text);
+    event.clipboardData.setData(
+      'text/html',
+      inReply ? box.innerHTML : code.outerHTML,
+    );
+
+    return;
+  }
+
+  if (!inReply) return;
 
   const text = markdown(box).replace(/^\n+|\n+$/g, '');
   if (!text) return;
   event.preventDefault();
   event.clipboardData.setData('text/plain', text);
   event.clipboardData.setData('text/html', box.innerHTML);
+}
+
+/** Returns the sole code/pre element if every non-empty text node in `box` lives inside it. */
+function singleCode(box: Element): Element | null {
+  const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+  let target: Element | null = null;
+
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (!n.textContent?.trim()) continue;
+    const host =
+      n.parentElement?.closest('pre') ?? n.parentElement?.closest('code');
+
+    if (!host) return null;
+    if (!target) target = host;
+    else if (target !== host) return null;
+  }
+
+  if (!target) return null;
+
+  for (const el of box.querySelectorAll('input, hr, br')) {
+    if (!target.contains(el)) return null;
+  }
+
+  return target;
 }
 
 /** Render only the clipped fragment, not the whole reply. Block boundaries aren't in Range.toString(). */

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -600,5 +601,299 @@ test('export scrubs secrets from attachment and page filenames, disambiguates co
       'utf8',
     ),
     '<p>page</p>',
+  );
+});
+
+function initGitRepo(dir: string, remoteUrl?: string) {
+  mkdirSync(dir, {recursive: true});
+  const run = (...args: string[]) =>
+    execFileSync('git', args, {cwd: dir, stdio: 'ignore'});
+
+  run('init', '-q', '-b', 'main');
+  run(
+    '-c',
+    'user.email=a@b',
+    '-c',
+    'user.name=a',
+    'commit',
+    '-q',
+    '--allow-empty',
+    '-m',
+    'init',
+  );
+
+  if (remoteUrl) run('remote', 'add', 'origin', remoteUrl);
+}
+
+test('bundle export records canonical origin remote without credentials and openThreadImport matches local workspaces', async () => {
+  const {WorkspaceStore} = await import('../src/stores/workspace-store.ts');
+  const {SettingsStore} = await import('../src/stores/settings-store.ts');
+  const {bundleHandlers} = await import('../src/handlers/bundle-handlers.ts');
+  const {readThreadBundle} = await import('../src/thread-bundle/import.ts');
+
+  // Conveyor-style checkout cloned with an embedded token.
+  const ciHome = mkdtempSync(path.join(tmpdir(), 'loop-ci-'));
+  const ciRepo = path.join(ciHome, 'checkout');
+  initGitRepo(
+    ciRepo,
+    'https://x-access-token:ghs_secret_token@github.com/n8n-io/n8n.git',
+  );
+
+  const ciStore = await WorkspaceStore.open(null, path.join(ciHome, 'data'));
+  const ciSettings = await SettingsStore.open(
+    testEnv(path.join(ciHome, 'data')),
+  );
+
+  const ciProject = ciStore.createProject({
+    name: 'checkout',
+    sources: [{kind: 'folder', path: ciRepo}],
+  });
+
+  const ciThread = ciStore.createThread(ciProject.id, 'Fix Send and Wait');
+  await ciStore.saveThread(ciThread.id, {
+    history: [{role: 'user', content: 'investigate timeout'}],
+    events: [ev({type: 'turn.started', text: 'investigate timeout', at: 1})],
+  });
+
+  const ciHandlers = bundleHandlers({
+    store: ciStore,
+    settings: ciSettings,
+    catalog: {} as never,
+    mcp: {view: () => ({servers: []})} as never,
+    memory: {get: async () => undefined} as never,
+    threads: {flush: async () => {}} as never,
+    env: {
+      homeDir: ciHome,
+      dataDir: path.join(ciHome, 'data'),
+      app: {version: '0.2.0'},
+    },
+  } as never);
+
+  const prepared = await ciHandlers.prepareThreadExport(ciThread.id);
+  const bytes = await ciHandlers.readThreadExport(prepared.token);
+  const exported = readThreadBundle(bytes, 'devhub');
+
+  assert.equal(exported.manifest.repos.length, 1);
+  assert.equal(exported.manifest.repos[0]?.remote, 'github.com/n8n-io/n8n');
+  assert.ok(
+    !new TextDecoder()
+      .decode(exported.files.get('manifest.json'))
+      .includes('ghs_secret_token'),
+    'remote credentials must never appear in manifest',
+  );
+
+  // User's desktop: DevHub is active, n8n is another local workspace, plus a bot project on n8n.
+  const userHome = mkdtempSync(path.join(tmpdir(), 'loop-user-'));
+  const devhubDir = path.join(userHome, 'devhub');
+  const n8nDir = path.join(userHome, 'n8n');
+  initGitRepo(devhubDir, 'git@github.com:n8n-io/devhub.git');
+  initGitRepo(n8nDir, 'git@github.com:n8n-io/n8n.git');
+
+  const userStore = await WorkspaceStore.open(
+    null,
+    path.join(userHome, 'data'),
+  );
+
+  userStore.createProject({
+    name: 'DevHub',
+    sources: [{kind: 'folder', path: devhubDir}],
+  });
+
+  const n8n = userStore.createProject({
+    name: 'n8n',
+    sources: [{kind: 'folder', path: n8nDir}],
+  });
+
+  const botProject = userStore.createProject({
+    name: 'Bot on n8n',
+    sources: [{kind: 'folder', path: n8nDir}],
+  });
+
+  botProject.botId = 'bot-1';
+
+  const userSettings = {
+    model: () => undefined,
+    modelFor: () => ({id: 'mine', name: 'My model'}),
+  } as never;
+
+  const userHandlers = bundleHandlers({
+    store: userStore,
+    settings: userSettings,
+    env: {
+      homeDir: userHome,
+      desktop: {takeDevHubImport: async () => bytes},
+    },
+    activate: () => {},
+  } as never);
+
+  // Unique match: n8n matches even though DevHub is active; bot project is ignored.
+  const preview = await userHandlers.openThreadImport('devhub');
+  assert.ok(preview);
+  assert.deepEqual(preview.matchedProjectIds, [n8n.id]);
+  await userHandlers.discardThreadImport(preview.token);
+
+  // Ambiguous match: adding a second local checkout of n8n returns both IDs.
+  const n8nSecondDir = path.join(userHome, 'n8n-second');
+  initGitRepo(n8nSecondDir, 'https://github.com/N8N-IO/n8n.git');
+  const n8nSecond = userStore.createProject({
+    name: 'n8n (second)',
+    sources: [{kind: 'folder', path: n8nSecondDir}],
+  });
+
+  const ambiguous = await userHandlers.openThreadImport('devhub');
+  assert.ok(ambiguous);
+  assert.deepEqual(ambiguous.matchedProjectIds, [n8n.id, n8nSecond.id]);
+  await userHandlers.discardThreadImport(ambiguous.token);
+});
+
+test('matchImportProjects handles legacy bundles without remote, unmatched repos, and multi-repo bundles', async () => {
+  const {matchImportProjects} = await import('../src/thread-bundle/import.ts');
+  const project = (
+    id: string,
+    remotes: (string | null)[],
+    extra?: {botId?: string; problem?: string | null},
+  ) =>
+    ({
+      id,
+      name: id,
+      botId: extra?.botId,
+      sources: remotes.map((remote, i) => ({
+        id: `s${i}`,
+        kind: 'folder' as const,
+        name: `f${i}`,
+        path: `/tmp/${id}/${i}`,
+        problem: extra?.problem ?? null,
+        repo: {remote, defaultBranch: 'main'},
+      })),
+      worktrees: [],
+      createdAt: 0,
+      cloud: null,
+    }) as never;
+
+  const projects = [
+    project('devhub', ['github.com/n8n-io/devhub']),
+    project('n8n', ['github.com/n8n-io/n8n']),
+    project('mono', ['github.com/n8n-io/n8n', 'github.com/n8n-io/werk']),
+    project('broken', ['github.com/n8n-io/n8n'], {problem: 'Folder missing'}),
+    project('bot', ['github.com/n8n-io/n8n'], {botId: 'b1'}),
+  ];
+
+  // Legacy bundle (no remote): returns no match so UI requires an explicit choice.
+  assert.deepEqual(
+    matchImportProjects(projects, [
+      {folder: '$project', branch: 'main', commit: 'abc1234'},
+    ]),
+    [],
+  );
+
+  // Unknown repo: returns no match.
+  assert.deepEqual(
+    matchImportProjects(projects, [
+      {
+        folder: '$project',
+        branch: 'main',
+        commit: 'abc1234',
+        remote: 'github.com/other/repo',
+      },
+    ]),
+    [],
+  );
+
+  // Multi-repo bundle matches only when folder positions match $project / $project2.
+  assert.deepEqual(
+    matchImportProjects(projects, [
+      {
+        folder: '$project',
+        branch: 'main',
+        commit: 'abc1234',
+        remote: 'github.com/n8n-io/n8n',
+      },
+      {
+        folder: '$project2',
+        branch: 'main',
+        commit: 'def5678',
+        remote: 'git@github.com:n8n-io/werk.git',
+      },
+    ]),
+    ['mono'],
+  );
+
+  // Reversed folder order does not match because $project would resolve to the wrong repo.
+  assert.deepEqual(
+    matchImportProjects(
+      [
+        project('reversed', [
+          'github.com/n8n-io/werk',
+          'github.com/n8n-io/n8n',
+        ]),
+      ],
+      [
+        {
+          folder: '$project',
+          branch: 'main',
+          commit: 'abc1234',
+          remote: 'github.com/n8n-io/n8n',
+        },
+      ],
+    ),
+    [],
+  );
+
+  // Single-label SSH host identities match cleanly.
+  assert.deepEqual(
+    matchImportProjects(
+      [project('internal', ['gitlab/team/repo'])],
+      [
+        {
+          folder: '$project',
+          branch: 'main',
+          commit: 'abc1234',
+          remote: 'gitlab/team/repo',
+        },
+      ],
+    ),
+    ['internal'],
+  );
+
+  // Worktree export records both the worktree ($project) and its source checkout ($project2) with the same remote;
+  // restorePaths maps extra slots back to folder 0, so a single-folder checkout of that repo still matches.
+  assert.deepEqual(
+    matchImportProjects(
+      [project('n8n', ['github.com/n8n-io/n8n'])],
+      [
+        {
+          folder: '$project',
+          branch: 'fix/wt',
+          commit: 'abc1234',
+          remote: 'github.com/n8n-io/n8n',
+        },
+        {
+          folder: '$project2',
+          branch: 'main',
+          commit: 'def5678',
+          remote: 'github.com/n8n-io/n8n',
+        },
+      ],
+    ),
+    ['n8n'],
+  );
+
+  // Multi-digit placeholders such as $project10 are accepted.
+  const tenRemotes = Array.from(
+    {length: 10},
+    (_, i) => `github.com/n8n-io/repo-${i + 1}`,
+  );
+
+  assert.deepEqual(
+    matchImportProjects(
+      [project('ten', tenRemotes)],
+      tenRemotes.map((remote, i) => ({
+        folder: i === 0 ? '$project' : `$project${i + 1}`,
+        branch: 'main',
+        commit: 'abc1234',
+        remote,
+      })),
+    ),
+    ['ten'],
   );
 });

@@ -37,9 +37,22 @@ function readCache<T>(key: string): T | null {
     const raw = localStorage.getItem(key);
     if (!raw) return null;
     const last = parsed.get(key);
-    if (last?.raw === raw) return last.value as T;
+
+    if (last?.raw === raw) {
+      parsed.delete(key);
+      parsed.set(key, last);
+
+      return last.value as T;
+    }
+
     const value = JSON.parse(raw) as T;
+    parsed.delete(key);
     parsed.set(key, {raw, value});
+
+    if (parsed.size > 64) {
+      const oldest = parsed.keys().next().value;
+      if (oldest !== undefined) parsed.delete(oldest);
+    }
 
     return value;
   } catch {

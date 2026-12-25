@@ -37,6 +37,7 @@ import {Input} from '@/components/ui/input';
 import {Switch} from '@/components/ui/switch';
 import {host, local as localApi} from '@/lib/host';
 import {KEEP_AWAKE_MODES, setKeepAwake, useKeepAwake} from '@/lib/keep-awake';
+import {platformUi} from '@/lib/platform';
 
 import {NETWORK_OPTIONS, POLICIES} from './policies';
 import {useProjects} from './use-projects';
@@ -300,9 +301,9 @@ export function AgentTab({
           <SettingsRow
             title="Sandbox commands"
             description={
-              host.platform === 'linux' && localApi()
-                ? 'Requires Bubblewrap and user namespaces. Commands use workspace and approved folders, with private home and temp folders. Full access bypasses isolation.'
-                : 'Limit local shell commands to the workspace and temp folders with the OS sandbox. Full access threads always run unsandboxed.'
+              localApi()
+                ? platformUi(host.platform).localSandboxDescription
+                : platformUi('darwin').localSandboxDescription
             }
           >
             <Switch

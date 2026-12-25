@@ -33,9 +33,11 @@ function makeMod(
     status: 'active',
     errorCount: 0,
     permissions: [],
+    settings: [],
     secrets: [],
     hasHost: true,
     rpcMethods: [],
+    tools: [],
     files: [],
     ...overrides,
   };

@@ -96,6 +96,60 @@ export function HtmlCommentView({
   selected,
 }: ReactNodeViewProps) {
   const content = String(node.attrs.content ?? '');
+  const hasNewline = content.includes('\n');
+  const [keepMultiline, setKeepMultiline] = useState(hasNewline);
+  const isMultiline = hasNewline || keepMultiline;
+  const lineCount = hasNewline ? content.split('\n').length : 1;
+
+  if (isMultiline) {
+    return (
+      <NodeViewWrapper className="my-2" contentEditable={false}>
+        <div
+          className={cn(
+            'rounded-[6px] border border-dashed border-hairline bg-surface-card/40 px-2.5 py-1.5 text-[12px] text-muted-soft transition-colors',
+            selected && 'border-accent/60 ring-1 ring-accent/40',
+          )}
+        >
+          <div className="mb-1 flex items-center gap-1.5">
+            <MessageSquareCodeIcon size={12} className="shrink-0" />
+            <span className="font-mono text-[11px] opacity-70">comment</span>
+            <button
+              type="button"
+              title="Delete comment"
+              onClick={() => deleteNode()}
+              className="ml-auto flex size-4 cursor-pointer items-center justify-center rounded text-muted-soft hover:text-ink"
+            >
+              <Trash2Icon size={11} />
+            </button>
+          </div>
+          <textarea
+            value={content}
+            rows={Math.max(2, Math.min(10, lineCount))}
+            spellCheck={false}
+            placeholder="HTML comment…"
+            onChange={e => {
+              const next = e.target.value;
+              if (next.includes('\n')) setKeepMultiline(true);
+              updateAttributes({content: next});
+            }}
+            onBlur={() => {
+              if (!content.includes('\n')) setKeepMultiline(false);
+            }}
+            onKeyDown={e => {
+              if (e.key === 'Escape' || isShortcut('submit-field', e)) {
+                e.preventDefault();
+                insertParagraphAfterNode(editor, getPos);
+              } else if (e.key === 'Backspace' && content === '') {
+                e.preventDefault();
+                deleteNode();
+              }
+            }}
+            className="block w-full resize-none bg-transparent font-mono text-[12px] leading-[1.55] text-muted-ink outline-none focus:text-ink"
+          />
+        </div>
+      </NodeViewWrapper>
+    );
+  }
 
   return (
     <NodeViewWrapper className="my-2" contentEditable={false}>
@@ -135,6 +189,32 @@ export function HtmlCommentView({
           <Trash2Icon size={11} />
         </button>
       </div>
+    </NodeViewWrapper>
+  );
+}
+
+export function InlineImageView({node, selected}: ReactNodeViewProps) {
+  const {markdownBase} = useContext(DocEditorContext);
+  const src = String(node.attrs.src ?? '');
+  const alt = String(node.attrs.alt ?? '');
+  const title = node.attrs.title ? String(node.attrs.title) : undefined;
+
+  return (
+    <NodeViewWrapper
+      as="span"
+      className={cn(
+        'mx-0.5 inline-block align-middle',
+        selected && 'rounded-[4px] ring-1 ring-accent/70',
+      )}
+      contentEditable={false}
+    >
+      <MarkdownImage
+        src={src}
+        alt={alt}
+        title={title}
+        base={markdownBase}
+        className="my-0 inline-block max-h-[1.6em] w-auto rounded-[4px] border-0 bg-transparent align-middle shadow-none"
+      />
     </NodeViewWrapper>
   );
 }
