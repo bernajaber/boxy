@@ -439,6 +439,71 @@ test('a window that opened a thread during a turn on another host shows the turn
   assert.deepEqual(await open(), [REQUEST, 'completed']);
 });
 
+test('opening a thread during a turn on another host does not make the window load it again and again', async t => {
+  let changed = 0;
+  const {host, id, log} = await hostWith(t, [], log => ({
+    // An estimate of the context is made from the history, and then the window loads the thread again.
+    readHistory(id) {
+      changed++;
+
+      return log.readHistory!(id);
+    },
+  }));
+
+  await log.write(id, {
+    history: [],
+    events: [
+      {type: 'context.updated', sessionId: id, seq: 0, contextTokens: 10},
+    ] as CoreEvent[],
+  });
+
+  await journalTurn(log, id, 1);
+  await log.acquireLease!(id, 'other', 60_000);
+  await host.context.threads.eventTail(id, 250);
+  assert.equal(changed, 0);
+  await log.releaseLease!(id, 'other');
+  await host.context.threads.eventTail(id, 250);
+  assert.equal(changed, 1);
+});
+
+test('a notice does not hold on to a copy from before a turn that another host finishes', async t => {
+  const checking = gate();
+  const {host, id, log} = await hostWith(t, [], log => ({
+    async leaseOwner(id) {
+      await checking.pass();
+
+      return log.leaseOwner!(id);
+    },
+  }));
+
+  const {context} = host;
+  await journalTurn(log, id, 0);
+  await log.acquireLease!(id, 'other', 60_000);
+  checking.close();
+  const notice = context.threads.appendMcpUpdate(id, 'key', 'news', () => true);
+  await Promise.race([notice, checking.reached()]);
+  await log.write(id, {
+    history: [],
+    events: [
+      started(id, 0, REQUEST),
+      {type: 'turn.finished', sessionId: id, seq: 1, status: 'completed'},
+    ] as CoreEvent[],
+  });
+
+  await log.releaseLease!(id, 'other');
+  // Once the start has its copy of the thread.
+  context.ensureCatalogForModel = async () => void setImmediate(checking.open);
+  await context.startTurn(id, next);
+  assert.equal(await notice, false);
+  await finished(host, id);
+  assert.deepEqual(turns((await log.read(id)).events), [
+    REQUEST,
+    'completed',
+    'next',
+    'completed',
+  ]);
+});
+
 test('a notice that checks its copy during a recovery does not put it back', async t => {
   const checking = gate();
   const recovered = gate();
