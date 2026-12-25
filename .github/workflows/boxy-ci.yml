@@ -16,9 +16,20 @@ concurrency:
   group: boxy-ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # Goes before a test suite. The time limit of a job (they take 1 to 3 minutes) ends a suite that hangs, but doesn't say
+  # where: this names the test files that still run shortly before it.
+  NAME_HUNG_TESTS: |
+    (
+      sleep 480 >&- 2>&-
+      ps -ewwo args | grep -v -- '--test ' | grep -oE '[^ *]+[.]test[.]ts$' | sort -u | sed 's/^/::error::Still running after 8 minutes: /'
+    ) &
+    trap "kill $! 2>/dev/null || true" EXIT
+
 jobs:
   check:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,6 +53,7 @@ jobs:
 
   test-host-shard:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -60,12 +72,15 @@ jobs:
         run: node -p "require('node:path').dirname(require('@vscode/ripgrep').rgPath)" >> "$GITHUB_PATH"
       - name: Run host tests (shard ${{ matrix.shard }}/3)
         working-directory: packages/host
-        run: node --import tsx --import ./raw-loader.mjs --test --test-shard=${{ matrix.shard }}/3 'test/**/*.test.ts'
+        run: |
+          eval "$NAME_HUNG_TESTS"
+          node --import tsx --import ./raw-loader.mjs --test --test-shard=${{ matrix.shard }}/3 'test/**/*.test.ts'
 
   test-host:
     needs: test-host-shard
     if: always() && !cancelled()
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - name: Require all host test shards to pass
         env:
@@ -74,6 +89,7 @@ jobs:
 
   test-core-shard:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -84,20 +100,26 @@ jobs:
       - *ripgrep
       - name: Run core tests (shard ${{ matrix.shard }}/2)
         working-directory: packages/core
-        run: node --import tsx --test --test-shard=${{ matrix.shard }}/2 'test/**/*.test.ts'
+        run: |
+          eval "$NAME_HUNG_TESTS"
+          node --import tsx --test --test-shard=${{ matrix.shard }}/2 'test/**/*.test.ts'
 
   test-workspaces-rest:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - *checkout
       - uses: ./.github/actions/setup
       - *ripgrep
-      - run: pnpm --filter './packages/*' --filter './apps/*' --filter '!@n8n-werk/host' --filter '!@n8n-werk/sandbox' --filter '!@n8n-werk/core' -r --if-present --no-sort --workspace-concurrency=4 test
+      - run: |
+          eval "$NAME_HUNG_TESTS"
+          pnpm --filter './packages/*' --filter './apps/*' --filter '!@n8n-werk/host' --filter '!@n8n-werk/sandbox' --filter '!@n8n-werk/core' -r --if-present --no-sort --workspace-concurrency=4 test
 
   test-workspaces:
     needs: [test-core-shard, test-workspaces-rest]
     if: always() && !cancelled()
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - name: Require all workspace test shards to pass
         env:
@@ -107,6 +129,7 @@ jobs:
 
   macos-tests:
     runs-on: macos-26
+    timeout-minutes: 10
     steps:
       - *checkout
       - uses: ./.github/actions/setup
@@ -124,6 +147,7 @@ jobs:
 
   linux-appimage:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - *checkout
       - uses: ./.github/actions/setup
@@ -135,6 +159,7 @@ jobs:
 
   linux-sandbox:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - *checkout
       - uses: ./.github/actions/setup
@@ -145,10 +170,13 @@ jobs:
           sudo apt-get update && sudo apt-get install -y bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run sandbox test suite with Bubblewrap isolation
-        run: pnpm --filter @n8n-werk/sandbox test
+        run: |
+          eval "$NAME_HUNG_TESTS"
+          pnpm --filter @n8n-werk/sandbox test
 
   workflow-lint:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - *checkout
       - name: Lint workflows with actionlint and ShellCheck
@@ -156,6 +184,7 @@ jobs:
 
   cli-package:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - *checkout
       - uses: ./.github/actions/setup
@@ -172,6 +201,7 @@ jobs:
 
   postgres:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     services:
       postgres:
         image: postgres:17-alpine@sha256:af0fdbc877fc571fd90e131fc083cd84b6ab35e2123a34192592c016cffb8428

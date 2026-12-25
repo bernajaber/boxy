@@ -47,6 +47,7 @@ import {byRefs} from '../ref-cache';
 import {
   branchFiles,
   branchLines,
+  byRepository,
   commitFiles,
   commitStagedIn,
   discardFiles,
@@ -561,13 +562,15 @@ export class LocalThreadGit implements ThreadGit {
         choice,
       );
 
-      const repos = [...byRoot].filter(([root]) => roots.includes(root));
+      const repos = await byRepository(
+        [...byRoot].filter(([root]) => roots.includes(root)),
+      );
 
       // Ask before anything is staged, so going back leaves the index as it was.
       if (!others) {
         const extra = (
           await Promise.all(
-            repos.map(([root, files]) => otherStaged(root, files)),
+            [...repos].map(([root, files]) => otherStaged(root, files)),
           )
         ).flat();
 
