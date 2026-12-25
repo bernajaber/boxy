@@ -47,13 +47,16 @@ async function setup(t: TestContext) {
       await host.dispose(1000);
     };
 
-    /** Postgres refuses to save records for which `condition` holds, as it does on a full disk. */
+    /** Postgres refuses to change records for which `condition` holds, as it does on a full disk. */
     const refuse = (condition: string) =>
       storage.sql.exec(`
         create or replace function refuse_record() returns trigger language plpgsql as $$
-        begin raise exception 'No space left on device' using errcode = '53100'; end $$;
-        create or replace trigger refuse_record before insert or update on records
-        for each row when (${condition}) execute function refuse_record()`);
+        begin
+          if ${condition} then raise exception 'No space left on device' using errcode = '53100'; end if;
+          return coalesce(new, old);
+        end $$;
+        create or replace trigger refuse_record before insert or update or delete on records
+        for each row execute function refuse_record()`);
 
     return {app, ctx: host.context, store: host.context.store, refuse, storage};
   };
@@ -75,7 +78,7 @@ async function setup(t: TestContext) {
 }
 
 test('what the user did while Postgres refused writes is there after a restart', async t => {
-  const {app, store, refuse, boot, projectId} = await setup(t);
+  const {app, store, storage, refuse, boot, projectId} = await setup(t);
   const renamed = store.createThread(projectId, 'Before').id;
   const deleted = store.createThread(projectId, 'Deleted').id;
   await store.flush();
@@ -93,6 +96,12 @@ test('what the user did while Postgres refused writes is there after a restart',
   await store.deleteThread(deleted);
   store.setActive(projectId, added.id);
   await store.flush();
+  assert.deepEqual(
+    (await storage.records.load('threads')).map(
+      row => (row as {id: string}).id,
+    ),
+    [renamed, deleted],
+  );
 
   await refuse('false');
   await store.flush();
