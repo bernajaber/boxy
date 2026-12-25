@@ -82,8 +82,6 @@ export function PlaceGroup({
     else folded = defaultFolded ? !openedHere : folds.has(key);
   }
 
-  // A project's Threads group has neither the line nor the indent: it isn't a checkout its threads hang from.
-  const guide = cn(GUIDE, groupId && 'place-threads-plain');
   const own = [...threads].sort(pinnedThenRecent);
   // Folded, a checkout keeps the open thread in view under its row; a project's Threads group folds it away too, as
   // its own row is the only sign of the fold when the project has few threads.
@@ -228,7 +226,7 @@ export function PlaceGroup({
         draft={peekingDraft}
         threads={peeking}
         activeThreadId={activeThreadId}
-        className={header && guide}
+        className={header && GUIDE}
         onOpenThread={onOpenThread}
       />
       {/* Folding slides the place's contents shut; folded, they are out of reach of the keyboard and screen readers. */}
@@ -240,7 +238,7 @@ export function PlaceGroup({
         )}
       >
         <div
-          className={cn('min-h-0 overflow-hidden', header && guide)}
+          className={cn('min-h-0 overflow-hidden', header && GUIDE)}
           inert={folded}
         >
           {/* A new thread being shaped here, above the threads already started. */}
@@ -257,12 +255,19 @@ export function PlaceGroup({
           )}
           {/* Open with nothing under it, it says so and offers a quiet inline trigger to start the first thread here. */}
           {own.length === 0 && !hasDraft && (
-            <p className="mb-1 flex items-center gap-1 px-2 py-1 type-caption text-muted-soft">
-              <span>No threads yet ·</span>
+            // In a project's tree it only says so: the place's row starts the thread (its + or its menu).
+            <p
+              data-place-empty=""
+              className="mb-1 flex items-center gap-1 px-2 py-1 type-caption text-muted-soft"
+            >
+              <span>
+                No threads
+                <span className="in-[.project-tree]:hidden"> yet ·</span>
+              </span>
               <button
                 type="button"
                 onClick={startNewThread}
-                className="cursor-pointer rounded-(--radius-xs) text-muted-ink underline-offset-2 transition-colors duration-(--duration-fast) hover:text-ink hover:underline focus-visible:outline-2 focus-visible:outline-focus-ring"
+                className="cursor-pointer rounded-(--radius-xs) text-muted-ink underline-offset-2 transition-colors duration-(--duration-fast) hover:text-ink hover:underline focus-visible:outline-2 focus-visible:outline-focus-ring in-[.project-tree]:hidden"
               >
                 New thread
               </button>

@@ -79,7 +79,8 @@ function spliceCachedJson(
 }
 
 /** Max threads whose incremental write-prefix state is retained in memory (LRU). */
-const MAX_WRITTEN_STATE = 16;
+const MAX_WRITTEN_STATE = 6;
+const MAX_KEPT_HASHES = 64;
 
 interface WrittenState {
   historyRefs: readonly unknown[];
@@ -567,6 +568,20 @@ export class PgThreadLog implements ThreadLog {
     return row.body;
   }
 
+  private rememberKept(
+    id: string,
+    entry: {messages: string[]; events: string[]},
+  ): void {
+    this.kept.delete(id);
+    this.kept.set(id, entry);
+
+    while (this.kept.size > MAX_KEPT_HASHES) {
+      const oldest = this.kept.keys().next().value;
+      if (oldest === undefined) break;
+      this.kept.delete(oldest);
+    }
+  }
+
   private rememberWritten(id: string, state: WrittenState): void {
     this.written.delete(id);
     this.written.set(id, state);
@@ -791,7 +806,7 @@ export class PgThreadLog implements ThreadLog {
       throw err;
     }
 
-    this.kept.set(id, {
+    this.rememberKept(id, {
       messages: msgHashes,
       events: evtHashes,
     });
@@ -1037,7 +1052,7 @@ export class PgThreadLog implements ThreadLog {
     this.written.delete(id);
 
     if (patch.msgFrom === 0 && patch.evtFrom === 0) {
-      this.kept.set(id, {
+      this.rememberKept(id, {
         messages: msgRows.map(r => r.hash),
         events: evtRows.map(r => r.hash),
       });
@@ -1046,7 +1061,7 @@ export class PgThreadLog implements ThreadLog {
       patch.msgFrom <= prevKept.messages.length &&
       patch.evtFrom <= prevKept.events.length
     ) {
-      this.kept.set(id, {
+      this.rememberKept(id, {
         messages: [
           ...prevKept.messages.slice(0, patch.msgFrom),
           ...msgRows.map(r => r.hash),
@@ -1282,7 +1297,7 @@ export class PgThreadLog implements ThreadLog {
     for (const entry of prepared) {
       const version = versions.get(entry.id) ?? 0;
       this.written.delete(entry.id);
-      this.kept.set(entry.id, {
+      this.rememberKept(entry.id, {
         messages: entry.messages.map(m => m.hash),
         events: entry.events.map(e => e.hash),
       });

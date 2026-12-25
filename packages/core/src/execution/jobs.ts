@@ -54,6 +54,10 @@ export interface StartJob {
   command: string;
   cwd?: string;
   unsandboxed?: boolean;
+  /** True when the caller is explicitly starting a background job (checked against MAX_RUNNING_JOBS). */
+  background?: boolean;
+  /** Formats cap errors with script-mode tool names (`bg.stop` / `bg.wait`) when true. */
+  scriptMode?: boolean;
   /** Gets its output while its call is still running; after that it goes to the thread as `tool.output`. */
   onOutput?: (chunk: string) => void;
 }
@@ -87,7 +91,10 @@ export class Job {
   private readonly log: WriteStream | undefined;
   private readonly toolOutputFiles?: Set<string>;
   private readonly abort = new AbortController();
-  private readonly waiters = new Set<(r: WaitResult) => void>();
+  private readonly waiters = new Set<{
+    resolve: (r: WaitResult) => void;
+    wake: boolean;
+  }>();
 
   constructor(
     private readonly owner: Jobs,
@@ -204,6 +211,14 @@ export class Job {
     return forModel(safeSlice(this.tail, -Math.min(chars, TAIL_CHARS)));
   }
 
+  /** @internal Releases large in-memory output buffers once a job is no longer needed. */
+  releaseBuffers(): void {
+    this.full = '';
+    this.unread = '';
+    this.unreadDropped = 0;
+    this.result = undefined;
+  }
+
   /** Drops the start of the unread output past MAX_UNREAD_CHARS. */
   private trimUnread(): void {
     if (this.unread.length <= MAX_UNREAD_CHARS) return;
@@ -224,37 +239,43 @@ export class Job {
 
   /**
    * Waits for it to end, at most `ms`; returns early when it's been quiet for `QUIET_MS` (unless `quiet` is false), when
-   * the user sends a message (`Jobs.wake`) or when `signal` aborts.
+   * the user sends a message (`Jobs.wake`, unless `wake` is false) or when `signal` aborts.
    */
   wait(
     ms: number,
     signal?: AbortSignal,
-    {quiet: watchQuiet = true}: {quiet?: boolean} = {},
+    {
+      quiet: watchQuiet = true,
+      wake = true,
+    }: {quiet?: boolean; wake?: boolean} = {},
   ): Promise<WaitResult> {
     if (!this.running) return Promise.resolve('ended');
     if (signal?.aborted) return Promise.resolve('aborted');
 
     return new Promise(resolve => {
-      const finish = (r: WaitResult) => {
-        clearTimeout(timer);
-        clearInterval(quiet);
-        signal?.removeEventListener('abort', onAbort);
-        this.waiters.delete(finish);
-        resolve(r);
+      const waiter = {
+        wake,
+        resolve: (r: WaitResult) => {
+          clearTimeout(timer);
+          clearInterval(quiet);
+          signal?.removeEventListener('abort', onAbort);
+          this.waiters.delete(waiter);
+          resolve(r);
+        },
       };
 
-      const onAbort = () => finish('aborted');
-      const timer = setTimeout(() => finish('timeout'), ms);
+      const onAbort = () => waiter.resolve('aborted');
+      const timer = setTimeout(() => waiter.resolve('timeout'), ms);
       const since = Date.now();
       const quiet = setInterval(() => {
         if (!watchQuiet) return;
         // Quiet only counts from when the wait began, so a wait right after a long silence still gets its time.
         if (Date.now() - Math.max(this.lastOutputAt, since) >= QUIET_MS)
-          finish('quiet');
+          waiter.resolve('quiet');
       }, 1000);
 
       signal?.addEventListener('abort', onAbort, {once: true});
-      this.waiters.add(finish);
+      this.waiters.add(waiter);
     });
   }
 
@@ -268,7 +289,10 @@ export class Job {
   /** @internal */
   notify(r: WaitResult): void {
     // Each waiter removes itself; deleting the current entry doesn't disturb a Set's iteration.
-    for (const resolve of this.waiters) resolve(r);
+    for (const waiter of this.waiters) {
+      if (r === 'woken' && !waiter.wake) continue;
+      waiter.resolve(r);
+    }
   }
 }
 
@@ -285,15 +309,35 @@ export class Jobs {
   onEvent: (event: CoreEventInput) => void = () => {};
   private readonly jobs = new Map<string, Job>();
   private readonly lostJobs = new Map<string, LostJob & {reported: boolean}>();
+  private readonly wakeListeners = new Set<() => void>();
 
-  /** Starts a command as a job. Throws when the thread already has `MAX_RUNNING_JOBS` running in the background. */
+  /** Running jobs currently detached in the background. */
+  runningBackground(): Job[] {
+    return this.running().filter(j => j.background);
+  }
+
+  /** Whether the thread has reached the `MAX_RUNNING_JOBS` background cap. */
+  atBackgroundLimit(): boolean {
+    return this.runningBackground().length >= MAX_RUNNING_JOBS;
+  }
+
+  /** Explains why another background job cannot be kept running. */
+  backgroundLimitMessage(scriptMode = false): string {
+    const running = this.runningBackground();
+    const stopHint = scriptMode
+      ? 'Stop one with bg.stop(id), or wait for one to end with bg.wait(id),'
+      : 'Stop one with command_stop, or wait for one to end,';
+
+    return `${running.length} commands are already running in the background:\n${describeJobs(running)}\n${stopHint} before starting another.`;
+  }
+
+  /**
+   * Starts a command as a job. Foreground commands are always allowed so short checks aren't blocked by background
+   * jobs; explicit background starts throw when `MAX_RUNNING_JOBS` are already running in the background.
+   */
   start(sandbox: Sandbox, opts: StartJob): Job {
-    const running = this.running().filter(j => j.background);
-
-    if (running.length >= MAX_RUNNING_JOBS) {
-      throw new Error(
-        `${running.length} commands are already running in the background:\n${describeJobs(running)}\nStop one with command_stop, or wait for one to end, before starting another.`,
-      );
+    if (opts.background && this.atBackgroundLimit()) {
+      throw new Error(this.backgroundLimitMessage(opts.scriptMode));
     }
 
     const job = new Job(this, sandbox, opts);
@@ -334,15 +378,38 @@ export class Jobs {
     for (const job of this.running()) job.stop();
   }
 
-  /** Ends the waits on every job early, because the user sent a message the agent should see. */
+  /** Subscribes to user-steer wake signals (used by `bg.wait` on background scripts). Returns an unsubscribe fn. */
+  onWake(fn: () => void): () => void {
+    this.wakeListeners.add(fn);
+
+    return () => {
+      this.wakeListeners.delete(fn);
+    };
+  }
+
+  /** Ends the waits on every job and background-script waiter early, because the user sent a message. */
   wake(): void {
     for (const job of this.running()) job.notify('woken');
+    for (const fn of this.wakeListeners) fn();
   }
 
   /** Records a job of an earlier run that ended when the app closed, so the agent is told at its next turn. */
   markLost(job: LostJob): void {
     if (!this.jobs.has(job.id))
       this.lostJobs.set(job.id, {...job, reported: false});
+  }
+
+  /** Whether any job is still running or has an unreported ending/loss waiting for the next turn. */
+  hasPending(): boolean {
+    for (const j of this.jobs.values()) {
+      if (j.running || (j.background && !j.reported)) return true;
+    }
+
+    for (const l of this.lostJobs.values()) {
+      if (!l.reported) return true;
+    }
+
+    return false;
   }
 
   /** Background jobs that ended without the agent being told, which it is then told about once. */
@@ -354,6 +421,7 @@ export class Jobs {
     const lost = [...this.lostJobs.values()].filter(j => !j.reported);
     for (const j of jobs) j.reported = true;
     for (const j of lost) j.reported = true;
+    if (jobs.length > 0) this.pruneFinished(new Set(jobs.map(j => j.id)));
 
     return {jobs, lost};
   }
@@ -393,6 +461,41 @@ export class Jobs {
   /** @internal */
   ended(job: Job): void {
     this.update(job);
+
+    // Reclaim finished foreground job buffers shortly after completion so long sessions don't retain 16+ MB per command.
+    if (!job.background) {
+      setTimeout(() => {
+        if (!job.background && !job.running) {
+          job.releaseBuffers();
+          this.jobs.delete(job.id);
+        }
+      }, 5_000).unref();
+    } else {
+      this.pruneFinished();
+    }
+  }
+
+  private pruneFinished(exclude?: ReadonlySet<string>): void {
+    const MAX_FINISHED_JOBS = 32;
+    let finished = 0;
+
+    for (const j of this.jobs.values()) {
+      if (!j.running) finished++;
+    }
+
+    if (finished <= MAX_FINISHED_JOBS) return;
+
+    for (const [id, j] of this.jobs) {
+      if (finished <= MAX_FINISHED_JOBS) break;
+
+      if (exclude?.has(id) || j.running || (j.background && !j.reported)) {
+        continue;
+      }
+
+      j.releaseBuffers();
+      this.jobs.delete(id);
+      finished--;
+    }
   }
 }
 

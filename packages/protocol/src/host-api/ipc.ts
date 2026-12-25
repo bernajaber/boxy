@@ -138,7 +138,10 @@ import {
 import {
   ModCreateGroupInput,
   type ModEventPayload,
+  type ModPromptRequest,
+  ModPromptResponseInput,
   type ModThreadDraft,
+  type ModUiEffect,
   ModGroupId,
   ModId,
   ModRenameGroupInput,
@@ -147,7 +150,9 @@ import {
   ModSetGroupEnabledInput,
   ModSetGroupInput,
   ModSetSecretsInput,
+  ModSetSettingsInput,
   ModUiActionInput,
+  ModUiErrorInput,
   ModUiRenderInput,
   type ModUiRenderResult,
   type ModUiSnapshot,
@@ -205,6 +210,7 @@ import type {
   EarlierEventsPage,
   FileDiff,
   GhTokenSyncResult,
+  GitHubReposResult,
   TerminalAppearanceCatalog,
   StorageOptimizeResult,
   StorageUsage,
@@ -397,6 +403,18 @@ export const ContextMenuActionInput = z.discriminatedUnion('kind', [
 ]);
 export type ContextMenuAction = z.infer<typeof ContextMenuActionInput>;
 
+const HexColor = z.string().regex(/^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/);
+
+export const TitleBarOverlayAppearanceInput = z.object({
+  dark: z.boolean(),
+  color: HexColor.optional(),
+  symbolColor: HexColor.optional(),
+});
+
+export type TitleBarOverlayAppearance = z.infer<
+  typeof TitleBarOverlayAppearanceInput
+>;
+
 export const invokes = {
   getSettings: returns<AppSettings>()(none),
   updateSettings: returns<AppSettings>()(z.tuple([SettingsUpdate])),
@@ -443,7 +461,36 @@ export const invokes = {
         .nullable(),
     ]),
   ),
-  pickFolders: returns<string[]>()(none),
+  pickFolders: returns<string[]>()(z.tuple([z.string().max(1024).optional()])),
+  /** Lists recent GitHub repositories via the local `gh` CLI and returns default App data paths. */
+  listGitHubRepos: returns<GitHubReposResult>()(none),
+  /** Clones a git repository into App data (or a chosen parent folder) and returns its local path. */
+  cloneGitHubRepo: returns<string>()(
+    z.tuple([
+      z.strictObject({
+        url: z.string().min(1).max(2048),
+        /** Set when picked from the GitHub list so `gh repo clone` uses the user's configured protocol (SSH/HTTPS). */
+        githubRepo: z
+          .string()
+          .regex(/^[\w.-]+\/[\w.-]+$/)
+          .max(256)
+          .nullable()
+          .optional(),
+        parentDir: z.string().min(1).max(4096).nullable().optional(),
+      }),
+    ]),
+  ),
+  /** Creates a new empty folder in App data (or a chosen parent folder) and returns its local path. */
+  createWorkspaceFolder: returns<string>()(
+    z.tuple([
+      z.strictObject({
+        name: z.string().min(1).max(200),
+        parentDir: z.string().min(1).max(4096).nullable().optional(),
+      }),
+    ]),
+  ),
+  wslDistros:
+    returns<{name: string; default: boolean; rootPath: string}[]>()(none),
   createProject: returns()(z.tuple([ProjectInput])),
   /** Opens the Personal project on ~/n8n Werk/Personal, creating the folder and the project when they don't exist. */
   createPersonalProject: returns()(none),
@@ -452,6 +499,8 @@ export const invokes = {
   moveWorktreesToGroup: returns()(
     z.tuple([Id, GroupId, z.array(Id).min(1).max(1000)]),
   ),
+  /** Orders a workspace's named projects as listed, as the sidebar shows them. */
+  reorderWorkspaceGroups: returns()(z.tuple([Id, z.array(GroupId).max(1000)])),
   workspaceGroupImpact: returns<{
     name: string;
     worktrees: number;
@@ -1723,6 +1772,10 @@ export const invokes = {
   modsSetGroup: returns<ModsView>()(z.tuple([ModSetGroupInput])),
   /** Saves encrypted secret values for a mod (empty string clears a key). */
   modsSetSecrets: returns<ModsView>()(z.tuple([ModSetSecretsInput])),
+  /** Saves declarative setting values for a mod (null resets a key to its default). */
+  modsSetSettings: returns<ModsView>()(z.tuple([ModSetSettingsInput])),
+  /** Delivers the user's answer to an interactive mod prompt (confirm, pick, or prompt). */
+  modsPromptRespond: returns()(z.tuple([ModPromptResponseInput])),
   /** Deletes a mod's folder from disk and unloads it. */
   modsRemove: returns<ModsView>()(z.tuple([ModId])),
   /** Pauses or resumes all active mods without changing their individual switches. */
@@ -1745,8 +1798,12 @@ export const invokes = {
   modsUiRender: returns<ModUiRenderResult>()(z.tuple([ModUiRenderInput])),
   /** Executes a mod-registered command palette or thread context-menu action. */
   modsUiAction: returns<unknown>()(z.tuple([ModUiActionInput])),
+  /** Records a runtime error reported by a mod's sandboxed HTML slot into its log buffer. */
+  modsReportUiError: returns()(z.tuple([ModUiErrorInput])),
   /** Runs an action chosen from the renderer's fallback right-click context menu. */
   contextMenuAction: returns()(z.tuple([ContextMenuActionInput])),
+  /** Syncs the Windows/Linux Window Controls Overlay colours with the active renderer theme. */
+  setTitleBarOverlay: returns()(z.tuple([TitleBarOverlayAppearanceInput])),
   /** Returns the anonymized diagnostic snapshot that will be attached to feedback if opted in. */
   previewFeedbackReport: returns<FeedbackDiagnosticReport>()(none),
   /** Sends a bug report, feature idea, or other feedback to the configured n8n feedback webhook. */
@@ -1814,6 +1871,10 @@ export interface Pushes {
   modEvent: ModEventPayload;
   /** A mod asked for a new thread: open that place's new-thread page with the text in its box, unsent. */
   modThreadDraft: ModThreadDraft;
+  /** A mod requested a one-shot UI effect (toast notification or navigation). */
+  modUiEffect: ModUiEffect;
+  /** A mod asked for an interactive user prompt (confirm, pick, or text input). */
+  modPromptRequest: ModPromptRequest;
   /** A thread's schedule was added, changed, removed or ran; schedule views should fetch again. */
   threadRoutinesChanged: null;
   /** The user asked to see a thread from outside the window (a notification): show it in front of any page. */
@@ -2054,6 +2115,12 @@ export type InvokeResult<K extends InvokeName> =
 /** The API the preload script exposes to the renderer as `window.n8nWerk` (with `window.n8nLoop` as a legacy alias). */
 export type N8nWerkApi = {
   platform: string;
+  /** Coarse OS version (major.minor on macOS, '11'/'10' on Windows, VERSION_ID on Linux). */
+  osVersion?: string;
+  /** Normalized Linux distribution ID from `/etc/os-release`. */
+  osDistro?: string;
+  /** Desktop packaging distribution (e.g. 'dmg', 'nsis', 'appimage', 'dev'). */
+  distribution?: string;
   /** What this host can do; a client hides features the host can't serve. */
   capabilities: HostCapabilities;
   /** The path of a dropped or picked file, or "" for one with no path, such as a pasted image. */

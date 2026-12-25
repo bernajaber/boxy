@@ -3,11 +3,12 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import {readFile, stat} from 'node:fs/promises';
-import {basename, extname, join, normalize} from 'node:path';
+import {basename, extname, join, normalize, relative, resolve} from 'node:path';
 import {Readable} from 'node:stream';
 import {gunzipSync} from 'node:zlib';
 
@@ -209,9 +210,13 @@ const pageResponse = (
   html: string,
   httpOrigin?: string,
   mount?: string,
+  previewRoot?: string,
 ): Response =>
   new Response(
-    injectScript(rewriteForHttp(html, httpOrigin, undefined, mount), REPORTER),
+    injectScript(
+      rewriteForHttp(html, httpOrigin, previewRoot, mount),
+      REPORTER,
+    ),
     {
       headers: {
         'content-type': 'text/html; charset=utf-8',
@@ -321,13 +326,34 @@ async function serveAttachment(
   return pageResponse(body.toString('utf8'), httpOrigin, mount);
 }
 
+/** Options for staging an HTML page that may reference sibling static assets (e.g. a mod's HTML slot). */
+export interface StagePageOptions {
+  /** Directory relative paths inside the HTML resolve against. */
+  assetsDir?: string;
+  /** Security confinement root (defaults to `assetsDir`). */
+  assetsRoot?: string;
+  /** Absolute file paths inside `assetsRoot` that must never be served (e.g. a mod's host entrypoint). */
+  exclude?: string[];
+  /**
+   * Stable slot key (e.g. `mod:<id>:<kind>:<slotId>`) that exempts this staged page from `MAX_STAGED` pruning
+   * so long-lived open mod pages never lose access to sibling assets as other previews are staged.
+   */
+  pinKey?: string;
+}
+
 /**
  * How a staged file is served: a page, a file whose bytes were written beside this, or a project file read from where
  * it is when it's asked for.
  */
-type StagedMeta = {html: true} | {type: string} | {type: string; path: string};
+type StagedMeta =
+  | {html: true; assetsDir?: string; assetsRoot?: string; exclude?: string[]}
+  | {type: string}
+  | {type: string; path: string};
+
+const BLOCKED_ASSET_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts']);
 
 const MAX_STAGED = 30;
+const MAX_PINNED_PER_KEY = 4;
 const PENDING_HOST = `pending.${ATTACHMENT_KEY}`;
 const KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -343,14 +369,25 @@ export const stagedDir = (dataDir: string): string => join(dataDir, 'staged');
 export class PreviewStage {
   /** Oldest first. Kept here since file times are too coarse to order files staged in quick succession. */
   private readonly keys: string[] = [];
+  /** Pinned keys (e.g. open mod slots) kept outside the `MAX_STAGED` eviction queue (small ring per `pinKey`). */
+  private readonly pinned = new Map<string, string[]>();
 
   constructor(readonly dir: string) {
     rmSync(dir, {recursive: true, force: true});
   }
 
   /** Holds a not-yet-sent HTML file and returns where it's served, sandboxed like an attachment. */
-  page(html: string): string {
-    return this.stage({html: true}, html);
+  page(html: string, opts?: StagePageOptions): string {
+    const meta: StagedMeta = {
+      html: true,
+      ...(opts?.assetsDir ? {assetsDir: opts.assetsDir} : {}),
+      ...(opts?.assetsRoot ? {assetsRoot: opts.assetsRoot} : {}),
+      ...(opts?.exclude?.length ? {exclude: opts.exclude} : {}),
+    };
+
+    const url = this.stage(meta, html, opts?.pinKey);
+
+    return opts?.assetsDir ? `${url}/` : url;
   }
 
   /** Holds a not-yet-sent PDF, video or audio file and returns where it's served; null for any other kind of file. */
@@ -369,14 +406,36 @@ export class PreviewStage {
     return this.stage({type: view.type, path});
   }
 
-  private stage(meta: StagedMeta, body?: string | Uint8Array): string {
+  private stage(
+    meta: StagedMeta,
+    body?: string | Uint8Array,
+    pinKey?: string,
+  ): string {
     const key = crypto.randomUUID();
     mkdirSync(this.dir, {recursive: true});
     if (body !== undefined) writeFileSync(join(this.dir, key), body);
     // Written last: a request finds the file once its description is there.
     writeFileSync(join(this.dir, `${key}.json`), JSON.stringify(meta));
-    this.keys.push(key);
-    this.prune();
+
+    if (pinKey) {
+      let ring = this.pinned.get(pinKey);
+
+      if (!ring) {
+        ring = [];
+        this.pinned.set(pinKey, ring);
+      }
+
+      ring.push(key);
+
+      while (ring.length > MAX_PINNED_PER_KEY) {
+        const old = ring.shift()!;
+        rmSync(join(this.dir, `${old}.json`), {force: true});
+        rmSync(join(this.dir, old), {force: true});
+      }
+    } else {
+      this.keys.push(key);
+      this.prune();
+    }
 
     return `${PREVIEW_SCHEME}://${PENDING_HOST}/${key}`;
   }
@@ -394,6 +453,107 @@ export class PreviewStage {
   }
 }
 
+function serveStagedAsset(
+  req: Request,
+  subpath: string,
+  meta: {assetsDir?: string; assetsRoot?: string; exclude?: string[]},
+  httpOrigin?: string,
+): Promise<Response> | Response {
+  const gone = () => new Response('Not found.', {status: 404});
+  if (!meta.assetsDir) return gone();
+
+  let decoded: string;
+
+  try {
+    decoded = decodeURIComponent(subpath);
+  } catch {
+    return new Response(null, {status: 400});
+  }
+
+  if (decoded.includes('\0')) return gone();
+  const segments = decoded.split(/[/\\]+/).filter(Boolean);
+  if (segments.length === 0) return gone();
+
+  const isBlockedSegment = (seg: string) =>
+    seg === '.' ||
+    seg === '..' ||
+    seg.startsWith('.') ||
+    seg.toLowerCase() === 'node_modules';
+
+  for (const seg of segments) {
+    if (isBlockedSegment(seg)) {
+      return gone();
+    }
+  }
+
+  const root = resolve(meta.assetsRoot ?? meta.assetsDir);
+  const baseDir = resolve(meta.assetsDir);
+  if (!existsSync(root) || !existsSync(baseDir)) return gone();
+
+  let realRoot: string;
+  let realBase: string;
+
+  try {
+    realRoot = realpathSync(root);
+    realBase = realpathSync(baseDir);
+  } catch {
+    return gone();
+  }
+
+  const candidate = resolve(realBase, ...segments);
+  if (!isInside(realRoot, candidate) || !existsSync(candidate)) return gone();
+
+  let realFile: string;
+
+  try {
+    realFile = realpathSync(candidate);
+  } catch {
+    return gone();
+  }
+
+  if (!isInside(realRoot, realFile)) return gone();
+
+  // Re-check resolved path segments so internal symlinks cannot reach .env, .cache, or node_modules.
+  const resolvedSegments = relative(realRoot, realFile)
+    .split(/[/\\]+/)
+    .filter(Boolean);
+
+  for (const seg of resolvedSegments) {
+    if (isBlockedSegment(seg)) return gone();
+  }
+
+  const lowerName = basename(realFile).toLowerCase();
+  const ext = extname(realFile).toLowerCase();
+  if (lowerName === 'mod.json' || BLOCKED_ASSET_EXTS.has(ext)) return gone();
+
+  if (meta.exclude?.length) {
+    for (const ex of meta.exclude) {
+      try {
+        const realEx = existsSync(ex) ? realpathSync(ex) : resolve(ex);
+
+        if (
+          process.platform === 'win32'
+            ? realEx.toLowerCase() === realFile.toLowerCase()
+            : realEx === realFile
+        ) {
+          return gone();
+        }
+      } catch {
+        // Ignore unresolvable exclude entries.
+      }
+    }
+  }
+
+  const type = CONTENT_TYPES[ext] ?? 'application/octet-stream';
+
+  return fileResponse(req, {path: realFile}, type, {
+    'access-control-allow-origin': '*',
+    ...(type === 'image/svg+xml'
+      ? {}
+      : {'content-security-policy': cspFor(httpOrigin)}),
+  });
+}
+
 function serveStaged(
   req: Request,
   url: URL,
@@ -401,7 +561,10 @@ function serveStaged(
   httpOrigin?: string,
   mount?: string,
 ): Promise<Response> | Response {
-  const key = url.pathname.slice(1);
+  const rest = url.pathname.slice(1);
+  const slash = rest.indexOf('/');
+  const key = slash < 0 ? rest : rest.slice(0, slash);
+  const subpath = slash < 0 ? '' : rest.slice(slash + 1);
   const gone = () =>
     new Response('This file is no longer there.', {status: 404});
 
@@ -417,10 +580,23 @@ function serveStaged(
   const body = join(dir, key);
 
   if ('html' in meta) {
+    if (subpath) return serveStagedAsset(req, subpath, meta, httpOrigin);
     if (!existsSync(body)) return gone();
 
-    return pageResponse(readFileSync(body, 'utf8'), httpOrigin, mount);
+    const previewRoot =
+      httpOrigin && meta.assetsDir
+        ? `${httpOrigin}${mount ?? PREVIEW_HTTP_PATH}${PENDING_HOST}/${key}/`
+        : undefined;
+
+    return pageResponse(
+      readFileSync(body, 'utf8'),
+      httpOrigin,
+      mount,
+      previewRoot,
+    );
   }
+
+  if (subpath) return gone();
 
   return fileResponse(
     req,

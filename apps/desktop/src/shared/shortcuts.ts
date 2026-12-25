@@ -31,6 +31,7 @@ export type ShortcutIconName =
   | 'threads'
   | 'file-search'
   | 'compose'
+  | 'archive'
   | 'settings'
   | 'terminal'
   | 'tab-plus'
@@ -272,6 +273,26 @@ const SHORTCUT_DEFS = {
     description: 'Start a fresh thread in the current project or worktree.',
     icon: 'compose',
     keys: windowKey('n', 'KeyN'),
+  },
+  'new-sub-thread': {
+    category: 'navigation',
+    label: 'New sub-thread',
+    description: 'Start a sub-thread under the current thread.',
+    icon: 'compose',
+    keys: ({local}) =>
+      local
+        ? cmd(letter('n'), ['shift'])
+        : either(
+            both({mods: ['alt', 'shift'], ...at('KeyN')}),
+            quietly(cmd(at('KeyN'), ['shift'])),
+          ),
+  },
+  'archive-thread': {
+    category: 'navigation',
+    label: 'Archive thread',
+    description: 'Archive the current thread.',
+    icon: 'archive',
+    keys: cmd(letter('a'), ['shift']),
   },
   settings: {
     category: 'navigation',

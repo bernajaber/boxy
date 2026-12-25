@@ -36,6 +36,7 @@ function conflicted() {
   );
 
   execFileSync('git', ['init', '-q', '-b', 'main', root]);
+  sh(root, 'config', 'core.autocrlf', 'false');
   sh(root, 'config', 'user.email', 't@t');
   sh(root, 'config', 'user.name', 't');
 

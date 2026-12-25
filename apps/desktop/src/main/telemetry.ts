@@ -9,6 +9,7 @@ import {
   resolveNodeTelemetryConfig,
   type TelemetryClient,
 } from '@n8n-werk/telemetry';
+import {detectNodeOsInfo} from '@n8n-werk/telemetry/os-info';
 import {createPostHogNodeAdapter} from '@n8n-werk/telemetry/posthog-node';
 import {app} from 'electron';
 
@@ -76,6 +77,8 @@ export function getMainTelemetry(): TelemetryClient {
         })
       : new NoopTelemetryAdapter();
 
+  const osInfo = detectNodeOsInfo({isPackaged: app.isPackaged});
+
   client = createTelemetryClient({
     adapter,
     superProperties: {
@@ -84,6 +87,7 @@ export function getMainTelemetry(): TelemetryClient {
       app_version: app.getVersion(),
       platform: process.platform,
       arch: process.arch,
+      ...osInfo,
     },
     enabled: config.enabled && !optedOut,
   });

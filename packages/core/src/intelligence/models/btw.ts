@@ -1,15 +1,24 @@
 import {type LanguageModel, type ModelMessage, streamText} from 'ai';
 
 import {
+  capToolResultOutputs,
   closeUnansweredCalls,
   dropSignedThinking,
+  MAX_SEND_TOOL_RESULT_CHARS,
 } from '../../control/loop/history.ts';
 import {ROLE} from '../../shared/constants.ts';
 import {withTimeout} from '../../shared/signal.ts';
 import {wellFormedDeep} from '../../shared/text.ts';
+import {
+  type AttachmentReader,
+  DEFAULT_IMAGE_BYTES,
+  DEFAULT_MAX_IMAGES,
+  fitImages,
+  type ModelInputs,
+} from '../attachments.ts';
 import {modelView} from '../memory/index.ts';
 import type {ModelHarness} from './harness/harness.ts';
-import type {ProviderOptions} from './model-config.ts';
+import {type ProviderOptions, subscriptionKindOf} from './model-config.ts';
 import {withUsage} from './usage/meter.ts';
 
 const BTW_SYSTEM = `You are answering a quick side question (/btw) from the user while they work in this conversation.
@@ -50,6 +59,9 @@ export function buildBtwMessages(
  * Streams a single-turn, tool-less answer to a `/btw` side question against a thread's conversation
  * snapshot. Never mutates `history`.
  */
+const UNAVAILABLE_ATTACHMENT: AttachmentReader = () =>
+  Promise.reject(new Error('Attachment reader unavailable.'));
+
 export async function streamBtwAnswer(opts: {
   model: LanguageModel;
   providerOptions?: ProviderOptions;
@@ -57,10 +69,33 @@ export async function streamBtwAnswer(opts: {
   cacheKey?: string;
   history: readonly ModelMessage[];
   question: string;
+  readAttachment?: AttachmentReader;
+  maxImages?: number;
+  modelInputs?: ModelInputs;
   onDelta: (text: string) => void;
   abortSignal?: AbortSignal;
 }): Promise<string> {
-  const messages = buildBtwMessages(opts.history, opts.question);
+  const base = buildBtwMessages(opts.history, opts.question);
+  const defaultLimits = {
+    images: opts.maxImages ?? DEFAULT_MAX_IMAGES,
+    bytes: DEFAULT_IMAGE_BYTES,
+  };
+
+  const limits = opts.harness
+    ? opts.harness.imageLimits(defaultLimits)
+    : defaultLimits;
+
+  // Resolve `rokura-attachment:` refs before harness transforms (e.g. moveToolMedia) and SDK serialization.
+  // Without a reader, drop all refs to text notes so raw refs never reach the AI SDK's base64/URL loaders.
+  const {messages: fitted} = opts.readAttachment
+    ? await fitImages(base, opts.readAttachment, limits, opts.modelInputs)
+    : await fitImages(
+        base,
+        UNAVAILABLE_ATTACHMENT,
+        {images: 0, bytes: 0},
+        opts.modelInputs,
+      );
+
   const call = {
     sessionId: opts.cacheKey ?? 'btw',
     cacheKey: opts.cacheKey ?? 'btw',
@@ -68,13 +103,19 @@ export async function streamBtwAnswer(opts: {
     oneShot: true,
   };
 
-  const transformed = opts.harness
-    ? wellFormedDeep(opts.harness.messages(messages, call))
-    : messages;
+  const transformed = wellFormedDeep(
+    capToolResultOutputs(
+      opts.harness ? opts.harness.messages(fitted, call) : fitted,
+      MAX_SEND_TOOL_RESULT_CHARS,
+    ),
+  );
 
   const providerOptions = opts.harness
     ? opts.harness.request({...opts.providerOptions}, call)
     : opts.providerOptions;
+
+  const timeoutMs =
+    subscriptionKindOf(opts.model) === 'claude-cli' ? 180_000 : 60_000;
 
   return withUsage({feature: 'btw'}, async () => {
     const result = streamText({
@@ -83,7 +124,7 @@ export async function streamBtwAnswer(opts: {
       system: BTW_SYSTEM,
       messages: transformed,
       maxOutputTokens: 2048,
-      abortSignal: withTimeout(opts.abortSignal, 60_000),
+      abortSignal: withTimeout(opts.abortSignal, timeoutMs),
     });
 
     let written = '';

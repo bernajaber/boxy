@@ -34,7 +34,12 @@
     },
     "packages/host": {
       "entry": ["scripts/*.ts", "evals/memory/run-*.ts"],
-      "ignoreDependencies": ["@fontsource-variable/inter", "elkjs", "mermaid"]
+      "ignoreDependencies": [
+        "@fontsource-variable/inter",
+        "elkjs",
+        "embedded-postgres",
+        "mermaid"
+      ]
     },
     "apps/cli": {
       "entry": ["src/index.ts", "scripts/*.mjs"],

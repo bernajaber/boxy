@@ -1483,14 +1483,10 @@ export function boardService(ctx: AppContext) {
 
     if (thread.board.botReview) return;
 
-    // Do not start stage bot review when a turn is already running or a non-bot message
-    // (such as a "[Board: moved to ...]" entry prompt queued during this turn) is still waiting.
-    if (
-      ctx.threads.running?.(threadId) ||
-      ctx.queue.list(threadId).some(m => !m.botQueue)
-    ) {
-      return;
-    }
+    // Do not start stage bot review while a non-bot message (such as a "[Board: moved to ...]" entry prompt queued
+    // during this turn) is still waiting. The thread itself still counts as running here: the session reports the end
+    // of a turn just before it stops.
+    if (ctx.queue.list(threadId).some(m => !m.botQueue)) return;
 
     const stageBots = stageBotsFor(ctx, thread.projectId, thread.board.stageId);
     if (stageBots.length === 0) return;

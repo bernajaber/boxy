@@ -242,6 +242,10 @@ function WorkspaceImage({
     );
   }
 
+  const isInline = Boolean(
+    className && /\binline(?:-block)?\b/.test(className),
+  );
+
   const image = (
     <img
       {...props}
@@ -250,7 +254,7 @@ function WorkspaceImage({
       title={title}
       className={cn(
         'block max-w-full rounded-[6px] border border-hairline-soft bg-surface shadow-(--shadow-xs)',
-        !openFile && 'my-2',
+        !openFile && !isInline && 'my-2',
         className,
       )}
     />
@@ -272,7 +276,10 @@ function WorkspaceImage({
           if (e.defaultPrevented || e.currentTarget.closest('a')) return;
           openFile(imageState.path);
         }}
-        className="my-2 block max-w-full cursor-zoom-in border-0 bg-transparent p-0 text-left focus-visible:rounded-[6px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        className={cn(
+          'max-w-full cursor-zoom-in border-0 bg-transparent p-0 text-left focus-visible:rounded-[6px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
+          isInline ? 'inline-block align-middle' : 'my-2 block',
+        )}
       >
         {image}
       </button>
