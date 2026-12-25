@@ -488,7 +488,8 @@ export class DataStore {
         kinds.map(async kind => {
           this.versions.set(kind, await this.backend.collectionVersion!(kind));
         }),
-      );
+        // It's written: not knowing the version only means `ensureFresh` reads it again.
+      ).catch(() => undefined);
     }
   }
 
