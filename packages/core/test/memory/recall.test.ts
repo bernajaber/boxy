@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {mkdtempSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -14,6 +15,7 @@ import type {
 import {LocalSandbox} from '@n8n-werk/sandbox';
 import {type ModelMessage, simulateReadableStream} from 'ai';
 import {MockLanguageModelV4} from 'ai/test';
+import {z} from 'zod';
 
 import {
   callsSubject,
@@ -24,10 +26,18 @@ import {
   memoryTools,
   parseDream,
   recallMemory,
+  ok,
+  runScriptTool,
   Session,
+  toolFromDef,
+  type ToolNamespace,
+  type ToolProvider,
 } from '../../src/index.ts';
 import {alignLabels, cueWords} from '../../src/intelligence/memory/classify.ts';
-import {recallNote} from '../../src/intelligence/memory/recall.ts';
+import {
+  preActionSubject,
+  recallNote,
+} from '../../src/intelligence/memory/recall.ts';
 
 const repo: MemoryScope = {kind: 'repo', remote: 'github.com/acme/api'};
 const user: MemoryScope = {kind: 'user'};
@@ -1103,4 +1113,383 @@ test('Layer 2 soft-blocks a pre-action call once before execution, preserves mix
   assert.equal(finishedByCall.get('c2')?.ok, false);
   assert.equal(finishedByCall.get('c2')?.summary, 'Paused for memory rules');
   assert.notEqual(finishedByCall.get('c3')?.summary, 'Paused for memory rules');
+});
+
+type Calls = Parameters<typeof toolCallReply>[0];
+
+/** A session whose model runs these scripts (or makes these calls), one per step, in script mode; and what the model was told after each. */
+async function scriptSession(
+  rules: MemoryEntry[],
+  scripts: (string | {code: string; background: true} | Calls)[],
+  extra: ToolProvider = {tools: {}},
+) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'loop-script-rules-'));
+  const git = (...args: string[]) =>
+    execFileSync('git', args, {cwd: dir, encoding: 'utf8'}).trim();
+
+  git('init', '-q');
+  git('config', 'user.email', 't@t');
+  git('config', 'user.name', 't');
+  writeFileSync(path.join(dir, 'a.txt'), 'a\n');
+  git('add', '.');
+
+  const memory = await provider(rules);
+  const events: CoreEvent[] = [];
+  const session = new Session({
+    model: new MockLanguageModelV4({
+      doStream: [
+        ...scripts.map((script, i) =>
+          toolCallReply(
+            Array.isArray(script)
+              ? script
+              : [
+                  {
+                    id: `c${i}`,
+                    name: 'run_script',
+                    input: {
+                      title: 's',
+                      ...(typeof script === 'string' ? {code: script} : script),
+                    },
+                  },
+                ],
+          ),
+        ),
+        reply('Done.'),
+      ],
+    }),
+    policy: 'yolo',
+    sandbox: new LocalSandbox({root: dir, isolation: 'none'}),
+    loadTools: async () => ({
+      ...memory,
+      ...extra,
+      notes: [...(memory.notes ?? []), ...(extra.notes ?? [])],
+      tools: {
+        ...memory.tools,
+        run_script: runScriptTool({namespaces: extra.deferred ?? []}),
+      },
+    }),
+    onEvent: e => events.push(e),
+  });
+
+  await session.handle({type: 'session.message', text: 'wrap up the work'});
+
+  return {
+    git,
+    told: session.history
+      .filter(m => m.role === 'tool')
+      .map(m =>
+        (m.content as {output: {value: string}}[])
+          .map(part => part.output.value)
+          .join('\n'),
+      ),
+    recalled: events.flatMap(e =>
+      e.type === 'memory.recalled' ? e.entries.map(r => r.id) : [],
+    ),
+  };
+}
+
+const commits = (git: (...args: string[]) => string) =>
+  git('rev-list', '--all', '--count');
+
+test('a commit in a script waits once until the model has read the rule for it', async () => {
+  const rule = entry('Write commit messages in English', {
+    scope: user,
+    when: ['commit'],
+  });
+
+  const script = `const r = await sh(['git', 'commit', '-m', 'test']); return r.ok;`;
+  const {git, told, recalled} = await scriptSession([rule], [script, script]);
+
+  assert.equal(told.length, 2);
+  assert.match(told[0]!, /paused before it ran/);
+  assert.match(told[0]!, /Write commit messages in English/);
+  assert.match(told[1]!, /true/);
+  assert.doesNotMatch(told[1]!, /Write commit messages in English/);
+  assert.equal(commits(git), '1');
+  assert.deepEqual(recalled, [rule.id]);
+});
+
+test('the rule reaches the model also when the script hides that a commit waited, and none slips through', async () => {
+  const rule = entry('Write commit messages in English', {
+    scope: user,
+    when: ['commit'],
+  });
+
+  const {git, told, recalled} = await scriptSession(
+    [rule],
+    [
+      `await fs.write('b.txt', 'b');
+for (let i = 0; i < 3; i++) await sh('git commit -m test').catch(() => null);
+return 'all good';`,
+    ],
+  );
+
+  assert.match(told[0]!, /all good/);
+  assert.equal(told[0]!.split('Write commit messages in English').length, 2);
+  assert.equal(commits(git), '0');
+  assert.deepEqual(recalled, [rule.id]);
+});
+
+test('the rule for a commit in a background script comes when the agent checks on that script', async () => {
+  const rule = entry('Write commit messages in English', {
+    scope: user,
+    when: ['commit'],
+  });
+
+  const commit = `await sh('git commit -m test');`;
+  const {git, told, recalled} = await scriptSession(
+    [rule],
+    [
+      {code: commit, background: true},
+      // Another script that runs meanwhile has nothing to do with it.
+      `while (bg.list()[0].status === 'running') await new Promise(r => setTimeout(r, 5));
+return 'another';`,
+      `return (await bg.wait(bg.list()[0].id)).status;`,
+      commit,
+    ],
+  );
+
+  assert.match(told[1]!, /another/);
+  assert.doesNotMatch(told[1]!, /paused|Write commit messages/);
+  assert.match(told[2]!, /failed/);
+  assert.match(told[2]!, /Write commit messages in English/);
+  assert.equal(commits(git), '1');
+  assert.deepEqual(recalled, [rule.id]);
+});
+
+test('a rule read since a background script was held is not told again, nor taken back to an older version', async () => {
+  const rule = entry('Commit rule, version 1', {scope: user, when: ['commit']});
+  const commit = `await sh('git commit -m test');`;
+  const settled = `while (bg.list()[0].status === 'running') await new Promise(r => setTimeout(r, 5));`;
+  const {git, told, recalled} = await scriptSession(
+    [rule],
+    [
+      {code: commit, background: true},
+      settled,
+      `await call('test', 'update', {text: 'Commit rule, version 2'}); await sh('git add .');`,
+      `return (await bg.wait(bg.list()[0].id)).status;`,
+      commit,
+    ],
+    {
+      tools: {},
+      deferred: [
+        {
+          name: 'test',
+          summary: 'Test',
+          tools: {
+            update: toolFromDef({
+              description: 'Changes the rule',
+              readOnly: true,
+              schema: z.object({text: z.string()}),
+              async run({text}) {
+                rule.text = text;
+
+                return ok('', '');
+              },
+            }),
+          },
+        },
+      ],
+    },
+  );
+
+  assert.match(told[2]!, /version 2/);
+  assert.match(told[3]!, /failed/);
+  assert.doesNotMatch(told[3]!, /version/);
+  assert.equal(commits(git), '1');
+  assert.deepEqual(recalled, [rule.id]);
+});
+
+test('sources are asked about calls to come only when there are any', async () => {
+  const asked: number[] = [];
+  const {told} = await scriptSession(
+    [],
+    [[{id: 'c', name: 'run_script', input: {title: 's', code: 'return 1;'}}]],
+    {
+      tools: {},
+      notes: [
+        {
+          id: 'counts',
+          at: ['pre-step'],
+          check: ({calls = []}) => void asked.push(calls.length),
+        },
+      ],
+    },
+  );
+
+  assert.equal(told.length, 1);
+  assert.deepEqual(asked, [1]);
+});
+
+test('a rule that holds a script and a call beside it is told once', async () => {
+  const fact = entry('Dashboards are published from the staging copy', {
+    scope: hex,
+  });
+
+  const {told} = await scriptSession(
+    [fact],
+    [
+      [
+        {
+          id: 'script',
+          name: 'run_script',
+          input: {title: 's', code: `return await call('hex', 'publish', {});`},
+        },
+        {
+          id: 'direct',
+          name: 'call_tool',
+          input: {namespace: 'hex', tool: 'publish', args: {}},
+        },
+      ],
+    ],
+    {
+      tools: {},
+      deferred: [
+        {
+          name: 'hex',
+          summary: 'Hex',
+          tools: {
+            publish: toolFromDef({
+              description: 'Publish',
+              readOnly: true,
+              schema: z.object({}),
+              run: async () => ok('published', 'Published'),
+            }),
+          },
+        },
+      ],
+    },
+  );
+
+  assert.equal(told[0]!.split('from the staging copy').length, 2);
+  assert.doesNotMatch(told[0]!, /published\b(?! from)/);
+});
+
+test('the steps of a script count as calls of their own, but not those that were refused', () => {
+  const step = (tool: string, subject: string, status: 'ok' | 'denied') => ({
+    tool: 'run_script',
+    input: {code: '…'},
+    meta: {scriptSteps: [{tool, subject, status}]},
+  });
+
+  const staged = step('run_command', 'git add .', 'ok');
+  assert.deepEqual(callsSubject([staged]).moments, ['commit']);
+  assert.deepEqual(
+    callsSubject([step('run_command', 'git add .', 'denied')]).moments,
+    [],
+  );
+
+  assert.deepEqual(callsSubject([step('call_tool', 'hex.run', 'ok')]).systems, [
+    'hex',
+  ]);
+
+  // What was searched for is not a place that was worked in.
+  assert.deepEqual(
+    callsSubject([step('search', 'packages/core/src', 'ok')]).places,
+    [],
+  );
+});
+
+test('a call to an outside system from a script waits for what is known of that system', async () => {
+  const fact = entry('Dashboards are published from the staging copy', {
+    scope: {kind: 'system', name: 'hex'},
+  });
+
+  let ran = 0;
+  const deferred: ToolNamespace[] = [
+    {
+      name: 'hex',
+      summary: 'Hex',
+      tools: {
+        publish: toolFromDef({
+          description: 'Publish',
+          readOnly: true,
+          schema: z.object({}),
+          async run() {
+            ran++;
+
+            return ok('published', 'Published');
+          },
+        }),
+      },
+    },
+  ];
+
+  const script = `return await call('hex', 'publish', {});`;
+  const {told} = await scriptSession([fact], [script, script], {
+    tools: {},
+    deferred,
+  });
+
+  assert.match(told[0]!, /Dashboards are published from the staging copy/);
+  assert.match(told[1]!, /published/);
+  assert.equal(ran, 1);
+});
+
+test('what a script did brings up the rules for it, as the same calls on their own do', async () => {
+  const ui = entry('Check both themes after a UI change', {
+    scope: user,
+    when: ['ui-edit'],
+  });
+
+  const commit = entry('Commit only staged files', {
+    scope: user,
+    when: ['commit'],
+  });
+
+  const {told} = await scriptSession(
+    [ui, commit],
+    [
+      `await fs.write('src/button.tsx', 'x'); return 1;`,
+      `await sh('git add .'); return 2;`,
+      `await fs.read('a.txt'); return 3;`,
+    ],
+  );
+
+  assert.match(told[0]!, /Check both themes/);
+  assert.match(told[1]!, /Commit only staged files/);
+  assert.doesNotMatch(told[2]!, /From long-term memory/);
+});
+
+test('options with a value before the subcommand do not hide a commit, a pull request or a release', () => {
+  const moments = (command: string) =>
+    preActionSubject([{tool: 'run_command', input: {command}}]).moments;
+
+  for (const command of [
+    'git -C /repo commit -m x',
+    'git -c user.name=a commit',
+    'git -C "/my repo" commit -m "x y"',
+    'git -c user.name="A B" commit',
+    'git --git-dir /r/.git --work-tree /r commit',
+    'A="b c" git commit',
+    'git -C "$DIR"/sub commit -m x',
+    '"$BIN"/git commit',
+  ])
+    assert.deepEqual(moments(command), ['commit'], command);
+
+  for (const command of [
+    'gh -R a/b pr create',
+    'gh -R "a/b" pr create',
+    'gh pr -R a/b create',
+    'gh --repo=a/b pr create',
+  ])
+    assert.deepEqual(moments(command), ['pr'], command);
+
+  for (const command of [
+    'npm --prefix "a" publish',
+    'npm --prefix packages/a publish',
+    'pnpm --filter @acme/a publish',
+    'pnpm -C packages/a publish',
+  ])
+    assert.deepEqual(moments(command), ['release'], command);
+
+  // A path ends what the command does, also when a part of it is quoted.
+  for (const command of [
+    'node "$DIR"/script.js release',
+    'bash "$ROOT"/scripts/check.sh publish',
+    'git -C commit status',
+  ])
+    assert.deepEqual(moments(command), [], command);
+
+  assert.deepEqual(moments('git log --grep commit'), []);
 });

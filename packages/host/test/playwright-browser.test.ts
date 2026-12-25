@@ -6,6 +6,8 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import {createServer} from 'node:http';
+import type {AddressInfo} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {after, before, test} from 'node:test';
@@ -14,6 +16,7 @@ import {pathToFileURL} from 'node:url';
 import type {Tool} from '@n8n-werk/core';
 import {previewKey, previewUrl} from '@n8n-werk/protocol/host-api/preview';
 import {isPrivate, LocalSandbox} from '@n8n-werk/sandbox';
+import type {Page} from 'playwright-core';
 
 import {browserTools, withoutFiles} from '../src/browser.ts';
 import {previewHandler, stagedDir} from '../src/canvas/preview.ts';
@@ -106,6 +109,239 @@ test('the browser opens, reads with refs, types, submits and waits, as the appâ€
 
   // Another thread has its own tab.
   assert.equal(await browser.forThread('t2').screenshot(), null);
+});
+
+test('an action answers with the page it led to, however long that takes to come', async t => {
+  if (missing) return t.skip(missing);
+
+  const server = createServer((req, res) => {
+    const {pathname} = new URL(req.url ?? '/', 'http://localhost');
+    res.setHeader('content-type', 'text/html');
+
+    if (pathname === '/')
+      return void res.end(`<!doctype html><title>Home</title>
+<form action="/done"><input name="q"></form>
+<a id="link" href="/done">Next</a>
+<a id="moved" href="/moved">Moved</a>
+<a id="nothing" href="/nothing">Nothing</a>
+<a id="file" href="/file">File</a>
+<a id="nowhere" href="/nowhere">Nowhere</a>
+<button id="busy" onclick="afterWork(() => (location = '/done'))">Busy</button>
+<button id="busy-form" onclick="afterWork(() => document.forms[0].requestSubmit())">Busy form</button>
+<button id="renamed" onclick="afterWork(() => {
+  document.forms[0].requestSubmit();
+  setTimeout(() => history.pushState({}, '', '/renamed'), 100);
+})">Renamed</button>
+<button id="twice" onclick="location = '/nowhere'; setTimeout(() => (location = '/done'), 150)">Twice</button>
+<script>
+function afterWork(next) {
+  setTimeout(() => {
+    for (const end = Date.now() + 400; Date.now() < end; );
+    next();
+  });
+}
+</script>`);
+
+    // Never answered.
+    if (pathname === '/nowhere') return;
+
+    setTimeout(() => {
+      if (pathname === '/moved') res.writeHead(302, {location: '/done'}).end();
+      else if (pathname === '/nothing') res.writeHead(204).end();
+      else if (pathname === '/file')
+        res.writeHead(200, {'content-disposition': 'attachment'}).end('text');
+      else res.end('<!doctype html><title>Done</title>');
+    }, 300);
+  });
+
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+
+  const {port} = server.address() as AddressInfo;
+  const start = `http://127.0.0.1:${port}/`;
+  const tab = browser.forThread('slow');
+
+  for (const [target, path] of [
+    ['#link', 'done'],
+    ['#moved', 'done'],
+    ['#busy', 'done'],
+    ['#busy-form', 'done?q='],
+    ['#renamed', 'done?q='],
+    ['#twice', 'done'],
+  ] as const) {
+    await tab.open(start);
+    assert.deepEqual(
+      await tab.click(target),
+      {url: start + path, title: 'Done'},
+      target,
+    );
+  }
+
+  await tab.open(start);
+  assert.deepEqual(await tab.type('input', 'n8n', true), {
+    url: `${start}done?q=n8n`,
+    title: 'Done',
+  });
+
+  // These leave the page where it is, so there is no new one to wait for.
+  for (const target of ['#nothing', '#file']) {
+    await tab.open(start);
+    const before = Date.now();
+    assert.deepEqual(
+      await tab.click(target),
+      {url: start, title: 'Home'},
+      target,
+    );
+
+    assert.ok(Date.now() - before < 15_000, target);
+  }
+
+  // It gives up on a page that never comes, so the agent can go on.
+  await tab.open(start);
+  assert.equal((await tab.click('#nowhere')).url, start);
+  assert.equal((await tab.open(start)).title, 'Home');
+});
+
+test('a form that a slow page sends late still leads to its page', async t => {
+  if (missing) return t.skip(missing);
+
+  const server = createServer((req, res) => {
+    res.setHeader('content-type', 'text/html');
+    res.end(
+      req.url === '/'
+        ? `<!doctype html><title>Home</title><form action="/done"></form>
+<button id="busy" onclick="afterWork(send)">Busy</button>
+<button id="later" onclick="afterWork(() => {
+  const {port1, port2} = new MessageChannel();
+  port1.onmessage = send;
+  port2.postMessage(0);
+})">Busy, then later</button>
+<button id="clock" onclick="window.setTimeout = () => 1">Stop the clock</button>
+<script>
+const send = () => document.forms[0].requestSubmit();
+function afterWork(next) {
+  setTimeout(() => {
+    for (const end = Date.now() + 120; Date.now() < end; );
+    next();
+  });
+}
+</script>`
+        : '<!doctype html><title>Done</title>',
+    );
+  });
+
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+
+  const {port} = server.address() as AddressInfo;
+  const start = `http://127.0.0.1:${port}/`;
+  const tab = browser.forThread('slow page');
+  await tab.open(start);
+
+  // Slows this page down, not the computer.
+  const {page} = await (
+    browser as unknown as {tabs: Map<string, Promise<{page: Page}>>}
+  ).tabs.get('slow page')!;
+
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setCPUThrottlingRate', {rate: 10});
+
+  // Asked again without another wait, the page answers too early to most of these.
+  for (const target of ['#busy', '#later']) {
+    for (let i = 0; i < 6; i++) {
+      await tab.open(start);
+      assert.equal((await tab.click(target)).title, 'Done', `${target} ${i}`);
+    }
+  }
+
+  // Nor does it take a page's word for the time.
+  await tab.open(start);
+  const before = Date.now();
+  assert.equal((await tab.click('#clock')).title, 'Home');
+  assert.ok(Date.now() - before < 15_000);
+});
+
+test('a script gets the value of any function or expression it runs in the page', async t => {
+  if (missing) return t.skip(missing);
+  const {deferred} = browserTools({browser: browser.forThread('eval')});
+  const run = deferred?.[0]?.tools.browser_run as Tool;
+
+  const result = await run.run(
+    {
+      title: 'Values',
+      script: `await page.open(${JSON.stringify(home)});
+return [
+  await page.eval(n => { return document.title + n; }, 1),
+  await page.eval(async n => { return document.title + n; }, 2),
+  await page.eval((n) => { return document.title + n; }, 3),
+  await page.eval(n => document.title + n, 4),
+  await page.eval(function (n) { return document.title + n; }, 5),
+  await page.eval('document.title;'),
+  await page.eval('document.title // the name'),
+  await page.eval('"a;b".length'),
+  await page.eval('({a: 1})'),
+  await page.eval('await Promise.resolve(6)'),
+  await page.eval('const n = 7; return n;'),
+  await page.eval('(() => { return 8; })()'),
+  await page.waitForFunction(x => { return document.title; }, 1_000),
+];`,
+    },
+    {callId: 'c2', signal: new AbortController().signal} as never,
+  );
+
+  const {ok, output} = result as {ok: boolean; output: string};
+  assert.equal(ok, true, output);
+  assert.deepEqual(JSON.parse(output), [
+    'Home1',
+    'Home2',
+    'Home3',
+    'Home4',
+    'Home5',
+    'Home',
+    'Home',
+    3,
+    {a: 1},
+    6,
+    7,
+    8,
+    'Home',
+  ]);
+});
+
+test('clickText clicks the element with the text, also when two are clicked at once', async t => {
+  if (missing) return t.skip(missing);
+  const {deferred} = browserTools({browser: browser.forThread('text')});
+  const run = deferred?.[0]?.tools.browser_run as Tool;
+  const page = join(site, 'text.html');
+  writeFileSync(
+    page,
+    `<!doctype html><title>Text</title>
+<button onclick="document.title += ' saved'">Save  changes</button>
+<button onclick="document.title += ' closed'">Close</button>
+<a href="done.html">Next page</a>`,
+  );
+
+  const result = await run.run(
+    {
+      title: 'Click',
+      script: `await page.open(${JSON.stringify(pathToFileURL(page).href)});
+await Promise.all([page.clickText('Save changes'), page.clickText('close')]);
+const left = await page.eval('document.querySelectorAll("[data-loop-click]").length');
+const title = await page.title();
+return [title.split(' ').sort().join(' '), left, (await page.clickText('next')).title];`,
+    },
+    {callId: 'c3', signal: new AbortController().signal} as never,
+  );
+
+  const {ok, output} = result as {ok: boolean; output: string};
+  assert.equal(ok, true, output);
+  assert.deepEqual(JSON.parse(output), ['Text closed saved', 0, 'Done']);
 });
 
 test('a read names fields by their label and never shows a password', async t => {

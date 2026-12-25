@@ -112,7 +112,7 @@ function hostHandlers(ctx: AppContext) {
         );
 
         const branchCommits =
-          log.ahead > 0 ? log.commits.slice(0, log.ahead) : log.commits;
+          log.ahead > 0 ? log.commits.filter(c => !c.onBase) : log.commits;
 
         if (branchCommits.length > 0) {
           lines.push(
@@ -367,7 +367,7 @@ export async function createHost({
     refreshGateways();
   }
 
-  // Automatically remove archived threads past the configured archive window along with their blobs and orphaned worktrees.
+  // Frees the worktrees of archived threads, and deletes the threads themselves when the user set a time for that.
   const archivePurger = new ArchivePurger(context, {
     removeWorktree: (projectId, worktreeId) =>
       handlers.removeWorktree(projectId, worktreeId, {
@@ -477,10 +477,12 @@ export async function createHost({
             store.flush(),
             context.bots.flush(),
             context.memoryCalls.flush(),
+            context.queue.flush(),
           ]),
           1_000,
         );
       } finally {
+        store.file.store.stopRetrying();
         await kept.close();
       }
     },

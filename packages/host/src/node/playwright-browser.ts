@@ -158,7 +158,26 @@ export class PlaywrightBrowser {
 
     /** Waits for a navigation the action may have started to load, as the app's browser does. */
     const settle = async (page: Page) => {
-      await page.waitForTimeout(NAV_DETECT_MS);
+      const deadline = Date.now() + LOAD_TIMEOUT_MS;
+
+      // Chromium holds a question back while the page is leaving for another one, and drops it when that one comes. A
+      // busy page answers first and leaves a moment later, so it's asked again after another wait. One still at work after
+      // that isn't waited for: some pages always are.
+      const stays = async () => {
+        let answers = 0;
+
+        while (answers < 2 && Date.now() < deadline) {
+          await page.waitForTimeout(NAV_DETECT_MS);
+          answers = (await run(page, '0')) === 0 ? answers + 1 : 0;
+        }
+      };
+
+      let timer: NodeJS.Timeout | undefined;
+      const givesUp = new Promise<void>(resolve => {
+        timer = setTimeout(resolve, LOAD_TIMEOUT_MS);
+      });
+
+      await Promise.race([stays(), givesUp]).finally(() => clearTimeout(timer));
       await page
         .waitForLoadState('load', {timeout: SETTLE_MS})
         .catch(() => undefined);

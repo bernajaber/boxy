@@ -190,6 +190,60 @@ test('getBranchLog reports upstream ahead/behind separately from the compare bas
   await host.dispose(0);
 });
 
+test('getBranchLog says of each commit whether the base has it and whether it was pushed', async () => {
+  const {host, dir, origin, app, id} = await setup();
+  const commit = (message: string, date = new Date().toISOString()) =>
+    execFileSync('git', ['commit', '-q', '--allow-empty', '-m', message], {
+      cwd: app,
+      env: {...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date},
+    });
+
+  git(app, 'checkout', '-qb', 'feature');
+  commit('early work', '2001-01-01T00:00:00Z');
+  // Main moves on and is merged in: its commits are now listed above the branch's older one.
+  pushFromElsewhere(dir, origin, 'b.txt', 'b\n');
+  git(app, 'fetch', '-q');
+  git(app, 'merge', '-q', '--no-edit', 'origin/main');
+
+  const facts = async () =>
+    (await host.handlers.getBranchLog(id, undefined))?.commits.map(c => [
+      c.subject,
+      c.onBase,
+      c.pushed,
+    ]);
+
+  assert.deepEqual(await facts(), [
+    ["Merge remote-tracking branch 'origin/main' into feature", false, false],
+    ['from elsewhere', true, true],
+    ['init', true, true],
+    ['early work', false, false],
+  ]);
+
+  git(app, 'push', '-qu', 'origin', 'feature');
+  commit('later work');
+  assert.deepEqual(await facts(), [
+    ['later work', false, false],
+    ["Merge remote-tracking branch 'origin/main' into feature", false, true],
+    ['from elsewhere', true, true],
+    ['init', true, true],
+    ['early work', false, true],
+  ]);
+
+  await host.dispose(0);
+});
+
+test('getBranchLog answers for a branch with no commit yet', async () => {
+  const {host, app, id} = await setup();
+  git(app, 'checkout', '-q', '--orphan', 'docs');
+  const log = await host.handlers.getBranchLog(id, undefined);
+  assert.deepEqual(
+    [log?.branch, log?.base, log?.commits],
+    ['docs', 'origin/main', []],
+  );
+
+  await host.dispose(0);
+});
+
 /** Another clone pushes a commit writing `file` to origin; the checkout under test doesn't have it yet. */
 function pushFromElsewhere(
   dir: string,

@@ -7,7 +7,7 @@ import {
 } from '@n8n-werk/protocol/host-api/preview';
 import {cn} from 'cn';
 import {Maximize2Icon} from 'lucide-react';
-import {useRef, useState} from 'react';
+import {useContext, useRef, useState} from 'react';
 
 import {type Edge, WithSplitMenu} from '@/features/panes';
 import {previewSrc} from '@/lib/host';
@@ -15,7 +15,7 @@ import {previewSrc} from '@/lib/host';
 import {CodeGuideCard} from './code-guide-card';
 import {useThreadComments} from './comment-store';
 import {CommentCount} from './comments-summary';
-import {useArtifacts} from './context';
+import {CommentsRevisionContext, useArtifacts} from './context';
 import {
   type ArtifactVersion,
   choiceText,
@@ -110,10 +110,11 @@ function InlinePage({
  * line that still opens it. Tries the assistant replaced within the same turn aren't shown at all.
  */
 export function ArtifactCard({callId}: {callId: string}) {
-  const {threadId, artifacts, canSplit, onDraft, open, commentsRevision} =
-    useArtifacts();
-
-  const comments = useThreadComments(threadId, commentsRevision);
+  const {threadId, artifacts, canSplit, onDraft, open} = useArtifacts();
+  const comments = useThreadComments(
+    threadId,
+    useContext(CommentsRevisionContext),
+  );
 
   if (!threadId) return null;
   const group = artifacts.groupOf.get(callId);

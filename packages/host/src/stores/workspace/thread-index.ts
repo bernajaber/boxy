@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
 
+import {clipDisplayText} from '@n8n-werk/protocol';
 import type {ImportedFrom} from '@n8n-werk/protocol/host-api/thread-bundle';
 
 import type {ThreadMeta, ThreadRunOptions} from './types';
@@ -12,11 +13,7 @@ export const NEW_THREAD_TITLE = 'New thread';
 
 /** A thread's title from its first message: the first line, cut short. Empty for an empty message. */
 export function titleFrom(firstMessage: string): string {
-  const line = firstMessage.trim().split('\n')[0]!.trim();
-
-  return line.length > MAX_TITLE
-    ? `${line.slice(0, MAX_TITLE - 1).trimEnd()}…`
-    : line;
+  return clipDisplayText(firstMessage.trim().split('\n')[0]!.trim(), MAX_TITLE);
 }
 
 /** What a thread's metadata may be changed to after it's made. */
@@ -253,6 +250,7 @@ export class ThreadIndex {
       // Marking a thread read that already is, and the like, happens often and needn't rewrite the file.
       if (!thread || keys.every(k => thread[k] === patch[k])) continue;
       Object.assign(thread, patch);
+      if ('archivedAt' in patch) delete thread.formerBranch;
       changed = true;
     }
 
@@ -269,6 +267,7 @@ export class ThreadIndex {
       const t = this.get(id);
       if (!t) continue;
       if (worktreeId) delete t.workspaceGroupId;
+      delete t.formerBranch;
       t.worktreeId = worktreeId;
     }
 
@@ -299,10 +298,16 @@ export class ThreadIndex {
     this.file.save({kind: 'threads', ids: [threadId]});
   }
 
-  /** Moves a removed worktree's threads to Local, unsaved. */
-  leaveWorktree(worktreeId: string): void {
-    for (const t of this.file.data.threads)
-      if (t.worktreeId === worktreeId) t.worktreeId = null;
+  /** Moves a removed worktree's threads to Local, unsaved; archived ones keep `kept` of it. */
+  leaveWorktree(
+    worktreeId: string,
+    kept: Pick<ThreadMeta, 'workspaceGroupId' | 'formerBranch'>,
+  ): void {
+    for (const t of this.file.data.threads) {
+      if (t.worktreeId !== worktreeId) continue;
+      t.worktreeId = null;
+      if (t.archivedAt) Object.assign(t, kept);
+    }
   }
 
   /** Flags the threads `interrupted` says were cut off; saves only when something changed. */

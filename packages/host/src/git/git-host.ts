@@ -188,7 +188,7 @@ export interface GitHost {
 /**
  * Short read-only git subcommands that are safe to bound with a timeout.
  * Commands that run user hooks (commit, push, rebase, merge, checkout) or transfer large
- * amounts of data (fetch, pull, clone) are intentionally left unbounded.
+ * amounts of data (pull, clone) are intentionally left unbounded.
  */
 const READONLY_GIT_CMDS = new Set([
   'status',
@@ -216,10 +216,13 @@ const READONLY_GIT_CMDS = new Set([
 ]);
 
 const READONLY_GIT_TIMEOUT_MS = 60_000;
+/** Long enough for a big fetch; one whose remote stopped answering would otherwise keep its slot for good. */
+const FETCH_TIMEOUT_MS = 10 * 60_000;
 
 export function gitTimeoutMs(args: readonly string[]): number | undefined {
   const at = subcommandAt(args);
   const name = args[at] ?? '';
+  if (name === 'fetch') return FETCH_TIMEOUT_MS;
 
   return READONLY_GIT_CMDS.has(name) ||
     (name === 'worktree' && args[at + 1] === 'list')

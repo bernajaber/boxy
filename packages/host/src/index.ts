@@ -243,8 +243,6 @@ export {
   isLegacyThreadBlobKey,
 } from './data/blob-sync.ts';
 export {
-  ARCHIVE_RETENTION_DAYS,
-  ARCHIVE_RETENTION_MS,
   ArchivePurger,
   type ArchivePurgeOptions,
   type ArchivePurgeResult,
@@ -260,3 +258,4 @@ export {
   sweepOrphanedStorage,
   TOMBSTONE_RETENTION_MS,
 } from './threads/archive-purge.ts';
+export {LocalWorkspaceFS} from './workspace/workspace-fs.ts';

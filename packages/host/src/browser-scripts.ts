@@ -1,3 +1,5 @@
+import {Script} from 'node:vm';
+
 /**
  * The scripts the app's browser runs in a page for the agent's tools, the same whichever browser runs them: Electron's
  * built-in one or Playwright's (`loop` without the app).
@@ -174,16 +176,17 @@ export const findScript = (
     return el;
   })()`;
 
-/** A `browser_run` script as an expression to evaluate: an IIFE as is, statements in an async body, else its value. */
+/** A script as an expression to evaluate: the value of an expression, or what its statements return in an async body. */
 export function evaluateExpression(script: string): string {
-  const trimmed = script.trim();
-  const isIife = /^\(\s*(?:async\s+)?(?:\([^)]*\)\s*=>|function\b)/.test(
-    trimmed,
-  );
+  // The line break ends a comment the script may close with.
+  const expression = `(async () => (${script.trim().replace(/;+$/, '')}\n))()`;
 
-  if (isIife) return trimmed;
+  try {
+    // Only compiled, to tell the two apart; it runs in the page.
+    new Script(expression);
 
-  return /\breturn\b|\bawait\b|;/.test(trimmed)
-    ? `(async () => { ${trimmed} })()`
-    : `(async () => (${trimmed}))()`;
+    return expression;
+  } catch {
+    return `(async () => { ${script}\n })()`;
+  }
 }

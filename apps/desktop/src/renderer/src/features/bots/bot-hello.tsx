@@ -16,7 +16,7 @@ import {menuMetaClass} from '@/components/ui/menu-styles';
 import {PixelDither} from '@/features/home/home';
 
 import {BotFace} from './bot-face';
-import {routineLine, routineScheduleLabel} from './run-routine';
+import {routineLine, routineScheduleLabel, runRoutineNow} from './run-routine';
 
 /** The job's first line, for places with room for one. */
 function jobLine(bot: Bot): string {
@@ -29,14 +29,11 @@ export function BotHello({
   composer,
   waiting,
   onSettings,
-  onRunRoutine,
 }: {
   bot: Bot;
   composer: ReactNode;
   waiting?: ReactNode;
   onSettings: () => void;
-  /** Sends a routine into the conversation now, as a first thing to do. */
-  onRunRoutine: (routine: BotRoutine) => void;
 }) {
   const routines = bot.routines.filter(r => r.prompt.trim());
 
@@ -81,7 +78,7 @@ export function BotHello({
                       type="button"
                       className="flex w-full items-center gap-2.5 px-1 py-2 text-left text-[13px] text-muted-ink transition-colors hover:text-ink"
                       title="Run it now"
-                      onClick={() => onRunRoutine(r)}
+                      onClick={() => runRoutineNow(bot, r)}
                     >
                       <CalendarClockIcon size={14} className="shrink-0" />
                       <span className="min-w-0 flex-1 truncate">

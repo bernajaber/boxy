@@ -431,6 +431,43 @@ test('listPullRequests asks again after gh was signed out, and then knows which 
   assert.equal(mine?.authoredByMe, true);
 });
 
+test('text from gh stays whole when a character comes in two parts', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pr-split-'));
+  const path = process.env.PATH;
+  const title = 'Ação 🎉';
+  const list = JSON.stringify([
+    {
+      number: 7,
+      title,
+      url: 'https://github.com/o/r/pull/7',
+      headRefName: 'feat',
+      baseRefName: 'main',
+      author: {login: 'octocat'},
+    },
+  ]);
+
+  // Every byte on its own, and each only after the one before it was taken.
+  writeFileSync(
+    join(dir, 'gh.mjs'),
+    `const next = bytes => bytes.length && process.stdout.write(bytes.subarray(0, 1), () => setImmediate(next, bytes.subarray(1)));
+next(Buffer.from(process.argv[2] === 'api' ? 'octocat' : ${JSON.stringify(list)}));`,
+  );
+
+  writeFileSync(
+    join(dir, 'gh'),
+    `#!/bin/sh\nexec "${process.execPath}" "${join(dir, 'gh.mjs')}" "$@"\n`,
+    {mode: 0o755},
+  );
+
+  process.env.PATH = `${dir}${delimiter}${path}`;
+  t.after(() => {
+    process.env.PATH = path;
+    rmSync(dir, {recursive: true, force: true});
+  });
+
+  assert.equal((await listPullRequests(dir))[0]?.title, title);
+});
+
 const ghDir = realpathSync(mkdtempSync(join(tmpdir(), 'loop-pr-review-')));
 const ghLog = join(ghDir, 'gh-calls.jsonl');
 

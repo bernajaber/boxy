@@ -42,6 +42,12 @@ type Change = BotProposal['changes'][number];
 const MANAGER_LABEL = 'Reports to';
 const TRIGGERS_LABEL = 'Triggers';
 
+/** Rows of a card that stand for two settings; any other is named after its own. */
+const ROW_SETTINGS: Record<string, readonly (keyof BotInput)[]> = {
+  apps: ['mcpServers', 'access'],
+  face: ['face', 'shape'],
+};
+
 export interface BotSettingsDeps {
   /** The bot whose conversation this is. */
   self(): StoredBot | undefined;
@@ -750,6 +756,16 @@ export function botSettingsTools(deps: BotSettingsDeps): ExtraTools {
     return proposal;
   };
 
+  /** The rows of a bot's settings, by key. */
+  const rowsOf = (input: BotInput) =>
+    new Map(describe(input, projectName, botName).map(d => [d.key, d]));
+
+  /** The rows each update was proposed on, and the keys of those its card shows. */
+  const cards = new WeakMap<
+    BotProposal,
+    {was: ReturnType<typeof rowsOf>; shown: readonly string[]}
+  >();
+
   const propose = (input: Input): BotProposal | null => {
     const me = deps.self();
     if (isBot && !me) throw new Error('This conversation is no longer a bot.');
@@ -904,9 +920,7 @@ export function botSettingsTools(deps: BotSettingsDeps): ExtraTools {
       ...(parentSpecified && {parentId: nextParentId ?? null}),
     });
 
-    const was = new Map(
-      describe(before, projectName, botName).map(d => [d.key, d]),
-    );
+    const was = rowsOf(before);
 
     // Never decide whether to ask from display text (short account labels, prompts, etc.).
     const appChanged = !isDeepStrictEqual(
@@ -926,7 +940,7 @@ export function botSettingsTools(deps: BotSettingsDeps): ExtraTools {
           : `That changes nothing: ${target.name}'s settings already say so.`,
       );
 
-    return bind(
+    const proposal = bind(
       {
         domain: 'bot',
         action: 'update',
@@ -957,6 +971,10 @@ export function botSettingsTools(deps: BotSettingsDeps): ExtraTools {
       },
       before.triggers,
     );
+
+    cards.set(proposal, {was, shown: changed.map(d => d.key)});
+
+    return proposal;
   };
 
   const tools: ExtraTools = {
@@ -1126,7 +1144,12 @@ export function botSettingsTools(deps: BotSettingsDeps): ExtraTools {
               return fail('A bot can change only its own settings.');
             const target = me ?? deps.bots().find(b => b.id === proposal.botId);
             if (!target) return fail('That bot no longer exists.');
-            const resolved = resolveAtApproval(target.routines);
+            const card = cards.get(proposal);
+
+            const resolved = card?.shown.includes('routines')
+              ? resolveAtApproval(target.routines)
+              : {data: parsed.data};
+
             if ('error' in resolved) return fail(resolved.error);
             // Don't restore a removed or changed subscription from a stale, unrelated card.
             const current = inputOf(target);
@@ -1148,10 +1171,26 @@ export function botSettingsTools(deps: BotSettingsDeps): ExtraTools {
                 'App triggers changed. Call show and propose the change again.',
               );
 
-            // A move while an unrelated change was on a card must not be undone by approval.
-            if (!proposal.changes.some(c => c.label === MANAGER_LABEL))
-              delete resolved.data.parentId;
-            await deps.save(target.id, resolved.data);
+            const now = rowsOf(current);
+            if (
+              !card?.shown.every(
+                k => card.was.get(k)?.text === now.get(k)?.text,
+              )
+            )
+              return fail(
+                'These settings changed. Call show and propose the change again.',
+              );
+
+            // Only what the card shows changes: the rest stays as it is now, not as it was when the card was made.
+            const next = BotInput.parse(current);
+            // Absent keeps its manager.
+            delete next.parentId;
+
+            for (const row of card.shown)
+              for (const key of ROW_SETTINGS[row] ?? [row as keyof BotInput])
+                Object.assign(next, {[key]: resolved.data[key]});
+
+            await deps.save(target.id, next);
             const labels = proposal.changes
               .map(c => c.label.toLowerCase())
               .join(', ');
@@ -1159,7 +1198,7 @@ export function botSettingsTools(deps: BotSettingsDeps): ExtraTools {
             return ok(
               me
                 ? `Saved. They apply from your next turn: ${labels}.`
-                : `Saved ${resolved.data.name}'s settings: ${labels}.`,
+                : `Saved ${next.name}'s settings: ${labels}.`,
               `Changed ${labels}`,
             );
           }

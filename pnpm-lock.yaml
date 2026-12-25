@@ -384,6 +384,9 @@ importers:
       remark-gfm:
         specifier: ^4.0.1
         version: 4.0.1(supports-color@7.2.0)
+      remark-parse:
+        specifier: ^11.0.0
+        version: 11.0.0(supports-color@7.2.0)
       shadcn:
         specifier: ^4.21.0
         version: 4.21.1(supports-color@7.2.0)(typescript@5.9.3)
@@ -399,6 +402,9 @@ importers:
       tw-animate-css:
         specifier: ^1.4.0
         version: 1.4.0
+      unified:
+        specifier: ^11.0.5
+        version: 11.0.5
       vite:
         specifier: ^7.3.6
         version: 7.3.6(@types/node@24.19.1)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15)(yaml@2.9.1)
@@ -444,6 +450,9 @@ importers:
       '@n8n-werk/protocol':
         specifier: workspace:*
         version: link:../protocol
+      '@n8n-werk/sandbox':
+        specifier: workspace:*
+        version: link:../sandbox
       '@openrouter/ai-sdk-provider':
         specifier: ^3.1.0
         version: 3.1.0(ai@7.0.181(zod@4.6.5))(zod@4.6.5)
@@ -463,9 +472,6 @@ importers:
       '@n8n-werk/config':
         specifier: workspace:*
         version: link:../config
-      '@n8n-werk/sandbox':
-        specifier: workspace:*
-        version: link:../sandbox
       fast-check:
         specifier: ^4.11.1
         version: 4.11.1

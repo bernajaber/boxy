@@ -39,6 +39,9 @@ const WAIT_DEFAULT_MS = 5_000;
 const WAIT_POLL_MS = 100;
 /** Hard wall-clock limit for one `browser_run` script. */
 const RUN_TIMEOUT_MS = 60_000;
+/** Marks the element a `page.clickText` found, for the browser to click; each call has its own number. */
+const CLICK_MARK = 'data-loop-click';
+let clicks = 0;
 /**
  * When more than this fraction of lines changed between reads on the same URL, return the whole page rather than a
  * diff that is harder to read than the page itself.
@@ -351,7 +354,8 @@ async function runBrowserScript(
       if (!needle)
         throw new Error('clickText requires a non-empty text string.');
 
-      const hit = await evalInPage(
+      const mark = String(++clicks);
+      const found = await evalInPage(
         `(() => {
           const needle = ${JSON.stringify(needle)};
           const lower = needle.toLowerCase();
@@ -384,20 +388,22 @@ async function runBrowserScript(
             const exact = all.filter(el => labelOf(el) === needle);
             target = exact.length ? exact[exact.length - 1] : null;
           }
-          if (!target) return null;
-          if (target.scrollIntoView) target.scrollIntoView({block: 'center', inline: 'center'});
-          target.click();
-          return {url: location.href, title: document.title};
+          if (!target) return false;
+          target.setAttribute('${CLICK_MARK}', '${mark}');
+          target.addEventListener('click', () => target.removeAttribute('${CLICK_MARK}'), {once: true, capture: true});
+          return true;
         })()`,
       );
 
-      if (!hit || typeof hit !== 'object') {
+      if (!found) {
         throw new Error(
           `No clickable element found matching text ${JSON.stringify(needle)}.`,
         );
       }
 
-      return hit as BrowserPage;
+      checkActive();
+
+      return browser.click(`[${CLICK_MARK}="${mark}"]`);
     },
     type: async (
       target: string | number,

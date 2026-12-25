@@ -202,16 +202,19 @@ export function workspaceView(
     threadsTruncated = true;
     const priority: ThreadMeta[] = [];
     const rest: ThreadMeta[] = [];
+    const archived: ThreadMeta[] = [];
 
     for (let i = 0; i < visible.length; i++) {
       const t = visible[i]!;
 
-      if (
+      if (t.archivedAt && t.id !== activeThreadId) {
+        archived.push(t);
+      } else if (
         t.projectId === activeProjectId ||
         t.id === activeThreadId ||
         t.unread ||
         // A pinned thread stays at the top of its project however old it is.
-        (t.pinned && !t.archivedAt) ||
+        t.pinned ||
         t.interrupted ||
         t.failed ||
         ctx.threads.status(t.id) !== 'idle' ||
@@ -223,9 +226,13 @@ export function workspaceView(
       }
     }
 
-    const remaining = WORKSPACE_THREAD_CAP - priority.length;
-    selected =
-      remaining > 0 ? [...priority, ...topKRecent(rest, remaining)] : priority;
+    selected = priority;
+
+    // Archived threads are kept for good, so they only get the room that live ones leave.
+    for (const group of [rest, archived])
+      selected = selected.concat(
+        topKRecent(group, WORKSPACE_THREAD_CAP - selected.length),
+      );
   }
 
   const threads: ThreadSummaryItem[] = selected.map(t =>
@@ -461,6 +468,8 @@ export function botsQueued(
 }
 
 const warmingUsage = new WeakSet<AppContext['usage']>();
+/** The ids of the threads that couldn't be loaded when last shown. */
+const failedLoads = new Set<string>();
 
 /** The open session; `withEvents: false` leaves out the thread's events (see `SessionInfo.eventsOmitted`). */
 export async function sessionView(
@@ -483,6 +492,8 @@ export async function sessionView(
   let totalEventCount: number | undefined;
   let omittedFinishedTurns: number | undefined;
   let loadError: string | null = null;
+  // Without its events it would lose the error and look like an empty thread, so it's tried again.
+  if (threadId && failedLoads.has(threadId)) withEvents = true;
 
   if (threadId && withEvents) {
     try {
@@ -526,8 +537,11 @@ export async function sessionView(
           events = allEvents;
         }
       }
+
+      failedLoads.delete(threadId);
     } catch (err) {
       console.error(`Couldn't load thread ${threadId}:`, err);
+      failedLoads.add(threadId);
       loadError =
         err instanceof Error ? err.message : "Couldn't load this thread.";
     }

@@ -4,6 +4,7 @@ import {existsSync, statSync} from 'node:fs';
 import {mkdir, readdir, readFile, stat, writeFile} from 'node:fs/promises';
 import {dirname, extname, join, posix, relative} from 'node:path';
 
+import {skippedPaths} from '@n8n-werk/core';
 import type {
   CodeMatch,
   DirEntry,
@@ -275,7 +276,13 @@ function ripgrep(
         return;
       }
 
-      if (code === 0 || code === 1 || signal) resolve(matches);
+      if (
+        code === 0 ||
+        code === 1 ||
+        signal ||
+        (code === 2 && skippedPaths(matches.length > 0, stderr))
+      )
+        resolve(matches);
       else reject(new Error(stderr.trim() || `ripgrep exited with ${code}`));
     });
   });
@@ -648,7 +655,8 @@ export class CloudWorkspaceFS implements WorkspaceFS {
     );
 
     if (!mount) return null;
-    const info = await this.box.stat(abs).catch(() => undefined);
+    // Rejects when it can't tell, so a save never takes a file it couldn't reach for a missing one.
+    const info = await this.box.stat(abs);
     if (!info && !missingToo) return null;
 
     return {

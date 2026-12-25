@@ -9,7 +9,10 @@ import {
 import {lstat, readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, relative} from 'node:path';
-import {setImmediate as nextTurn} from 'node:timers/promises';
+import {
+  setImmediate as nextTurn,
+  setTimeout as wait,
+} from 'node:timers/promises';
 
 import type {CoreEvent} from '@n8n-werk/protocol';
 import type {SharedChoice} from '@n8n-werk/protocol/host-api/inputs';
@@ -17,11 +20,8 @@ import type {LineCount, SharedFile} from '@n8n-werk/protocol/host-api/types';
 
 import {locateFile} from '../locate-file';
 import {mapLimit} from '../map-limit';
-import {git} from './git';
+import {git, LITERAL} from './git';
 import {localGit, localGitWithInput, withOneGitSlot} from './git-host';
-
-/** Takes the paths given to git as names, not patterns: `[id].tsx` must not also match `i.tsx`. */
-const LITERAL = '--literal-pathspecs';
 
 interface Folder {
   name: string;
@@ -469,13 +469,29 @@ export async function headAndIndex(
   return [head ?? '', index ?? ''];
 }
 
-/** A file's text where the branch left `base` and at `head` (HEAD unless given), "" where git has none. */
+/** The file's versions at HEAD and in the index, named by their hashes; empty when nothing of it is staged. */
+export const stagedVersions = (
+  root: string,
+  absolute: string,
+): Promise<string> =>
+  git(root, [
+    LITERAL,
+    'diff',
+    '--cached',
+    '--raw',
+    '--no-abbrev',
+    '--no-renames',
+    '--',
+    toRel(root, absolute),
+  ]);
+
+/** A file's text where the branch left `base` and at `head`, "" where git has none, and the commits those are. */
 export async function forkAndHead(
   root: string,
   absolute: string,
   base: string,
-  head = 'HEAD',
-): Promise<[string, string]> {
+  head: string,
+): Promise<[string, string, string]> {
   const fork = await mergeBase(root, base, head);
   if (!fork) throw new Error(`The branch and ${base} share no history.`);
   const rel = toRel(root, absolute);
@@ -484,7 +500,7 @@ export async function forkAndHead(
     `${head}:./${rel}`,
   ]);
 
-  return [before ?? '', after ?? ''];
+  return [before ?? '', after ?? '', `${fork}..${head}`];
 }
 
 export interface BranchFileDiffResult {
@@ -493,6 +509,8 @@ export interface BranchFileDiffResult {
   additions: number;
   deletions: number;
   binary?: true;
+  /** The commits it's between, to tell apart the diffs of a file whose bytes aren't text. */
+  stamp?: string;
 }
 
 /**
@@ -570,13 +588,19 @@ export async function forkAndHeadBatch(
           }
         }
 
+        const stamp = `${fork}..${head}`;
         const textItems: {abs: string; rel: string}[] = [];
 
         for (const item of safeItems) {
           const stat = statsByRel.get(item.rel);
 
           if (stat?.binary) {
-            out.set(item.abs, {original: '', modified: '', ...stat});
+            out.set(item.abs, {
+              original: '',
+              modified: '',
+              ...stat,
+              stamp,
+            });
           } else {
             textItems.push(item);
           }
@@ -596,7 +620,7 @@ export async function forkAndHeadBatch(
           const stat = statsByRel.get(rel);
 
           if (stat) {
-            out.set(abs, {original, modified, ...stat});
+            out.set(abs, {original, modified, ...stat, stamp});
           } else if (original === modified) {
             out.set(abs, {original, modified, additions: 0, deletions: 0});
           } else {
@@ -604,10 +628,26 @@ export async function forkAndHeadBatch(
               original,
               modified,
               ...(await textNumstat(original, modified)),
+              stamp,
             });
           }
         }
       } catch (err) {
+        // One file git can't read (a damaged one, or one a partial clone can't fetch) fails the call for all of them, so
+        // each is read alone.
+        if (unique.length > 1) {
+          const alone = await Promise.all(
+            unique.map(absolute =>
+              forkAndHeadBatch([{root, absolute}], base, head),
+            ),
+          );
+
+          for (const [abs, diff] of alone.flatMap(m => [...m]))
+            out.set(abs, diff);
+
+          return;
+        }
+
         const error = err instanceof Error ? err.message : String(err);
         for (const abs of unique) out.set(abs, {error});
       }
@@ -687,6 +727,31 @@ export function plan(
   }
 
   return byRoot;
+}
+
+/**
+ * The files of the folders by the top of their repository, and relative to it: folders of one repository share its
+ * index, where each one's files have to count as the thread's.
+ */
+export async function byRepository(
+  byRoot: Iterable<[string, Planned[]]>,
+): Promise<Map<string, Planned[]>> {
+  const byTop = new Map<string, Planned[]>();
+
+  for (const [root, files] of byRoot) {
+    const top = (await git(root, ['rev-parse', '--show-toplevel'])).replace(
+      /\n$/,
+      '',
+    );
+
+    const prefix = await folderPrefix(root);
+    byTop.set(top, [
+      ...(byTop.get(top) ?? []),
+      ...files.map(f => ({...f, rel: prefix + f.rel})),
+    ]);
+  }
+
+  return byTop;
 }
 
 /** The folder's place in its repository as git gives it: `packages/app/`, or "" at the top. */
@@ -814,6 +879,33 @@ function commitOn(
   });
 }
 
+/** How long another git process may hold the index before the app gives up on it. */
+const INDEX_LOCK_WAIT_MS = 2_000;
+
+/**
+ * Brings the index up to a commit that was made from a copy of it. Left as it was, it has the files from before the
+ * commit, and the next `git commit` would put them back.
+ */
+async function catchUpIndex(root: string, rels: string[]): Promise<void> {
+  const deadline = Date.now() + INDEX_LOCK_WAIT_MS;
+
+  for (;;) {
+    try {
+      await git(root, [LITERAL, 'reset', '-q', '--', ...rels]);
+
+      return;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+
+      if (!message.includes('index.lock') || Date.now() > deadline)
+        throw new Error(
+          `The commit was made, but git still has the version from before it staged, which the next git commit would put back. Run "git reset" to clear that. Git said: ${message}`,
+        );
+      await wait(100);
+    }
+  }
+}
+
 /**
  * Commits the files in a scratch index that starts from HEAD, so whatever else is staged stays out and partial files
  * commit just their own part. Hooks run as usual. Afterwards the real index catches up for those files, leaving
@@ -857,13 +949,10 @@ export async function commitFiles(
     await localGit.remove(index);
   }
 
-  await git(root, [
-    LITERAL,
-    'reset',
-    '-q',
-    '--',
-    ...files.map(f => f.rel),
-  ]).catch(() => undefined);
+  await catchUpIndex(
+    root,
+    files.map(f => f.rel),
+  );
 
   return true;
 }
@@ -1056,7 +1145,7 @@ async function takeHookChanges(root: string, planned: string): Promise<void> {
   );
 
   const take = changed.filter(p => !otherwise.has(p));
-  if (take.length) await git(top, [LITERAL, 'reset', '-q', '--', ...take]);
+  if (take.length) await catchUpIndex(top, take);
 }
 
 /** The files' names relative to the top of the repository, mapped to their paths as the agent wrote them. */

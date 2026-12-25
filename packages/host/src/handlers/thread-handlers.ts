@@ -440,7 +440,12 @@ export function threadHandlers(
       if (ctx.threads.running(id))
         throw new Error('Wait for the agent to finish before editing.');
 
+      const stop = ctx.stopSignal(id);
       await claim(id);
+      if (stop.aborted) return;
+      if (ctx.isStartingTurn(id))
+        throw new Error('Wait for the agent to finish before editing.');
+
       btwRuns.get(id)?.abort();
       btwRuns.delete(id);
       ctx.queue.clear(id);
@@ -471,8 +476,9 @@ export function threadHandlers(
         typed: true as const,
       };
 
-      if (ctx.gitQueue.holds(id)) ctx.queue.add(id, message);
-      else await ctx.startTurn(id, message);
+      if (!stop.aborted && ctx.gitQueue.holds(id)) ctx.queue.add(id, message);
+      else await ctx.startTurn(id, message, undefined, stop);
+      await ctx.queue.flush();
 
       if (turns > 0) void topicTracker.onMessageSent(id, trimmed);
     },
@@ -494,11 +500,7 @@ export function threadHandlers(
         if (archived && ctx.bots.ofThread(id)) continue;
 
         if (archived) {
-          if (ctx.threads.status(id) !== 'idle') {
-            const live = ctx.threads.liveSession(id);
-            if (live) run(live.handle({type: 'session.cancel'}));
-          }
-
+          ctx.stopTurn(id);
           ctx.queue.clear(id);
           ctx.threads.stopJobs(id);
           if (store.activeThreadId === id) leftActive = meta;
@@ -570,7 +572,12 @@ export function threadHandlers(
       if (msg.type === 'session.message')
         throw new Error('Messages are sent with sendMessage.');
       const threadId = store.activeThreadId;
-      if (!threadId) return;
+
+      if (!threadId) {
+        if (msg.type === 'session.cancel') ctx.stopTurn(null);
+
+        return;
+      }
 
       if (msg.type === 'approval.respond') {
         ctx.telemetry.track('approval_responded', {
@@ -582,28 +589,51 @@ export function threadHandlers(
                 : 'approve',
           tool_name: ctx.approvalToolName(msg.requestId),
         });
-      } else if (
-        msg.type === 'session.cancel' &&
-        ctx.threads.running(threadId)
-      ) {
-        ctx.telemetry.track('turn_steered', {mode: 'cancel'});
+      } else if (msg.type === 'session.cancel') {
+        if (ctx.threads.running(threadId))
+          ctx.telemetry.track('turn_steered', {mode: 'cancel'});
+        ctx.stopTurn(threadId);
+
+        return;
       }
 
       const session = await ctx.threads.session(threadId);
       run(session.handle(msg));
     },
 
-    async sendMessage({text, attachments, intent, freshWorktree, typed}) {
+    async sendMessage({to, text, attachments, intent, freshWorktree, typed}) {
       // Read before waiting on images or worktree creation, so the message goes where the user sent it even if they switch meanwhile.
-      let threadId = store.activeThreadId;
+      let threadId =
+        typeof to === 'object' ? null : (to ?? store.activeThreadId);
+
+      if (threadId && !store.thread(threadId))
+        throw new Error('Thread not found.');
+      const stop = ctx.stopSignal(threadId);
       // The guess at this message is used up (or wasn't it); one still coming back is stale.
       if (threadId) ctx.promptSuggestions.clear(threadId);
-      const projectId = store.activeProjectId;
-      const draftWorktreeId = store.draftWorktreeId;
-      const placement = ctx.env.cloudOnly ? 'cloud' : store.draftPlacement;
-      const draftParentId = store.draftParentId;
-      const draftGroupId = store.draftGroupId;
+      const page =
+        typeof to === 'object'
+          ? to
+          : {
+              projectId: store.activeProjectId,
+              worktreeId: store.draftWorktreeId,
+              placement: store.draftPlacement,
+              parentId: store.draftParentId,
+              groupId: store.draftGroupId,
+            };
+
+      const {projectId, parentId: draftParentId, groupId: draftGroupId} = page;
+      const placement = ctx.env.cloudOnly ? 'cloud' : page.placement;
+      const onPage = () =>
+        store.activeProjectId === projectId &&
+        !store.activeThreadId &&
+        (ctx.env.cloudOnly || store.draftPlacement === placement) &&
+        store.draftWorktreeId === page.worktreeId &&
+        store.draftParentId === draftParentId &&
+        store.draftGroupId === draftGroupId;
+
       const prepared = await prepareAttachments(attachments);
+      if (stop.aborted) return false;
       const created = !threadId;
       // Written together with the branch name when a new worktree needed one, so there is no title to fetch later.
       let modelTitle: string | null = null;
@@ -611,8 +641,18 @@ export function threadHandlers(
       if (!threadId) {
         // A blank thread becomes real with its first message.
         if (!projectId) throw new Error('Create a project to start.');
-        ctx.runtime(projectId, null);
-        let worktreeId = draftWorktreeId ?? undefined;
+        const project = store.project(projectId);
+        if (!project) throw new Error('Project not found.');
+        if (ctx.bots.ofProject(projectId))
+          throw new Error('A bot has just the one conversation.');
+        if (
+          page.worktreeId &&
+          !project.worktrees?.some(w => w.id === page.worktreeId)
+        )
+          throw new Error('Worktree not found.');
+        // Says early why the agent can't run there, for the page that's open; for another, starting the turn does.
+        if (onPage()) ctx.runtime(projectId, null);
+        let worktreeId = page.worktreeId ?? undefined;
 
         // A sub-thread works where its parent does, so it never moves to a worktree of its own.
         if (
@@ -628,13 +668,16 @@ export function threadHandlers(
               placement,
               text,
               async () => {
-                const names = await suggestNames(text, projectId);
+                const names = await suggestNames(text, projectId, stop);
                 modelTitle = names.title;
 
                 return names.slug ?? names.title;
               },
+              stop,
             )) ?? undefined;
         }
+
+        if (stop.aborted) return false;
 
         const title =
           modelTitle ||
@@ -678,20 +721,7 @@ export function threadHandlers(
         throw err;
       }
 
-      if (created) {
-        // Only switch to the new thread if the user is still on the blank draft they sent from; don't yank them back if they navigated away while a worktree was being created.
-        const stillOnDraft =
-          store.activeProjectId === projectId &&
-          !store.activeThreadId &&
-          store.draftWorktreeId === draftWorktreeId &&
-          store.draftParentId === draftParentId &&
-          store.draftGroupId === draftGroupId;
-
-        if (stillOnDraft) ctx.activate(projectId, threadId);
-        else ctx.broadcastWorkspace();
-      } else {
-        await claim(threadId);
-      }
+      if (!created) await claim(threadId);
 
       // A thread made empty (a new project's pinned one) is titled by its first message, as one made on send is.
       const untitled =
@@ -702,6 +732,8 @@ export function threadHandlers(
         !(await ctx.threads.peekEvents(threadId)).some(
           e => e.type === 'turn.started',
         );
+
+      if (stop.aborted) return false;
 
       if (untitled) {
         store.updateThread(threadId, {title: titleFrom(text)});
@@ -716,8 +748,53 @@ export function threadHandlers(
         ...userTyped(typed, intent),
       };
 
-      if (ctx.gitQueue.holds(threadId)) ctx.queue.add(threadId, message);
-      else await ctx.startTurn(threadId, message);
+      // Until it's shown, Stop on its page is for the new thread too.
+      const stopped = created
+        ? AbortSignal.any([stop, ctx.stopSignal(threadId)])
+        : stop;
+
+      try {
+        if (ctx.gitQueue.holds(threadId)) ctx.queue.add(threadId, message);
+        else
+          await ctx.startTurn(
+            threadId,
+            message,
+            // A new thread's turn that was stopped doesn't start at all, so its message goes back to its page.
+            created ? () => !stopped.aborted : undefined,
+            stopped,
+          );
+      } catch (err) {
+        if (created) {
+          const open = store.activeThreadId === threadId;
+          const wasStopped = stopped.aborted;
+          ctx.threads.discard(threadId);
+          store.deleteThread(threadId);
+
+          // Any other change lists it meanwhile, so the user can have opened it.
+          if (open)
+            ctx.activate(
+              projectId,
+              null,
+              page.worktreeId,
+              placement,
+              draftParentId,
+              draftGroupId,
+            );
+          else ctx.broadcastWorkspace();
+          if (wasStopped) return false;
+        }
+
+        throw err;
+      }
+
+      // Shown once it has started: one that can't start is gone again, and what's on its page stays there.
+      if (created) {
+        // Only switch to the new thread if the user is still on the blank draft they sent from; don't yank them back if they navigated away while a worktree was being created.
+        if (onPage()) ctx.activate(projectId, threadId);
+        else ctx.broadcastWorkspace();
+      }
+
+      await ctx.queue.flush();
 
       if (!intent && ctx.bots?.ofThread(threadId)) {
         ctx.telemetry.track('bot_interacted', {action: 'message_sent'});
@@ -774,6 +851,8 @@ export function threadHandlers(
 
         ctx.queue.sendNow(threadId, id);
       }
+
+      await ctx.queue.flush();
     },
 
     queuedMessage(threadId, id, action) {
@@ -889,11 +968,12 @@ export function threadHandlers(
                 : 'approve',
           tool_name: ctx.approvalToolName(msg.requestId),
         });
-      } else if (
-        msg.type === 'session.cancel' &&
-        ctx.threads.running(threadId)
-      ) {
-        ctx.telemetry.track('turn_steered', {mode: 'cancel'});
+      } else if (msg.type === 'session.cancel') {
+        if (ctx.threads.running(threadId))
+          ctx.telemetry.track('turn_steered', {mode: 'cancel'});
+        ctx.stopTurn(threadId);
+
+        return;
       }
 
       const session = await ctx.threads.session(threadId);
@@ -901,7 +981,9 @@ export function threadHandlers(
     },
 
     async messageThread(threadId, {text, attachments, intent, typed}) {
+      const stop = ctx.stopSignal(threadId);
       const prepared = await prepareAttachments(attachments);
+      if (stop.aborted) return false;
       if (!store.thread(threadId)) throw new Error('Thread not found.');
       if (ctx.threads.running(threadId))
         throw new Error('The agent is still working.');
@@ -913,8 +995,10 @@ export function threadHandlers(
       };
 
       await claim(threadId);
+      if (stop.aborted) return false;
       if (ctx.gitQueue.holds(threadId)) ctx.queue.add(threadId, message);
       else await ctx.startTurn(threadId, message);
+      await ctx.queue.flush();
 
       if (!intent && ctx.bots?.ofThread(threadId)) {
         ctx.telemetry.track('bot_interacted', {action: 'message_sent'});
@@ -994,6 +1078,7 @@ export function threadHandlers(
       const message = {text, attachments: saved, firstTurn};
       if (ctx.gitQueue.holds(threadId)) ctx.queue.add(threadId, message);
       else await ctx.startTurn(threadId, message);
+      await ctx.queue.flush();
       if (autoTitle !== false && text.trim()) void retitle(threadId, text);
 
       return threadId;
@@ -1255,6 +1340,7 @@ export function threadHandlers(
   async function suggestNames(
     message: string,
     projectId: string,
+    stop: AbortSignal,
   ): Promise<{title: string | null; slug: string | null}> {
     const none = {title: null, slug: null};
     if (!message.trim()) return none;
@@ -1268,10 +1354,13 @@ export function threadHandlers(
         providerOptions: small.providerOptions,
         message,
         branch: true,
-        abortSignal: AbortSignal.timeout(NAMES_TIMEOUT_MS),
+        abortSignal: AbortSignal.any([
+          stop,
+          AbortSignal.timeout(NAMES_TIMEOUT_MS),
+        ]),
       });
     } catch (err) {
-      console.error('Thread names error:', err);
+      if (!stop.aborted) console.error('Thread names error:', err);
 
       return none;
     }

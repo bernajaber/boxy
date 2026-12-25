@@ -35,6 +35,7 @@ import {
   type ArtifactFix,
   ArtifactsContext,
   type ArtifactsContextValue,
+  CommentsRevisionContext,
   collectArtifacts,
   type FileTab,
   getDraft,
@@ -67,6 +68,7 @@ import {
   ChangesBar,
   type ChangesScopeMode,
   CompareBase,
+  diffStamps,
   fileChanges,
   formatReview,
   getReviewDrafts,
@@ -382,6 +384,8 @@ const EMPTY_WORKTREES: {id: string; name: string}[] = [];
 /** How often the frame with the keyboard is looked for, while one has it: a press from one to the next isn't heard. */
 const FRAME_WATCH_MS = 150;
 
+const NONE_VIEWED: ReadonlySet<string> = new Set();
+
 export function App() {
   // Terminals and tabs need a host on this machine; without one their buttons are hidden.
   const local = localApi();
@@ -625,6 +629,7 @@ export function App() {
     botQueueState,
     sending,
     chimed,
+    blankKey,
     restored,
     clearRestored,
     draft,
@@ -818,27 +823,13 @@ export function App() {
     telemetry.setSuperProperties({sidebar_view: sidebarView});
   }, [sidebarView]);
 
-  /** A new thread's page, one per place, so what's typed or opened in one worktree's page stays there. */
-  const blankKey = session?.projectId
-    ? newThreadKey(
-        session.projectId,
-        placeWorktreeId,
-        placement,
-        session.threadId ? null : (workspace?.activeDraftParentId ?? null),
-        session.threadId ? undefined : workspace?.activeDraftGroupId,
-      )
-    : null;
-
   const send: typeof sendMessage = useCallback(
     (...args) => {
-      if (blankKey && !session?.threadId)
-        startedFrom.current = {key: blankKey, at: Date.now()};
+      if (blankKey) startedFrom.current = {key: blankKey, at: Date.now()};
 
       return sendMessage(...args);
     },
-    // By the thread and not the whole session: that one is made again with each model call (its spend), and every
-    // tool row and file link of the transcript reads what this is part of.
-    [session?.threadId, blankKey, sendMessage],
+    [blankKey, sendMessage],
   );
 
   /** Sends a prompt to the agent, or always queues it behind the running turn (never steering or interrupting). */
@@ -958,14 +949,14 @@ export function App() {
         if (!busy || !threadId) {
           fixTexts.current.set(key, text);
 
-          return send(text, []);
+          return send(text, [], undefined, threadId);
         }
 
         const old = waiting(key);
         fixTexts.current.set(key, text);
         if (old) await actOnQueued(old.id, 'remove');
 
-        return queue(text, [], undefined, 'queue');
+        return queue(text, [], undefined, 'queue', threadId);
       },
       queued: (key: string) => !!waiting(key),
       running: (key: string) =>
@@ -1258,8 +1249,6 @@ export function App() {
     const started = startedFrom.current;
     if (!started || !threadId) return;
     startedFrom.current = null;
-    // Its message went out: the page is no longer a draft.
-    keptDrafts.drop(started.key);
     const thread = workspace?.threads.find(t => t.id === threadId);
 
     if (
@@ -1445,7 +1434,6 @@ export function App() {
       canSplit: !isMobile,
       onDraft: draft,
       fix: artifactFix,
-      commentsRevision,
       open: (at, split) => {
         const id = openArtifactTab(at);
         if (split) openInSplit(id, split);
@@ -1510,7 +1498,6 @@ export function App() {
       isMobile,
       draft,
       artifactFix,
-      commentsRevision,
       openArtifactTab,
       openFileTab,
       revealFileLine,
@@ -1697,6 +1684,11 @@ export function App() {
     [effectiveChangesScope, branchLog?.base, branchLog?.head],
   );
 
+  const stamps = useMemo(
+    () => diffStamps(git.state, [...index.working, ...index.staged]),
+    [git.state, index],
+  );
+
   const {diffs, ready: diffsReady} = useFileDiffs(
     readOnlyLocal
       ? null
@@ -1705,6 +1697,7 @@ export function App() {
     git.version,
     changesPageOpen || sourceControlOpen,
     activeDiffScope,
+    activeDiffScope ? undefined : stamps,
   );
 
   const reviewState = useReview(
@@ -1722,7 +1715,8 @@ export function App() {
   );
 
   const review = reviewState.comments;
-  const viewed = reviewState.viewed;
+  // The panel's rows are uncommitted changes: a mark on the branch's diff of a file says nothing of those.
+  const viewed = activeDiffScope ? NONE_VIEWED : reviewState.viewed;
   // The thread's quotes and diff comments, for the transcript, the composer's tray and the Changes page alike; none
   // until there's a thread to keep them.
   const threadComments = session?.threadId ? reviewState : null;
@@ -2509,9 +2503,10 @@ export function App() {
   const isArchived = archivedAt !== null;
   const canAttach = ready && !showingProjectPage && !chatCovered && !isArchived;
   const hasItems = transcript.items.length > 0;
-  const finishedTurns = isArchived
-    ? transcript.items.filter(item => item.kind === 'turn-end').length
-    : 0;
+  // Of the whole thread: only the end of a long one is loaded.
+  const finishedTurns =
+    transcript.items.filter(item => item.kind === 'turn-end').length +
+    (session.omittedFinishedTurns ?? 0);
 
   const mainKind = ((): MainPageKind => {
     if (showingTodos) return 'todos';
@@ -2560,7 +2555,14 @@ export function App() {
           showNotice({
             tone: 'done',
             title: 'Thread restored',
-            lines: [thread.title],
+            lines: [
+              thread.title,
+              ...(thread.formerBranch
+                ? [
+                    `Its worktree (${thread.formerBranch}) is no longer in Boxy, so it works in ${thread.placement === 'cloud' ? 'Cloud' : 'Local'} now.`,
+                  ]
+                : []),
+            ],
           });
         }
       : undefined;
@@ -2947,6 +2949,14 @@ export function App() {
       ? (subscriptionLabel(threadCredential) ?? undefined)
       : undefined;
 
+  // To the thread whose key failed, though another may be open by the time the new one works.
+  const resendLast = () => {
+    const last = transcript.items.findLast(item => item.kind === 'user');
+
+    if (last?.kind === 'user')
+      void send(last.text, [], last.intent, last.threadId);
+  };
+
   const desktopApi = localApi();
   const keyFix = threadModel
     ? {
@@ -2962,11 +2972,7 @@ export function App() {
                   ),
                 );
 
-                const last = transcript.items.findLast(
-                  item => item.kind === 'user',
-                );
-
-                if (last?.kind === 'user') void send(last.text, []);
+                resendLast();
               }
             : undefined,
         cancelSubscriptionReconnect:
@@ -2980,9 +2986,7 @@ export function App() {
         openCloudSettings: () => openSettings('cloud'),
         save: async (apiKey: string) => {
           setSettings(await host.testModelKey(threadModel.id, apiKey));
-          const last = transcript.items.findLast(item => item.kind === 'user');
-
-          if (last?.kind === 'user') void send(last.text, []);
+          resendLast();
         },
       }
     : undefined;
@@ -3490,7 +3494,13 @@ export function App() {
         onComposingChange={openBotOf ? undefined : setThreadComposing}
         attachments={attachments}
         onSend={(text, files, typed) =>
-          void send(withComments(text), files, undefined, undefined, typed)
+          void send(
+            withComments(text),
+            files,
+            undefined,
+            session.threadId,
+            typed,
+          )
         }
         // A blank thread has no turn to wait for, so only a real one queues.
         onQueue={
@@ -4237,9 +4247,6 @@ export function App() {
     );
 
     const changesTotal = changes.length + branchChanges.length;
-    const totalTurns = transcript.items.filter(
-      item => item.kind === 'turn-end',
-    ).length;
 
     const tabDetailById = new Map<string, string>();
 
@@ -4417,7 +4424,7 @@ export function App() {
         canOpenTerminal: Boolean(project && shells && explorerKey),
         canExport: Boolean(thread && canExport()),
         canFork: Boolean(
-          thread && !openBotOf && !readOnlyLocal && totalTurns > 0,
+          thread && !openBotOf && !readOnlyLocal && finishedTurns > 0,
         ),
         hasActiveThread: Boolean(session.threadId),
         isArchived,
@@ -4585,22 +4592,18 @@ export function App() {
             };
           }
 
-          const turns = transcript.items.filter(
-            item => item.kind === 'turn-end',
-          ).length;
-
-          if (!thread || openBotOf || readOnlyLocal || turns === 0) {
+          if (!thread || openBotOf || readOnlyLocal || finishedTurns === 0) {
             return {
               ok: false,
               summary: 'Cannot fork this thread',
               detail:
-                turns === 0
+                finishedTurns === 0
                   ? 'Wait until at least one turn finishes before forking.'
                   : 'Forking is only available on regular local threads.',
             };
           }
 
-          const forked = await fork(turns);
+          const forked = await fork(finishedTurns);
 
           if (!forked) {
             return {
@@ -4725,7 +4728,7 @@ export function App() {
           mode === 'steer' ? 'steer' : 'queue',
         );
       } else {
-        await send(outgoing, []);
+        await send(outgoing, [], undefined, session.threadId);
       }
     },
     stopTurn: threadId => {
@@ -5906,6 +5909,7 @@ export function App() {
             archivedAt={archivedAt}
             retentionDays={settings.archiveRetentionDays}
             inWorktree={thread.worktreeId !== null}
+            formerBranch={thread.formerBranch}
             onRestore={restoreArchivedThread}
             onFork={forkArchivedThread}
             onDelete={deleteArchivedThread}
@@ -6956,7 +6960,9 @@ export function App() {
       <McpIconsContext.Provider value={mcpIcons}>
         <Navigation params={navigation} historyRef={navHistoryRef}>
           <PaneDragProvider enabled={stripsShown && !isMobile}>
-            {shell}
+            <CommentsRevisionContext.Provider value={commentsRevision}>
+              {shell}
+            </CommentsRevisionContext.Provider>
           </PaneDragProvider>
         </Navigation>
       </McpIconsContext.Provider>

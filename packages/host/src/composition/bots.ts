@@ -272,14 +272,13 @@ export async function composeBots(ctx: AppContext): Promise<Bots> {
       ctx.broadcastWorkspace();
     },
     busy: threadId =>
-      ctx.threads.status(threadId) !== 'idle' || ctx.isStartingTurn(threadId),
+      ctx.threads.status(threadId) !== 'idle' ||
+      ctx.isStartingTurn(threadId) ||
+      ctx.gitQueue.covers(threadId),
     contextFull: threadId =>
       ctx.threads.lastTurnStatus(threadId) === 'context-full',
-    send: (threadId, message) => {
-      void ctx.startTurn(threadId, message).catch(err => {
-        console.error(`[bots] Couldn't start turn for ${threadId}:`, err);
-      });
-
+    send: async (threadId, message) => {
+      await ctx.startTurn(threadId, message);
       if (ctx.attention.markUnread(threadId)) ctx.broadcastWorkspace();
     },
     post: (threadId, message) => {

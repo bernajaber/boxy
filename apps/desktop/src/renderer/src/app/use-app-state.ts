@@ -3,6 +3,7 @@ import type {
   MessageIntent,
   MessageWhileRunning,
 } from '@n8n-werk/protocol';
+import type {NewThreadPage} from '@n8n-werk/protocol/host-api/inputs';
 import type {
   AppSettings,
   BotQueuePauseReason,
@@ -32,6 +33,7 @@ import {
 } from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {showNotice} from '@/lib/notify';
+import {newThreadKey} from '@/lib/places';
 import {telemetry} from '@/lib/telemetry';
 
 import {runningTurnPrompt} from './running-turn-prompt';
@@ -46,11 +48,28 @@ const SHELL_LAG_MS = 250;
 /** How long to wait for a navigation push before asking the host for the current state. */
 const OPEN_FALLBACK_MS = 3000;
 
-/** A message the user sent and then stopped before the agent did anything, to put back in the composer. */
+/** A message the user stopped before the agent did anything, or the host refused, to put back in the composer. */
 export interface Restored {
   text: string;
   files: PendingAttachment[];
+  /** The thread or new thread's page it was written in, whose composer takes it once open; absent, the open one does. */
+  draftKey?: string | null;
 }
+
+/** The new thread's page a workspace has open, when it has no thread open. */
+const pageOf = (ws: Workspace | null): NewThreadPage | null =>
+  ws?.activeProjectId
+    ? {
+        projectId: ws.activeProjectId,
+        worktreeId: ws.activeWorktreeId,
+        placement: ws.activePlacement,
+        parentId: ws.activeDraftParentId ?? null,
+        groupId: ws.activeDraftGroupId,
+      }
+    : null;
+
+const pageKey = (p: NewThreadPage) =>
+  newThreadKey(p.projectId, p.worktreeId, p.placement, p.parentId, p.groupId);
 
 interface Callbacks {
   /** First settings load, e.g. to open settings when no model can run yet. */
@@ -158,7 +177,28 @@ export function useAppState(callbacks: Callbacks) {
   // clears the composer; the message waits here until that blank thread is shown.
   const turns = useRef(0);
   const restoreOnShow = useRef<Restored | null>(null);
-  const [restored, setRestored] = useState<Restored | null>(null);
+  const [givenBack, setGivenBack] = useState<readonly Restored[]>([]);
+  const putBack = useCallback(
+    (message: Restored) => setGivenBack(all => [...all, message]),
+    [],
+  );
+
+  // The new thread's page that's shown. Read from the workspace alone, whose selection changes all at once: the session
+  // comes a moment later, so the two together could name a page that doesn't exist. Until the session of a thread that
+  // was opened elsewhere comes, the page before it is still the one shown.
+  const [onPage, setOnPage] = useState(workspace);
+  if (workspace !== onPage && !workspace?.activeThreadId) setOnPage(workspace);
+  const page = session && !session.threadId ? pageOf(onPage) : null;
+  const blankKey = page && pageKey(page);
+  const shownPage = useRef(page);
+  useLayoutEffect(() => {
+    shownPage.current = page;
+  });
+
+  const openKey = blankKey ?? session?.threadId;
+  const restored =
+    givenBack.find(m => !m.draftKey || m.draftKey === openKey) ?? null;
+
   // A thread opened here and shown at once, while main switches to it and sends its session.
   const opening = useRef<{
     thread: string;
@@ -185,6 +225,8 @@ export function useAppState(callbacks: Callbacks) {
     // The open thread's last applied event. A push past the next one means some were missed (the renderer reloaded
     // mid-turn, or a getSession raced the stream): the gap is fetched from the host before anything newer is applied.
     let lastSeq = -1;
+    // Whether the open thread has no transcript to reuse: it couldn't be loaded, or its first session is still to come.
+    let unloaded = false;
     let catchingUp: CoreEvent[] | null = null;
 
     const sessionCache = new SessionCache();
@@ -220,6 +262,7 @@ export function useAppState(callbacks: Callbacks) {
         opening.current.cachedLastSeq === incomingLastSeq;
 
       leaveThread();
+      unloaded = Boolean(info.error) && !info.errorSource;
       opening.current = null;
       setOpeningThread(null);
       // The first session is the one we launched into, even if a push beats getSession.
@@ -285,7 +328,7 @@ export function useAppState(callbacks: Callbacks) {
       latest.current.onSessionShown(info, !first && navigated, replaced);
 
       if (restoreOnShow.current) {
-        setRestored(restoreOnShow.current);
+        putBack(restoreOnShow.current);
         restoreOnShow.current = null;
       }
     };
@@ -439,13 +482,14 @@ export function useAppState(callbacks: Callbacks) {
 
     const offBots = host.onBotsChanged(loadBots);
 
-    const catchUp = (threadId: string) => {
+    const catchUp = (threadId: string, buffered: CoreEvent[] = []) => {
+      catchingUp = buffered;
       void host
         .threadEventsSince(threadId, lastSeq)
         .catch(() => ({resumed: true, events: [] as CoreEvent[]}))
         .then(({resumed, events}) => {
-          if (openThread.current !== threadId || !catchingUp) return;
-          const buffered = catchingUp;
+          if (openThread.current !== threadId || catchingUp !== buffered)
+            return;
           catchingUp = null;
 
           if (!resumed) {
@@ -477,8 +521,7 @@ export function useAppState(callbacks: Callbacks) {
       }
 
       if (event.seq > lastSeq + 1 && lastSeq >= 0) {
-        catchingUp = [event];
-        catchUp(event.sessionId);
+        catchUp(event.sessionId, [event]);
 
         return;
       }
@@ -518,7 +561,7 @@ export function useAppState(callbacks: Callbacks) {
           const message = {text, files: sent?.text === text ? sent.files : []};
           turns.current = Math.max(0, turns.current - 1);
           if (turns.current === 0) restoreOnShow.current = message;
-          else setRestored(message);
+          else putBack(message);
         }
       }
     }
@@ -556,7 +599,12 @@ export function useAppState(callbacks: Callbacks) {
       if (info.eventsOmitted) {
         const expectedThread = opening.current?.thread ?? info.threadId;
 
-        if (!navigated && seenSession.current && !opening.current) {
+        if (
+          !navigated &&
+          seenSession.current &&
+          !opening.current &&
+          !unloaded
+        ) {
           setSession(prev =>
             prev && prev.threadId === info.threadId
               ? {
@@ -577,12 +625,16 @@ export function useAppState(callbacks: Callbacks) {
             reason: info.botQueuePauseReason,
           });
         } else {
-          // Not the thread shown here (or we just switched to it): its events come with the whole session.
+          // Not the thread shown here (or we just switched to it, or it couldn't be loaded until now): its events come
+          // with the whole session.
           void host.getSession().then(full => {
             if (opening.current && full.threadId !== opening.current.thread)
               return;
             if (!opening.current && full.threadId !== expectedThread) return;
             showSession(full, navigated, replaced);
+
+            // The end of its turn can have been pushed while this was on its way, when the thread wasn't open yet.
+            if (full.threadId && store.get().running) catchUp(full.threadId);
           });
         }
 
@@ -600,6 +652,9 @@ export function useAppState(callbacks: Callbacks) {
     const restoreThread = (id: string) => {
       const cached = sessionCache.get(id);
       lastSeq = cached?.lastSeq ?? -1;
+      unloaded =
+        !cached || (Boolean(cached.info.error) && !cached.info.errorSource);
+
       turns.current = cached?.turns ?? 0;
       setQueued(cached?.info.queued ?? []);
       setBotQueueState({
@@ -666,6 +721,7 @@ export function useAppState(callbacks: Callbacks) {
             errorSource: null,
             spend: null,
             events: [],
+            omittedFinishedTurns: undefined,
             queued: [],
             // The thread left behind's guess isn't this one's.
             promptSuggestion: null,
@@ -785,7 +841,6 @@ export function useAppState(callbacks: Callbacks) {
       loadBots();
       const id = openThread.current;
       if (!id || catchingUp) return;
-      catchingUp = [];
       catchUp(id);
     };
 
@@ -960,14 +1015,14 @@ export function useAppState(callbacks: Callbacks) {
       offBots();
       offSettings();
     };
-  }, [dispatch, store]);
+  }, [dispatch, putBack, store]);
 
   /**
    * Sends a message. If the user stops it before a turn starts, the message is given back through `restored`; messages
-   * the app wrote (with an intent) are just dropped. With `threadId` it goes to that thread even if another one was
-   * opened since it was asked for, e.g. an agent commit that waited for git to stage its files. Resolves whether a
-   * turn started with it. `typed` is passed only by the composer, for text the user wrote there: never for a prompt
-   * the app wrote.
+   * the app wrote (with an intent) are just dropped. With `threadId` it goes to that thread, or with null to the new
+   * thread's page that's shown, even if another one was opened since it was asked for, e.g. an agent commit that waited
+   * for git to stage its files. Without, it goes to what the host has open. Resolves whether a turn started with it.
+   * `typed` is passed only by the composer, for text the user wrote there: never for a prompt the app wrote.
    */
   const send = useCallback(
     async (
@@ -981,8 +1036,19 @@ export function useAppState(callbacks: Callbacks) {
       attemptRef.current = attempt;
       setSending(true);
 
+      const ws = lastWorkspace.current;
+      const page = threadId === null ? shownPage.current : null;
+      const to = page ?? threadId ?? undefined;
+      // The page it starts a thread from; the host's, when no thread is named.
+      const from = page ?? (to || ws?.activeThreadId ? null : pageOf(ws));
+
       const giveBack = () => {
-        if (!intent) setRestored({text, files: attachments});
+        if (intent) return false;
+        putBack({
+          text,
+          files: attachments,
+          draftKey: page ? pageKey(page) : threadId,
+        });
 
         return false;
       };
@@ -994,42 +1060,32 @@ export function useAppState(callbacks: Callbacks) {
         if (attempt.stopped) return giveBack();
 
         // A blank thread in the main checkout set to start in a new worktree asks the host to create it atomically on send.
-        const ws = lastWorkspace.current;
-        const projectId = ws?.activeProjectId;
-        const placement = ws?.activePlacement ?? 'local';
-        const wantFresh = Boolean(
-          !threadId &&
+        const wantFresh =
+          from &&
           !intent &&
-          ws &&
-          projectId &&
-          !ws.activeThreadId &&
-          !ws.activeWorktreeId &&
+          !from.worktreeId &&
           // A thread started in a project keeps to the main checkout.
-          !ws.activeDraftGroupId &&
-          freshWorktree(projectId, placement),
-        );
+          !from.groupId &&
+          freshWorktree(from.projectId, from.placement);
 
-        const input = {
+        const started = await host.sendMessage({
+          ...(to && {to}),
           text,
           attachments: inputs,
           ...(intent ? {intent} : {}),
           ...(wantFresh ? {freshWorktree: true} : {}),
           ...(typed && !intent ? {typed: true as const} : {}),
-        };
+        });
 
-        const started = await (threadId
-          ? host.messageThread(threadId, input)
-          : host.sendMessage(input));
-
-        if (started && wantFresh && projectId) {
-          clearFreshWorktree(projectId, placement);
+        if (started && wantFresh) {
+          clearFreshWorktree(from.projectId, from.placement);
         }
 
         if (!started) return giveBack();
 
         if (!intent) {
           telemetry.track('message_sent', {
-            is_new_thread: !threadId && !ws?.activeThreadId,
+            is_new_thread: Boolean(from),
             has_attachments: attachments.length > 0,
           });
         }
@@ -1046,21 +1102,24 @@ export function useAppState(callbacks: Callbacks) {
         }
       }
     },
-    [dispatch],
+    [dispatch, putBack],
   );
 
   /** The composer has taken the given-back message. */
-  const clearRestored = useCallback(() => setRestored(null), []);
+  const clearRestored = useCallback(
+    () => setGivenBack(all => all.filter(m => m !== restored)),
+    [restored],
+  );
 
   /** Puts text in the composer, ahead of anything already typed, for the user to finish and send. */
   const draft = useCallback(
-    (text: string) => setRestored({text, files: []}),
-    [],
+    (text: string) => putBack({text, files: []}),
+    [putBack],
   );
 
   /**
    * Queues a message for when the running turn finishes. Pass `mode: 'queue'` to always queue instead of following
-   * `messageWhileRunning`. Resolves whether the host took it.
+   * `messageWhileRunning`. Resolves whether the host took it; one it refused is given back, as `send` does.
    */
   const queue = useCallback(
     async (
@@ -1072,24 +1131,28 @@ export function useAppState(callbacks: Callbacks) {
       /** As for `send`: only the composer passes it. */
       typed?: boolean,
     ): Promise<boolean> => {
+      // Reading the files can take a while, and the user may open another thread meanwhile.
+      const target = threadId ?? openThread.current;
+
       try {
         await host.queueMessage({
           text,
           attachments: await toAttachmentInputs(attachments),
           ...(intent ? {intent} : {}),
           ...(mode ? {mode} : {}),
-          ...(threadId ? {threadId} : {}),
+          ...(target ? {threadId: target} : {}),
           ...(typed && !intent ? {typed: true as const} : {}),
         });
 
         return true;
       } catch (err) {
         dispatch({type: 'error', text: ipcErrorMessage(err)});
+        if (!intent) putBack({text, files: attachments, draftKey: target});
 
         return false;
       }
     },
-    [dispatch],
+    [dispatch, putBack],
   );
 
   /** Sends a queued message now, steers the running turn with it, or drops it. */
@@ -1256,6 +1319,8 @@ export function useAppState(callbacks: Callbacks) {
     queued,
     botQueueState,
     sending,
+    /** The new thread's page that's shown, one per place, so what's typed or opened in one worktree's page stays there. */
+    blankKey,
     restored,
     clearRestored,
     draft,

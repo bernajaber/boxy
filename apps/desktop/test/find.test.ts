@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import {test} from 'node:test';
+import {mock, test} from 'node:test';
 
-import {invokes} from '@n8n-werk/protocol/host-api/ipc';
+import {type FindEditorCommand, invokes} from '@n8n-werk/protocol/host-api/ipc';
 
 import {FIND_VIEW, findBarBounds, findKey} from '../src/main/find-keys.ts';
 import {
@@ -9,6 +9,7 @@ import {
   type FindableEditor,
   focusedEditor,
   onEditorFindResult,
+  pageFindOpen,
   runEditorFind,
   targetEditor,
   trackEditor,
@@ -296,4 +297,78 @@ test('the find bar searches the whole of a focused code editor through its own f
   editor.focus(true);
   assert.equal(focusedEditor(), null);
   onEditorFindResult(() => {});
+});
+
+test('the window knows when its page is searched, however the find bar got there or went away', async () => {
+  const nothing = () => {};
+
+  const contents = {
+    isDestroyed: () => false,
+    getZoomFactor: () => 1,
+    once: (_event: string, listener: () => void) => listener(),
+    findInPage: () => 1,
+    ...Object.fromEntries(
+      [
+        'focus',
+        'loadFile',
+        'loadURL',
+        'on',
+        'send',
+        'setWindowOpenHandler',
+        'setZoomFactor',
+        'stopFindInPage',
+      ].map(name => [name, nothing]),
+    ),
+  };
+
+  mock.module('electron', {
+    exports: {
+      BrowserWindow: class {},
+      clipboard: {},
+      nativeTheme: {},
+      shell: {},
+      WebContentsView: class {
+        webContents = contents;
+        setBackgroundColor() {}
+        setBounds() {}
+        setVisible() {}
+      },
+    },
+  });
+
+  const {AppFind} = await import('../src/main/find.ts');
+  const find = new AppFind(
+    {
+      browserWindow: {
+        webContents: contents,
+        isDestroyed: () => false,
+        getContentSize: () => [1000, 800],
+        contentView: {addChildView: nothing, removeChildView: nothing},
+        on: nothing,
+      },
+      push: (_name: string, command: FindEditorCommand) =>
+        void runEditorFind(command),
+    } as never,
+    {
+      boundsOf: () => ({x: 0, y: 0, width: 500, height: 500}),
+      contents: () => contents,
+    } as never,
+  );
+
+  await find.show(null, 'needle');
+  assert.equal(pageFindOpen(), true);
+  find.close();
+  assert.equal(pageFindOpen(), false);
+
+  // From a code editor its own find searches it, until the window shows something else.
+  await find.show(null, 'needle', true);
+  assert.equal(pageFindOpen(), false);
+  find.refresh();
+  assert.equal(pageFindOpen(), true);
+
+  // Over a browser tab the search is that page's.
+  await find.show('tab', 'needle');
+  assert.equal(pageFindOpen(), false);
+  find.close();
+  assert.equal(pageFindOpen(), false);
 });

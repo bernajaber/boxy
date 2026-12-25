@@ -318,6 +318,7 @@ export {
   toolFromDef,
 } from './control/capabilities/tools/define-tool.ts';
 export {type Tools, tools} from './control/capabilities/tools/registry.ts';
+export {skippedPaths} from './control/capabilities/tools/ripgrep.ts';
 export {
   type RunScriptOptions,
   runScriptTool,
