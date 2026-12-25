@@ -64,11 +64,11 @@
   --color-error-soft: oklch(97.05% 0.0129 17.38);
 
   --syntax-comment: var(--color-muted-soft);
-  --syntax-keyword: oklch(40.08% 0.1209 4.81);
-  --syntax-string: oklch(44.68% 0.1187 151.4);
-  --syntax-function: var(--color-ink);
-  --syntax-number: var(--syntax-keyword);
-  --syntax-property: var(--color-muted);
+  --syntax-keyword: oklch(44% 0.16 305);
+  --syntax-string: oklch(42% 0.13 150);
+  --syntax-function: oklch(44% 0.14 245);
+  --syntax-number: oklch(48% 0.15 55);
+  --syntax-property: oklch(43% 0.1 200);
   --syntax-punctuation: var(--color-muted);
   --color-code-bg: var(--color-surface);
   --color-code-gutter: var(--color-muted-soft);

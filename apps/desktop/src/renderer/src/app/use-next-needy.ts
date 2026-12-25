@@ -1,5 +1,5 @@
 import type {ThreadSummary} from '@n8n-werk/protocol/host-api/types';
-import {useEffect, useMemo, useState} from 'react';
+import {useMemo, useState} from 'react';
 
 import {
   chimeTarget,
@@ -12,16 +12,6 @@ import {
 export interface Chimed {
   threadId: string;
 }
-
-export interface NextNeedy extends NeedyThread {
-  /** How many threads need the user, besides the one in sight. */
-  count: number;
-  /** Whether it chimed just now, so its title shows. */
-  announced: boolean;
-}
-
-/** How long the title of the thread that chimed shows, counted while the window has the focus. */
-const ANNOUNCE_MS = 6000;
 
 const NO_THREADS: ThreadSummary[] = [];
 const NONE_VISITED: ReadonlySet<string> = new Set();
@@ -38,11 +28,10 @@ export function useNextNeedy({
   botThreads: ReadonlyMap<string, string>;
   /** The open thread, or null while a page covers it. */
   watchingId: string | null;
-}): {next: NextNeedy | null; take(): NeedyThread | null} {
+}): {next: NeedyThread | null; take(): NeedyThread | null} {
   const [visited, setVisited] = useState(NONE_VISITED);
-  // The last chime whose thread was opened, and the last whose title was shown long enough.
+  // The last chime whose thread was opened.
   const [followed, setFollowed] = useState<Chimed | null>(null);
-  const [shown, setShown] = useState<Chimed | null>(null);
   const live = chimed === followed ? null : chimed;
   const chimedId = live?.threadId ?? null;
 
@@ -67,31 +56,8 @@ export function useNextNeedy({
   const kept = [...visited].filter(id => needy.some(n => n.target.id === id));
   if (kept.length !== visited.size) setVisited(new Set(kept));
 
-  // A chime heard from another app still gets its title shown once the user comes back.
-  useEffect(() => {
-    if (!chimed) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    const start = () => {
-      timer ??= setTimeout(() => setShown(chimed), ANNOUNCE_MS);
-    };
-
-    if (document.hasFocus()) start();
-    else window.addEventListener('focus', start, {once: true});
-
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener('focus', start);
-    };
-  }, [chimed]);
-
   return {
-    next: next && {
-      ...next,
-      count: needy.filter(n => n.target.id !== watchingId).length,
-      announced:
-        live !== null && live !== shown && next.source.id === live.threadId,
-    },
+    next,
     take: () => {
       if (!next) return null;
       const {id} = next.target;

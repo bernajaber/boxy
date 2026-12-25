@@ -198,6 +198,12 @@ function networkReason(
       phase: true,
     };
   if (
+    codes.has('ETIMEDOUT') &&
+    (/\bread\b/i.test(text) ||
+      chain.some(e => (e as {syscall?: unknown} | null)?.syscall === 'read'))
+  )
+    return {text: 'The connection to the model provider timed out'};
+  if (
     codes.has('UND_ERR_CONNECT_TIMEOUT') ||
     codes.has('ETIMEDOUT') ||
     /connect timeout/i.test(text)
@@ -233,6 +239,26 @@ const TRANSIENT_STREAM_CODES = new Set([
   'ENOTFOUND',
   'ENETUNREACH',
 ]);
+
+const TIMEOUT_STREAM_CODES = new Set([
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'ETIMEDOUT',
+]);
+
+/** Whether a transient stream/socket failure is specifically a timeout rather than a reset. */
+export function isConnectionTimeoutError(err: unknown): boolean {
+  const chain = causes(err);
+
+  for (const e of chain) {
+    const code = codeOf(e);
+    if (code && TIMEOUT_STREAM_CODES.has(code)) return true;
+  }
+
+  const text = chain.map(e => errorMessage(e)).join(' ');
+
+  return /body timeout|connect timeout|ETIMEDOUT/i.test(text);
+}
 
 const TRANSIENT_STREAM_PATTERN =
   /\bterminated\b|other side closed|socket hang up|body timeout|connect timeout|premature close|unexpected end of|stream\s+(?:was\s+)?(?:reset|closed|aborted|interrupted)/i;

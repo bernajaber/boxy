@@ -65,6 +65,7 @@ import {
   callToolRaw,
   type Connection,
   connectionTools,
+  isReadableTool,
   type Launch,
   McpManager,
   type RawToolResult,
@@ -355,6 +356,29 @@ export class McpService {
     project: McpProject | null = null,
   ): McpServerStatus | undefined {
     return this.view(project).servers.find(s => s.name === name);
+  }
+
+  /** Tools on a connected server along with whether each is classified as read-only. */
+  toolDetails(
+    name: string,
+    project: McpProject | null = null,
+  ): Array<{name: string; description?: string; readOnly: boolean}> {
+    const plan = this.plan(project, this.files(project)).find(
+      p => p.server.name === name,
+    );
+
+    if (!plan?.launch) return [];
+    const conn = this.manager.get(plan.key);
+
+    if (!conn || conn.hash !== plan.launchHash || conn.state !== 'connected') {
+      return [];
+    }
+
+    return conn.tools.map(t => ({
+      name: t.name,
+      ...(t.description ? {description: t.description} : {}),
+      readOnly: isReadableTool(conn, t),
+    }));
   }
 
   /** Starts the server if it may run and waits up to `timeoutMs` for it to connect or fail, then returns its status. */
@@ -682,12 +706,13 @@ export class McpService {
       throw new Error('Event arguments do not match the app’s input schema.');
   }
 
-  /** Host-side raw tool call for background services (e.g. Tasks sync). */
+  /** Host-side raw tool call for background services (e.g. Tasks sync) and mods. */
   async callToolRaw(
     serverName: string,
     toolName: string,
     args: Record<string, unknown>,
     signal?: AbortSignal,
+    opts?: {readOnlyOnly?: boolean},
   ): Promise<RawToolResult> {
     const started = await this.started([serverName]);
     const conn = started[0];
@@ -702,7 +727,7 @@ export class McpService {
 
     await conn.ready;
 
-    return callToolRaw(conn, toolName, args, signal);
+    return callToolRaw(conn, toolName, args, signal, opts);
   }
 
   /** Starts the enabled servers (with `only`, just those), retrying failed ones, and returns their connections. */

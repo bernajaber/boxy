@@ -18,6 +18,16 @@ const MACHINE_ENV = new Set([
   'LANGUAGE',
   'TZ',
   'TMPDIR',
+  // Windows essentials so child processes (PowerShell, Node, Git) work cleanly.
+  'SYSTEMROOT',
+  'WINDIR',
+  'COMSPEC',
+  'USERPROFILE',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'TEMP',
+  'TMP',
+  'PATHEXT',
 ]);
 
 /**
@@ -31,12 +41,14 @@ export function machineEnv(
 ): Record<string, string> {
   const out: Record<string, string> = {};
 
-  for (const [name, value] of Object.entries(env))
+  for (const [name, value] of Object.entries(env)) {
+    const upper = name.toUpperCase();
     if (
       value !== undefined &&
-      (MACHINE_ENV.has(name) || name.startsWith('LC_'))
+      (MACHINE_ENV.has(upper) || upper.startsWith('LC_'))
     )
       out[name] = value;
+  }
 
   return {...out, ...extra};
 }

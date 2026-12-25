@@ -21,6 +21,7 @@ import {
   discardFiles,
   discardUnstaged,
   editsIn,
+  forkAndHeadBatch,
   headTexts,
   otherStaged,
   othersOnly,
@@ -517,4 +518,73 @@ test('stageFiles unstages non-ASCII and special filenames without leaking them i
     .filter(Boolean);
 
   assert.deepEqual(cached, ['a.txt']);
+});
+
+test('forkAndHeadBatch batches text diffs, skips binary blob decoding, and isolates newline paths', async () => {
+  const {root: r} = repo();
+  writeFileSync(path.join(r, 'keep.txt'), 'line1\nline2\n');
+  writeFileSync(path.join(r, 'drop.txt'), 'gone\n');
+  writeFileSync(
+    path.join(r, 'img.bin'),
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 3]),
+  );
+
+  sh(r, 'add', '.');
+  sh(r, 'commit', '-q', '-m', 'base');
+
+  sh(r, 'checkout', '-q', '-b', 'feat');
+  writeFileSync(path.join(r, 'keep.txt'), 'line1\nline2-edited\nline3\n');
+  unlinkSync(path.join(r, 'drop.txt'));
+  writeFileSync(path.join(r, 'added.txt'), 'fresh\n');
+  writeFileSync(
+    path.join(r, 'img.bin'),
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 9, 8, 7, 6]),
+  );
+
+  sh(r, 'add', '-A');
+  sh(r, 'commit', '-q', '-m', 'feat changes');
+
+  const keepAbs = path.join(r, 'keep.txt');
+  const dropAbs = path.join(r, 'drop.txt');
+  const addedAbs = path.join(r, 'added.txt');
+  const binAbs = path.join(r, 'img.bin');
+  const badAbs = path.join(r, 'bad\nname.txt');
+
+  const results = await forkAndHeadBatch(
+    [keepAbs, dropAbs, addedAbs, binAbs, badAbs].map(absolute => ({
+      root: r,
+      absolute,
+    })),
+    'main',
+    'HEAD',
+  );
+
+  const keep = results.get(keepAbs);
+  assert.ok(keep && !('error' in keep));
+  assert.equal(keep.original, 'line1\nline2\n');
+  assert.equal(keep.modified, 'line1\nline2-edited\nline3\n');
+  assert.equal(keep.additions, 2);
+  assert.equal(keep.deletions, 1);
+
+  const drop = results.get(dropAbs);
+  assert.ok(drop && !('error' in drop));
+  assert.equal(drop.original, 'gone\n');
+  assert.equal(drop.modified, '');
+  assert.equal(drop.deletions, 1);
+
+  const added = results.get(addedAbs);
+  assert.ok(added && !('error' in added));
+  assert.equal(added.original, '');
+  assert.equal(added.modified, 'fresh\n');
+  assert.equal(added.additions, 1);
+
+  const bin = results.get(binAbs);
+  assert.ok(bin && !('error' in bin));
+  assert.equal(bin.binary, true);
+  assert.equal(bin.original, '');
+  assert.equal(bin.modified, '');
+
+  const bad = results.get(badAbs);
+  assert.ok(bad && 'error' in bad);
+  assert.match(bad.error, /newline/i);
 });
