@@ -51,6 +51,32 @@ async function restore(
     );
 }
 
+/**
+ * Rolls a checkout back to `to`, a branch or commit, then restores the work set aside from it. That work stays in the
+ * stash list when the checkout can't go back, as it doesn't belong on the branch it's stuck on.
+ */
+async function goBack(
+  cwd: string,
+  to: string,
+  sha: string | null,
+  what: string,
+  report: Report,
+  g: Git,
+): Promise<void> {
+  await g
+    .checkout(cwd, to)
+    .catch(log.ignore(`Rolling back: checking out ${to} in ${cwd}`));
+
+  // A hook can fail a checkout that went through, so where it ended up is what counts.
+  const at = (await g.currentBranch(cwd)) ?? (await g.headCommit(cwd));
+  if (at === to) return restore(cwd, sha, what, report, g);
+  const kept = sha ? ` ${what} stayed in the stash list (git stash list).` : '';
+
+  report.warnings.push(
+    `${name(cwd)} is on ${at} now, as it couldn't go back to ${to}.${kept}`,
+  );
+}
+
 /** `err` along with the report's warnings, such as work left in the stash list: throwing drops the report. */
 function withWarnings(err: unknown, report: Report): unknown {
   if (!report.warnings.length) return err;
@@ -513,8 +539,8 @@ function uniqueName(base: string, used: Set<string>): string {
  * `blocked` is set: the user can commit the work first (`commit`), after which the conflicts are left to resolve in place.
  */
 /** Fails fast with a plain message when a checkout has conflicts or an operation the user hasn't finished. */
-async function assertNoIntegrationInProgress(
-  r: Pick<WorktreeRepo, 'repoRoot' | 'path' | 'branch'>,
+export async function assertNoIntegrationInProgress(
+  r: {repoRoot: string; path: string; branch?: string},
   g: Git,
 ): Promise<void> {
   const [inProgress, unmerged] = await Promise.all([
@@ -522,7 +548,8 @@ async function assertNoIntegrationInProgress(
     g.unmergedFiles(r.path),
   ]);
 
-  const where = `${name(r.repoRoot)} (${r.branch})`;
+  const branch = r.branch ?? (await g.currentBranch(r.path));
+  const where = `${name(r.repoRoot)} (${branch ?? 'detached HEAD'})`;
 
   if (unmerged.length > 0) {
     const noun = unmerged.length === 1 ? 'file' : 'files';
@@ -536,10 +563,8 @@ async function assertNoIntegrationInProgress(
 }
 
 /** The same for a repository's main checkout. */
-async function assertMainCheckoutFree(repoRoot: string, g: Git): Promise<void> {
-  const branch = (await g.currentBranch(repoRoot)) ?? 'detached HEAD';
-  await assertNoIntegrationInProgress({repoRoot, path: repoRoot, branch}, g);
-}
+const assertMainCheckoutFree = (repoRoot: string, g: Git) =>
+  assertNoIntegrationInProgress({repoRoot, path: repoRoot}, g);
 
 export async function syncWorktrees(
   repos: WorktreeRepo[],
@@ -757,12 +782,7 @@ export async function mergeWorktrees(
       conflicts = await g.integrate(r.repoRoot, r.branch, 'merge');
     } catch (err) {
       if (moving)
-        await g
-          .checkout(r.repoRoot, was)
-          .catch(
-            log.ignore(`Rolling back: checking out ${was} in ${r.repoRoot}`),
-          );
-      await restore(r.repoRoot, sha, 'Your uncommitted work', report, g);
+        await goBack(r.repoRoot, was, sha, 'Your uncommitted work', report, g);
       throw withWarnings(err, report);
     }
 
@@ -883,11 +903,8 @@ export async function mergeCurrent(
       await g.checkout(root, target);
       conflicts = await g.integrate(root, branch, 'merge');
     } catch (err) {
-      await g
-        .checkout(root, branch)
-        .catch(log.ignore(`Rolling back: checking out ${branch} in ${root}`));
-
-      throw err;
+      await goBack(root, branch, null, '', report, g);
+      throw withWarnings(err, report);
     }
 
     if (conflicts.length) {
@@ -1303,25 +1320,24 @@ async function swapRepo(
       .checkout(r.path, null)
       .catch(log.ignore(`Rolling back: detaching ${r.path}`));
 
-    await g
-      .checkout(r.repoRoot, outgoing)
-      .catch(
-        log.ignore(`Rolling back: checking out ${outgoing} in ${r.repoRoot}`),
-      );
-
-    await g
-      .checkout(r.path, incoming)
-      .catch(log.ignore(`Rolling back: checking out ${incoming} in ${r.path}`));
-
-    await restore(
+    await goBack(
       r.repoRoot,
+      outgoing,
       mainStash,
       "The main checkout's changes",
       report,
       g,
     );
 
-    await restore(r.path, wtStash, "The worktree's changes", report, g);
+    await goBack(
+      r.path,
+      incoming,
+      wtStash,
+      "The worktree's changes",
+      report,
+      g,
+    );
+
     throw err;
   }
 
