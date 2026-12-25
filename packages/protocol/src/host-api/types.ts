@@ -640,7 +640,7 @@ type ConflictSide = 'mine' | 'theirs';
 export interface ConflictFile {
   /** Relative to its checkout. */
   path: string;
-  /** The file as it is on disk, markers included; null when it's gone, binary or too large to edit here. */
+  /** The file as it is on disk, markers included; null when it's gone, binary, not UTF-8 or too large to edit here. */
   text: string | null;
   /** Which side deleted the file, when one did; the other side changed it. */
   deletedBy: ConflictSide | 'both' | null;
