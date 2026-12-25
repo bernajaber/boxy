@@ -25,6 +25,9 @@ const run = promisify(execFile);
 
 const gitArgs = (args: readonly string[]): string[] => [
   ...osPlatform.gitFlags,
+  // A sandboxed command can make a folder look like a bare repository, with a config that names programs to run.
+  '-c',
+  'safe.bareRepository=explicit',
   ...args,
 ];
 

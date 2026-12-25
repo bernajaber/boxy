@@ -1,5 +1,11 @@
 import {execFile, spawn} from 'node:child_process';
-import {existsSync, realpathSync, statSync} from 'node:fs';
+import {
+  constants,
+  existsSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
 import {mkdir, readdir, readFile, stat, writeFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -44,6 +50,15 @@ const ZSH_START =
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_OUTPUT = 64 * 1024;
+
+/**
+ * A command can swap a folder for a link after a path was checked. macOS can refuse a path with a link anywhere in it
+ * (O_NOFOLLOW_ANY, which Node has no name for).
+ */
+const WRITE_FLAGS =
+  process.platform === 'darwin'
+    ? constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | 0x20000000
+    : 'w';
 
 export class LocalSandbox implements Sandbox {
   /** Read live on every call, so `retarget` moves everything that uses the sandbox at once. */
@@ -126,7 +141,7 @@ export class LocalSandbox implements Sandbox {
 
       this.description = `Linux Bubblewrap required: workspace and approved folders writable, private home and temp dirs, network ${network}`;
     } else if (this.backend === 'seatbelt') {
-      this.description = `macOS seatbelt: writes limited to workspace and temp dirs, network ${{off: 'blocked', git: 'limited to SSH, HTTP(S) and git ports', full: 'allowed'}[this.network]}`;
+      this.description = `macOS seatbelt: writes limited to workspace (except git config and hooks) and temp dirs, network ${{off: 'blocked', git: 'limited to SSH, HTTP(S) and git ports', full: 'allowed'}[this.network]}`;
     } else if (this.backend === 'windows') {
       this.description =
         'Windows restricted sandbox: privileges dropped, job-object process containment, low-integrity read-only mode (writable mode does not isolate filesystem or network)';
@@ -185,9 +200,19 @@ export class LocalSandbox implements Sandbox {
   }
 
   async writeFile(workspacePath: string, data: string): Promise<void> {
-    const abs = this.resolve(workspacePath);
+    const {mount, abs} = this.locateOne(workspacePath);
+
+    // This runs outside the OS sandbox, which keeps commands from choosing what git runs.
+    if (
+      this.canEscalate &&
+      /(^|[\\/])\.git([\\/]|$)/i.test(path.relative(mount.path, abs))
+    )
+      throw new Error(
+        `File tools can't write in .git: ${workspacePath}. Use a git command.`,
+      );
+
     await mkdir(path.dirname(abs), {recursive: true});
-    await writeFile(abs, data, 'utf8');
+    await writeFile(abs, data, {encoding: 'utf8', flag: WRITE_FLAGS});
   }
 
   run(
@@ -321,19 +346,7 @@ export class LocalSandbox implements Sandbox {
       abs = path.resolve(mount.path, cut === -1 ? '.' : norm.slice(cut + 1));
     }
 
-    // Resolve symlinks on the deepest existing ancestor so links can't point outside the mount.
-    let existing = abs;
-
-    while (!existsSync(existing)) {
-      const parent = path.dirname(existing);
-      if (parent === existing) break;
-      existing = parent;
-    }
-
-    const real = path.join(
-      realpathSync(existing),
-      path.relative(existing, abs),
-    );
+    const real = followLinks(abs);
 
     const left = this.moved.find(
       m => inside(m.from, real) && !this.mounts.some(n => inside(n.path, real)),
@@ -532,9 +545,9 @@ export class LocalSandbox implements Sandbox {
   }
 }
 
-/** How a write or nested-sandbox restriction refused by Seatbelt shows up in a command's output. */
+/** How a write or nested-sandbox restriction refused by Seatbelt shows up in a command's output (git's own words too). */
 const DENIED =
-  /operation not permitted|\bEPERM\b|read-only file system|\bEROFS\b|sandbox-exec|sandbox_init|cannot apply sandbox|deny\(\d+\)|Bootstrap look up|kCGErrorFailure|mach_port|Seatbelt/i;
+  /operation not permitted|\bEPERM\b|read-only file system|\bEROFS\b|sandbox-exec|sandbox_init|could not lock config file|cannot apply sandbox|deny\(\d+\)|Bootstrap look up|kCGErrorFailure|mach_port|Seatbelt/i;
 
 /** Signals commonly raised when Chromium/Electron or another nested sandbox crashes inside macOS Seatbelt. */
 const NESTED_SANDBOX_SIGNALS = new Set<NodeJS.Signals>(['SIGTRAP', 'SIGABRT']);
@@ -634,6 +647,39 @@ function folderFor(real: string): string {
   }
 
   return dir;
+}
+
+/**
+ * Where a path really is, one part at a time as the system does it, so links can't point outside the mount. That
+ * includes a link to something that doesn't exist yet: writing through it makes the file there.
+ */
+function followLinks(abs: string): string {
+  let at = path.parse(abs).root;
+  let links = 0;
+  const parts = abs.slice(at.length).split(path.sep);
+
+  while (parts.length > 0) {
+    const next = path.join(at, parts.shift()!);
+    let link: string;
+
+    try {
+      link = readlinkSync(next);
+    } catch {
+      // Not a link, or nothing there.
+      at = next;
+      continue;
+    }
+
+    if (++links > 40) throw new Error(`Too many links in a path: ${abs}`);
+    // On Windows a link may leave out the drive, and use either separator.
+    const {root} = path.parse(link);
+    if (root) at = path.resolve(at, root);
+    parts.unshift(
+      ...link.slice(root.length).split(path.sep === '/' ? '/' : /[\\/]/),
+    );
+  }
+
+  return at;
 }
 
 /** Validated, symlink-resolved folders; throws on an empty list, a bad or repeated name, or a missing folder. */

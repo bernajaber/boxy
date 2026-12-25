@@ -1,7 +1,8 @@
-import {existsSync, readFileSync, realpathSync, statSync} from 'node:fs';
+import {existsSync, realpathSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 
+import {worktreeMetadata} from './bubblewrap.ts';
 import type {Mount} from './types.ts';
 
 export const SEATBELT_BIN = '/usr/bin/sandbox-exec';
@@ -42,36 +43,6 @@ function networkRules(network: NetworkMode): string[] {
   return rules;
 }
 
-/**
- * Git directories a mount keeps outside itself. In a worktree (or a checkout made with
- * --separate-git-dir), `.git` is a file pointing at the real git dir, and a worktree's git dir
- * names the shared repository dir in `commondir`. Commits write to both, so without them git
- * can't even take `index.lock`. A regular checkout returns nothing: its `.git/` is in the mount.
- */
-export function externalGitDirs(mountPath: string): string[] {
-  const dotGit = path.join(mountPath, '.git');
-
-  try {
-    if (!statSync(dotGit).isFile()) return [];
-    const match = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, 'utf8'));
-    if (!match) return [];
-    const gitDir = realpathSync(path.resolve(mountPath, match[1]!));
-    const dirs = [gitDir];
-    const commondirFile = path.join(gitDir, 'commondir');
-
-    if (existsSync(commondirFile)) {
-      const common = readFileSync(commondirFile, 'utf8').trim();
-      if (common) dirs.push(realpathSync(path.resolve(gitDir, common)));
-    }
-
-    return dirs.filter(
-      d => d !== mountPath && !d.startsWith(mountPath + path.sep),
-    );
-  } catch {
-    return [];
-  }
-}
-
 export function resolveRealPath(p: string): string {
   const abs = path.resolve(p);
   let existing = abs;
@@ -89,12 +60,54 @@ export function resolveRealPath(p: string): string {
   }
 }
 
+const quote = (s: string) =>
+  `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+
+/**
+ * Keeps commands from choosing what git runs in a folder. The app and the user run git there without the sandbox, and
+ * git starts the programs that its `config` and `hooks` name. `commondir` names the folder that both are read from, and
+ * `gitdir` where a worktree is. A lock file becomes the config when the app changes a setting.
+ */
+function gitRules(folder: string): string[] {
+  const dotGit = path.join(folder, '.git');
+  const dir = worktreeMetadata(folder) ?? dotGit;
+  const worktrees = `^${dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/worktrees`;
+
+  const fixed = [
+    dotGit,
+    ...[
+      'config',
+      'config.lock',
+      'config.worktree',
+      'config.worktree.lock',
+      'commondir',
+    ].map(name => path.join(dir, name)),
+  ];
+
+  // Moving a folder above these away would let a command put its own in that place.
+  const above = new Set<string>();
+  for (const p of fixed)
+    for (let d = path.dirname(p); d !== path.dirname(d); d = path.dirname(d))
+      above.add(d);
+
+  const literals = (paths: Iterable<string>) =>
+    [...paths].map(p => `(literal ${quote(p)})`).join(' ');
+
+  return [
+    `(deny file-write* ${literals(fixed)})`,
+    `(deny file-write* (subpath ${quote(path.join(dir, 'hooks'))}))`,
+    `(deny file-write* (regex ${quote(`${worktrees}(/[^/]+(/(commondir|gitdir|config\\.worktree(\\.lock)?))?)?$`)}))`,
+    `(deny file-write-unlink ${literals(above)})`,
+  ];
+}
+
 function seatbeltProfile(
   mounts: readonly Mount[],
   network: NetworkMode,
 ): string {
   const writable = new Set<string>([
-    ...mounts.flatMap(m => [m.path, ...externalGitDirs(m.path)]),
+    // Commits in a linked worktree write to its repository's `.git`, outside the mount.
+    ...mounts.flatMap(m => [m.path, worktreeMetadata(m.path) ?? m.path]),
     realpathSync(tmpdir()),
     '/private/tmp',
     '/private/var/folders',
@@ -103,19 +116,22 @@ function seatbeltProfile(
   const home = process.env.HOME;
 
   // Package managers and build tools write to these caches. Include them even when they don't exist yet on disk so a
-  // tool's first run can create its cache directory instead of failing inside Seatbelt.
+  // tool's first run can create its cache directory instead of failing inside Seatbelt. Only caches, so a first run
+  // that has to make the folder around one needs approval: the folders of Cargo, pnpm and Yarn also hold programs and
+  // settings that the user's own shell runs.
   if (home) {
     const dirs = [
       '.cache',
       '.npm',
       '.pnpm-store',
-      '.local/share/pnpm',
-      'Library/pnpm',
+      '.local/share/pnpm/store',
+      'Library/pnpm/store',
       'Library/Caches',
       'Library/Application Support/turborepo',
-      '.yarn',
+      '.yarn/berry',
       '.bun/install/cache',
-      '.cargo',
+      '.cargo/registry',
+      '.cargo/git',
       '.rustup/tmp',
       '.gradle/caches',
       '.m2/repository',
@@ -123,11 +139,14 @@ function seatbeltProfile(
       '.uv',
     ];
 
-    for (const dir of dirs) writable.add(resolveRealPath(path.join(home, dir)));
+    // Not followed when the folder itself is a link: a command can replace it with one to anywhere.
+    for (const dir of dirs) {
+      const abs = path.join(home, dir);
+      writable.add(
+        path.join(resolveRealPath(path.dirname(abs)), path.basename(abs)),
+      );
+    }
   }
-
-  const quote = (s: string) =>
-    `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 
   return [
     '(version 1)',
@@ -135,6 +154,7 @@ function seatbeltProfile(
     '(deny file-write*)',
     `(allow file-write* ${[...writable].map(p => `(subpath ${quote(p)})`).join(' ')})`,
     '(allow file-write* (regex #"^/dev/"))',
+    ...mounts.flatMap(m => gitRules(m.path)),
     ...networkRules(network),
   ].join('\n');
 }
