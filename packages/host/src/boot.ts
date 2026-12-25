@@ -51,6 +51,8 @@ export interface HostEdge extends Omit<HostOptions, 'storage'> {
    * use), the data folder's database (`'database'`, copying files in first), or storage the shell made. Absent: files.
    */
   storage?: 'files' | 'database' | Partial<Storage>;
+  /** Called when the data folder's database quits by itself: nothing is saved from then on. */
+  onDatabaseDeath?: (err: Error) => void;
   /** Keeps data with this account instead, runs cloud threads through it and follows changes made elsewhere. */
   account?: HostAccount;
   /** Sets PATH for what the host spawns: the bundled `rg`, and the login shell's PATH when `shellPathCache` is given. */
@@ -65,6 +67,7 @@ export interface HostEdge extends Omit<HostOptions, 'storage'> {
  */
 export async function bootHost({
   storage,
+  onDatabaseDeath,
   account,
   path,
   startMcpAfterMs,
@@ -91,7 +94,7 @@ export async function bootHost({
             env.dataDir,
           ),
         }
-      : openKept(env.dataDir, storage),
+      : openKept(env.dataDir, storage, onDatabaseDeath),
     import('./create-host'),
   ]);
 
@@ -135,11 +138,12 @@ export async function bootHost({
 async function openKept(
   dataDir: string,
   storage: HostEdge['storage'],
+  onDeath: HostEdge['onDatabaseDeath'],
 ): Promise<Partial<Storage> | undefined> {
   if (storage !== 'files' && storage !== 'database') return storage;
   if (storage === 'files' && !databaseInUse(dataDir)) return undefined;
   // Copied, not moved: switching back finds the data where it was.
-  const opened = await openStorage(dataDir, storage === 'database');
+  const opened = await openStorage(dataDir, storage === 'database', onDeath);
 
   if (opened.copied) {
     const {direction, count, ms} = opened.copied;
