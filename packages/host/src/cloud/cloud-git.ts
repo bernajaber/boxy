@@ -111,6 +111,7 @@ export class CloudGit {
         if (changed.has(f.rel)) uncommittedPaths.push(f.path);
     }
 
+    const stamps = await this.stamps(uncommittedPaths);
     let unpushed = 0;
     let hasRemote = false;
 
@@ -123,17 +124,54 @@ export class CloudGit {
     return {
       uncommitted: uncommittedPaths.length,
       uncommittedPaths,
+      stamps,
       unpushed,
       canPush: unpushed > 0 && hasRemote,
       hasRemote,
     };
   }
 
-  /** Commits on the thread's branch the remote doesn't have. */
-  private async unpushed(root: string): Promise<number> {
-    const range = (await this.git(root, ['rev-parse', '@{u}']).catch(() => ''))
+  /** What each file's diff is made from: its repository's HEAD, and the file's checksum. */
+  async stamps(paths: readonly string[]): Promise<Record<string, string>> {
+    const stamps: Record<string, string> = {};
+
+    for (const [root, files] of this.byRoot(paths)) {
+      const abs = files.map(f => posix.join(root, f.rel));
+      const [head, sums] = await Promise.all([
+        this.git(root, ['rev-parse', 'HEAD']).catch(() => ''),
+        // "checksum size path" a line; a deleted file has none.
+        this.box.run('cksum', abs, {cwd: root}).then(
+          r => r.stdout,
+          () => '',
+        ),
+      ]);
+
+      const sumOf = new Map(
+        sums.split('\n').flatMap(line => {
+          const m = /^(\d+ \d+) (.+)$/.exec(line);
+
+          return m ? [[m[2]!, m[1]!] as const] : [];
+        }),
+      );
+
+      files.forEach((f, i) => {
+        stamps[f.path] = `${head}:${sumOf.get(abs[i]!) ?? ''}`;
+      });
+    }
+
+    return stamps;
+  }
+
+  /** The thread's commits its upstream lacks, or, without one, that no remote branch has. */
+  private async unpushedRange(root: string): Promise<string[]> {
+    return (await this.git(root, ['rev-parse', '@{u}']).catch(() => ''))
       ? ['@{u}..HEAD']
       : ['HEAD', '--not', '--remotes'];
+  }
+
+  /** Commits on the thread's branch the remote doesn't have. */
+  private async unpushed(root: string): Promise<number> {
+    const range = await this.unpushedRange(root);
 
     return (
       Number(
@@ -359,13 +397,26 @@ export class CloudGit {
       const base =
         remote && (await g.remoteBranchExists(m.path, remote)) ? remote : local;
 
-      const [{ahead, behind}, tips, out] = await Promise.all([
-        base ? g.aheadBehind(m.path, base, 'HEAD') : {ahead: 0, behind: 0},
-        this.git(m.path, ['rev-parse', 'HEAD', ...(base ? [base] : [])]).catch(
-          () => '',
-        ),
-        this.git(m.path, ['log', `-n${LOG_LIMIT}`, LOG_FORMAT]).catch(() => ''),
-      ]);
+      const shown = (range: string[]) =>
+        this.git(m.path, ['rev-list', `-n${LOG_LIMIT}`, ...range]).then(
+          list => new Set(list.split('\n')),
+          () => new Set<string>(),
+        );
+
+      const [{ahead, behind}, tips, out, onlyHere, unpushedHere] =
+        await Promise.all([
+          base ? g.aheadBehind(m.path, base, 'HEAD') : {ahead: 0, behind: 0},
+          this.git(m.path, [
+            'rev-parse',
+            'HEAD',
+            ...(base ? [base] : []),
+          ]).catch(() => ''),
+          this.git(m.path, ['log', `-n${LOG_LIMIT}`, LOG_FORMAT]).catch(
+            () => '',
+          ),
+          base ? shown([`${base}..HEAD`]) : new Set<string>(),
+          this.unpushedRange(m.path).then(shown),
+        ]);
 
       const [head, baseTip] = tips.split('\n');
       const commits = parseLog(out).map(c => {
@@ -374,7 +425,12 @@ export class CloudGit {
           c.hash === baseTip && base !== branch && base,
         ];
 
-        return {...c, refs: refs.filter(r => typeof r === 'string')};
+        return {
+          ...c,
+          refs: refs.filter(r => typeof r === 'string'),
+          onBase: base !== null && !onlyHere.has(c.hash),
+          pushed: !unpushedHere.has(c.hash),
+        };
       });
 
       return {

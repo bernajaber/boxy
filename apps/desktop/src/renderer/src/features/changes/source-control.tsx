@@ -255,7 +255,7 @@ export const SourceControl = memo(function SourceControl({
   statuses: Map<string, FileStatus>;
   /** The review's comments and the files marked viewed, shown on each file's row. */
   comments: ReviewComment[];
-  viewed: Set<string>;
+  viewed: ReadonlySet<string>;
   git: GitActions;
   /** Whether the agent is currently running a turn in this thread. */
   running?: boolean;

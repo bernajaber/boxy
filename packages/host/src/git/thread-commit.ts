@@ -469,13 +469,29 @@ export async function headAndIndex(
   return [head ?? '', index ?? ''];
 }
 
-/** A file's text where the branch left `base` and at `head` (HEAD unless given), "" where git has none. */
+/** The file's versions at HEAD and in the index, named by their hashes; empty when nothing of it is staged. */
+export const stagedVersions = (
+  root: string,
+  absolute: string,
+): Promise<string> =>
+  git(root, [
+    LITERAL,
+    'diff',
+    '--cached',
+    '--raw',
+    '--no-abbrev',
+    '--no-renames',
+    '--',
+    toRel(root, absolute),
+  ]);
+
+/** A file's text where the branch left `base` and at `head`, "" where git has none, and the commits those are. */
 export async function forkAndHead(
   root: string,
   absolute: string,
   base: string,
-  head = 'HEAD',
-): Promise<[string, string]> {
+  head: string,
+): Promise<[string, string, string]> {
   const fork = await mergeBase(root, base, head);
   if (!fork) throw new Error(`The branch and ${base} share no history.`);
   const rel = toRel(root, absolute);
@@ -484,7 +500,7 @@ export async function forkAndHead(
     `${head}:./${rel}`,
   ]);
 
-  return [before ?? '', after ?? ''];
+  return [before ?? '', after ?? '', `${fork}..${head}`];
 }
 
 export interface BranchFileDiffResult {
@@ -493,6 +509,8 @@ export interface BranchFileDiffResult {
   additions: number;
   deletions: number;
   binary?: true;
+  /** The commits it's between, to tell apart the diffs of a file whose bytes aren't text. */
+  stamp?: string;
 }
 
 /**
@@ -570,13 +588,19 @@ export async function forkAndHeadBatch(
           }
         }
 
+        const stamp = `${fork}..${head}`;
         const textItems: {abs: string; rel: string}[] = [];
 
         for (const item of safeItems) {
           const stat = statsByRel.get(item.rel);
 
           if (stat?.binary) {
-            out.set(item.abs, {original: '', modified: '', ...stat});
+            out.set(item.abs, {
+              original: '',
+              modified: '',
+              ...stat,
+              stamp,
+            });
           } else {
             textItems.push(item);
           }
@@ -596,7 +620,7 @@ export async function forkAndHeadBatch(
           const stat = statsByRel.get(rel);
 
           if (stat) {
-            out.set(abs, {original, modified, ...stat});
+            out.set(abs, {original, modified, ...stat, stamp});
           } else if (original === modified) {
             out.set(abs, {original, modified, additions: 0, deletions: 0});
           } else {
@@ -604,6 +628,7 @@ export async function forkAndHeadBatch(
               original,
               modified,
               ...(await textNumstat(original, modified)),
+              stamp,
             });
           }
         }

@@ -9,6 +9,7 @@ export {
 export {CompareBase} from './commit-timeline';
 export {useBranchComparison} from './use-branch-data';
 export {
+  diffStamps,
   fileChanges,
   isDotfilePath,
   touchesFiles,

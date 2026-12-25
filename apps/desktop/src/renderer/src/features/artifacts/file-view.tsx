@@ -50,7 +50,13 @@ import {deferred} from '@/lib/deferred';
 import {host, local as localApi, previewSrc} from '@/lib/host';
 import {shortcutHint} from '@/lib/shortcuts';
 
-import {changedLines, getDraft, setDraft, useDraft} from './file-drafts';
+import {
+  changedLines,
+  draftAgainst,
+  getDraft,
+  setDraft,
+  useDraft,
+} from './file-drafts';
 import {ArtifactIcon, IconButton} from './parts';
 import {tabDiffKey, tabDiffs} from './tab-diffs';
 import type {FileTab} from './use-file-tabs';
@@ -167,7 +173,7 @@ export function FileView({
 
   const [note, setNote] = useState<Note>(null);
   const [flash, setFlash] = useState<{start: number; end: number}[]>([]);
-  const [compare, setComparing] = useState(false);
+  const [comparing, setComparing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reloadGen, setReloadGen] = useState(0);
   const root = useRef<HTMLDivElement>(null);
@@ -238,7 +244,8 @@ export function FileView({
               was.original === d.original &&
               was.modified === d.modified &&
               was.additions === d.additions &&
-              was.deletions === d.deletions
+              was.deletions === d.deletions &&
+              was.stamp === d.stamp
                 ? was
                 : d;
 
@@ -273,24 +280,26 @@ export function FileView({
 
           const {read: was, draft: d} = latest.current;
 
-          // The agent changed the file under the user's edits, or made the one they're writing: they pick which to keep,
-          // unless both are the same.
-          if (d) {
-            const nothingLeft =
-              f.type === 'text' ? f.text === d.text : d.created && !d.text;
-
-            const theirs =
-              f.type === 'text' && (d.created || f.text !== d.base)
-                ? f.text
-                : undefined;
-
+          // With unsaved edits, however the file came to be read again: the same text is simply taken, another is one
+          // to pick from. So is a new file's that's on disk before the user saved it: the agent made it too.
+          if (d && f.type === 'text') {
+            const next = draftAgainst(d, f.text);
             setFile(f);
-            if (theirs !== undefined) setSaveError(null);
-            if (nothingLeft) setDraft(scope, tab.path, null);
-            else if (theirs !== d.theirs)
-              setDraft(scope, tab.path, {...d, theirs});
+            if (next?.theirs !== undefined) setSaveError(null);
+            if (next && next.theirs === d.theirs) return;
+            if (next?.theirs === undefined) setComparing(false);
+            setDraft(scope, tab.path, next);
+            if (next && d.theirs !== undefined) setNote('updated');
 
             return;
+          }
+
+          // Something that can't be edited took its place: there's no version to pick, and only an empty new file is
+          // nothing to keep.
+          if (d) {
+            const empty = d.created && !d.text;
+            setDraft(scope, tab.path, empty ? null : {...d, theirs: undefined});
+            setComparing(false);
           }
 
           if (f.type !== 'text' || !quiet || was?.type !== 'text') {
@@ -311,8 +320,10 @@ export function FileView({
           const d = latest.current.draft;
 
           // The agent's version went with the file: that leaves nothing to pick.
-          if (d?.theirs !== undefined)
+          if (d?.theirs !== undefined) {
             setDraft(scope, tab.path, {...d, theirs: undefined});
+            setComparing(false);
+          }
 
           if (!d?.created) {
             setError(err.message);
@@ -385,7 +396,6 @@ export function FileView({
   const dirty = !!draft && (draft.text !== draft.base || !!draft.created);
   const created = !!draft?.created;
   const conflict = draft?.theirs !== undefined;
-  const comparing = compare && conflict;
   const richMarkdown = file?.type === 'text' && isRichMarkdown(file.relative);
   const markdown = file?.type === 'text' && isMarkdown(file.relative);
   const fileFolder = file?.type === 'text' ? file.folder : undefined;
@@ -446,7 +456,9 @@ export function FileView({
 
         if (!result.saved) {
           setFile({...f, text: result.text});
-          if (now) setDraft(scope, tab.path, {...now, theirs: result.text});
+          const next = now ? draftAgainst(now, result.text) : null;
+          setDraft(scope, tab.path, next);
+          if (next?.theirs === undefined) setComparing(false);
 
           return false;
         }
@@ -744,10 +756,12 @@ export function FileView({
         )}
         {tab.diff && reviewMenu && (
           <>
-            <ViewedToggle
-              viewed={reviewMenu.review.viewed.has(tab.path)}
-              onToggle={() => reviewMenu.review.toggleViewed(tab.path)}
-            />
+            {diff && (
+              <ViewedToggle
+                viewed={reviewMenu.review.isViewed(tab.path, diff)}
+                onToggle={() => reviewMenu.review.toggleViewed(tab.path, diff)}
+              />
+            )}
             <ReviewMenu key={reviewMenu.review.threadId} {...reviewMenu} />
           </>
         )}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
-import {mkdtempSync, realpathSync, writeFileSync} from 'node:fs';
+import {execFileSync, spawnSync} from 'node:child_process';
+import {mkdtempSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
@@ -22,6 +22,8 @@ function box(root: string): CloudSandbox {
   return {
     mounts: [{path: root}],
     resolve: (p: string) => path.posix.join(root, p),
+    run: async (file: string, args: string[]) =>
+      spawnSync(file, args, {encoding: 'utf8'}),
     git: {
       gitRaw,
       git: async (cwd: string, args: readonly string[]) =>
@@ -74,6 +76,28 @@ test('cloud changes are read like Local: unquoted names, renames by their new na
     state.uncommittedPaths.map(p => path.posix.relative(root, p)).sort(),
     files.filter(f => f !== 'plain.txt').sort(),
   );
+});
+
+test("a cloud file's stamp changes with its text and with HEAD, and is there for a deleted one", async () => {
+  const root = repo();
+  const a = path.posix.join(root, 'a.txt');
+  const gone = path.posix.join(root, 'plain.txt');
+  const cloud = new CloudGit(box(root));
+  const stamps = async () => (await cloud.state([a, gone])).stamps;
+
+  rmSync(gone);
+  writeFileSync(a, 'one\n');
+  const one = await stamps();
+  assert.deepEqual(Object.keys(one), [a, gone]);
+  assert.deepEqual(await stamps(), one);
+
+  writeFileSync(a, 'two\n');
+  const two = await stamps();
+  assert.notEqual(two[a], one[a]);
+  assert.equal(two[gone], one[gone]);
+
+  sh(root, 'commit', '-q', '--allow-empty', '-m', 'moves HEAD');
+  assert.notEqual((await stamps())[a], two[a]);
 });
 
 test('staging in the cloud reports names with spaces and quotes', async () => {
