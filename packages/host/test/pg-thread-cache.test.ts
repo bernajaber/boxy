@@ -471,3 +471,65 @@ test('the first save after reopening a thread whose context changed writes only 
   assert.deepEqual(after.slice(0, 8), before, 'the old rows are untouched');
   assert.deepEqual((await new PgThreadLog(db.sql).read('t')).history, next);
 });
+
+test('a read overtaken by a save loses nothing of that save, now or after the thread is opened again', async () => {
+  const db = await counted();
+  const message = (text: string) => ({role: 'user' as const, content: text});
+  const first = {history: [message('one')], events: events(3, 'one')};
+  await new PgThreadLog(db.sql).write('t', first);
+
+  // The answers to the whole-thread read are held until the save is done, as when a long thread is read.
+  let release = () => {};
+
+  const saved = new Promise<void>(resolve => (release = resolve));
+
+  let bothAnswered = () => {};
+
+  const answered = new Promise<void>(resolve => (bothAnswered = resolve));
+  let held = 0;
+  const log = new PgThreadLog({
+    ...db.sql,
+    async query(text, params) {
+      const rows = await db.sql.query(text, params);
+
+      if (/from thread_(messages|events) where/.test(text)) {
+        if (++held === 2) bothAnswered();
+        await saved;
+      }
+
+      return rows as never;
+    },
+  });
+
+  const reading = log.read('t');
+  await answered;
+  const second = {
+    history: [...first.history, message('two')],
+    events: [...first.events, ...events(2, 'two')],
+  };
+
+  await log.write('t', second);
+  release();
+  assert.deepEqual(await reading, first, 'the read is from before the save');
+
+  const third = {
+    history: [...second.history, message('three')],
+    events: [...second.events, ...events(1, 'three')],
+  };
+
+  await log.write('t', third);
+  assert.deepEqual(await log.read('t'), third);
+
+  // Opened again from what is held, and continued.
+  const opened = await log.read('t');
+  const fourth = {
+    history: [...opened.history, message('four')],
+    events: [...opened.events, ...events(1, 'four')],
+  };
+
+  await log.write('t', fourth);
+  assert.deepEqual(await new PgThreadLog(db.sql).read('t'), {
+    history: [...third.history, message('four')],
+    events: [...third.events, ...events(1, 'four')],
+  });
+});
