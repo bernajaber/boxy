@@ -276,7 +276,19 @@ test('a worktree stays while something still needs it', async () => {
 
   store.setActive(projectId, null, draft.id);
 
+  // One that stays doesn't take the lock, which would refuse the user's git work meanwhile.
+  const {gitLocks} = t.ctx;
+  const exclusive = gitLocks.exclusive.bind(gitLocks);
+  let locked = 0;
+
+  gitLocks.exclusive = (...args) => {
+    locked++;
+
+    return exclusive(...args);
+  };
+
   assert.deepEqual((await t.sweep()).removedWorktrees, [adopted, reviewed.id]);
+  assert.equal(locked, 2);
   assert.deepEqual(
     t.worktrees().sort(),
     [dirty, detached, shared, recent, unused, draft, {id: 'elsewhere'}]
@@ -302,17 +314,35 @@ test('a thread restored while its worktree is looked at keeps it', async () => {
   const wt = await t.worktree('feat');
   const id = t.thread('Old', wt.id, 4);
   t.store.setActive(t.projectId, null);
+  // Runs until git has to be asked about the worktree.
+  const pass = releaseArchivedWorktrees(t.ctx);
+  await t.h.archiveThreads([id], false);
+  assert.deepEqual(await pass, []);
+  assert.deepEqual(t.worktrees(), [wt.id]);
+  assert.equal(t.store.thread(id)!.worktreeId, wt.id);
+});
+
+test("a thread restored while the git lock is waited for keeps its worktree, and the user's hook doesn't run", async () => {
+  await using t = await setup();
+  const wt = await t.worktree('feat');
+  const id = t.thread('Old', wt.id, 4);
+  t.store.setActive(t.projectId, null);
   const ran = join(t.root, 'ran');
   t.store.addProjectHook(t.projectId, {
     trigger: 'worktree:archive',
     command: `touch '${ran}'`,
   });
 
-  // Runs until git has to be asked about the worktree.
-  const pass = releaseArchivedWorktrees(t.ctx);
-  await t.h.archiveThreads([id], false);
-  assert.deepEqual(await pass, []);
-  assert.deepEqual(t.worktrees(), [wt.id]);
+  const {gitLocks} = t.ctx;
+  const exclusive = gitLocks.exclusive.bind(gitLocks);
+
+  gitLocks.exclusive = async (...args) => {
+    await t.h.archiveThreads([id], false);
+
+    return exclusive(...args);
+  };
+
+  assert.deepEqual(await releaseArchivedWorktrees(t.ctx), []);
   assert.equal(t.store.thread(id)!.worktreeId, wt.id);
   assert.equal(existsSync(ran), false);
 });
@@ -368,34 +398,45 @@ test('a thread restored during the last look at its worktree keeps it', async ()
   assert.equal(t.store.thread(id)!.worktreeId, wt.id);
 });
 
-test('a worktree stays while a turn starts in its archived thread', async () => {
-  await using t = await setup();
-  const wt = await t.worktree('feat');
-  const id = t.thread('Old', wt.id, 4);
-  t.store.setActive(t.projectId, null);
+for (const review of [false, true])
+  test(`a worktree stays while a turn starts in ${review ? 'a review of its archived thread' : 'its archived thread'}`, async () => {
+    await using t = await setup();
+    const {store} = t;
+    const wt = await t.worktree('feat');
+    const old = t.thread('Old', wt.id, 4);
+    store.setActive(t.projectId, null);
+    const id = review
+      ? store.createThread(
+          t.projectId,
+          'Review',
+          store.thread(old)!.modelId,
+          wt.id,
+          'local',
+          {reviewOf: old},
+        ).id
+      : old;
 
-  // The turn waits here, before the thread is brought back.
-  const {store} = t;
-  const acquire = store.acquireThreadLease.bind(store);
+    // The turn waits here, before an archived thread is brought back.
+    const acquire = store.acquireThreadLease.bind(store);
 
-  let start = () => {};
+    let start = () => {};
 
-  const held = new Promise<void>(done => (start = done));
+    const held = new Promise<void>(done => (start = done));
 
-  store.acquireThreadLease = async (...args) => {
-    await held;
+    store.acquireThreadLease = async (...args) => {
+      await held;
 
-    return acquire(...args);
-  };
+      return acquire(...args);
+    };
 
-  const turn = t.say(id, 'Go on');
-  await eventually(() => t.ctx.isStartingTurn(id));
-  assert.ok(store.thread(id)!.archivedAt);
-  assert.deepEqual(await releaseArchivedWorktrees(t.ctx), []);
-  start();
-  await turn;
-  assert.equal(store.thread(id)!.worktreeId, wt.id);
-});
+    const turn = t.say(id, 'Go on');
+    await eventually(() => t.ctx.isStartingTurn(id));
+    assert.ok(store.thread(old)!.archivedAt);
+    assert.deepEqual(await releaseArchivedWorktrees(t.ctx), []);
+    start();
+    await turn;
+    assert.equal(store.thread(id)!.worktreeId, wt.id);
+  });
 
 test('a worktree whose folder and repository are gone is let go of, and the windows are told', async () => {
   await using t = await setup();
