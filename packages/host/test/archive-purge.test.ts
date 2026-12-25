@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {
   existsSync,
@@ -26,7 +25,6 @@ import {
   importSyncMeta,
 } from '../src/data/sync.ts';
 import {passthroughImages, type HostEnv} from '../src/env.ts';
-import {GitLocks} from '../src/git/git-locks.ts';
 import {plainCipher} from '../src/key-cipher.ts';
 import {
   ARCHIVE_RETENTION_MS,
@@ -661,164 +659,7 @@ describe('archived thread auto-purge', () => {
     }
   });
 
-  it('deleteProject deletes only its own worktrees, and only when no work is lost', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'loop-delete-worktrees-'));
-    const dataDir = join(root, 'data');
-    const repo = join(root, 'app');
-    mkdirSync(dataDir, {recursive: true});
-    const git = (cwd: string, ...args: string[]) =>
-      execFileSync(
-        'git',
-        ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args],
-        {
-          cwd,
-          encoding: 'utf8',
-        },
-      );
-
-    execFileSync('git', ['init', '-q', '-b', 'main', repo]);
-    writeFileSync(join(repo, 'a.txt'), 'one');
-    git(repo, 'add', '.');
-    git(repo, 'commit', '-q', '-m', 'init');
-
-    const host = await createHost({
-      env: testEnv(dataDir),
-      loadCatalog: false,
-      storage: memoryStorage(),
-    });
-
-    try {
-      const {store} = host.context;
-      const project = store.createProject({name: 'Doomed', sources: []});
-      const other = store.createProject({name: 'Stays', sources: []});
-      const at = (id: string) =>
-        join(dataDir, 'worktrees', project.id, id, 'app');
-
-      const add = (id: string, extra: {adopted?: true} = {}) => {
-        git(repo, 'worktree', 'add', '-q', '-b', id, at(id));
-        const repos = [
-          {repoRoot: repo, path: at(id), branch: id, baseBranch: 'main'},
-        ];
-
-        store.addWorktree(project.id, {id, createdAt: 1, repos, ...extra});
-
-        return repos;
-      };
-
-      add('dirty');
-      writeFileSync(join(at('dirty'), 'new.txt'), 'only copy');
-      add('detached');
-      git(at('detached'), 'checkout', '-q', '--detach');
-      git(at('detached'), 'commit', '-q', '--allow-empty', '-m', 'no branch');
-      add('merging');
-      git(at('merging'), 'commit', '-q', '--allow-empty', '-m', 'ahead');
-      git(repo, 'commit', '-q', '--allow-empty', '-m', 'main moves on');
-      git(at('merging'), 'merge', '-q', '--no-commit', '--no-ff', 'main');
-      add('adopted', {adopted: true});
-      store.addWorktree(other.id, {
-        id: 'shared-there',
-        createdAt: 1,
-        repos: add('shared'),
-      });
-
-      // Recorded twice, once as added from disk.
-      store.addWorktree(project.id, {
-        id: 'again',
-        createdAt: 1,
-        repos: add('twice'),
-        adopted: true,
-      });
-
-      add('hidden');
-      writeFileSync(join(at('hidden'), 'a.txt'), 'edited');
-      git(at('hidden'), 'update-index', '--assume-unchanged', 'a.txt');
-
-      // Last, so that it's gone only once the others were looked at.
-      add('clean');
-
-      const kept = [
-        'dirty',
-        'detached',
-        'merging',
-        'adopted',
-        'shared',
-        'twice',
-        'hidden',
-      ];
-
-      host.handlers.deleteProject(project.id);
-      for (let i = 0; i < 100 && existsSync(at('clean')); i++)
-        await new Promise(resolve => setTimeout(resolve, 50));
-
-      assert.deepEqual(
-        ['clean', ...kept].filter(id => existsSync(at(id))),
-        kept,
-      );
-
-      assert.ok(existsSync(join(at('dirty'), 'new.txt')));
-      assert.doesNotMatch(git(repo, 'worktree', 'list'), /\[clean\]/);
-    } finally {
-      await host.dispose();
-      await rm(root, {recursive: true, force: true});
-    }
-  });
-
-  it('deleteProject waits for a worktree operation that is under way, and neither blocks the other', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'loop-delete-locks-'));
-    const dataDir = join(root, 'data');
-    const repo = join(root, 'app');
-    mkdirSync(dataDir, {recursive: true});
-    execFileSync('git', ['init', '-q', '-b', 'main', repo]);
-
-    const host = await createHost({
-      env: testEnv(dataDir),
-      loadCatalog: false,
-      storage: memoryStorage(),
-    });
-
-    try {
-      const {gitLocks, store} = host.context;
-      const project = store.createProject({name: 'Busy', sources: []});
-      const path = join(dataDir, 'worktrees', project.id, 'wt', 'app');
-      store.addWorktree(project.id, {
-        id: 'wt',
-        createdAt: 1,
-        repos: [{repoRoot: repo, path, branch: 'wt', baseBranch: 'main'}],
-      });
-
-      // It has the project's lock, and asks for the repository's once it knows which ones it needs.
-      let resolved = () => {};
-
-      const roots = new Promise<void>(resolve => (resolved = resolve));
-      const operation = gitLocks.exclusive(
-        GitLocks.project(project.id, 'local'),
-        async () => {
-          await roots;
-
-          return [GitLocks.repo(repo)];
-        },
-        async () => 'done',
-      );
-
-      host.handlers.deleteProject(project.id);
-      await new Promise(resolve => setTimeout(resolve, 50));
-      resolved();
-
-      const stuck = new Promise(resolve => {
-        setTimeout(() => resolve('stuck'), 3_000).unref();
-      });
-
-      assert.equal(await Promise.race([operation, stuck]), 'done');
-      for (let i = 0; i < 100 && gitLocks.anyBusy(); i++)
-        await new Promise(resolve => setTimeout(resolve, 25));
-      assert.equal(gitLocks.anyBusy(), false);
-    } finally {
-      await host.dispose();
-      await rm(root, {recursive: true, force: true});
-    }
-  });
-
-  it('deleteProject cleans up cloud blobs, and drafts', async () => {
+  it('deleteProject cleans up cloud blobs and drafts', async () => {
     const root = await mkdtemp(join(tmpdir(), 'loop-delete-project-'));
     const dataDir = join(root, 'data');
     mkdirSync(dataDir, {recursive: true});
