@@ -45,6 +45,12 @@ function testEnv(dataDir: string): HostEnv {
   };
 }
 
+/** Waits for cleanup that runs in the background; the assertions after it say what's missing when it never comes. */
+async function eventually(done: () => Promise<boolean>): Promise<void> {
+  for (let i = 0; i < 200 && !(await done()); i++)
+    await new Promise(resolve => setTimeout(resolve, 25));
+}
+
 describe('archived thread auto-purge', () => {
   it('purges threads archived > 3 days along with DB rows, leases, local/legacy files, blobs, pages, drafts, and dirty worktrees', async () => {
     const root = await mkdtemp(join(tmpdir(), 'loop-archive-purge-'));
@@ -328,7 +334,15 @@ describe('archived thread auto-purge', () => {
       host.handlers.deleteThread(thread.id);
 
       // Wait briefly for fire-and-forget async cleanup.
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await eventually(async () => {
+        const viewState =
+          await host.context.storage.documents.read(VIEW_STATE_DOC);
+
+        return (
+          (await blobs.list(`threads/${thread.id}`)).length === 0 &&
+          !viewState?.includes(thread.id)
+        );
+      });
 
       assert.equal(host.context.store.thread(thread.id), undefined);
       assert.deepEqual(await blobs.list(`threads/${thread.id}`), []);
@@ -673,7 +687,15 @@ describe('archived thread auto-purge', () => {
 
       host.handlers.deleteProject(project.id);
       // Wait briefly for fire-and-forget async blob/draft cleanup in deleteProject.
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await eventually(async () => {
+        const viewState =
+          await host.context.storage.documents.read(VIEW_STATE_DOC);
+
+        return (
+          (await blobs.list(`threads/${thread.id}`)).length === 0 &&
+          !viewState?.includes(thread.id)
+        );
+      });
 
       assert.equal(existsSync(wtDir), false);
       assert.deepEqual(await blobs.list(`threads/${thread.id}`), []);
