@@ -527,6 +527,56 @@ for (const [ends, script] of Object.entries(LEAVES_A_CARD))
       assert.equal(acted, false);
     });
 
+test('a background script that returns closes the card it left open, and a late approval does nothing', async () => {
+  let opened!: () => void;
+  const cardOpen = new Promise<void>(r => (opened = r));
+  const ns = demoNamespace(() => {}, cardOpen);
+  const {dir, events, session} = setup(
+    [
+      callsStep([
+        'run_script',
+        {
+          title: 's',
+          background: true,
+          code: LEAVES_A_CARD['returns without waiting for it'](
+            'fs.write("a.txt", "a")',
+          ),
+        },
+        'c1',
+      ]),
+      textStep('Done.'),
+    ],
+    {
+      policy: 'ask',
+      loadTools: async () => ({
+        tools: {run_script: runScriptTool({namespaces: [ns]})},
+        deferred: [ns],
+      }),
+    },
+    e => {
+      if (e.type === 'approval.request') opened();
+    },
+  );
+
+  await session.handle({type: 'session.message', text: 'go'});
+  await cardOpen;
+  for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r));
+  const card = events.find(e => e.type === 'approval.request');
+  assert.ok(card?.type === 'approval.request');
+  assert.ok(
+    events.some(e => e.type === 'approval.resolved' && e.approved === false),
+  );
+
+  await session.handle({
+    type: 'approval.respond',
+    requestId: card.requestId,
+    decision: 'approve',
+  });
+
+  for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r));
+  assert.equal(existsSync(path.join(dir, 'a.txt')), false);
+});
+
 test('a script that ended before its call could ask opens no card', async () => {
   const {events, session} = setup(
     [

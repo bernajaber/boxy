@@ -1751,6 +1751,8 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           record.detachedJobs,
         ).then(
           async value => {
+            abort.abort();
+
             if (record.status === 'running') {
               record.status = 'completed';
               record.result = value;

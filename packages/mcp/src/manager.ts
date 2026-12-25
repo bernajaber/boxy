@@ -1084,7 +1084,8 @@ function mcpTool(
 
 /**
  * Runs an MCP client request on `conn` with the same session-reconnect and OAuth sign-in
- * recovery used by `callTool`, returning `{ok: true, value}` or `{ok: false, error}`.
+ * recovery used by `callTool`, returning `{ok: true, value}` or `{ok: false, error}`. Throws when `ctx.signal` aborts
+ * during a reconnect.
  */
 export async function runWithConnectionClient<T>(
   conn: Connection,
