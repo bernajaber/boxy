@@ -16,13 +16,17 @@ const git = (cwd: string, ...args: string[]) =>
 /** A host with two projects, as a client over a wire sees it. Turns are only noted: `turns` has each one's thread and text. */
 async function open(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'message-address-'));
-  t.after(() => rmSync(dir, {recursive: true, force: true}));
   const host = await createHost({
     env: testEnv(join(dir, 'data')),
     loadCatalog: false,
   });
 
-  t.after(() => host.dispose());
+  // One that is left running keeps the test process from ending.
+  t.after(async () => {
+    await host.dispose();
+    rmSync(dir, {recursive: true, force: true, maxRetries: 10});
+  });
+
   const {context: ctx} = host;
   const turns: [string, string][] = [];
   t.mock.method(ctx, 'startTurn', async (id: string, m: {text: string}) => {
