@@ -292,7 +292,11 @@ return [
   await page.waitForFunction(x => { return document.title; }, 1_000),
 ];`,
     },
-    {callId: 'c2', signal: new AbortController().signal} as never,
+    {
+      sandbox: new LocalSandbox({root: dataDir}),
+      callId: 'c2',
+      signal: new AbortController().signal,
+    } as never,
   );
 
   const {ok, output} = result as {ok: boolean; output: string};
@@ -336,7 +340,11 @@ const left = await page.eval('document.querySelectorAll("[data-loop-click]").len
 const title = await page.title();
 return [title.split(' ').sort().join(' '), left, (await page.clickText('next')).title];`,
     },
-    {callId: 'c3', signal: new AbortController().signal} as never,
+    {
+      sandbox: new LocalSandbox({root: dataDir}),
+      callId: 'c3',
+      signal: new AbortController().signal,
+    } as never,
   );
 
   const {ok, output} = result as {ok: boolean; output: string};
@@ -416,6 +424,7 @@ return await page.eval(() => document.getElementById('q').textContent);`,
 });
 
 test("a page that leads to a file of Boxy's own shows the agent nothing of it", async t => {
+  if (missing) return t.skip(missing);
   const own = join(dataDir, 'auth.json');
   writeFileSync(own, 'the-key');
   const redirect = join(site, 'redirect.html');
