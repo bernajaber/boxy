@@ -5,6 +5,7 @@ import {mkdir, readdir, readFile, stat, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 
 import {machineEnv} from '../env.ts';
+import {killTree} from '../kill-tree.ts';
 import {
   type BoxExecResult,
   type BoxPty,
@@ -72,48 +73,24 @@ export function localBoxes(root: string): CloudProvider & {
         let stderr = '';
         let timedOut = false;
 
-        const killGroup = () => {
-          if (child.pid) {
-            try {
-              process.kill(-child.pid, 'SIGKILL');
-
-              return;
-            } catch {
-              // Fall back to direct kill if the group is already gone.
-            }
-          }
-
-          child.kill('SIGKILL');
-        };
-
-        // A concurrent fork can miss the group signal and keep the output pipes
-        // open. Sweep once more when the shell can no longer spawn children.
-        child.once('exit', (_, signal) => {
-          if (signal === 'SIGKILL' && (timedOut || opts.signal?.aborted)) {
-            killGroup();
-          }
-        });
-
         const timer =
           opts.timeoutMs && opts.timeoutMs > 0
             ? setTimeout(() => {
                 timedOut = true;
-                killGroup();
+                killTree(child);
               }, opts.timeoutMs)
             : undefined;
 
-        const onAbort = () => killGroup();
-        if (opts.signal?.aborted) killGroup();
+        const onAbort = () => killTree(child);
+        if (opts.signal?.aborted) onAbort();
         else opts.signal?.addEventListener('abort', onAbort, {once: true});
 
-        child.stdout.on('data', (b: Buffer) => {
-          const text = b.toString('utf8');
+        child.stdout.setEncoding('utf8').on('data', (text: string) => {
           stdout += text;
           opts.onChunk?.(text);
         });
 
-        child.stderr.on('data', (b: Buffer) => {
-          const text = b.toString('utf8');
+        child.stderr.setEncoding('utf8').on('data', (text: string) => {
           stderr += text;
           opts.onChunk?.(text);
         });
