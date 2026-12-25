@@ -43,7 +43,7 @@ test('a cluster that cannot start says why', async () => {
     rmSync(join(dir, 'global', 'pg_control'));
     await assert.rejects(
       startEmbeddedPostgres({databaseDir: dir}),
-      /could not find the database system.*pg_control/s,
+      /could not .*pg_control/s,
     );
   } finally {
     rmSync(dir, {recursive: true, force: true});

@@ -1242,9 +1242,9 @@ test('the rule for a commit in a background script comes when the agent checks o
     [
       {code: commit, background: true},
       // Another script that runs meanwhile has nothing to do with it.
-      `while (bg.list()[0].status === 'running') await new Promise(r => setTimeout(r, 5));
+      `while ((await bg.list())[0].status === 'running') await new Promise(r => setTimeout(r, 5));
 return 'another';`,
-      `return (await bg.wait(bg.list()[0].id)).status;`,
+      `return (await bg.wait((await bg.list())[0].id)).status;`,
       commit,
     ],
   );
@@ -1260,14 +1260,14 @@ return 'another';`,
 test('a rule read since a background script was held is not told again, nor taken back to an older version', async () => {
   const rule = entry('Commit rule, version 1', {scope: user, when: ['commit']});
   const commit = `await sh('git commit -m test');`;
-  const settled = `while (bg.list()[0].status === 'running') await new Promise(r => setTimeout(r, 5));`;
+  const settled = `while ((await bg.list())[0].status === 'running') await new Promise(r => setTimeout(r, 5));`;
   const {git, told, recalled} = await scriptSession(
     [rule],
     [
       {code: commit, background: true},
       settled,
       `await call('test', 'update', {text: 'Commit rule, version 2'}); await sh('git add .');`,
-      `return (await bg.wait(bg.list()[0].id)).status;`,
+      `return (await bg.wait((await bg.list())[0].id)).status;`,
       commit,
     ],
     {
