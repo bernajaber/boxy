@@ -54,6 +54,7 @@ test('concurrent startTurn calls reject the second without releasing the active 
     },
     telemetry: {captureError: () => {}},
     ensureCatalogForModel: async () => {},
+    usage: {ensureImported: async () => {}},
     broadcastWorkspace: () => {},
     cleanupTurnToolCalls: () => {},
     releaseTurnLease: async () => {
@@ -112,6 +113,7 @@ test('a refused turn is still starting until its lease is back', async () => {
       thread: () => ({id: 't1'}),
     },
     ensureCatalogForModel: async () => {},
+    usage: {ensureImported: async () => {}},
   } as unknown as AppContext;
 
   const refused = fakeCtx.startTurn('t1', {text: 'one', attachments: []});
