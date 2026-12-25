@@ -1848,6 +1848,8 @@ export interface Pushes {
   reviewChanged: {threadId: string; review: ReviewState};
   /** A queued git job ran (or failed): its result, to show like any git action's. */
   gitJobFinished: GitJobOutcome;
+  /** Folders of a deleted workspace's or bot's worktrees that weren't deleted with it. */
+  worktreesKept: {paths: string[]};
   /** Settings changed, from any client or the agent. */
   settingsChanged: AppSettings;
   /** A server's state changed, or catalog results arrived; MCP views and catalogs should be fetched again. */

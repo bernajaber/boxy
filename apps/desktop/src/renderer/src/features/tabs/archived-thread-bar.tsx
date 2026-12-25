@@ -24,12 +24,14 @@ const MINUTE_MS = 60_000;
 export function ArchivedThreadBar({
   archivedAt,
   retentionDays,
+  inWorktree,
   onRestore,
   onFork,
   onDelete,
 }: {
   archivedAt: number;
   retentionDays: number;
+  inWorktree: boolean;
   onRestore?: () => void;
   onFork?: () => void;
   onDelete?: () => void;
@@ -44,7 +46,12 @@ export function ArchivedThreadBar({
   }, []);
 
   const age = formatArchiveAge(archivedAt, now);
-  const deletion = formatArchiveDeletion(archivedAt, retentionDays, now);
+  const deletion = formatArchiveDeletion(
+    archivedAt,
+    retentionDays,
+    now,
+    inWorktree,
+  );
 
   return (
     <div

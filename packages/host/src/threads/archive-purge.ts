@@ -1,5 +1,5 @@
-import {lstat, readdir, realpath, rm, rmdir, stat} from 'node:fs/promises';
-import {join, resolve, sep} from 'node:path';
+import {lstat, readdir, rm, rmdir, stat} from 'node:fs/promises';
+import {join} from 'node:path';
 
 import {DEFAULT_ARCHIVE_RETENTION_DAYS} from '@n8n-werk/protocol';
 
@@ -8,7 +8,9 @@ import {stagedDir} from '../canvas/preview';
 import {deleteThreadBlobs} from '../data/blob-sync';
 import {sweepOrphanPreviewAssets} from '../data/optimize-storage';
 import type {DocumentStore} from '../data/storage';
+import {localRepos} from '../git/git';
 import {VIEW_STATE_DOC} from '../view-state';
+import {canDelete} from '../worktrees/remove-clean';
 
 /** Archived threads older than this are automatically purged along with their blobs and orphaned worktrees. */
 export const ARCHIVE_RETENTION_DAYS = DEFAULT_ARCHIVE_RETENTION_DAYS;
@@ -61,8 +63,8 @@ export interface ArchivePurgeOptions {
   now?: number;
   /** Retention window in ms (defaults to `ctx.settings.archiveRetentionDays` days, 3 days by default). */
   retentionMs?: number;
-  /** Removes an orphaned worktree (even if dirty). Defaults to removing local dirs under `<dataDir>/worktrees`. */
-  removeWorktree?: (
+  /** Removes a worktree left with no threads. */
+  removeWorktree: (
     projectId: string,
     worktreeId: string,
   ) => unknown | Promise<unknown>;
@@ -157,47 +159,53 @@ export async function destroyThread(
   return true;
 }
 
-/** Fallback removal for local worktree directories when git can no longer reach the parent repository. */
-async function forceRemoveLocalWorktreeFallback(
+/** Forgets a worktree that can't be removed because there's nothing left to remove. False when its folders are there. */
+async function forgetGoneWorktree(
   ctx: AppContext,
   projectId: string,
   worktreeId: string,
-): Promise<void> {
+): Promise<boolean> {
   const project = ctx.store.project(projectId);
   const worktree = project?.worktrees?.find(w => w.id === worktreeId);
-  if (!worktree) return;
+  if (!project || !worktree) return true;
 
-  const placement = worktree.placement ?? 'local';
-
-  if (placement === 'local') {
-    const rawRoot = join(ctx.env.dataDir, 'worktrees');
-    const worktreesRoot = await realpath(rawRoot).catch(() => resolve(rawRoot));
-
-    for (const repo of worktree.repos) {
-      const target = await realpath(repo.path).catch(() => resolve(repo.path));
-
-      if (target.startsWith(worktreesRoot + sep)) {
-        await rm(target, {recursive: true, force: true});
-      }
-    }
-
+  if ((worktree.placement ?? 'local') === 'local') {
+    for (const repo of worktree.repos)
+      if (await localRepos.exists(repo.path)) return false;
     ctx.places?.closePlace({projectId, worktreeId});
   } else {
+    if (ctx.env.cloudOnly || project.cloud?.boxId) return false;
     ctx.terminals.closePlace({projectId, worktreeId});
   }
 
   await ctx.mcp?.closeWorktree?.(projectId, worktreeId);
   ctx.store.removeWorktree(projectId, worktreeId);
+
+  return true;
+}
+
+/** Whether a worktree on this computer (or on another one that shares the project) has work that deleting it loses. */
+async function holdsWork(
+  ctx: AppContext,
+  projectId: string,
+  worktreeId: string,
+): Promise<boolean> {
+  const own = ctx.store.project(projectId)?.worktrees ?? [];
+  const wt = own.find(w => w.id === worktreeId);
+  if (!wt || wt.adopted || (wt.placement ?? 'local') !== 'local') return false;
+
+  return !(await canDelete(ctx, projectId, own, wt));
 }
 
 /**
  * Deletes every non-bot, idle thread whose `archivedAt` is older than `retentionMs` (defaults to the configured
  * `archiveRetentionDays` setting, 3 days by default; 0 disables auto-purge), including its database rows,
- * local/legacy files, cloud blobs, snapshots, drafts, and any worktrees left with zero threads.
+ * local/legacy files, cloud blobs, snapshots, drafts, and any worktrees left with zero threads. The threads of a
+ * worktree with unsaved work stay, and so does the worktree.
  */
 export async function purgeExpiredArchivedThreads(
   ctx: AppContext,
-  options: ArchivePurgeOptions = {},
+  options: ArchivePurgeOptions,
 ): Promise<ArchivePurgeResult> {
   const now = options.now ?? Date.now();
   const configuredDays = ctx.settings.archiveRetentionDays;
@@ -229,6 +237,24 @@ export async function purgeExpiredArchivedThreads(
   >();
 
   const deletedThreads: string[] = [];
+  const expiredIds = new Set(expired.map(t => t.id));
+  // Worktrees with unsaved work that no other thread would be left in: their threads are the way back to it, so they
+  // stay too. A reviewer thread goes with the thread it reviews.
+  const keep = new Map<string, boolean>();
+
+  for (const {projectId, worktreeId} of expired) {
+    const key = `${projectId}:${worktreeId}`;
+    if (!worktreeId || keep.has(key)) continue;
+
+    const stillUsed = ctx.store.threads.some(
+      t =>
+        t.projectId === projectId &&
+        t.worktreeId === worktreeId &&
+        !expiredIds.has(t.reviewOf ?? t.id),
+    );
+
+    keep.set(key, !stillUsed && (await holdsWork(ctx, projectId, worktreeId)));
+  }
 
   for (const meta of expired) {
     // Re-check in case an earlier iteration removed a hidden reviewer thread or the thread was unarchived.
@@ -239,7 +265,8 @@ export async function purgeExpiredArchivedThreads(
       typeof current.archivedAt !== 'number' ||
       current.archivedAt > cutoff ||
       ctx.bots.ofThread(meta.id) ||
-      ctx.threads.status(meta.id) !== 'idle'
+      ctx.threads.status(meta.id) !== 'idle' ||
+      keep.get(`${current.projectId}:${current.worktreeId}`)
     ) {
       continue;
     }
@@ -271,30 +298,16 @@ export async function purgeExpiredArchivedThreads(
     );
 
     if (stillUsed) continue;
+    // Looked at again, as deleting the threads took a while.
+    if (await holdsWork(ctx, projectId, worktreeId)) continue;
 
     try {
-      if (options.removeWorktree) {
-        await options.removeWorktree(projectId, worktreeId);
-      } else {
-        await forceRemoveLocalWorktreeFallback(ctx, projectId, worktreeId);
-      }
-
+      await options.removeWorktree(projectId, worktreeId);
       removedWorktrees.push(worktreeId);
     } catch (err) {
-      console.warn(
-        `Couldn't cleanly remove worktree ${worktreeId}; falling back to direct cleanup:`,
-        err,
-      );
-
-      try {
-        await forceRemoveLocalWorktreeFallback(ctx, projectId, worktreeId);
+      console.warn(`Couldn't remove worktree ${worktreeId}:`, err);
+      if (await forgetGoneWorktree(ctx, projectId, worktreeId))
         removedWorktrees.push(worktreeId);
-      } catch (fallbackErr) {
-        console.warn(
-          `Couldn't remove orphaned worktree ${worktreeId}:`,
-          fallbackErr,
-        );
-      }
     }
   }
 
@@ -599,11 +612,8 @@ export class ArchivePurger {
       startupDelayMs?: number;
       intervalMs?: number;
       retentionMs?: number;
-      removeWorktree?: (
-        projectId: string,
-        worktreeId: string,
-      ) => unknown | Promise<unknown>;
-    } = {},
+      removeWorktree: ArchivePurgeOptions['removeWorktree'];
+    },
   ) {}
 
   start(): void {
