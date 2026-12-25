@@ -329,7 +329,7 @@ test('pullChanges refuses while a merge of the user is in progress, so their res
 
   await assert.rejects(
     async () => host.handlers.pullChanges(id, []),
-    /in the middle of a merge or rebase/,
+    /in the middle of a (merge|rebase)/,
   );
 
   git(app, 'rev-parse', '--verify', '-q', 'MERGE_HEAD');

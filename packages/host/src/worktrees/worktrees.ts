@@ -452,6 +452,12 @@ export async function checkoutLocal(
   // Where each one was: its branch, or the commit it was detached at.
   const done: {root: string; was: string}[] = [];
 
+  // Git lets go of a merge whose conflicts are all resolved when the branch is switched, without a word.
+  for (const root of roots) {
+    const on = await g.currentBranch(root);
+    if (on !== branch) await assertMainCheckoutFree(root, on, g);
+  }
+
   try {
     for (const root of roots) {
       const on = await g.currentBranch(root);

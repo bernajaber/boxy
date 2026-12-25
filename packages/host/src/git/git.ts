@@ -555,43 +555,27 @@ export class Git {
   }
 
   /**
-   * Whatever git operation waits to be finished in a checkout, if any. Wider than `integrationInProgress`, which only
-   * names what the app can continue itself: switching branches, stashing or merging loses the state of all of these.
+   * The operation waiting to be finished in a checkout, if any. Wider than `integrationInProgress`, which only names
+   * what the app can continue itself: switching branches, stashing or merging loses the state of all of these. A bisect
+   * isn't one, as its log survives them.
    */
   async operationInProgress(
     cwd: string,
-  ): Promise<Strategy | 'cherry-pick' | 'revert' | 'bisect' | null> {
-    const integration = await this.integrationInProgress(cwd);
-    if (integration) return integration;
-
+  ): Promise<Strategy | 'cherry-pick' | 'revert' | null> {
+    // A rebase stopped on a conflict has a CHERRY_PICK_HEAD too, so it comes first.
     const states = [
+      ['rebase-merge', 'rebase'],
+      ['rebase-apply', 'rebase'],
+      ['MERGE_HEAD', 'merge'],
       ['CHERRY_PICK_HEAD', 'cherry-pick'],
       ['REVERT_HEAD', 'revert'],
-      ['BISECT_LOG', 'bisect'],
     ] as const;
 
-    for (const [file, operation] of states) {
-      const out = await this.git(cwd, ['rev-parse', '--git-path', file]);
-      const path = out.trim();
-      if (await this.host.exists(isAbsolute(path) ? path : join(cwd, path)))
-        return operation;
-    }
-
-    return null;
-  }
-
-  /** The merge or rebase waiting to be finished in a checkout, if any. */
-  async integrationInProgress(cwd: string): Promise<Strategy | null> {
     try {
-      // One git call for the three paths, then the checks side by side.
+      // One git call for all the paths, then the checks side by side.
       const out = await this.git(cwd, [
         'rev-parse',
-        '--git-path',
-        'rebase-merge',
-        '--git-path',
-        'rebase-apply',
-        '--git-path',
-        'MERGE_HEAD',
+        ...states.flatMap(([file]) => ['--git-path', file]),
       ]);
 
       const paths = out
@@ -600,17 +584,20 @@ export class Git {
         .filter(Boolean)
         .map(p => (isAbsolute(p) ? p : join(cwd, p)));
 
-      if (paths.length !== 3) return null;
-      const [rebaseMerge, rebaseApply, merge] = await Promise.all(
-        paths.map(p => this.host.exists(p)),
-      );
+      if (paths.length !== states.length) return null;
+      const there = await Promise.all(paths.map(p => this.host.exists(p)));
 
-      if (rebaseMerge || rebaseApply) return 'rebase';
-
-      return merge ? 'merge' : null;
+      return states.find((_, i) => there[i])?.[1] ?? null;
     } catch {
       return null;
     }
+  }
+
+  /** The merge or rebase waiting to be finished in a checkout, if any. */
+  async integrationInProgress(cwd: string): Promise<Strategy | null> {
+    const operation = await this.operationInProgress(cwd);
+
+    return operation === 'merge' || operation === 'rebase' ? operation : null;
   }
 
   /**

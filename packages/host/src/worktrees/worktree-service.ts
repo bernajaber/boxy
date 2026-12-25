@@ -1583,7 +1583,7 @@ export function worktreeService(ctx: AppContext) {
 
               // A merge or rebase still waiting to be finished: pulling now would fail on git's own terms, or pile new
               // conflicts on the open ones.
-              const inProgress = await m.g.integrationInProgress(root);
+              const inProgress = await m.g.operationInProgress(root);
 
               if (inProgress) {
                 warnings.push(
@@ -1711,7 +1711,7 @@ export function worktreeService(ctx: AppContext) {
               m.g.currentBranch(root),
               m.g.defaultBranch(root),
               m.g.statusSummary(root),
-              m.g.integrationInProgress(root),
+              m.g.operationInProgress(root),
             ]);
 
             if (!branch || !def || branch !== def) continue;
