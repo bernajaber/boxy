@@ -26,6 +26,9 @@ export const AgentSession = z.strictObject({
 });
 export type AgentSession = z.infer<typeof AgentSession>;
 
+/** The longest text a session search takes. */
+export const MAX_SESSION_QUERY_CHARS = 500;
+
 /** Whether to show sessions for the current checkout's folders only, or every session on the machine. */
 export const AgentSessionScope = z.enum(['checkout', 'all']);
 export type AgentSessionScope = z.infer<typeof AgentSessionScope>;

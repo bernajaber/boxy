@@ -87,16 +87,17 @@ export interface PrGlanceSummary {
 
 function summarizeChecksView(view: ChecksView | null): PrGlanceSummary | null {
   if (view?.kind !== 'pr') return null;
-  const passed = view.checks.filter(c => c.bucket === 'pass').length;
-  const failed = view.checks.filter(c => c.bucket === 'fail').length;
-  const pending = view.checks.filter(c => c.bucket === 'pending').length;
+  const checks = view.checks ?? [];
+  const passed = checks.filter(c => c.bucket === 'pass').length;
+  const failed = checks.filter(c => c.bucket === 'fail').length;
+  const pending = checks.filter(c => c.bucket === 'pending').length;
   const openThreads = view.threads.filter(t => !t.resolved).length;
 
   return {
     passed,
     failed,
     pending,
-    total: view.checks.length,
+    total: checks.length,
     openThreads,
     reviewDecision: view.pr.reviewDecision,
   };
@@ -137,7 +138,7 @@ function prStateMeta(
     icon: GitPullRequestIcon,
     label: 'Open',
     iconClass: 'text-diff-insert-ink',
-    pillClass: 'bg-diff-insert-bg text-diff-insert-ink',
+    pillClass: 'bg-diff-insert-line text-diff-insert-ink',
   };
 }
 
@@ -650,6 +651,7 @@ export function SourceControlPrTab({
   uncommittedCount = 0,
   aheadCount = 0,
   onCreateBranch,
+  onCreated,
   onAskAgent,
   onReviewBranch,
 }: {
@@ -663,6 +665,8 @@ export function SourceControlPrTab({
   uncommittedCount?: number;
   aheadCount?: number;
   onCreateBranch?: (name: string) => Promise<void>;
+  /** A pull request was opened from here. */
+  onCreated: () => void;
   onAskAgent?: (text: string) => void;
   onReviewBranch?: () => void;
 }) {
@@ -756,11 +760,12 @@ export function SourceControlPrTab({
       <div className="divide-y divide-hairline-soft">
         {view.stack && <PrStackSection stack={view.stack} />}
         <CreatePrForm
+          key={`${place.projectId}:${place.worktreeId}`}
           place={place}
           threadId={threadId}
           defaultBase={defaultBase}
           basePicker={basePicker}
-          onCreated={() => void checks.reload()}
+          onCreated={onCreated}
         />
       </div>
     );

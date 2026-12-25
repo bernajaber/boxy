@@ -1,8 +1,4 @@
-import type {
-  McpRequest,
-  McpServerStatus,
-  McpSignInClient,
-} from '@n8n-werk/protocol';
+import type {McpRequest, McpServerStatus, McpView} from '@n8n-werk/protocol';
 import type {
   Placement,
   Project,
@@ -35,7 +31,7 @@ import {
   pickFreshWorktree,
   useFreshWorktree,
 } from '@/features/composer/fresh-worktree';
-import {McpLogo} from '@/features/mcp';
+import {isN8nOnlyClient, McpLogo} from '@/features/mcp';
 import {useMcpCatalog} from '@/features/mcp/use-mcp-catalog';
 import {useMcpView} from '@/features/mcp/use-mcp-view';
 import {ProjectGlyph} from '@/features/projects';
@@ -161,7 +157,7 @@ function formatToolName(name: string): string {
  */
 function homeAction(
   s: McpServerStatus,
-  importedClients: McpSignInClient[],
+  view: Pick<McpView, 'clients' | 'importedClients'>,
 ): {
   label: string | null;
   busy?: boolean;
@@ -170,7 +166,9 @@ function homeAction(
 } {
   switch (s.state) {
     case 'needs-auth':
-      return s.client && !importedClients.includes(s.client)
+      return s.client &&
+        (!view.clients.includes(s.client) ||
+          isN8nOnlyClient(s.client, view.importedClients))
         ? {label: 'Sign in', openSettings: true}
         : {
             label: 'Sign in',
@@ -277,10 +275,7 @@ function Tools({onOpenMcpSettings}: {onOpenMcpSettings: () => void}) {
         action={{label: 'Manage', onClick: onOpenMcpSettings}}
       >
         {shown.map(s => {
-          const {label, busy, request, openSettings} = homeAction(
-            s,
-            view.clients,
-          );
+          const {label, busy, request, openSettings} = homeAction(s, view);
 
           return (
             <ListRow

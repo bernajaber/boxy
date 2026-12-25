@@ -2,8 +2,11 @@ import {
   type CallToolResult,
   type Client,
   type OAuthClientProvider,
+  OAuthError,
   ProtocolError,
   ProtocolErrorCode,
+  SdkError,
+  SdkErrorCode,
   SdkHttpError,
   SSEClientTransport,
   StreamableHTTPClientTransport,
@@ -22,6 +25,7 @@ import {
   type ToolImage,
   type ToolResult,
   type Tools,
+  unlessAborted,
 } from '@n8n-werk/core';
 import {
   APP_TOOLS,
@@ -34,6 +38,7 @@ import {signInClientFor} from './clients.ts';
 import {callWithGoogleApproval} from './google-approval.ts';
 import {
   OAuthProvider,
+  reportFailedRefresh,
   singleFlightRefreshFetch,
   tokenProxyFetch,
 } from './oauth.ts';
@@ -48,7 +53,7 @@ import {
   SKILLS_EXTENSION_ID,
   supportsSkillsExtension,
 } from './skills.ts';
-import {ToolClient} from './tool-client.ts';
+import {HttpTransport, ToolClient, UNANSWERED} from './tool-client.ts';
 
 const CONNECT_TIMEOUT_MS = 60_000;
 const CALL_TIMEOUT_MS = 10 * 60_000;
@@ -131,6 +136,8 @@ export class McpManager {
     string,
     Promise<{client?: Client; note?: string; aborted?: boolean}>
   >();
+  /** Replaced clients whose own calls are still running, with their connection's key. */
+  private readonly retired = new Map<Client, string>();
 
   constructor(
     private readonly onChange: () => void = () => {},
@@ -141,8 +148,9 @@ export class McpManager {
     return this.connections.get(key);
   }
 
+  /** Every connection's key, and those of replaced clients that are still finishing calls. */
   keys(): string[] {
-    return [...this.connections.keys()];
+    return [...new Set([...this.connections.keys(), ...this.retired.values()])];
   }
 
   /** The connection for `key`, started if there is none or its launch changed. */
@@ -189,7 +197,7 @@ export class McpManager {
       conn.lostSignIn = () => {
         if (this.connections.get(key) !== conn) return;
         conn.state = 'needs-auth';
-        void conn.client?.close().catch(() => {});
+        if (conn.client) void this.retire(key, conn.client);
         conn.client = undefined;
         conn.refreshTools = undefined;
         conn.events = undefined;
@@ -278,15 +286,12 @@ export class McpManager {
         }
 
         conn.reconnecting ??= (async () => {
-          staleClient.onclose = undefined;
-
           if (conn.client === staleClient) {
             conn.client = undefined;
             conn.refreshTools = undefined;
           }
 
-          await staleClient.close().catch(() => {});
-          if (this.connections.get(key) !== conn) return undefined;
+          void this.retire(key, staleClient);
           await this.start(key, conn, launch, authProvider);
 
           return conn.state === 'connected' ? conn.client : undefined;
@@ -305,12 +310,40 @@ export class McpManager {
     return conn;
   }
 
+  /** Closes the connection and every client it had, cutting off their calls. */
   async close(key: string): Promise<void> {
+    const retired = [...this.retired].flatMap(([c, k]) => (k === key ? c : []));
+    const clients = [this.detach(key), ...retired];
+    await Promise.all(clients.map(c => c?.close().catch(() => {})));
+  }
+
+  /** Makes room for a new connection. Calls already sent to a URL server still get their answer. */
+  async replace(key: string): Promise<void> {
+    if (!this.connections.get(key)?.url) return this.close(key);
+    const client = this.detach(key);
+    if (client) void this.retire(key, client);
+  }
+
+  /** Forgets the connection, and takes its client so that sessions still holding it send nothing more on it. */
+  private detach(key: string): Client | undefined {
     const conn = this.connections.get(key);
-    if (!conn) return;
+    if (!conn) return undefined;
+    const {client} = conn;
+    conn.client = undefined;
     this.connections.delete(key);
     this.onChange();
-    await conn.client?.close().catch(() => {});
+
+    return client;
+  }
+
+  /** Stops using `client`, but lets the calls already sent on it finish: cut off, a write may have run or not. */
+  private async retire(key: string, client: Client): Promise<void> {
+    client.onclose = undefined;
+    this.retired.set(client, key);
+    while (running.get(client)?.size)
+      await Promise.allSettled(running.get(client)!);
+    this.retired.delete(client);
+    await client.close().catch(() => {});
   }
 
   async closeAll(): Promise<void> {
@@ -372,14 +405,16 @@ export class McpManager {
           authProvider,
           fetch:
             authProvider instanceof OAuthProvider
-              ? singleFlightRefreshFetch(authProvider, proxied)
+              ? reportFailedRefresh(
+                  singleFlightRefreshFetch(authProvider, proxied),
+                )
               : proxied,
         };
 
         conn.events = undefined;
 
         try {
-          const transport = new StreamableHTTPClientTransport(url, opts);
+          const transport = new HttpTransport(url, opts);
 
           if (conn.active) {
             const {eventExtension} = await import('./events.ts');
@@ -388,7 +423,7 @@ export class McpManager {
 
           client = await connectClient(transport, conn.events);
         } catch (err) {
-          if (isUnauthorized(err)) throw err;
+          if (isUnauthorized(err) || err instanceof OAuthError) throw err;
 
           conn.events = undefined;
 
@@ -668,6 +703,30 @@ const isUnauthorized = (err: unknown) =>
 const isSessionExpired = (err: unknown) =>
   err instanceof SdkHttpError && err.status === 404;
 
+/** Whether a failed call can be sent again without running twice: the server refused it, or the tool only reads. */
+function canResend(conn: Connection, name: string, err: unknown): boolean {
+  const info = conn.tools.find(t => t.name === name);
+
+  return (
+    isSessionExpired(err) ||
+    isUnauthorized(err) ||
+    Boolean(info && isReadableTool(conn, info))
+  );
+}
+
+/** Tool calls waiting for an answer, by the client they were sent with. */
+const running = new WeakMap<Client, Set<Promise<unknown>>>();
+
+/** Runs a call on `client`, which stays open until the call settles even when the connection gets a new one. */
+function runOn<T>(client: Client, send: () => Promise<T>): Promise<T> {
+  const calls = running.get(client) ?? new Set();
+  running.set(client, calls);
+  const call = send().finally(() => calls.delete(call));
+  calls.add(call);
+
+  return call;
+}
+
 const IMAGE_MEDIA_TYPES = new Set([
   'image/png',
   'image/jpeg',
@@ -847,6 +906,8 @@ async function invokeTool(
   } catch (err) {
     if (schemaError(err) && active.client === client && !signal?.aborted)
       await active.refreshTools?.(true);
+    if (err instanceof SdkError && err.code === SdkErrorCode.ConnectionClosed)
+      throw new Error(UNANSWERED, {cause: err});
     throw err;
   }
 }
@@ -1023,7 +1084,8 @@ function mcpTool(
 
 /**
  * Runs an MCP client request on `conn` with the same session-reconnect and OAuth sign-in
- * recovery used by `callTool`, returning `{ok: true, value}` or `{ok: false, error}`.
+ * recovery used by `callTool`, returning `{ok: true, value}` or `{ok: false, error}`. Throws when `ctx.signal` aborts
+ * during a reconnect.
  */
 export async function runWithConnectionClient<T>(
   conn: Connection,
@@ -1032,7 +1094,8 @@ export async function runWithConnectionClient<T>(
 ): Promise<{ok: true; value: T} | {ok: false; error: string}> {
   const active = conn.current?.() ?? conn;
   let client = active.client;
-  if (!client && active.reconnecting) client = await active.reconnecting;
+  if (!client && active.reconnecting)
+    client = await unlessAborted(active.reconnecting, ctx.signal);
 
   const signInError = (turnedAway: boolean, note?: string): string => {
     if (ctx.askApproval && active.signIn) {
@@ -1112,7 +1175,7 @@ export async function runWithConnectionClient<T>(
       (isSessionExpired(err) || active.client !== client) &&
       active.reconnect
     ) {
-      const fresh = await active.reconnect(client);
+      const fresh = await unlessAborted(active.reconnect(client), ctx.signal);
 
       if (!fresh) {
         if ((active.state as Connection['state']) === 'needs-auth') {
@@ -1166,7 +1229,8 @@ export async function callTool(
 ): Promise<ToolResult> {
   const active = conn.current?.() ?? conn;
   let client = active.client;
-  if (!client && active.reconnecting) client = await active.reconnecting;
+  if (!client && active.reconnecting)
+    client = await unlessAborted(active.reconnecting, signal);
 
   const signInFail = (turnedAway: boolean, note?: string): ToolResult => {
     if (askApproval && active.signIn) {
@@ -1192,13 +1256,15 @@ export async function callTool(
 
   const label = `${active.server} › ${tool}`;
   const invoke = (c: Client) =>
-    invokeTool(active, c, tool, input, signal, {
-      approvedAsRead,
-      pinned,
-      label,
-      askApproval,
-      meta,
-    });
+    runOn(c, () =>
+      invokeTool(active, c, tool, input, signal, {
+        approvedAsRead,
+        pinned,
+        label,
+        askApproval,
+        meta,
+      }),
+    );
 
   type CallOutcome =
     | {ok: true; result: CallToolResult}
@@ -1239,7 +1305,7 @@ export async function callTool(
         (active.client !== client && !signal.aborted)) &&
       active.reconnect
     ) {
-      const fresh = await active.reconnect(client);
+      const fresh = await unlessAborted(active.reconnect(client), signal);
 
       if (!fresh) {
         if ((active.state as Connection['state']) === 'needs-auth')
@@ -1277,7 +1343,8 @@ export async function callTool(
       pinned ||
       err instanceof TemporaryToolError ||
       schemaError(err) ||
-      signal.aborted
+      signal.aborted ||
+      !canResend(active, tool, err)
     )
       throw err;
     const outcome = await recover(err);
@@ -1338,13 +1405,15 @@ export async function callToolRaw(
   }
 
   const invoke = (c: Client) =>
-    invokeTool(
-      active,
-      c,
-      tool,
-      input,
-      signal,
-      opts?.readOnlyOnly ? {readOnlyOnly: true} : undefined,
+    runOn(c, () =>
+      invokeTool(
+        active,
+        c,
+        tool,
+        input,
+        signal,
+        opts?.readOnlyOnly ? {readOnlyOnly: true} : undefined,
+      ),
     );
 
   let result: CallToolResult;
@@ -1356,7 +1425,8 @@ export async function callToolRaw(
       err instanceof ReadOnlyToolError ||
       err instanceof TemporaryToolError ||
       schemaError(err) ||
-      signal?.aborted
+      signal?.aborted ||
+      !canResend(active, tool, err)
     ) {
       return {
         ok: false,

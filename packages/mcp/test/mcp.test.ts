@@ -694,6 +694,42 @@ test("the agent is told about servers that couldn't start, so it can explain ins
   assert.match(body, /- broken: couldn't start \(Command not found.*werk_mcp/);
 });
 
+test('a server that fails after the session started is reported as failed, not as one without the tool', async () => {
+  const {globalFile, service} = setup();
+  writeJson(globalFile, {
+    mcpServers: {
+      linear: {
+        command: process.execPath,
+        args: ['-e', 'console.error("KEY is not set"); process.exit(1)'],
+      },
+    },
+  });
+
+  // No wait at all, so the session always starts before the server has failed.
+  const provider = await service.forSession(undefined, 0);
+  const [section] = provider.sections ?? [];
+  assert.match(section?.context ?? '', /linear: connecting/);
+  const {find_tools: find, call_tool: call} = catalogTools(
+    provider.deferred ?? [],
+    provider.liveDeferred,
+  );
+
+  const ctx = {
+    sandbox: null as never,
+    signal: AbortSignal.timeout(20_000),
+    onOutput: () => {},
+  };
+
+  const failed = /The linear MCP server couldn't start: The command exited/;
+  const input = {namespace: 'linear', tool: 'list_issues', arguments: {}};
+  assert.match((await call!.run(input, ctx)).output, failed);
+  assert.match((await find!.run({namespace: 'linear'}, ctx)).output, failed);
+  assert.match(
+    (await section?.refreshContext?.()) ?? '',
+    /linear: couldn't start \(The command exited/,
+  );
+});
+
 test('sign-in errors are surfaced in view() even before a server has connected', async () => {
   const {globalFile, service} = setup({oauthBrokerUrl: null});
   writeJson(globalFile, {

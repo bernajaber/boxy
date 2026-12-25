@@ -44,6 +44,7 @@ import {
   AgentSessionScope,
   type AgentSessionMatch,
   type AgentSessionTranscript,
+  MAX_SESSION_QUERY_CHARS,
 } from './agent-sessions.ts';
 import type {
   CodeMatch,
@@ -1278,7 +1279,7 @@ export const invokes = {
       z.enum(['reveal', 'browser', 'default']),
     ]),
   ),
-  /** The full path on this computer of a saved `show_page` HTML file, or null when it isn't on disk. */
+  /** The full path on this computer of a saved `show_page` page, written out as one HTML file; null when it isn't saved. */
   pagePath: returns<string | null>()(
     z.tuple([Id, z.string().min(1).max(1000), z.string().min(1).max(4096)]),
   ),
@@ -1633,7 +1634,11 @@ export const invokes = {
   ),
   /** Sessions in scope whose title or body text matches the query; a snippet for the ones matched by body. */
   searchAgentSessions: returns<AgentSessionMatch[]>()(
-    z.tuple([Place, AgentSessionScope, z.string().max(500)]),
+    z.tuple([
+      Place,
+      AgentSessionScope,
+      z.string().max(MAX_SESSION_QUERY_CHARS),
+    ]),
   ),
   /** Shows a session's JSONL file in the file manager. */
   revealAgentSessionFile: returns()(z.tuple([z.string().min(1).max(4096)])),
@@ -1848,6 +1853,8 @@ export interface Pushes {
   reviewChanged: {threadId: string; review: ReviewState};
   /** A queued git job ran (or failed): its result, to show like any git action's. */
   gitJobFinished: GitJobOutcome;
+  /** Folders of a deleted workspace's or bot's worktrees that weren't deleted with it. */
+  worktreesKept: {paths: string[]};
   /** Settings changed, from any client or the agent. */
   settingsChanged: AppSettings;
   /** A server's state changed, or catalog results arrived; MCP views and catalogs should be fetched again. */

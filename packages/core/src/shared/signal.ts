@@ -10,3 +10,26 @@ export function withTimeout(
 
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
+
+/**
+ * What `wait` settles to, or a rejection as soon as the signal aborts: for waits that don't take a signal themselves.
+ * What `wait` was doing goes on, so it must not act on its own once the signal has aborted.
+ */
+export async function unlessAborted<T>(
+  wait: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  let onAbort!: () => void;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, {once: true});
+  });
+
+  try {
+    if (signal.aborted) onAbort();
+
+    return await Promise.race([aborted, wait]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}

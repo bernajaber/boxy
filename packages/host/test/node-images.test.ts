@@ -103,6 +103,18 @@ test('bytes that are not an image come back as they were', async () => {
   assert.equal(out.bytes, bytes);
 });
 
+test('a photo cut short comes back as it was, instead of failing the attachment', async () => {
+  const whole = await sharp(await solid(4000, 2000))
+    .jpeg()
+    .toBuffer();
+
+  const bytes = whole.subarray(0, whole.length / 2);
+  const out = await sharpImages.downscale(bytes, 'image/jpeg', FIT);
+
+  assert.equal(out.bytes, bytes);
+  assert.equal(out.mediaType, 'image/jpeg');
+});
+
 test('dataUrl gives a PNG data URL fitted to the edge, or null for what is not an image', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'loop-images-'));
   const file = join(dir, 'pasted');
@@ -122,4 +134,44 @@ test('dataUrl gives a PNG data URL fitted to the edge, or null for what is not a
   writeFileSync(join(dir, 'notes.txt'), 'hello');
   assert.equal(await sharpImages.dataUrl(join(dir, 'notes.txt')), null);
   assert.equal(await sharpImages.dataUrl(join(dir, 'missing.png')), null);
+});
+
+/** A photo as a phone held upright saves it: the pixels lie on their side, and the EXIF tag says to turn them. */
+const portraitPhoto = async () =>
+  sharp(await solid(4000, 2000))
+    .withMetadata({orientation: 6})
+    .jpeg()
+    .toBuffer();
+
+test('a portrait phone photo stays upright when it is made smaller', async () => {
+  const bytes = await portraitPhoto();
+  const small = await sharpImages.downscale(bytes, 'image/jpeg', FIT);
+  assert.deepEqual(await sizeOf(small.bytes), {
+    width: 784,
+    height: 1568,
+    format: 'jpeg',
+  });
+
+  const lighter = await sharpImages.downscale(bytes, 'image/jpeg', {
+    edge: 1568,
+    maxBytes: 1,
+  });
+
+  assert.deepEqual(await sizeOf(lighter.bytes), {
+    width: 588,
+    height: 1176,
+    format: 'jpeg',
+  });
+
+  const file = join(mkdtempSync(join(tmpdir(), 'loop-images-')), 'photo.jpg');
+  writeFileSync(file, bytes);
+
+  for (const [edge, size] of [
+    [300, {width: 150, height: 300, format: 'png'}],
+    [undefined, {width: 2000, height: 4000, format: 'png'}],
+  ] as const) {
+    const url = await sharpImages.dataUrl(file, edge);
+    const png = Buffer.from(url!.slice(url!.indexOf(',') + 1), 'base64');
+    assert.deepEqual(await sizeOf(png), size);
+  }
 });
