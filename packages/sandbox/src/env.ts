@@ -2,11 +2,13 @@
 const MODEL_KEY = /_API_KEY$/i;
 
 /**
- * Database connection URLs (`N8N_WERK_LOCAL_PG_URL` / `N8N_LOOP_LOCAL_PG_URL` for the local cluster, the `DATABASE_URL`
- * family for an external one). They carry the login for Boxy's own database, which a command never needs, so they stay
- * out of its environment rather than letting a command read one and connect.
+ * The URLs of Boxy's own database: `N8N_WERK_LOCAL_PG_URL` / `N8N_LOOP_LOCAL_PG_URL` for the local cluster and
+ * `*_DATABASE_URL` for an external one, under the names Boxy reads (the older `N8N_LOOP_`/`ROKURA_` ones included).
+ * They carry the login for Boxy's database, which a command never needs, so they stay out of its environment rather
+ * than letting a command read one and connect. A project's own `DATABASE_URL` is left alone; a command may need it.
  */
-const DATABASE_KEY = /_LOCAL_PG_URL$|(?:^|_)DATABASE_URL$/i;
+const DATABASE_KEY =
+  /^(?:N8N_WERK|N8N_LOOP|ROKURA)_(?:LOCAL_PG|DATABASE)_URL$/i;
 
 export function commandEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return Object.fromEntries(

@@ -75,7 +75,6 @@ test('an existing cluster with the old password and reader login is secured at t
 
   try {
     const first = await startEmbeddedPostgres({databaseDir: dir});
-    const firstPw = passwordOf(first.url);
 
     // Put the cluster into the shape an older build left on disk: the superuser on the fixed password, a
     // loop_memory_reader that can log in with a known password, and a row of data to protect.
@@ -94,22 +93,10 @@ test('an existing cluster with the old password and reader login is secured at t
     const second = await startEmbeddedPostgres({databaseDir: dir});
 
     try {
-      assert.notEqual(
-        passwordOf(second.url),
-        firstPw,
-        'the superuser password must change from one start to the next',
-      );
-
       assert.equal(
         await canLogIn(second.port, FORMER_CONSTANT),
         false,
         'the former fixed password must no longer work',
-      );
-
-      assert.equal(
-        await canLogIn(second.port, firstPw),
-        false,
-        "the previous start's password must no longer work",
       );
 
       assert.equal(
@@ -124,6 +111,41 @@ test('an existing cluster with the old password and reader login is secured at t
       const {rows} = await read.query('select x from sentinel');
       await read.end();
       assert.deepEqual(rows, [{x: 42}]);
+    } finally {
+      await second.stop();
+    }
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('the password changes between consecutive starts, so a leaked one stops working', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'loop-pg-roll-'));
+
+  try {
+    const first = await startEmbeddedPostgres({databaseDir: dir});
+    const firstPw = passwordOf(first.url);
+    assert.equal(await canLogIn(first.port, firstPw), true);
+    await first.stop();
+
+    const second = await startEmbeddedPostgres({databaseDir: dir});
+
+    try {
+      assert.notEqual(
+        passwordOf(second.url),
+        firstPw,
+        'the superuser password must change from one start to the next',
+      );
+
+      // Nothing but the restart changed the password, so the first start's password no longer working proves it
+      // was rotated (not an artefact of the test editing it).
+      assert.equal(
+        await canLogIn(second.port, firstPw),
+        false,
+        "the previous start's password must no longer work",
+      );
+
+      assert.equal(await canLogIn(second.port, passwordOf(second.url)), true);
     } finally {
       await second.stop();
     }
