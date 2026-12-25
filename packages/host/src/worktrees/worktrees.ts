@@ -857,7 +857,7 @@ export async function mergeCurrent(
 }
 
 /** The commit checked out in a worktree when no branch, tag or remote has it, so that removing the worktree loses it. */
-async function strandedCommit(
+export async function strandedCommit(
   path: string,
   g: Git = localRepos,
 ): Promise<string> {
