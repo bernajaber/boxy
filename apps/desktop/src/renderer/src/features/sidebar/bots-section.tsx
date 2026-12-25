@@ -522,7 +522,7 @@ export function BotsSection({
                   key={s.label}
                   type="button"
                   onClick={() => onNewBot(s.draft)}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-hairline-soft bg-bg-main/45 px-2 py-0.5 text-[11px] text-muted-soft transition-colors hover:border-hairline hover:bg-selected hover:text-ink"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-hairline-soft bg-canvas/45 px-2 py-0.5 text-[11px] text-muted-soft transition-colors hover:border-hairline hover:bg-selected hover:text-ink"
                 >
                   <span>{s.label}</span>
                   <span className="text-[10px] opacity-60">{s.tag}</span>

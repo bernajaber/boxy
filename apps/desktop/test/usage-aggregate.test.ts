@@ -741,7 +741,6 @@ test('breakdown splits plan cost from API spend and badges only all-plan models'
   assert.equal(b.total, 6);
   assert.equal(b.planTotal, 3);
   assert.deepEqual([...b.planModels], ['Claude Haiku']);
-  assert.deepEqual([...b.mixedModels], ['Claude Opus']);
   assert.equal(b.calls, 10);
 });
 

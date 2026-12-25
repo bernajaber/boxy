@@ -137,7 +137,7 @@ function prStateMeta(
     icon: GitPullRequestIcon,
     label: 'Open',
     iconClass: 'text-diff-insert-ink',
-    pillClass: 'bg-diff-insert-bg text-diff-insert-ink',
+    pillClass: 'bg-diff-insert-line text-diff-insert-ink',
   };
 }
 

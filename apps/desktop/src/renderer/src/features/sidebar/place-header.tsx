@@ -371,7 +371,7 @@ export function PlaceHeader({
         fold ? 'h-[26px] in-[.project-tree]:h-7' : 'mb-px h-[30px]',
         twoLines && 'h-auto min-h-[42px] in-[.project-tree]:h-auto',
         dragging &&
-          'bg-surface-raised/90 shadow-xs ring-1 ring-hairline-soft select-none',
+          'bg-surface-card/90 shadow-xs ring-1 ring-hairline-soft select-none',
       )}
     >
       {/* A click on the row folds its group or starts a new thread in the place; its own controls keep theirs.

@@ -268,12 +268,15 @@ export function ModSlotRenderer({
   const {subscribeEvent, revision} = useModUiContext();
   const [rendered, setRendered] = useState<{
     result: ModUiRenderResult;
-    threadId?: string;
+    /** What it was drawn for, which its buttons act on; behind `context` while the next one is drawn. */
+    context: ModRenderContext;
   } | null>(null);
 
   const result = rendered?.result;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  /** Counts the buttons' finished actions; each draws the slot again, for the thread on screen by then. */
+  const [actions, setActions] = useState(0);
 
   const stableContext = useMemo<ModRenderContext>(
     () => ({
@@ -307,7 +310,7 @@ export function ModSlotRenderer({
       if (request !== requestRef.current) return;
 
       if (outcome.next) {
-        setRendered({result: outcome.next, threadId: stableContext.threadId});
+        setRendered({result: outcome.next, context: stableContext});
       }
 
       setError(outcome.error);
@@ -328,7 +331,7 @@ export function ModSlotRenderer({
     return () => {
       requestRef.current += 1;
     };
-  }, [draw, revision]);
+  }, [draw, revision, actions]);
 
   // Declarative views draw again when the mod calls ctx.emit(...): once at a time, however many it sends.
   useEffect(() => {
@@ -368,21 +371,21 @@ export function ModSlotRenderer({
         const merged =
           payload && typeof payload === 'object' && !Array.isArray(payload)
             ? {
-                ...stableContext,
+                ...rendered?.context,
                 ...(formValues ? {values: formValues} : {}),
                 ...(payload as Record<string, unknown>),
               }
             : formValues
-              ? {...stableContext, payload, values: formValues}
-              : (payload ?? stableContext);
+              ? {...rendered?.context, payload, values: formValues}
+              : (payload ?? rendered?.context);
 
         await host.modsRpc({id: modId, method, payload: merged});
-        await load();
+        setActions(n => n + 1);
       } catch (err) {
         notify(ipcErrorMessage(err) || `Action "${method}" failed`, 'error');
       }
     },
-    [modId, stableContext, load],
+    [modId, rendered],
   );
 
   const viewCheck = useMemo(() => {
@@ -452,6 +455,8 @@ export function ModSlotRenderer({
           ) : (
             <div className="min-h-0 flex-1 overflow-y-auto">
               <ViewCard
+                // What was typed or picked for one thread isn't sent for another.
+                key={JSON.stringify(rendered?.context)}
                 callId={`mod:${modId}:${slotId}`}
                 input={result.view}
                 onRpc={handleRpc}
@@ -460,8 +465,8 @@ export function ModSlotRenderer({
           )
         ) : result?.kind === 'html' ? (
           <SandboxedModHtml
-            key={JSON.stringify([modId, rendered?.threadId])}
-            threadId={rendered?.threadId}
+            key={JSON.stringify([modId, rendered?.context.threadId])}
+            threadId={rendered?.context.threadId}
             modId={modId}
             title={title}
             url={result.url}
