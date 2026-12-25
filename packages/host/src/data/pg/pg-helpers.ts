@@ -52,52 +52,25 @@ export const nextVersion = async (sql: Sql): Promise<number> => {
   return Number(rows[0]!.v);
 };
 
-function replaceNul(value: unknown, changed: {value: boolean}): unknown {
-  if (typeof value === 'string') {
-    if (!value.includes('\0')) return value;
-    changed.value = true;
-
-    return value.replaceAll('\0', '\uFFFD');
-  }
-
-  if (Array.isArray(value)) {
-    return value.map(item => replaceNul(item, changed));
-  }
-
-  if (value !== null && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-
-    for (const [k, v] of Object.entries(value)) {
-      const nextKey = k.includes('\0')
-        ? ((changed.value = true), k.replaceAll('\0', '\uFFFD'))
-        : k;
-
-      out[nextKey] = replaceNul(v, changed);
-    }
-
-    return out;
-  }
-
-  return value;
-}
+/** An escaped backslash or a whole surrogate pair, to skip; or NUL or a lone surrogate (half of an emoji cut in two). */
+const ESCAPES = /\\\\|\\ud[89ab]..\\ud[c-f]..|\\u0000|\\ud[89a-f]../gi;
 
 /**
- * Replaces NUL (`\u0000`) escapes in a JSON string with U+FFFD without touching literal `\\u0000` text.
- * Postgres's `json` type accepts `\u0000` on insert, but `->>` and partial-index predicates over it fail with
- * `unsupported Unicode escape sequence`.
+ * Replaces NUL (`\u0000`) and lone surrogate (`\ud83d`) escapes in a JSON string with U+FFFD without touching literal
+ * `\\u0000` text. Postgres's `json` type accepts both on insert, but `->>` and the indexes over it fail on them.
  */
 export function scrubNulJson(json: string): string {
-  if (!json.includes('\\u0000')) return json;
+  // Nearly every row is fine, and testing is far cheaper than replacing.
+  if (!/\\u(?:0000|d[89a-f])/i.test(json)) return json;
 
-  const changed = {value: false};
-  const scrubbed = replaceNul(JSON.parse(json) as unknown, changed);
-
-  return changed.value ? JSON.stringify(scrubbed) : json;
+  return json.replace(ESCAPES, escape =>
+    escape.length === 6 ? '\uFFFD' : escape,
+  );
 }
 
 /**
- * A row's body as JSON, with NUL in its strings (and keys) saved as U+FFFD. Tool output can have NUL
- * (e.g. `git ls-files -z`), and Postgres can't read any field out of a `json` value holding `\u0000`.
+ * A row's body as JSON, with NUL and lone surrogates in its strings (and keys) saved as U+FFFD. Tool output can have
+ * NUL (e.g. `git ls-files -z`), and any text can be cut inside an emoji; Postgres refuses or can't read such a row.
  */
 export function bodyJson(value: unknown): string {
   return scrubNulJson(JSON.stringify(value));
