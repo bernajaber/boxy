@@ -115,6 +115,8 @@ interface LiveThread {
   writing: boolean;
   /** Just created empty on this host; avoids redundant DB reads before its first turn. */
   fresh?: boolean;
+  /** Loaded during another host's turn, without that turn's journal; `recover` loads it again. */
+  heldElsewhere?: boolean;
   /** Periodic lease-renewal timer while a turn is running. */
   leaseTimer?: ReturnType<typeof setInterval>;
   renewal?: Promise<void>;
@@ -250,6 +252,15 @@ export class ThreadRegistry {
 
   async events(id: string): Promise<CoreEvent[]> {
     return (await this.get(id)).events;
+  }
+
+  /**
+   * Recovers a turn that was cut off, before a new one starts. A copy loaded during another host's turn is dropped
+   * first: when that host was killed, its journal is still to be recovered, which leaves the version as it was.
+   */
+  async recover(id: string): Promise<void> {
+    if (this.live.get(id)?.heldElsewhere) this.live.delete(id);
+    await this.get(id);
   }
 
   /**
@@ -1300,11 +1311,14 @@ export class ThreadRegistry {
         bytes,
         writeQueue: Promise.resolve(),
         writing: false,
+        ...(data.heldElsewhere && {heldElsewhere: true}),
       };
 
       this.tailCache.delete(id);
       this.live.set(id, t);
-      if (this.endLostJobs(id, t.events)) this.persist(id);
+      // Saving would delete the journal of the turn another host is running, whose jobs aren't lost either.
+      if (!data.heldElsewhere && this.endLostJobs(id, t.events))
+        this.persist(id);
       void this.backfillContextBreakdown(id, t);
       this.evict(id);
 
