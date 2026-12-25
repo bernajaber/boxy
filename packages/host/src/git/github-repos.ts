@@ -7,6 +7,7 @@ import type {
   GitHubReposResult,
   GitHubRepoSummary,
 } from '@n8n-werk/protocol/host-api/types';
+import {commandEnv} from '@n8n-werk/sandbox';
 
 const runFile = promisify(execFile);
 
@@ -147,7 +148,7 @@ export async function listGitHubRepos(
       {
         timeout: GH_LIST_TIMEOUT_MS,
         maxBuffer: 4 * 1024 * 1024,
-        env: {...process.env, GH_PROMPT_DISABLED: '1'},
+        env: {...commandEnv(process.env), GH_PROMPT_DISABLED: '1'},
       },
     );
 
@@ -275,7 +276,7 @@ export async function cloneGitHubRepo(
       await exec('gh', ['repo', 'clone', githubRepo, target], {
         maxBuffer: 10 * 1024 * 1024,
         env: {
-          ...process.env,
+          ...commandEnv(process.env),
           GH_PROMPT_DISABLED: '1',
           GIT_TERMINAL_PROMPT: '0',
         },
@@ -283,7 +284,7 @@ export async function cloneGitHubRepo(
     } else {
       await exec('git', ['clone', '--', url, target], {
         maxBuffer: 10 * 1024 * 1024,
-        env: {...process.env, GIT_TERMINAL_PROMPT: '0'},
+        env: {...commandEnv(process.env), GIT_TERMINAL_PROMPT: '0'},
       });
     }
   } catch (err) {

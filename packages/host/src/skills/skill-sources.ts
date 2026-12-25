@@ -26,6 +26,7 @@ import type {
   SkillSourcesView,
   UpdateSkillSourceInput,
 } from '@n8n-werk/protocol';
+import {commandEnv} from '@n8n-werk/sandbox';
 import {z} from 'zod';
 
 import {JsonFile} from '../stores/json-file';
@@ -206,7 +207,7 @@ async function runGit(args: string[], cwd?: string): Promise<string> {
     const {stdout} = await execFileAsync('git', args, {
       cwd,
       timeout: GIT_TIMEOUT_MS,
-      env: {...process.env, GIT_TERMINAL_PROMPT: '0'},
+      env: {...commandEnv(process.env), GIT_TERMINAL_PROMPT: '0'},
     });
 
     return stdout.trim();

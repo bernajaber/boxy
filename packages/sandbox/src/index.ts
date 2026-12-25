@@ -1,5 +1,5 @@
 export * from './cloud/index.ts';
-export {commandEnv, machineEnv} from './env.ts';
+export {commandEnv, machineEnv, withoutDatabaseUrls} from './env.ts';
 export {
   localSandboxes,
   type SandboxFactory,

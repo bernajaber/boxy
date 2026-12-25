@@ -5,7 +5,7 @@ import type {
   HookTrigger,
   ScriptRunState,
 } from '@n8n-werk/protocol/host-api/scripts';
-import {killTree} from '@n8n-werk/sandbox';
+import {killTree, withoutDatabaseUrls} from '@n8n-werk/sandbox';
 
 import {osPlatform} from '../platform';
 import type {WorkspaceStore} from '../stores/workspace-store';
@@ -385,7 +385,9 @@ export class ScriptRunner {
 
     const child = osPlatform.spawnShell(command, {
       cwd,
-      env: osPlatform.mergeEnv(process.env, {
+      // Workspace scripts keep the user's environment (a script may need their own API key), but never Boxy's own
+      // database URL: the workspace is agent-editable and a hook runs on agent turns.
+      env: osPlatform.mergeEnv(withoutDatabaseUrls(process.env), {
         WERK_WORKSPACE_PATH: cwd,
         LOOP_WORKSPACE_PATH: cwd,
         ...(rootFolder && {
