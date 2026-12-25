@@ -942,8 +942,23 @@ export function BotEditPage({
   /** The user's projects (not bots'), for triggers to narrow to. */
   projects?: readonly TriggerProject[];
 }) {
-  const [initial] = useState(() => toDraft(existing, taken, start));
-  const [d, setD] = useState(initial);
+  const [initial, setInitial] = useState(() => toDraft(existing, taken, start));
+
+  const [edits, setEdits] = useState<Partial<Draft>>({});
+  // What isn't edited here follows the bot, which may be muted, get a rule or run a one-off meanwhile.
+  const now = existing ? toDraft(existing, taken) : initial;
+  const d: Draft = {
+    ...now,
+    ...edits,
+    access: {...now.access, ...edits.access},
+  };
+
+  // An edit of one routine must not bring back another that has run since.
+  if (existing)
+    d.routines = d.routines.filter(
+      r => !r.id || existing.routines.some(x => x.id === r.id),
+    );
+
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -951,7 +966,11 @@ export function BotEditPage({
 
   const set = (patch: Partial<Draft>) => {
     setSaveError('');
-    setD(prev => ({...prev, ...patch}));
+    setEdits(prev => ({
+      ...prev,
+      ...patch,
+      access: {...prev.access, ...patch.access},
+    }));
   };
 
   const {view: mcp, send, run} = useMcpView();
@@ -1271,7 +1290,7 @@ export function BotEditPage({
               );
             })}
           </SettingsCard>
-          {existing && d === initial ? (
+          {existing && !Object.keys(edits).length ? (
             <AutomationRequest bot={existing} openChat={onCancel} />
           ) : (
             <span className="type-caption text-muted-ink">
@@ -1289,7 +1308,7 @@ export function BotEditPage({
           <SettingsCard>
             <BrowserRow
               value={accessIn(d.access, BROWSER_APP)}
-              onChange={v => set({access: {...d.access, [BROWSER_APP]: v}})}
+              onChange={v => set({access: {[BROWSER_APP]: v}})}
             />
             {mcp && servers.length === 0 && (isNew || !missingApps.length) && (
               <SettingsRow
@@ -1349,10 +1368,10 @@ export function BotEditPage({
                               ),
                             }
                           : {
-                              mcpServers: d.mcpServers.includes(s.name)
-                                ? d.mcpServers
-                                : [...d.mcpServers, s.name],
-                              access: {...d.access, [s.name]: v},
+                              ...(!d.mcpServers.includes(s.name) && {
+                                mcpServers: [...d.mcpServers, s.name],
+                              }),
+                              access: {[s.name]: v},
                             },
                       )
                     }
@@ -1456,7 +1475,8 @@ export function BotEditPage({
           onOpenChange={setDialogOpen}
           onImport={(bot, warnings) => {
             setSaveError('');
-            setD(toDraft(undefined, taken, bot));
+            setInitial(toDraft(undefined, taken, bot));
+            setEdits({});
             setImportWarnings(warnings);
           }}
         />
