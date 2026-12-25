@@ -327,7 +327,18 @@ test('browser_run supports page.url(), page.title(), and page.clickText()', asyn
   const {browser, calls} = fakeBrowser();
   let clickedLabel = '';
   let currentUrl = 'https://example.com/settings';
-  const currentTitle = 'Settings';
+  let currentTitle = 'Settings';
+  let marked = '';
+
+  // As a real one, it answers with the page the click led to.
+  browser.click = async target => {
+    assert.equal(target, marked);
+    clickedLabel = 'Save changes';
+    currentUrl = 'https://example.com/saved';
+    currentTitle = 'Saved';
+
+    return {url: currentUrl, title: currentTitle};
+  };
 
   browser.evaluate = async code => {
     calls.push(['eval', code]);
@@ -339,11 +350,9 @@ test('browser_run supports page.url(), page.title(), and page.clickText()', asyn
         offsetParent: {},
         getAttribute: () => null,
         getClientRects: () => [{width: 80, height: 30}],
-        scrollIntoView: () => {},
-        click: () => {
-          clickedLabel = 'Save changes';
-          currentUrl = 'https://example.com/saved';
-        },
+        setAttribute: (name: string, value: string) =>
+          (marked = `[${name}="${value}"]`),
+        addEventListener: () => {},
       },
     ];
 
@@ -403,7 +412,11 @@ test('browser_run supports page.url(), page.title(), and page.clickText()', asyn
 
   assert.equal(parsed.beforeUrl, 'https://example.com/settings');
   assert.equal(parsed.title, 'Settings');
-  assert.equal(parsed.afterClick.url, 'https://example.com/saved');
+  assert.deepEqual(parsed.afterClick, {
+    url: 'https://example.com/saved',
+    title: 'Saved',
+  });
+
   assert.equal(parsed.afterUrl, 'https://example.com/saved');
 
   // Missing text throws a clear error instead of returning silently.
@@ -417,6 +430,28 @@ test('browser_run supports page.url(), page.title(), and page.clickText()', asyn
     outputText(missing),
     /No clickable element found matching text "Does not exist"/,
   );
+});
+
+test('page.clickText does not click any more once the run was cancelled', async () => {
+  const {browser, calls} = fakeBrowser();
+  const stop = new AbortController();
+
+  browser.evaluate = async () => {
+    await new Promise(resolve => setImmediate(resolve));
+    stop.abort();
+
+    return 'true';
+  };
+
+  const res = await tool(browser, 'browser_run').run(
+    {title: 'Click', script: `await page.clickText('Save');`},
+    {signal: stop.signal} as never,
+  );
+
+  assert.equal(res.ok, false);
+  // The script goes on for a moment after the run has answered.
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, []);
 });
 
 test('browser_screenshot hashes long tool call IDs to avoid ENAMETOOLONG', async () => {
