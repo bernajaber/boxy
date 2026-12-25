@@ -1,4 +1,5 @@
-import {realpathSync} from 'node:fs';
+import {existsSync, realpathSync} from 'node:fs';
+import {dirname, join} from 'node:path';
 
 /**
  * The host's one lock over git work, so a worktree operation (create, merge, swap, remove) and a commit, stage or
@@ -31,13 +32,23 @@ export class GitLocks {
     return placement === 'local' ? projectId : `${projectId}:cloud`;
   }
 
-  /** The key for a repository folder: its real path, so two spellings of one folder share a lock. */
+  /**
+   * The key for a repository folder: the real path of the checkout it's in, so two spellings of one folder, and two
+   * folders of one checkout, which share its HEAD and index, share a lock.
+   */
   static repo(root: string): string {
+    let real: string;
+
     try {
-      return `repo:${realpathSync(root)}`;
+      real = realpathSync(root);
     } catch {
       return `repo:${root}`;
     }
+
+    for (let dir = real; dir !== dirname(dir); dir = dirname(dir))
+      if (existsSync(join(dir, '.git'))) return `repo:${dir}`;
+
+    return `repo:${real}`;
   }
 
   /** The key for a repository folder on a project's cloud machine: paths there aren't this computer's. */
