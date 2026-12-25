@@ -226,6 +226,8 @@ test('a message sent after an early Stop and a change of settings shows, and can
   await settle(() => w.client.invoke('updateSettings', {maxSteps: 20}));
   await w.say('three');
   assert.deepEqual(w.said(), ['one', 'three']);
+  await w.stop();
+  await until(() => !w.state.transcript.running);
 });
 
 test('Stop on the first message to a bot puts it back in the box of the same conversation', async t => {
@@ -305,13 +307,30 @@ test('Stop before the thread of a first message is made puts it back in the box,
   const w = await openWindow(t);
   pickFreshWorktree(w.projectId, 'local', true);
   t.after(() => pickFreshWorktree(w.projectId, 'local', false));
+  const {gitLocks} = w.ctx;
+  const make = gitLocks.exclusive.bind(gitLocks) as (
+    ...args: unknown[]
+  ) => Promise<unknown>;
+
+  let go!: () => void;
+  const opened = new Promise<void>(resolve => (go = resolve));
+  const {mock} = t.mock.method(gitLocks, 'exclusive', (async (
+    ...args: unknown[]
+  ) => {
+    await opened;
+
+    return make(...args);
+  }) as never);
+
   let sent: Promise<boolean> | undefined;
   await settle(() => {
     sent = w.state.send('fix the login', [], undefined, undefined, true);
   });
 
+  await until(() => mock.callCount() > 0);
   assert.equal(w.state.sending, true);
   await w.stop();
+  go();
   await until(() => !w.state.sending && w.box.length > 0);
   assert.equal(await sent, false);
   assert.deepEqual(w.box, ['fix the login']);
