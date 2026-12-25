@@ -114,6 +114,8 @@ const ALLOWED: Record<string, string> = {
     "host: other agents' session files, only read",
   'data/optimize-storage.ts':
     'storage: compacts local Postgres and preview files on disk',
+  'worktrees/unsaved-work.ts':
+    'host: finds the git checkouts in a worktree folder before it is deleted',
   'handlers/feedback-handlers.ts':
     'host: reads local startup.log tail for opt-in feedback diagnostic reports',
 };
