@@ -6,7 +6,12 @@ import type {
   WorktreeRepo,
 } from '@n8n-werk/protocol/host-api/types';
 
-import {type Git, localRepos, type Strategy} from '../git/git';
+import {
+  type Git,
+  localRepos,
+  type Strategy,
+  unfinishedMessage,
+} from '../git/git';
 import {logger} from '../log';
 
 const log = logger('worktrees');
@@ -44,6 +49,40 @@ async function restore(
     report.warnings.push(
       `${what} conflicted when put back, so it was kept in the stash list (git stash list).`,
     );
+}
+
+/**
+ * Rolls a checkout back to `to`, a branch or commit, then restores the work set aside from it. That work stays in the
+ * stash list when the checkout can't go back, as it doesn't belong on the branch it's stuck on.
+ */
+async function goBack(
+  cwd: string,
+  to: string,
+  sha: string | null,
+  what: string,
+  report: Report,
+  g: Git,
+): Promise<void> {
+  await g
+    .checkout(cwd, to)
+    .catch(log.ignore(`Rolling back: checking out ${to} in ${cwd}`));
+
+  // A hook can fail a checkout that went through, so where it ended up is what counts.
+  const at = (await g.currentBranch(cwd)) ?? (await g.headCommit(cwd));
+  if (at === to) return restore(cwd, sha, what, report, g);
+  const kept = sha ? ` ${what} stayed in the stash list (git stash list).` : '';
+
+  report.warnings.push(
+    `${name(cwd)} is on ${at} now, as it couldn't go back to ${to}.${kept}`,
+  );
+}
+
+/** `err` along with the report's warnings, such as work left in the stash list: throwing drops the report. */
+function withWarnings(err: unknown, report: Report): unknown {
+  if (!report.warnings.length) return err;
+  const message = err instanceof Error ? err.message : String(err);
+
+  return new Error([message, ...report.warnings].join('\n'), {cause: err});
 }
 
 /**
@@ -452,6 +491,12 @@ export async function checkoutLocal(
   // Where each one was: its branch, or the commit it was detached at.
   const done: {root: string; was: string}[] = [];
 
+  // Git lets go of a merge whose conflicts are all resolved when the branch is switched, without a word.
+  for (const root of roots) {
+    const on = await g.currentBranch(root);
+    if (on !== branch) await assertMainCheckoutFree(root, g);
+  }
+
   try {
     for (const root of roots) {
       const on = await g.currentBranch(root);
@@ -493,19 +538,18 @@ function uniqueName(base: string, used: Set<string>): string {
  * with the base, or the stashed work no longer fits on top of it, that worktree is put back exactly as it was and
  * `blocked` is set: the user can commit the work first (`commit`), after which the conflicts are left to resolve in place.
  */
-/** Fails fast with a plain message when a checkout already has conflicts or an unfinished merge/rebase. */
-async function assertNoIntegrationInProgress(
-  r: WorktreeRepo,
+/** Fails fast with a plain message when a checkout has conflicts or an operation the user hasn't finished. */
+export async function assertNoIntegrationInProgress(
+  r: {repoRoot: string; path: string; branch?: string},
   g: Git,
 ): Promise<void> {
   const [inProgress, unmerged] = await Promise.all([
-    g.integrationInProgress(r.path),
+    g.operationInProgress(r.path),
     g.unmergedFiles(r.path),
   ]);
 
-  if (!inProgress && unmerged.length === 0) return;
-
-  const where = `${name(r.repoRoot)} (${r.branch})`;
+  const branch = r.branch ?? (await g.currentBranch(r.path));
+  const where = `${name(r.repoRoot)} (${branch ?? 'detached HEAD'})`;
 
   if (unmerged.length > 0) {
     const noun = unmerged.length === 1 ? 'file' : 'files';
@@ -515,10 +559,12 @@ async function assertNoIntegrationInProgress(
     );
   }
 
-  throw new Error(
-    `${where} is in the middle of a ${inProgress}. Finish or abort it first.`,
-  );
+  if (inProgress) throw new Error(unfinishedMessage(where, inProgress));
 }
+
+/** The same for a repository's main checkout. */
+const assertMainCheckoutFree = (repoRoot: string, g: Git) =>
+  assertNoIntegrationInProgress({repoRoot, path: repoRoot}, g);
 
 export async function syncWorktrees(
   repos: WorktreeRepo[],
@@ -565,7 +611,7 @@ export async function syncWorktrees(
       conflicts = await g.integrate(r.path, r.baseBranch, strategy);
     } catch (err) {
       await restore(r.path, sha, 'Your uncommitted work', report, g);
-      throw err;
+      throw withWarnings(err, report);
     }
 
     const where = `${name(r.repoRoot)} (${r.branch})`;
@@ -680,6 +726,11 @@ export async function mergeWorktrees(
     const dirty = (await g.changedFiles(r.path)).length > 0;
     const here = await g.currentBranch(r.repoRoot);
 
+    // The merge runs in the main checkout, which may still hold an earlier one the user is finishing by hand. A
+    // repository with nothing to merge is left alone, whatever its main checkout is doing.
+    if (dirty || (await g.aheadBehind(r.repoRoot, target, r.branch)).ahead > 0)
+      await assertMainCheckoutFree(r.repoRoot, g);
+
     if (dirty && !options.commit) {
       needCommit = true;
       blocked.push(
@@ -715,6 +766,7 @@ export async function mergeWorktrees(
       continue;
     // Uncommitted work in the main checkout travels with it to the other branch and back.
     const moving = here !== target;
+    const was = here ?? (await g.headCommit(r.repoRoot));
     const mainDirty = moving && (await g.changedFiles(r.repoRoot)).length > 0;
     const sha = mainDirty
       ? await g.stash(
@@ -723,14 +775,16 @@ export async function mergeWorktrees(
         )
       : null;
 
+    let conflicts: string[];
+
     try {
       if (moving) await g.checkout(r.repoRoot, target);
+      conflicts = await g.integrate(r.repoRoot, r.branch, 'merge');
     } catch (err) {
-      await restore(r.repoRoot, sha, 'Your uncommitted work', report, g);
-      throw err;
+      if (moving)
+        await goBack(r.repoRoot, was, sha, 'Your uncommitted work', report, g);
+      throw withWarnings(err, report);
     }
-
-    const conflicts = await g.integrate(r.repoRoot, r.branch, 'merge');
 
     if (conflicts.length) {
       report.conflicts.push(...conflicts.map(f => `${name(r.repoRoot)}/${f}`));
@@ -798,6 +852,7 @@ export async function mergeCurrent(
 
   for (const root of roots) {
     const branch = await g.currentBranch(root);
+    await assertMainCheckoutFree(root, g);
     if (!branch)
       throw new Error(
         `${name(root)} isn't on a branch (detached HEAD), so there is nothing to merge.`,
@@ -842,8 +897,15 @@ export async function mergeCurrent(
     }
 
     if ((await g.aheadBehind(root, target, branch)).ahead === 0) continue;
-    await g.checkout(root, target);
-    const conflicts = await g.integrate(root, branch, 'merge');
+    let conflicts: string[];
+
+    try {
+      await g.checkout(root, target);
+      conflicts = await g.integrate(root, branch, 'merge');
+    } catch (err) {
+      await goBack(root, branch, null, '', report, g);
+      throw withWarnings(err, report);
+    }
 
     if (conflicts.length) {
       report.conflicts.push(...conflicts.map(f => `${name(root)}/${f}`));
@@ -1186,6 +1248,13 @@ export async function swapWorktrees(
   const report: Report = {warnings: [], conflicts: []};
   const done: {was: WorktreeRepo; now: WorktreeRepo}[] = [];
 
+  // Both sides are stashed and switched, which drops the state of an unfinished merge.
+  for (const r of repos) {
+    if (!(await g.exists(r.path))) continue;
+    await assertNoIntegrationInProgress(r, g);
+    await assertMainCheckoutFree(r.repoRoot, g);
+  }
+
   try {
     for (const r of repos) {
       if (!(await g.exists(r.path))) {
@@ -1213,13 +1282,12 @@ export async function swapWorktrees(
   } catch (err) {
     // The main checkout now has what the worktree had; swapping the same pair again puts each branch back.
     for (const {was, now} of done.reverse()) {
-      await swapRepo(g, now, was.branch, now.branch, {
-        warnings: [],
-        conflicts: [],
-      }).catch(log.ignore(`Rolling back: swapping ${now.path} back`));
+      await swapRepo(g, now, was.branch, now.branch, report).catch(
+        log.ignore(`Rolling back: swapping ${now.path} back`),
+      );
     }
 
-    throw err;
+    throw withWarnings(err, report);
   }
 
   return {repos: done.map(d => d.now), ...report};
@@ -1233,16 +1301,16 @@ async function swapRepo(
   incoming: string,
   report: Report,
 ): Promise<void> {
-  const none: Report = {warnings: [], conflicts: []};
   const mainStash = (await g.changedFiles(r.repoRoot)).length
     ? await g.stash(r.repoRoot, `n8n-werk: swapping ${outgoing}`)
     : null;
 
-  const wtStash = (await g.changedFiles(r.path)).length
-    ? await g.stash(r.path, `n8n-werk: swapping ${incoming}`)
-    : null;
+  let wtStash: string | null = null;
 
   try {
+    if ((await g.changedFiles(r.path)).length)
+      wtStash = await g.stash(r.path, `n8n-werk: swapping ${incoming}`);
+
     // A branch is only free once nothing has it checked out, so the worktree lets go first.
     await g.checkout(r.path, null);
     await g.checkout(r.repoRoot, incoming);
@@ -1252,25 +1320,24 @@ async function swapRepo(
       .checkout(r.path, null)
       .catch(log.ignore(`Rolling back: detaching ${r.path}`));
 
-    await g
-      .checkout(r.repoRoot, outgoing)
-      .catch(
-        log.ignore(`Rolling back: checking out ${outgoing} in ${r.repoRoot}`),
-      );
-
-    await g
-      .checkout(r.path, incoming)
-      .catch(log.ignore(`Rolling back: checking out ${incoming} in ${r.path}`));
-
-    await restore(
+    await goBack(
       r.repoRoot,
+      outgoing,
       mainStash,
       "The main checkout's changes",
-      none,
+      report,
       g,
     );
 
-    await restore(r.path, wtStash, "The worktree's changes", none, g);
+    await goBack(
+      r.path,
+      incoming,
+      wtStash,
+      "The worktree's changes",
+      report,
+      g,
+    );
+
     throw err;
   }
 
