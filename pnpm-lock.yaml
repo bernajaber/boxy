@@ -450,6 +450,9 @@ importers:
       '@n8n-werk/protocol':
         specifier: workspace:*
         version: link:../protocol
+      '@n8n-werk/sandbox':
+        specifier: workspace:*
+        version: link:../sandbox
       '@openrouter/ai-sdk-provider':
         specifier: ^3.1.0
         version: 3.1.0(ai@7.0.181(zod@4.6.5))(zod@4.6.5)
@@ -469,9 +472,6 @@ importers:
       '@n8n-werk/config':
         specifier: workspace:*
         version: link:../config
-      '@n8n-werk/sandbox':
-        specifier: workspace:*
-        version: link:../sandbox
       fast-check:
         specifier: ^4.11.1
         version: 4.11.1

@@ -35,6 +35,7 @@ import {
   claudeCliCode,
 } from '@n8n-werk/protocol/host-api/claude-cli-problems';
 import {HostError} from '@n8n-werk/protocol/host-api/errors';
+import {killTree} from '@n8n-werk/sandbox';
 import {z} from 'zod';
 
 import type {Catalog, CatalogModel} from '../catalog.ts';
@@ -985,12 +986,12 @@ export async function claudeSignIn(input: {
       fn();
     };
 
-    const watch = (chunk: Buffer) => {
-      output = (output + chunk.toString()).slice(-16_000);
+    const watch = (chunk: string) => {
+      output = (output + chunk).slice(-16_000);
     };
 
-    child.stdout?.on('data', watch);
-    child.stderr?.on('data', watch);
+    child.stdout?.setEncoding('utf8').on('data', watch);
+    child.stderr?.setEncoding('utf8').on('data', watch);
 
     const abort = () => {
       killTree(child);
@@ -1758,25 +1759,6 @@ async function collectAnthropicSseToJson(
     status: 200,
     headers: {'content-type': 'application/json'},
   });
-}
-
-function killTree(child: ChildProcess) {
-  if (child.pid === undefined || child.exitCode !== null) return;
-
-  if (process.platform === 'win32') {
-    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
-      stdio: 'ignore',
-      windowsHide: true,
-    });
-
-    return;
-  }
-
-  try {
-    process.kill(-child.pid, 'SIGKILL');
-  } catch {
-    child.kill('SIGKILL');
-  }
 }
 
 let sharedCwd: string | undefined;
@@ -2691,8 +2673,8 @@ export function createClaudeCodeFetch(
 
       const active = child;
       const stderr: string[] = [];
-      active.stderr?.on('data', (chunk: Buffer) => {
-        stderr.push(chunk.toString());
+      active.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+        stderr.push(chunk);
         if (stderr.length > 40) stderr.shift();
       });
 
