@@ -114,6 +114,33 @@ test(
   },
 );
 
+test(
+  'package managers may write their caches, not the programs next to them',
+  mac,
+  async () => {
+    const root = folder('app');
+
+    for (const [tool, cache, program] of [
+      ['.cargo', 'registry/a', 'bin/a'],
+      ['.cargo', 'git/a', 'config.toml'],
+      ['Library/pnpm', 'store/a', 'a'],
+      ['.local/share/pnpm', 'store/a', 'a'],
+      ['.yarn', 'berry/a', 'bin/a'],
+    ] as const) {
+      const dir = path.join(home, tool);
+      mkdirSync(path.join(dir, 'bin'), {recursive: true});
+      await blocked(root, path.join(dir, program));
+      const file = path.join(dir, cache);
+      const {output} = await run(
+        root,
+        `mkdir -p '${path.dirname(file)}' && echo x > '${file}'`,
+      );
+
+      assert.ok(existsSync(file), output);
+    }
+  },
+);
+
 /** Marks that it ran, so a test can tell whether git started it. */
 function program(): {file: string; ran: () => boolean} {
   const dir = folder('program');
