@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import {test} from 'node:test';
+import {test, type TestContext} from 'node:test';
 
 import type {CoreEvent, TurnStatus} from '@n8n-werk/protocol';
 import type {QueuedMessage} from '@n8n-werk/protocol/host-api/types';
 
+import {MemoryDocuments} from '../src/data/memory-storage.ts';
 import {
   MessageQueue,
   type OutgoingMessage,
@@ -134,11 +135,40 @@ test('a steered message the turn ended before taking goes back to waiting', asyn
   assert.equal(state.queued[0]?.steering, false);
 });
 
-test('with no turn running, a message goes straight out', () => {
+test('steered messages leave the queue in the order they were steered in, not the one they wait in', async () => {
+  const {state, queue, add, idOf, finish} = setup();
+  const texts = () => state.queued.map(m => m.text);
+  const take = () =>
+    queue.onEvent({
+      type: 'turn.steered',
+      sessionId: T,
+      seq: 1,
+      at: 1,
+      text: '',
+    } as CoreEvent);
+
+  add('one');
+  add('two');
+  add('three');
+  queue.steer(T, idOf('two'));
+  queue.steer(T, idOf('one'));
+  take();
+  assert.deepEqual(texts(), ['one', 'three']);
+
+  // The turn ends before it takes "one", so the next turn's first is the one steered into that.
+  await finish('cancelled');
+  state.running = true;
+  queue.steer(T, idOf('three'));
+  take();
+  assert.deepEqual(texts(), ['one']);
+});
+
+test('with no turn running, a message goes straight out', async () => {
   const {state, queue, add, idOf} = setup();
   state.running = false;
   add('hi');
   assert.deepEqual(state.started, ['hi']);
+  await new Promise(r => setImmediate(r));
   add('again');
   state.running = false;
   queue.steer(T, idOf('again'));
@@ -555,7 +585,7 @@ test('held add() and contextFull keep automated bot messages queued until a turn
   queue.dispose();
 });
 
-test('botHeld keeps bot messages queued on idle threads without blocking regular messages, and takeBotMessages extracts matching ones', () => {
+test('botHeld keeps bot messages queued on idle threads without blocking regular messages, and takeBotMessages extracts matching ones', async () => {
   let botHeld = true;
   const started: string[] = [];
 
@@ -607,8 +637,451 @@ test('botHeld keeps bot messages queued on idle threads without blocking regular
   );
 
   // Releasing botHeld lets remaining bot messages drain.
+  await new Promise(resolve => setImmediate(resolve));
   botHeld = false;
   queue.resume(T);
   assert.deepEqual(started, ['Human message', 'Other bot note']);
   queue.dispose();
 });
+
+const event = (text: string): OutgoingMessage => ({
+  text,
+  attachments: [],
+  intent: {
+    kind: 'trigger',
+    triggerId: 'tr-1',
+    event: 'thread.finished',
+    summary: 'x',
+  },
+});
+
+const fromBot = (text: string): OutgoingMessage => ({
+  text,
+  attachments: [],
+  intent: {kind: 'task', fromId: 'bot-1', fromName: 'Bot'},
+});
+
+const fromUser = (text: string): OutgoingMessage => ({text, attachments: []});
+
+/** A thread whose turns take a while to start, and may be refused; the clock and its timers are the test's. */
+function slowStart(t: TestContext, documents = new MemoryDocuments()) {
+  t.mock.timers.enable({apis: ['setTimeout', 'Date']});
+
+  const state = {
+    running: false,
+    starting: false,
+    held: false,
+    contextFull: false,
+    archived: false,
+    started: [] as string[],
+    settle: (async () => {}) as (refused?: Error) => Promise<void>,
+    changes: 0,
+  };
+
+  const queue = new MessageQueue({
+    running: () => state.running,
+    starting: () => state.starting,
+    held: () => state.held,
+    contextFull: () => state.contextFull,
+    archived: () => state.archived,
+    start: (_t, m) => {
+      assert.ok(!state.starting && !state.running, 'one turn at a time');
+      state.starting = true;
+      state.started.push(m.text);
+
+      return new Promise((resolve, reject) => {
+        state.settle = async refused => {
+          state.starting = false;
+          state.running = !refused;
+          if (refused) reject(refused);
+          else resolve();
+          await new Promise(r => setImmediate(r));
+        };
+      });
+    },
+    steer: () => state.running,
+    unsteer: () => true,
+    cancel: () => {},
+    onChanged: () => state.changes++,
+    documents,
+  });
+
+  t.after(() => queue.dispose());
+
+  return {
+    state,
+    queue,
+    documents,
+    texts: () => queue.list(T).map(m => m.text),
+    refuse: () => state.settle(new Error('no model')),
+    /** Ends the running turn the way the session does, and waits for the queue to react. */
+    finish: async (status: TurnStatus) => {
+      queue.onEvent({
+        type: 'turn.finished',
+        sessionId: T,
+        seq: 0,
+        status,
+        usage: {inputTokens: 0, outputTokens: 0},
+      });
+
+      state.running = false;
+      await new Promise(r => setImmediate(r));
+    },
+    wait: (ms: number) => t.mock.timers.tick(ms),
+  };
+}
+
+test('while a turn starts, whatever is sent waits its turn', async t => {
+  const {state, queue, texts, finish} = slowStart(t);
+  queue.add(T, fromUser('one'));
+  const two = queue.add(T, fromUser('two'));
+  assert.ok(two);
+  assert.ok(queue.addBotMessage(T, fromBot('from a bot')));
+  queue.steer(T, two);
+  queue.sendNow(T, two);
+  queue.resume(T);
+  assert.deepEqual(state.started, ['one']);
+  assert.deepEqual(texts(), ['two', 'from a bot']);
+
+  await state.settle();
+  await finish('completed');
+  assert.deepEqual(state.started, ['one', 'two']);
+});
+
+test('a message that comes while a refused turn winds down waits behind the one it was for', async t => {
+  const s = slowStart(t);
+  s.queue.add(T, fromUser('one'));
+  s.state.starting = false;
+  s.queue.add(T, fromUser('two'));
+  assert.deepEqual(s.state.started, ['one']);
+  assert.deepEqual(await kept(s), ['one', 'two']);
+  await s.refuse();
+  assert.deepEqual(s.texts(), ['one', 'two']);
+});
+
+test('a message whose turn is refused is first in line again, unless its thread was cleared', async t => {
+  const {state, queue, texts, refuse} = slowStart(t);
+  queue.add(T, fromUser('one'));
+  queue.add(T, fromUser('two'));
+  await refuse();
+  assert.deepEqual(texts(), ['one', 'two']);
+
+  queue.sendNow(T, queue.list(T)[0]!.id);
+  queue.clear(T);
+  const {changes} = state;
+  await refuse();
+  assert.deepEqual(texts(), []);
+  assert.equal(
+    state.changes,
+    changes,
+    'nothing is said of a thread that is gone',
+  );
+
+  assert.deepEqual(state.started, ['one', 'one']);
+});
+
+for (const [what, send] of [
+  ["a bot's event", q => q.add(T, event('one'))],
+  ['a bot message', q => q.addBotMessage(T, fromBot('one'))],
+  [
+    'a bot message the user resumed',
+    q => {
+      q.noteActivity(T);
+      q.addBotMessage(T, fromBot('one'));
+      q.setBotQueuePaused(T, false);
+    },
+  ],
+] as [string, (queue: MessageQueue) => void][])
+  test(`${what} whose turn is refused is tried again for as long as it takes`, async t => {
+    const {state, queue, refuse, wait} = slowStart(t);
+    send(queue);
+    await refuse();
+    wait(45_000);
+    await refuse();
+    wait(45_000);
+    assert.deepEqual(state.started, ['one', 'one', 'one']);
+  });
+
+test('pausing the bot queue while its message is refused leaves it paused', async t => {
+  const {state, queue, refuse, wait} = slowStart(t);
+  queue.addBotMessage(T, fromBot('one'));
+  queue.setBotQueuePaused(T, true);
+  await refuse();
+  wait(90_000);
+  assert.deepEqual(state.started, ['one']);
+  assert.deepEqual(queue.botQueueState(T), {paused: true, reason: 'manual'});
+});
+
+test('a bot message that comes while a turn is refused still goes out', async t => {
+  const {state, queue, wait} = slowStart(t);
+  state.starting = true;
+  queue.addBotMessage(T, fromBot('one'));
+  state.starting = false;
+  wait(45_000);
+  assert.deepEqual(state.started, ['one']);
+});
+
+test("a bot's events go on by themselves after a refused or failed turn, past what the user left waiting", async t => {
+  const {state, queue, texts, refuse, finish, wait} = slowStart(t);
+  queue.add(T, event('one'));
+  queue.add(T, fromUser('from the user'));
+  queue.add(T, event('two'));
+  await refuse();
+  assert.deepEqual(texts(), ['one', 'from the user', 'two']);
+
+  wait(45_000);
+  await state.settle();
+  await finish('failed');
+  assert.deepEqual(state.started, ['one', 'one']);
+  wait(45_000);
+  assert.deepEqual(state.started, ['one', 'one', 'two']);
+  assert.deepEqual(texts(), ['from the user']);
+});
+
+test("a stopped turn holds a bot's events until the next one, and a full context until there is room", async t => {
+  const {state, queue, finish, wait} = slowStart(t);
+  queue.add(T, event('one'));
+  await state.settle();
+  queue.add(T, event('two'));
+  await finish('cancelled');
+  wait(90_000);
+  assert.deepEqual(state.started, ['one']);
+
+  queue.add(T, event('three'));
+  state.contextFull = true;
+  wait(45_000);
+  assert.deepEqual(state.started, ['one']);
+  state.contextFull = false;
+  wait(45_000);
+  assert.deepEqual(state.started, ['one', 'two']);
+});
+
+test('a stopped turn does not hold the bot queue, even when a turn is starting as it would go out', async t => {
+  const {state, queue, finish, wait} = slowStart(t);
+  state.running = true;
+  queue.addBotMessage(T, fromBot('one'));
+  await finish('cancelled');
+  state.starting = true;
+  wait(45_000);
+  state.starting = false;
+  wait(45_000);
+  assert.deepEqual(state.started, ['one']);
+});
+
+test('a paused bot queue goes with its thread, however that was archived', async t => {
+  const {state, queue, texts, wait} = slowStart(t);
+  queue.addBotMessage(T, fromBot('one'));
+  await state.settle();
+  queue.addBotMessage(T, fromBot('two'));
+  queue.setBotQueuePaused(T, true);
+  state.archived = true;
+  wait(45_000);
+  assert.deepEqual(texts(), []);
+});
+
+test("removing the user's message lets the bot messages behind it go", async t => {
+  const {state, queue, refuse, wait} = slowStart(t);
+  queue.add(T, fromUser('mine'));
+  queue.addBotMessage(T, fromBot('from a bot'));
+  await refuse();
+  wait(90_000);
+  assert.deepEqual(state.started, ['mine']);
+  queue.remove(T, queue.list(T)[0]!.id);
+  wait(45_000);
+  assert.deepEqual(state.started, ['mine', 'from a bot']);
+});
+
+/** What a queue opened after this one would put back. */
+async function kept({queue, documents}: ReturnType<typeof slowStart>) {
+  await queue.flush();
+  const text = (await documents.read('message-queue.json')) ?? '{}';
+  const saved = JSON.parse(text) as Record<string, {messages: QueuedMessage[]}>;
+
+  return Object.values(saved).flatMap(q => q.messages.map(m => m.text));
+}
+
+/** Another queue on the same documents, as after a restart. */
+async function restart(t: TestContext, before: ReturnType<typeof slowStart>) {
+  before.queue.dispose();
+  await before.queue.flush();
+  t.mock.timers.reset();
+  const after = slowStart(t, before.documents);
+  await after.queue.restore();
+
+  return after;
+}
+
+test('a message is kept until its turn has started, and not after', async t => {
+  const s = slowStart(t);
+  s.queue.add(T, fromUser('one'));
+  assert.deepEqual(s.texts(), []);
+  assert.deepEqual(await kept(s), ['one']);
+  await s.state.settle();
+  assert.deepEqual(await kept(s), []);
+
+  s.queue.add(T, fromUser('two'));
+  assert.deepEqual(await kept(s), ['two']);
+  s.queue.clear(T);
+  assert.deepEqual(await kept(s), []);
+});
+
+for (const how of ['starts', 'is refused'])
+  test(`a message whose turn ${how} while the queue closes is still kept, and nothing is said of it`, async t => {
+    const s = slowStart(t);
+    s.queue.add(T, fromUser('one'));
+    s.queue.dispose();
+    const {changes} = s.state;
+    if (how === 'starts') await s.state.settle();
+    else await s.refuse();
+    await s.finish('cancelled');
+    assert.deepEqual(await kept(s), ['one']);
+    assert.equal(s.state.changes, changes);
+  });
+
+test('a write that fails is made up for by the next', async t => {
+  const s = slowStart(t);
+  t.mock.method(s.documents, 'write', () => Promise.reject(new Error('full')), {
+    times: 2,
+  });
+
+  s.state.running = true;
+  s.queue.add(T, fromUser('one'));
+  await s.finish('cancelled');
+  assert.deepEqual(await kept(s), []);
+  await s.finish('cancelled');
+  assert.deepEqual(await kept(s), ['one']);
+});
+
+test('closing the queue sends nothing more and keeps what waits', async t => {
+  const s = slowStart(t);
+  s.queue.add(T, fromUser('one'));
+  await s.state.settle();
+  s.queue.add(T, fromUser('two'));
+  s.queue.dispose();
+  s.queue.add(T, fromUser('late'));
+  await s.finish('completed');
+  assert.deepEqual(s.state.started, ['one']);
+  assert.deepEqual(await kept(s), ['two', 'late']);
+});
+
+test("after a restart the user's messages wait for the user, not for a git change", async t => {
+  const before = slowStart(t);
+  before.state.held = true;
+  before.queue.add(T, fromUser('mine'));
+
+  const {state, queue, wait, finish} = await restart(t, before);
+  wait(90_000);
+  queue.resume(T);
+  assert.deepEqual(state.started, []);
+
+  // The user sends another while a git change runs: what waits goes along with it, in order.
+  state.held = true;
+  queue.add(T, fromUser('another'));
+  state.held = false;
+  queue.resume(T);
+  assert.deepEqual(state.started, ['mine']);
+  await state.settle();
+  await finish('completed');
+  assert.deepEqual(state.started, ['mine', 'another']);
+});
+
+test('after a restart, a turn that a git change waited for lets the rest go once the change has run', async t => {
+  const before = slowStart(t);
+  before.state.held = true;
+  before.queue.add(T, fromUser('mine'));
+
+  const {state, queue, finish} = await restart(t, before);
+  state.running = true;
+  queue.onEvent({
+    type: 'turn.started',
+    sessionId: T,
+    seq: 0,
+    at: 0,
+    text: 'another',
+  });
+
+  state.held = true;
+  await finish('completed');
+  assert.deepEqual(state.started, []);
+  state.held = false;
+  queue.resume(T);
+  assert.deepEqual(state.started, ['mine']);
+});
+
+for (const [what, send] of [
+  ["a bot's event", q => q.add(T, event('one'))],
+  ['a bot message', q => q.addBotMessage(T, fromBot('one'))],
+] as [string, (queue: MessageQueue) => void][])
+  test(`after a restart ${what} goes out once the thread is quiet`, async t => {
+    const before = slowStart(t);
+    before.state.held = true;
+    send(before.queue);
+
+    const {state, texts, wait} = await restart(t, before);
+    wait(44_000);
+    assert.deepEqual(texts(), ['one']);
+    wait(1_000);
+    assert.deepEqual(state.started, ['one']);
+  });
+
+test('after a restart a bot message that a git change held up goes out after it', async t => {
+  const before = slowStart(t);
+  before.state.held = true;
+  before.queue.addBotMessage(T, fromBot('one'));
+
+  const {state, queue, wait} = await restart(t, before);
+  state.held = true;
+  wait(45_000);
+  state.held = false;
+  queue.resume(T);
+  wait(45_000);
+  assert.deepEqual(state.started, ['one']);
+});
+
+test('a bot queue the user paused is still paused after a restart', async t => {
+  const before = slowStart(t);
+  before.state.held = true;
+  before.queue.addBotMessage(T, fromBot('one'));
+  before.queue.setBotQueuePaused(T, true);
+
+  const {state, queue, wait} = await restart(t, before);
+  wait(90_000);
+  assert.deepEqual(state.started, []);
+  assert.deepEqual(queue.botQueueState(T), {paused: true, reason: 'manual'});
+});
+
+const saved = (...ids: string[]) =>
+  JSON.stringify(
+    Object.fromEntries(
+      ids.map(id => [id, {messages: [{...fromUser(id), id, steering: false}]}]),
+    ),
+  );
+
+test('messages of a thread that is gone are dropped, also from the file', async t => {
+  const s = slowStart(t);
+  await s.documents.write('message-queue.json', saved(T));
+  s.state.archived = true;
+  await s.queue.restore();
+  assert.deepEqual(s.queue.list(T), []);
+  assert.deepEqual(await kept(s), []);
+});
+
+test('putting messages back never writes a file with only some of them', async t => {
+  const s = slowStart(t);
+  await s.documents.write('message-queue.json', saved('a', 'b'));
+  const write = t.mock.method(s.documents, 'write');
+  await s.queue.restore();
+  await s.queue.flush();
+  for (const {arguments: written} of write.mock.calls)
+    assert.deepEqual(Object.keys(JSON.parse(written[1])), ['a', 'b']);
+  assert.deepEqual(await kept(s), ['a', 'b']);
+});
+
+for (const damaged of ['{"thread":', 'null', '{"thread":{"messages":[null]}}'])
+  test(`a damaged file is set aside, and the host still starts: ${damaged}`, async t => {
+    const {queue, documents} = slowStart(t);
+    await documents.write('message-queue.json', damaged);
+    await queue.restore();
+    assert.deepEqual(queue.list(T), []);
+    assert.equal(await documents.read('message-queue.json'), undefined);
+  });

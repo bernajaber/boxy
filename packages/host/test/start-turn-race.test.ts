@@ -93,3 +93,29 @@ test('concurrent startTurn calls reject the second without releasing the active 
   const timer = fakeCtx.turnLeases.get('t1');
   if (timer) clearInterval(timer);
 });
+
+test('a refused turn is still starting until its lease is back', async () => {
+  let released!: () => void;
+  const fakeCtx = {
+    __proto__: AppContext.prototype,
+    startingTurns: new Set<string>(),
+    threads: {
+      running: () => false,
+      session: () => Promise.reject(new Error('No models are enabled.')),
+    },
+    store: {
+      acquireThreadLease: async () => true,
+      releaseThreadLease: () =>
+        new Promise<void>(resolve => (released = resolve)),
+      thread: () => ({id: 't1'}),
+    },
+    ensureCatalogForModel: async () => {},
+  } as unknown as AppContext;
+
+  const refused = fakeCtx.startTurn('t1', {text: 'one', attachments: []});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(fakeCtx.isStartingTurn('t1'), true);
+  released();
+  await assert.rejects(refused, /No models are enabled/);
+  assert.equal(fakeCtx.isStartingTurn('t1'), false);
+});
