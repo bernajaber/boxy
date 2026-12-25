@@ -60,9 +60,16 @@ interface Row {
 /** How many changes are kept for readers that fell behind; one further back loads afresh. */
 const KEPT_CHANGES = 2000;
 
-/** How long a failed write waits before it's tried again: doubling from the first to the second. */
+/** How long failed writes wait before they're tried again: doubling from the first to the second. */
 const RETRY_MIN_MS = 1_000;
 const RETRY_MAX_MS = 60_000;
+
+/** What failed writes left out of the backend for one kind. */
+interface Unsaved {
+  /** By id: the record, or null when it was deleted, and the revision the backend has; null when it has none. */
+  records: Map<string, {row: Row | null; base: number | null}>;
+  order?: readonly string[];
+}
 
 /**
  * Keeps a set of collections in memory and saves what changed to a backend. Callers change records in place (or
@@ -95,8 +102,10 @@ export class DataStore {
     {arr: Row[]; len: number; byId: Map<string, Row>}
   >();
   private loaded = false;
-  /** Whether a write failed since the last one that saved everything; `saved` then lacks what it held. */
-  private unsaved = false;
+  /** Failed writes, by kind, until they go through or another host's newer write replaces them. */
+  private unsaved = new Map<string, Unsaved>();
+  /** The revision each deleted record had, by kind and id, until its delete is written. */
+  private deletedRevs = new Map<string, number>();
   private retryMs = RETRY_MIN_MS;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
@@ -152,7 +161,6 @@ export class DataStore {
     let rows: Row[];
     let version: number;
 
-    // What a failed write left out would be replaced by the backend's older rows.
     this.retryUnsaved();
 
     // A commit made while the backend is read isn't in what comes back: read again once it's written, or it is lost.
@@ -169,6 +177,7 @@ export class DataStore {
 
     const upgrade = this.specs.find(s => s.kind === kind)?.upgrade;
     if (upgrade) for (const row of rows) upgrade(row as never);
+    rows = this.withUnsaved(kind, rows);
 
     const before = this.saved.get(kind) ?? new Map<string, string>();
     const after = new Map<string, string>();
@@ -289,62 +298,14 @@ export class DataStore {
 
     const next = wait.then(() => this.persistBatch(batch, kinds));
 
-    this.pendingWrite = next.then(
-      () => {
-        if (!this.unsaved) this.retryMs = RETRY_MIN_MS;
-      },
-      err => {
-        console.error('DataStore write failed:', err);
-        this.markUnsaved(batch);
-      },
-    );
+    this.pendingWrite = next.catch(err => {
+      console.error('DataStore write failed:', err);
+      this.keepUnsaved(batch);
+    });
 
     this.publish(changes);
 
     return changes;
-  }
-
-  /** Forgets that a failed batch was saved, so the next full commit finds its records changed, and schedules one. */
-  private markUnsaved(batch: Batch): void {
-    for (const [kind, write] of Object.entries(batch)) {
-      const saved = this.saved.get(kind)!;
-      const present = new Set(this.records<Row>(kind).map(r => r.id));
-
-      for (const row of write.put as Row[]) {
-        // One changed again since has a later write queued, which holds all of it.
-        if (saved.get(row.id) === content(row)) saved.delete(row.id);
-      }
-
-      // Known as saved but in no record: how `diff` sees a deletion.
-      for (const id of write.delete) {
-        if (!present.has(id) && !saved.has(id)) saved.set(id, '');
-      }
-
-      if (write.order) this.orders.delete(kind);
-    }
-
-    this.unsaved = true;
-    if (this.stopped || this.retryTimer) return;
-
-    this.retryTimer = setTimeout(() => this.retryUnsaved(), this.retryMs);
-    this.retryTimer.unref?.();
-    this.retryMs = Math.min(this.retryMs * 2, RETRY_MAX_MS);
-  }
-
-  /** Queues what failed writes left out again; one that fails again schedules the next try. */
-  private retryUnsaved(): void {
-    if (this.retryTimer) clearTimeout(this.retryTimer);
-    this.retryTimer = null;
-    if (!this.unsaved) return;
-    this.unsaved = false;
-    this.commitNow();
-  }
-
-  /** Stops retrying failed writes, before the backend closes. */
-  stopRetrying(): void {
-    this.stopped = true;
-    if (this.retryTimer) clearTimeout(this.retryTimer);
-    this.retryTimer = null;
   }
 
   /**
@@ -365,7 +326,7 @@ export class DataStore {
     } catch (err) {
       if (err instanceof RevConflict) {
         await Promise.all(kinds.map(k => this.reload(k)));
-      }
+      } else this.keepUnsaved(batch);
 
       throw err;
     }
@@ -408,6 +369,19 @@ export class DataStore {
   ): Promise<void> {
     await this.backend.write(batch);
 
+    for (const [kind, write] of Object.entries(batch)) {
+      const unsaved = this.unsaved.get(kind);
+
+      for (const id of write.delete) this.deletedRevs.delete(`${kind}\n${id}`);
+      if (!unsaved) continue;
+      // Rows are written whole, so this one holds what an earlier failed write of the same record did.
+      for (const row of write.put as Row[]) unsaved.records.delete(row.id);
+      for (const id of write.delete) unsaved.records.delete(id);
+      if (write.order) unsaved.order = undefined;
+      if (unsaved.records.size === 0 && !unsaved.order)
+        this.unsaved.delete(kind);
+    }
+
     if (this.backend.collectionVersion) {
       await Promise.all(
         kinds.map(async kind => {
@@ -415,6 +389,136 @@ export class DataStore {
         }),
       );
     }
+  }
+
+  /** Holds on to a failed batch and schedules another try. */
+  private keepUnsaved(batch: Batch): void {
+    for (const [kind, write] of Object.entries(batch)) {
+      const unsaved: Unsaved = this.unsaved.get(kind) ?? {records: new Map()};
+      this.unsaved.set(kind, unsaved);
+
+      // The backend still has what it had before the first of several failed writes.
+      const keep = (id: string, row: Row | null, base: number | null) =>
+        unsaved.records.set(id, {
+          row,
+          base: unsaved.records.has(id) ? unsaved.records.get(id)!.base : base,
+        });
+
+      for (const row of write.put as Row[])
+        keep(row.id, row, (row.rev ?? 1) - 1 || null);
+
+      for (const id of write.delete) {
+        const key = `${kind}\n${id}`;
+        keep(id, null, this.deletedRevs.get(key) ?? null);
+        this.deletedRevs.delete(key);
+        // Never written, so there's nothing to delete.
+        if (unsaved.records.get(id)!.base === null) unsaved.records.delete(id);
+      }
+
+      if (write.order) unsaved.order = write.order;
+    }
+
+    this.scheduleRetry();
+  }
+
+  private scheduleRetry(): void {
+    if (this.stopped || this.retryTimer || this.unsaved.size === 0) return;
+
+    this.retryTimer = setTimeout(() => this.retryUnsaved(), this.retryMs);
+    this.retryTimer.unref?.();
+    this.retryMs = Math.min(this.retryMs * 2, RETRY_MAX_MS);
+  }
+
+  /** Queues another try for what failed writes left out, behind the writes already waiting. */
+  private retryUnsaved(): void {
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    if (this.stopped || this.unsaved.size === 0) return;
+    this.pendingWrite = this.pendingWrite.then(() => this.writeUnsaved());
+  }
+
+  /**
+   * Writes what failed one record at a time, so one the backend always refuses doesn't hold up the others. A record
+   * another host changed since is dropped: theirs is newer.
+   */
+  private async writeUnsaved(): Promise<void> {
+    const outdated = new Set<string>();
+    let failure: unknown;
+
+    for (const [kind, unsaved] of this.unsaved) {
+      const writes: CollectionWrite[] = [...unsaved.records].map(
+        ([id, {row, base}]) => ({
+          put: row ? [row] : [],
+          delete: row ? [] : [id],
+          ...(base !== null && {expectedRev: {[id]: base}}),
+        }),
+      );
+
+      if (unsaved.order)
+        writes.push({put: [], delete: [], order: unsaved.order});
+
+      for (const write of writes) {
+        if (this.stopped) return;
+
+        try {
+          await this.persistBatch({[kind]: write}, [kind]);
+        } catch (err) {
+          if (err instanceof RevConflict) {
+            unsaved.records.delete(err.id);
+            outdated.add(kind);
+          } else failure = err;
+        }
+      }
+
+      if (unsaved.records.size === 0 && !unsaved.order)
+        this.unsaved.delete(kind);
+    }
+
+    if (this.unsaved.size === 0) this.retryMs = RETRY_MIN_MS;
+    else {
+      console.error('DataStore retry failed:', failure);
+      this.scheduleRetry();
+    }
+
+    // Not awaited: a reload waits for the queue this runs in.
+    for (const kind of outdated)
+      void this.reload(kind).catch(err =>
+        console.error(`DataStore reload of ${kind} failed:`, err),
+      );
+  }
+
+  /** The backend's rows with what isn't saved yet put back, except where another host has written a newer revision. */
+  private withUnsaved(kind: string, rows: Row[]): Row[] {
+    const unsaved = this.unsaved.get(kind);
+    if (!unsaved) return rows;
+    const byId = new Map(rows.map(r => [r.id, r]));
+
+    for (const [id, {row, base}] of unsaved.records) {
+      const stored = byId.get(id);
+
+      if ((stored ? stored.rev || null : null) !== base) {
+        unsaved.records.delete(id);
+        continue;
+      }
+
+      if (row) byId.set(id, structuredClone(row));
+      else byId.delete(id);
+    }
+
+    if (!unsaved.order) return [...byId.values()];
+    const place = new Map(unsaved.order.map((id, i) => [id, i]));
+
+    return [...byId.values()].sort(
+      (a, b) =>
+        (place.get(a.id) ?? place.size) - (place.get(b.id) ?? place.size),
+    );
+  }
+
+  /** Stops retrying failed writes, before the backend closes. */
+  stopRetrying(): void {
+    this.stopped = true;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
   }
 
   async flush(): Promise<void> {
@@ -552,6 +656,7 @@ export class DataStore {
     const deleted = [...saved.keys()].filter(id => !next.has(id));
 
     for (const id of deleted) {
+      this.deletedRevs.set(`${spec.kind}\n${id}`, savedRev.get(id) ?? 0);
       if (strict) expectedRev[id] = savedRev.get(id) ?? 0;
       changes.push({kind: spec.kind, id, rev: 0, deleted: true});
     }
