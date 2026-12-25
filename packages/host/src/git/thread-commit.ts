@@ -633,6 +633,21 @@ export async function forkAndHeadBatch(
           }
         }
       } catch (err) {
+        // One file git can't read (a damaged one, or one a partial clone can't fetch) fails the call for all of them, so
+        // each is read alone.
+        if (unique.length > 1) {
+          const alone = await Promise.all(
+            unique.map(absolute =>
+              forkAndHeadBatch([{root, absolute}], base, head),
+            ),
+          );
+
+          for (const [abs, diff] of alone.flatMap(m => [...m]))
+            out.set(abs, diff);
+
+          return;
+        }
+
         const error = err instanceof Error ? err.message : String(err);
         for (const abs of unique) out.set(abs, {error});
       }
