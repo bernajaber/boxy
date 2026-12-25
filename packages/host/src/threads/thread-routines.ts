@@ -29,8 +29,11 @@ export interface ThreadRoutinesDeps {
   contextFull?(threadId: string): boolean;
   /** Whether the thread is archived: its schedules are paused, kept for when it's unarchived. */
   paused?(threadId: string): boolean;
-  /** Starts a turn in the thread with the schedule's message, and marks it unread. */
-  send(threadId: string, message: OutgoingMessage): void;
+  /**
+   * Starts a turn in the thread with the schedule's message, marks it unread, and resolves once the turn runs. Throws,
+   * saying why, when it can't.
+   */
+  send(threadId: string, message: OutgoingMessage): void | Promise<void>;
   /** Tells clients a thread's schedules changed. */
   changed(): void;
   now?(): number;
@@ -81,9 +84,9 @@ export class ThreadRoutines {
   }
 
   start(): void {
-    this.timer = setInterval(() => this.tick(), TICK_MS);
+    this.timer = setInterval(() => void this.tick(), TICK_MS);
     this.timer.unref();
-    this.first = setTimeout(() => this.tick(), 5_000);
+    this.first = setTimeout(() => void this.tick(), 5_000);
     this.first.unref();
   }
 
@@ -195,8 +198,8 @@ export class ThreadRoutines {
     this.deps.changed();
   }
 
-  /** Sends a schedule now, whatever its time; a one-off is then done. Throws while the thread is busy. */
-  runNow(threadId: string, id: string): void {
+  /** Sends a schedule now, whatever its time; a one-off is then done. Throws, saying why, when it can't start. */
+  async runNow(threadId: string, id: string): Promise<void> {
     const routine = this.cache.routines.find(
       r => r.id === id && r.threadId === threadId,
     );
@@ -208,30 +211,37 @@ export class ThreadRoutines {
       );
     if (this.deps.busy(threadId))
       throw new Error("This thread is busy. Try again when it's done.");
+    await this.startRoutine(routine);
+  }
+
+  /** Starts the schedule's turn, and only then counts it as run: one that can't start stays due. */
+  private async startRoutine(routine: ThreadRoutine): Promise<void> {
     const now = this.now();
+    await this.deps.send(routine.threadId, routineMessage(routine));
+
     this.update(data => {
-      const r = data.routines.find(x => x.id === id);
-      if (!r) return;
-      if (r.schedule.kind === 'once')
-        data.routines = data.routines.filter(x => x.id !== id);
-      else r.lastRunAt = now;
+      const r = data.routines.find(x => x.id === routine.id);
+      // Moved to another time while its turn was starting: that run is still to come.
+      if (r?.nextRunAt !== routine.nextRunAt) return;
+      if (advanceAfterRun(r, now) === 'remove')
+        data.routines = data.routines.filter(x => x !== r);
     });
 
-    this.deps.send(threadId, routineMessage(routine));
     this.deps.changed();
   }
 
   /**
    * Sends every schedule that's due. One whose thread is busy (or context-full) waits for a later tick; one whose thread
-   * is archived waits until it's unarchived; one due while the app was closed runs once when it opens.
+   * is archived waits until it's unarchived; one due while the app was closed runs once when it opens. Resolves once
+   * the turns it started are under way.
    */
-  tick(): void {
+  async tick(): Promise<void> {
     if (this.ticking) return;
     this.ticking = true;
+    const starts: Promise<void>[] = [];
 
     try {
       const now = this.now();
-      let sent = false;
       const sentThreads = new Set<string>();
       const ordered = [...this.cache.routines].sort(
         (a, b) =>
@@ -250,31 +260,18 @@ export class ThreadRoutines {
         )
           continue;
 
-        // Claimed before it's sent, so another copy of the app reading the file next sees it isn't due any more.
-        const claimed = this.update(data => {
-          const r = data.routines.find(x => x.id === routine.id);
-          if (!r || !isDue(r, now)) return false;
-          if (advanceAfterRun(r, now) === 'remove')
-            data.routines = data.routines.filter(x => x.id !== routine.id);
-
-          return true;
-        });
-
-        if (!claimed) continue;
-        sent = true;
         sentThreads.add(routine.threadId);
-
-        try {
-          this.deps.send(routine.threadId, routineMessage(routine));
-        } catch (err) {
-          console.error('[thread-routines] a schedule failed to run:', err);
-        }
+        starts.push(
+          this.startRoutine(routine).catch(err =>
+            console.error("[thread-routines] a schedule couldn't start:", err),
+          ),
+        );
       }
-
-      if (sent) this.deps.changed();
     } finally {
       this.ticking = false;
     }
+
+    await Promise.all(starts);
   }
 }
 

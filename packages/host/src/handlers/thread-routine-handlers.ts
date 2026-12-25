@@ -37,7 +37,8 @@ export function threadRoutineHandlers(
     },
     runThreadRoutine: (threadId, id) => {
       ctx.telemetry.track('routine_triggered', {trigger_type: 'schedule'});
-      ctx.threadRoutines.runNow(threadId, id);
+
+      return ctx.threadRoutines.runNow(threadId, id);
     },
   };
 }

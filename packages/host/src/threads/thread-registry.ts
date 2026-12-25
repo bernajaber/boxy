@@ -189,8 +189,10 @@ export interface ThreadRegistryDeps {
   onEvent(event: CoreEvent): void;
   /** Every event with the thread it belongs to, for background watchers such as memory watch. */
   onThreadEvent?(threadId: string, event: CoreEvent): void;
-  /** A thread's turn finished, just before the status change is reported. */
+  /** A thread's turn finished by itself, just before the status change is reported. */
   onTurnFinished(threadId: string): void;
+  /** The user stopped a turn; `withdrawn` when the agent hadn't done anything yet, so the turn is taken back. */
+  onTurnStopped?(threadId: string, withdrawn: boolean): void;
   /** Something happened in a thread the user should look at outside a turn, e.g. a background command failed. */
   onAttention?(threadId: string): void;
   /** A thread's status changed, or it started a turn. */
@@ -1512,6 +1514,8 @@ export class ThreadRegistry {
       if (t.stale) this.retire(t);
       // A cancelled turn was stopped by the user, so there's nothing new to tell them about.
       if (event.status !== 'cancelled') this.deps.onTurnFinished(threadId);
+      else this.deps.onTurnStopped?.(threadId, event.withdrawn ?? false);
+
       if (event.withdrawn)
         this.deps.onTurnWithdrawn(threadId, t.events.length === 0);
     }
