@@ -9,6 +9,7 @@ import {deleteThreadBlobs} from '../data/blob-sync';
 import {sweepOrphanPreviewAssets} from '../data/optimize-storage';
 import type {DocumentStore} from '../data/storage';
 import {VIEW_STATE_DOC} from '../view-state';
+import {holdsUnsavedWork} from '../worktrees/unsaved-work';
 
 /** Archived threads older than this are automatically purged along with their blobs and orphaned worktrees. */
 export const ARCHIVE_RETENTION_DAYS = DEFAULT_ARCHIVE_RETENTION_DAYS;
@@ -348,6 +349,30 @@ async function sweepOrphanThreadFiles(
   return removed;
 }
 
+/** Whether a thread still works in this worktree, or any project has a checkout inside its folder. */
+async function isInUse(
+  ctx: AppContext,
+  worktreeId: string,
+  dir: string,
+): Promise<boolean> {
+  if (ctx.store.threads.some(t => t.worktreeId === worktreeId)) return true;
+  const real = (path: string) => realpath(path).catch(() => resolve(path));
+  const root = await real(dir);
+
+  for (const project of ctx.store.projects) {
+    for (const wt of project.worktrees ?? []) {
+      if ((wt.placement ?? 'local') !== 'local') continue;
+
+      for (const repo of wt.repos) {
+        const path = await real(repo.path);
+        if (path === root || path.startsWith(root + sep)) return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 async function sweepOrphanWorktreeDirs(
   ctx: AppContext,
   liveProjects: Set<string>,
@@ -373,6 +398,14 @@ async function sweepOrphanWorktreeDirs(
         if (liveWorktrees.has(`${projectId}/${wtId}`)) continue;
         const wtDir = join(projectDir, wtId);
         if (!(await isOlderThan(wtDir, orphanCutoff))) continue;
+        // The record can be what's missing (a failed save), or the folder can be in use under another worktree's id.
+        if (await isInUse(ctx, wtId, wtDir)) continue;
+
+        if (await holdsUnsavedWork(wtDir)) {
+          console.warn(`Kept orphaned worktree with unsaved work: ${wtDir}`);
+          continue;
+        }
+
         await rm(wtDir, {recursive: true, force: true});
         removed++;
       }
