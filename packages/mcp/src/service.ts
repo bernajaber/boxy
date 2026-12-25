@@ -63,6 +63,7 @@ import {IconFinder} from './icons.ts';
 import {
   type BeforeCall,
   callToolRaw,
+  CONNECT_BUDGET_MS,
   type Connection,
   connectionTools,
   type Launch,
@@ -141,12 +142,10 @@ export interface McpServiceOptions {
   registry?: McpCatalogOptions['registry'];
   /**
    * How long a session waits for servers to connect before it goes on without them. Servers still connecting stay in
-   * the catalog and are waited for when the model first uses one.
+   * the catalog and are waited for when the model first uses one. Later sessions don't wait for them again.
    */
   connectBudgetMs?: number;
 }
-
-const CONNECT_BUDGET_MS = 1_500;
 
 const SIGN_IN_TIMEOUT_MS = 10 * 60_000;
 const SUMMARY_CHARS = 120;
@@ -219,6 +218,11 @@ export class McpService {
   /** Non-preview project checkouts that have been opened, so global removal preserves their secrets. */
   private readonly openProjects = new Map<string, McpProject>();
   private readonly connectBudgetMs: number;
+  /**
+   * Told when a connection changes. A discarded session doesn't always unsubscribe, so these are held weakly: a
+   * subscription lives as long as the function that ends it, which its session keeps.
+   */
+  private readonly watchers = new Set<WeakRef<() => void>>();
 
   constructor(opts: McpServiceOptions = {}) {
     this.connectBudgetMs = opts.connectBudgetMs ?? CONNECT_BUDGET_MS;
@@ -240,7 +244,20 @@ export class McpService {
         : opts.oauthBrokerUrl;
 
     this.allowLocal = opts.allowLocal ?? true;
-    this.manager = new McpManager(this.onChange, opts.events);
+    this.manager = new McpManager(
+      () => {
+        this.onChange();
+
+        for (const ref of this.watchers) {
+          const watcher = ref.deref();
+          if (watcher) watcher();
+          else this.watchers.delete(ref);
+        }
+      },
+      opts.events,
+      this.connectBudgetMs,
+    );
+
     this.icons = opts.findIcons ? new IconFinder(this.onChange) : undefined;
     this.catalogSource = new McpCatalogSource({
       registry: opts.registry,
@@ -567,6 +584,7 @@ export class McpService {
       }
     }
 
+    this.manager.forgetSlow();
     await this.sync(project, this.autoStart);
   }
 
@@ -727,7 +745,8 @@ export class McpService {
    *
    * Waits only briefly for servers to connect: one that's slow or hung mustn't hold up the message. Servers still
    * connecting are in the catalog anyway; looking up or calling their tools waits for them, and the session is told to
-   * reload its tools once they connect, so the next message lists their tools.
+   * reload its tools once they connect, so the next message lists their tools. A server that was too slow once isn't
+   * waited for again until it connects in time or the user changes something.
    */
   async forSession(
     only?: readonly string[],
@@ -751,19 +770,26 @@ export class McpService {
       clearTimeout(timer);
     };
 
-    await withinBudget(all.map(c => c.ready));
+    const waiting = new Set(all.filter(c => !c.slow));
+    await withinBudget(
+      [...waiting].map(c => c.ready.then(() => void waiting.delete(c))),
+    );
+
+    if (waitMs > 0) for (const c of waiting) c.slow = true;
 
     const conns = all.filter(
       c => c.state === 'connected' || c.state === 'starting',
     );
 
-    const pending = conns.filter(c => c.state === 'starting');
+    const pending = all.filter(c => c.state === 'starting' || c.retry);
     const namespaceCache = new WeakMap<Connection, ToolNamespace>();
 
     const namespaceFor = (conn: Connection): ToolNamespace => {
       let ns = namespaceCache.get(conn);
 
       if (!ns) {
+        // This try only: lookups don't wait for later ones.
+        const {ready} = conn;
         let listed = conn.state === 'connected' ? conn.tools : undefined;
         let tools = connectionTools(conn, beforeCall);
         ns = {
@@ -784,7 +810,7 @@ export class McpService {
 
             return tools;
           },
-          ...(conn.state === 'starting' && {ready: () => conn.ready}),
+          ...(conn.state === 'starting' && {ready: () => ready}),
           refresh: async targeted => conn.refreshTools?.(targeted),
           displayName: tool => mcpToolName(conn.server, tool),
         };
@@ -816,20 +842,28 @@ export class McpService {
       return out;
     };
 
-    // A server that connects later: the next message rebuilds the catalog with its tools. One that fails says so
-    // when its tools are used, and is retried with the next session.
+    // A server that connects later, even after failing: the next message rebuilds the catalog with its tools.
     const onChange: ToolProvider['onChange'] = pending.length
       ? changed => {
-          let live = true;
+          const left = new Set(pending);
 
-          for (const conn of pending) {
-            void conn.ready.then(() => {
-              if (live && conn.state === 'connected') changed();
-            });
-          }
+          const watcher = () => {
+            for (const conn of left) {
+              if ((conn.current?.() ?? conn).state !== 'connected') continue;
+              left.delete(conn);
+              changed();
+            }
+          };
 
+          this.watchers.add(new WeakRef(watcher));
+          watcher();
+
+          // Finds the subscription by its watcher, and so keeps the watcher alive (see `watchers`).
           return () => {
-            live = false;
+            left.clear();
+
+            for (const ref of this.watchers)
+              if (ref.deref() === watcher) this.watchers.delete(ref);
           };
         }
       : undefined;
@@ -1011,6 +1045,7 @@ export class McpService {
     await this.manager.close(plan.key);
     // The other servers sharing this sign-in connect with it too.
     await this.closeSharing(url);
+    this.manager.forgetSlow();
     await this.sync(project, true);
     await this.manager.get(plan.key)?.ready;
   }
@@ -1182,8 +1217,14 @@ export class McpService {
         if (!p.launch) continue;
         if (only && !only.includes(p.server.name)) continue;
         if (this.waitsForSignIn(p)) continue;
-        if (retry && this.manager.get(p.key)?.state === 'error')
-          await this.manager.close(p.key);
+        const failed = this.manager.get(p.key);
+
+        if (retry && failed?.state === 'error') {
+          // One that was slow to fail keeps saying so while it's tried again, so nothing waits for it meanwhile.
+          if (failed.retry) failed.retry();
+          else await this.manager.close(p.key);
+        }
+
         this.manager.connect(
           p.key,
           p.server.name,

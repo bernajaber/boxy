@@ -31,6 +31,7 @@ import {
 import {type JSONSchema7, jsonSchema} from 'ai';
 
 import {signInClientFor} from './clients.ts';
+import {hash} from './config.ts';
 import {callWithGoogleApproval} from './google-approval.ts';
 import {
   OAuthProvider,
@@ -55,6 +56,12 @@ const CALL_TIMEOUT_MS = 10 * 60_000;
 const STDERR_TAIL = 2_000;
 const TOOL_LIST_TTL_MS = 5 * 60_000;
 const REFRESH_TIMEOUT_MS = 5_000;
+/** How long a session waits for a server to connect. */
+export const CONNECT_BUDGET_MS = 1_500;
+/** A connect refused faster than this (offline, a local server that isn't up) costs a session nothing to wait for. */
+const QUICK_FAILURE_MS = 250;
+const RETRY_MIN_MS = 1_000;
+const RETRY_MAX_MS = 5 * 60_000;
 
 type AskApprovalFn = NonNullable<Parameters<Tool['run']>[1]['askApproval']>;
 
@@ -101,8 +108,15 @@ export interface Connection {
   description?: string;
   /** Google's servers ask the user to approve some calls themselves. */
   googleApproval?: boolean;
-  /** Settles once the connection is up or has failed. */
-  readonly ready: Promise<void>;
+  /** Settles once the connection is up or has failed; while a failed one is being retried, once that try has. */
+  ready: Promise<void>;
+  /**
+   * The last connect used up a session's wait or was slow to fail, so sessions no longer wait for this one. Shared by
+   * the project's worktrees, which each start their own.
+   */
+  slow?: boolean;
+  /** Set once a connect was slow to fail: tries again now, if no try is running, keeping `state` until it succeeds. */
+  retry?: () => void;
   client?: Client;
   events?: EventsClientExtension;
   /** Called on a fresh active frame, including the SDK's transparent stream reconnects. */
@@ -132,9 +146,13 @@ export class McpManager {
     Promise<{client?: Client; note?: string; aborted?: boolean}>
   >();
 
+  /** Launches that are `slow`, whichever checkout they ran in. */
+  private readonly slowLaunches = new Set<string>();
+
   constructor(
     private readonly onChange: () => void = () => {},
     private readonly eventsEnabled = false,
+    private readonly budgetMs = CONNECT_BUDGET_MS,
   ) {}
 
   get(key: string): Connection | undefined {
@@ -143,6 +161,11 @@ export class McpManager {
 
   keys(): string[] {
     return [...this.connections.keys()];
+  }
+
+  /** Has sessions wait for every server again, e.g. after the user changed one. */
+  forgetSlow(): void {
+    this.slowLaunches.clear();
   }
 
   /** The connection for `key`, started if there is none or its launch changed. */
@@ -157,7 +180,8 @@ export class McpManager {
     if (existing?.hash === launchHash) return existing;
     if (existing) void this.close(key);
 
-    let resolveReady!: () => void;
+    const {slowLaunches} = this;
+    const launchId = hash([launch.config, launch.projectId]);
     const conn: Connection = {
       server,
       ...(launch.projectId && {projectId: launch.projectId}),
@@ -174,9 +198,14 @@ export class McpManager {
       tools: [],
       skillsExtension: false,
       skills: [],
-      ready: new Promise(resolve => {
-        resolveReady = resolve;
-      }),
+      ready: Promise.resolve(),
+      get slow() {
+        return slowLaunches.has(launchId);
+      },
+      set slow(slow) {
+        if (slow) slowLaunches.add(launchId);
+        else slowLaunches.delete(launchId);
+      },
       current: () => this.connections.get(key),
     };
 
@@ -298,9 +327,38 @@ export class McpManager {
       };
     }
 
+    let trying = false;
+    let timer: NodeJS.Timeout | undefined;
+    let delay = RETRY_MIN_MS;
+
+    const attempt = () => {
+      if (trying || this.connections.get(key) !== conn) return;
+      trying = true;
+      clearTimeout(timer);
+      const began = performance.now();
+      conn.ready = this.start(key, conn, launch, authProvider).then(() => {
+        trying = false;
+        if (this.connections.get(key) !== conn) return;
+        const ms = performance.now() - began;
+
+        if (conn.state !== 'error') {
+          conn.retry = undefined;
+          if (ms < this.budgetMs) conn.slow = false;
+
+          return;
+        }
+
+        conn.slow = ms > QUICK_FAILURE_MS;
+        if (conn.slow) conn.retry = attempt;
+        if (!conn.retry) return;
+        timer = setTimeout(attempt, delay).unref();
+        delay = Math.min(delay * 2, RETRY_MAX_MS);
+      });
+    };
+
     this.connections.set(key, conn);
+    attempt();
     this.onChange();
-    void this.start(key, conn, launch, authProvider).finally(resolveReady);
 
     return conn;
   }
@@ -490,6 +548,7 @@ export class McpManager {
         info?.description?.trim() || info?.title?.trim() || undefined;
 
       conn.state = 'connected';
+      conn.error = undefined;
 
       client.onclose = () => {
         if (!current() || conn.state !== 'connected') return;
