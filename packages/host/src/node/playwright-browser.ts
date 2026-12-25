@@ -58,6 +58,8 @@ async function launchWith<T>(
 export interface PlaywrightBrowserOptions {
   /** The browser's profile, so sign-ins persist between runs: `<dataDir>/cli-browser`. */
   profileDir: string;
+  /** Which `file:` addresses aren't loaded, in a frame or after a redirect either. */
+  refuses?: (url: string) => boolean;
   /** Without a window: where there's no display, or when asked. */
   headless: boolean;
   /** Serves the preview scheme for page checks (the host's `previewHandler`). */
@@ -99,6 +101,8 @@ export class PlaywrightBrowser {
         {headless: this.options.headless},
       );
 
+      await this.refuseFiles(context);
+
       // Closed by the user (the window) or crashed: the next call launches it again.
       context.on('close', () => {
         this.context = undefined;
@@ -113,6 +117,30 @@ export class PlaywrightBrowser {
     });
 
     return this.context;
+  }
+
+  /**
+   * Asks `refuses` about each file the browser loads: in any tab or window, and in frames that run in a process of their
+   * own. Playwright's own `route` would turn off the cache for every page.
+   */
+  private async refuseFiles(context: BrowserContext) {
+    const {refuses} = this.options;
+    if (!refuses) return;
+    const cdp = await context.browser()!.newBrowserCDPSession();
+
+    cdp.on('Fetch.requestPaused', ({requestId, request}) => {
+      const answer = refuses(request.url)
+        ? cdp.send('Fetch.failRequest', {
+            requestId,
+            errorReason: 'BlockedByClient',
+          })
+        : cdp.send('Fetch.continueRequest', {requestId});
+
+      // The page can be gone by now.
+      answer.catch(() => undefined);
+    });
+
+    await cdp.send('Fetch.enable', {patterns: [{urlPattern: 'file:*'}]});
   }
 
   private tab(threadId: string): Promise<Tab> {
