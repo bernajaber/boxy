@@ -50,10 +50,14 @@ const DENIED_HINT =
   'If the command needs to write elsewhere (a CLI writing its logs, config or sign-in under your home folder), ' +
   'run it again with outside_sandbox: true and a justification.]';
 
+/** For every tool that runs commands: a change made in the shell skips the diff the user reviews. */
+export const NO_SHELL_EDITS =
+  "Don't change the workspace's files with shell commands: no sed -i, no scripts that rewrite files, no redirects or heredocs.";
+
 const BASE_DESCRIPTION =
   'Run a shell command and return its combined stdout/stderr and exit code. ' +
   'Use for builds, tests, linters, git and package managers. Commands are non-interactive. ' +
-  "Don't change the workspace's files with it: no sed -i, no scripts that rewrite files, no redirects or heredocs.";
+  NO_SHELL_EDITS;
 
 const BACKGROUND_DESCRIPTION =
   '\nLong-running commands (dev servers, releases, long builds or test runs): pass background: true. The command keeps ' +
