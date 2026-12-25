@@ -899,3 +899,50 @@ test(
     }
   },
 );
+
+test(
+  'a read-only command writes to its private temp folder alone',
+  linux,
+  async t => {
+    const {root, other} = fixture(t);
+    const main = join(other, 'main');
+    const linked = join(other, 'linked');
+    const plain = join(other, 'plain');
+    repository(main);
+    git(main, 'worktree', 'add', '-q', linked);
+    mkdirSync(plain);
+    const sandbox = new LocalSandbox({
+      mounts: [
+        {name: 'plain', path: plain},
+        {name: 'linked', path: linked},
+      ],
+      isolation: 'bubblewrap',
+    });
+
+    sandbox.allowFolder(root);
+
+    for (const dir of [plain, linked, join(main, '.git'), root]) {
+      const file = join(dir, 'made');
+      const {sandboxDenied, output} = await sandbox.exec(`echo x > "${file}"`, {
+        readOnly: true,
+      });
+
+      assert.equal(sandboxDenied, true, output);
+      assert.ok(!existsSync(file), file);
+    }
+
+    const {exitCode, output} = await sandbox.exec(
+      'echo x > "$TMPDIR/a" && cat "$TMPDIR/a" && git status --porcelain',
+      {cwd: 'linked', readOnly: true},
+    );
+
+    assert.equal(exitCode, 0, output);
+    assert.ok(!existsSync(join(plain, '.git')));
+
+    rmSync(plain, {recursive: true});
+    await assert.rejects(
+      sandbox.exec('ls', {readOnly: true}),
+      /folder missing or changed/,
+    );
+  },
+);

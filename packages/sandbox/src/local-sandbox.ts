@@ -386,6 +386,7 @@ export class LocalSandbox implements Sandbox {
           {
             mounts: this.mounts.map(m => m.path),
             allowed: [...this.allowed],
+            noWrites: opts.readOnly,
             readOnly: this.readOnly,
             readOnlyFiles: [...(this.toolOutputFiles ?? [])],
           },

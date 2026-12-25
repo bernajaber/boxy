@@ -168,6 +168,8 @@ function gitFolders(root: string, isWritable: IsWritable): string[] {
 export interface BubblewrapFolders {
   readonly mounts: readonly string[];
   readonly allowed?: readonly string[];
+  /** Makes the mounts and allowed folders read-only too. */
+  readonly noWrites?: boolean;
   readonly readOnly?: readonly string[];
   readonly readOnlyFiles?: readonly string[];
 }
@@ -401,7 +403,7 @@ function mountFolders(
 
   for (const dir of [...dirs].sort((a, b) => a.length - b.length)) {
     const extra = readOnly.has(dir);
-    const locked = extra || gitDirs.has(dir) || !traced;
+    const locked = extra || gitDirs.has(dir) || !!folders.noWrites || !traced;
     bindDir(args, fds, madeUp, dir, locked, extra);
   }
 
