@@ -1,7 +1,13 @@
+/// <reference lib="dom" />
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
-import {findFileLinks} from '../src/renderer/src/features/terminal/terminal-links.ts';
+import type {Terminal} from '@xterm/xterm';
+
+import {
+  createFileLinkProvider,
+  findFileLinks,
+} from '../src/renderer/src/features/terminal/terminal-links.ts';
 import {
   formatCwdHint,
   parseOsc52,
@@ -82,7 +88,7 @@ test('normalizeTerminalSettings trims fontFamily and handles ligatures', () => {
   assert.equal(normalizeTerminalSettings({ligatures: false}).ligatures, false);
 });
 
-test('findFileLinks extracts file paths with optional line/col and skips URLs', () => {
+test('findFileLinks extracts file paths with an optional line and skips URLs', () => {
   assert.deepEqual(
     findFileLinks(
       'Error at apps/desktop/src/app.tsx:42:10 and ./foo/bar.ts(12,4).',
@@ -94,7 +100,6 @@ test('findFileLinks extracts file paths with optional line/col and skips URLs', 
         text: 'apps/desktop/src/app.tsx:42:10',
         path: 'apps/desktop/src/app.tsx',
         line: 42,
-        column: 10,
       },
       {
         start: 44,
@@ -102,7 +107,6 @@ test('findFileLinks extracts file paths with optional line/col and skips URLs', 
         text: './foo/bar.ts(12,4)',
         path: './foo/bar.ts',
         line: 12,
-        column: 4,
       },
     ],
   );
@@ -143,4 +147,26 @@ test('parseOsc7Cwd and formatCwdHint parse file URIs cleanly', () => {
   assert.equal(parseOsc7Cwd('https://example.com/foo'), null);
   assert.equal(formatCwdHint('/Users/riqwan/Projects/rokura'), 'rokura');
   assert.equal(formatCwdHint('/'), '/');
+});
+
+test('Cmd+click on path:line in a terminal opens the file at that line', () => {
+  const text = 'at src/app.tsx:42:7, see src/lib/host.ts';
+  const terminal = {
+    buffer: {active: {getLine: () => ({translateToString: () => text})}},
+  } as unknown as Terminal;
+
+  const opened: unknown[][] = [];
+  const provider = createFileLinkProvider(terminal, true, (...args) =>
+    opened.push(args),
+  );
+
+  provider.provideLinks(1, links => {
+    for (const link of links ?? [])
+      link.activate({metaKey: true, ctrlKey: false} as MouseEvent, link.text);
+  });
+
+  assert.deepEqual(opened, [
+    ['src/app.tsx', 42],
+    ['src/lib/host.ts', undefined],
+  ]);
 });

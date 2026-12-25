@@ -1,4 +1,4 @@
-import type {MessageIntent} from '@n8n-werk/protocol';
+import type {MessageIntent, QuestionAnswer} from '@n8n-werk/protocol';
 import {projectBoardStages} from '@n8n-werk/protocol/host-api/board';
 import type {Bot, BotInput} from '@n8n-werk/protocol/host-api/bots';
 import type {Checkout} from '@n8n-werk/protocol/host-api/inputs';
@@ -234,7 +234,10 @@ import {useVimNavigation} from '@/features/vim/use-vim-navigation';
 import {VimIndicator, VimModeSlot} from '@/features/vim/vim-indicator';
 import {useActiveEditorSelection} from '@/features/voice/active-selection';
 import {useVoiceControl} from '@/features/voice/use-voice-control';
-import {findBestByName} from '@/features/voice/voice-actions';
+import {
+  findBestByName,
+  toQuestionAnswers,
+} from '@/features/voice/voice-actions';
 import {VoiceHud} from '@/features/voice/voice-hud';
 import type {
   VoiceAppBridge,
@@ -4152,7 +4155,7 @@ export function App() {
             prompt: q.prompt,
             type: q.type,
             options:
-              q.type === 'choice' ? q.options?.map(o => o.label) : undefined,
+              q.type === 'confirm' ? q.labels : q.options?.map(o => o.label),
             multiple: q.type === 'choice' ? q.multiple : undefined,
           })),
         };
@@ -5130,7 +5133,7 @@ export function App() {
         kind: 'question';
         questions: typeof item.action.questions;
         skipped?: boolean;
-        answers?: never[];
+        answers?: (QuestionAnswer | null)[];
       }) => {
         if (threadId && threadId !== session.threadId) {
           void host.sendToThread(threadId, {
@@ -5156,72 +5159,10 @@ export function App() {
         return;
       }
 
-      const raw = answers ?? [];
-      const normalized = item.action.questions.map((q, idx) => {
-        const val = raw[idx];
-        if (val === undefined || val === null) return null;
-
-        if (typeof val === 'object' && !Array.isArray(val)) {
-          return val;
-        }
-
-        if (q.type === 'confirm') {
-          if (typeof val === 'boolean') return {confirmed: val};
-          const s = String(val).trim().toLowerCase();
-
-          return {confirmed: /^(yes|true|y|ok|confirm|approve|sure)/.test(s)};
-        }
-
-        if (q.type === 'text') {
-          return {text: String(val)};
-        }
-
-        const opts = q.options ?? [];
-
-        const pickOne = (entry: string): string | undefined => {
-          const matched = findBestByName(
-            opts,
-            entry,
-            o => o.label,
-            o => o.label,
-          );
-
-          return matched?.label;
-        };
-
-        const rawList = Array.isArray(val) ? val.map(String) : [String(val)];
-        const list = q.multiple
-          ? rawList.flatMap(entry =>
-              opts.some(
-                o => o.label.toLowerCase() === entry.trim().toLowerCase(),
-              )
-                ? [entry]
-                : entry
-                    .split(',')
-                    .map(part => part.trim())
-                    .filter(Boolean),
-            )
-          : rawList;
-
-        const matchedChoices: string[] = [];
-        const freeText: string[] = [];
-
-        for (const entry of list) {
-          const m = pickOne(entry);
-          if (m) matchedChoices.push(m);
-          else if (entry.trim()) freeText.push(entry.trim());
-        }
-
-        return {
-          ...(matchedChoices.length ? {choices: matchedChoices} : {}),
-          ...(freeText.length ? {text: freeText.join(', ')} : {}),
-        };
-      });
-
       sendRevised({
         kind: 'question',
         questions: item.action.questions,
-        answers: normalized as never[],
+        answers: toQuestionAnswers(item.action.questions, answers ?? []),
       });
     },
     navigateView: async ({view: targetView, settingsTab: sTab, projectId}) => {
@@ -5971,6 +5912,7 @@ export function App() {
             key={thread.id}
             archivedAt={archivedAt}
             retentionDays={settings.archiveRetentionDays}
+            inWorktree={thread.worktreeId !== null}
             onRestore={restoreArchivedThread}
             onFork={forkArchivedThread}
             onDelete={deleteArchivedThread}
@@ -6230,7 +6172,7 @@ export function App() {
                     <p className="type-caption font-medium text-ink">
                       Local thread · Read-only on web
                     </p>
-                    <p className="type-micro text-muted-soft">
+                    <p className="type-caption text-muted-soft">
                       Open Boxy on your Mac to continue this conversation.
                     </p>
                   </div>

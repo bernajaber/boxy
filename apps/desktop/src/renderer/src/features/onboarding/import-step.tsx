@@ -437,7 +437,7 @@ export function ImportPicker({
                     onClick={() => toggleApp(app.id)}
                     className={cn(
                       'flex w-full cursor-pointer items-center gap-3 px-3.5 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50',
-                      on ? 'bg-ink/[0.04]' : 'hover:bg-surface-hover/60',
+                      on ? 'bg-ink/[0.04]' : 'hover:bg-floor-hover/60',
                     )}
                   >
                     <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-hairline-soft bg-canvas text-ink">
@@ -463,7 +463,7 @@ export function ImportPicker({
                 type="button"
                 disabled={busy}
                 onClick={() => setShowAllApps(v => !v)}
-                className="flex w-full cursor-pointer items-center justify-center border-t border-hairline-soft py-2 text-[12px] font-medium text-muted-soft transition-colors hover:bg-surface-hover/50 hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+                className="flex w-full cursor-pointer items-center justify-center border-t border-hairline-soft py-2 text-[12px] font-medium text-muted-soft transition-colors hover:bg-floor-hover/50 hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {showMoreLabel}
               </button>
@@ -501,7 +501,7 @@ export function ImportPicker({
 
               return (
                 <div key={k.id}>
-                  <div className="flex items-center gap-3 px-3.5 py-2 transition-colors hover:bg-surface-hover/50">
+                  <div className="flex items-center gap-3 px-3.5 py-2 transition-colors hover:bg-floor-hover/50">
                     <button
                       type="button"
                       disabled={busy}
@@ -581,7 +581,7 @@ export function ImportPicker({
                               'flex w-full items-center gap-3 px-3.5 py-2 text-left text-[12.5px] transition-colors',
                               item.existing
                                 ? 'cursor-default opacity-60'
-                                : 'cursor-pointer hover:bg-surface-hover/40',
+                                : 'cursor-pointer hover:bg-floor-hover/40',
                             )}
                           >
                             <span className="flex size-7 shrink-0 items-center justify-center text-muted-soft">

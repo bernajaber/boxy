@@ -2,6 +2,12 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
 import {
+  describeAnswer,
+  type Question,
+  QuestionAnswer,
+} from '@n8n-werk/protocol';
+
+import {
   getActiveEditorSelection,
   setActiveEditorSelection,
   subscribeActiveEditorSelection,
@@ -10,6 +16,7 @@ import {
   executeVoiceTool,
   findBestByName,
   resolveSettingsTab,
+  toQuestionAnswers,
 } from '../src/renderer/src/features/voice/voice-actions.ts';
 import {
   buildVoiceContextUpdate,
@@ -1194,4 +1201,97 @@ test('utterance turn anchor routes implicit voice actions to the thread/project 
 
   await executeVoiceTool('new_worktree', {}, bridge);
   assert.equal(calls.find(c => c.fn === 'newWorktree')?.args, 'p1');
+});
+
+/** What the agent reads for a spoken answer, after the host has parsed it. */
+function heard(question: Question, answer: unknown): string | null {
+  const [parsed] = toQuestionAnswers([question], [answer]).map(a =>
+    QuestionAnswer.nullable().parse(a),
+  );
+
+  return describeAnswer(question, parsed);
+}
+
+test('a spoken yes or no reaches the agent', () => {
+  const plain: Question = {type: 'confirm', prompt: 'Delete the branch?'};
+  for (const yes of ['yes', 'Yes.', 'go ahead', 'true', true])
+    assert.equal(heard(plain, yes), 'Yes', String(yes));
+  for (const no of ['no', 'No.', 'nope', 'false', false])
+    assert.equal(heard(plain, no), 'No', String(no));
+
+  // Starts like a yes, but isn't one.
+  assert.equal(heard(plain, 'yesterday'), null);
+  assert.equal(heard(plain, ''), null);
+
+  const labelled: Question = {
+    ...plain,
+    labels: ['Keep it', 'Yes, replace it'],
+  };
+
+  assert.equal(heard(labelled, 'keep it'), 'Keep it');
+  assert.equal(heard(labelled, 'Yes, replace it'), 'Yes, replace it');
+  assert.equal(heard(labelled, 'no'), 'Yes, replace it');
+});
+
+test('spoken choices and text reach the agent, with what matches no option as their own words', () => {
+  const choice: Question = {
+    type: 'choice',
+    prompt: 'Which database?',
+    options: [{label: 'Postgres'}, {label: 'SQLite'}, {label: 'Redis, cached'}],
+  };
+
+  assert.equal(heard(choice, 'postgres'), 'Postgres');
+  assert.equal(heard(choice, 'mongo'), 'mongo');
+  assert.equal(
+    heard({...choice, multiple: true}, 'sqlite, postgres'),
+    'SQLite, Postgres',
+  );
+
+  assert.equal(
+    heard({...choice, multiple: true}, 'redis, cached'),
+    'Redis, cached',
+  );
+
+  assert.equal(heard({type: 'text', prompt: 'Name?'}, 'Ada'), 'Ada');
+});
+
+test('answer_question asks again when a yes/no answer is neither, instead of losing it', async () => {
+  const {bridge, calls} = makeBridge(
+    makeSnapshot({
+      pendingApproval: {
+        id: 'q1',
+        kind: 'question',
+        summary: 'Replace the file?',
+        questions: [
+          {
+            prompt: 'Replace the file?',
+            type: 'confirm',
+            options: ['Keep it', 'Replace it'],
+          },
+        ],
+      },
+    }),
+  );
+
+  const unclear = await executeVoiceTool(
+    'answer_question',
+    {answers: ['maybe later']},
+    bridge,
+  );
+
+  assert.equal(unclear.ok, false);
+  assert.match(unclear.detail ?? '', /yes or no/);
+  assert.equal(calls.length, 0);
+
+  const answered = await executeVoiceTool(
+    'answer_question',
+    {answers: ['replace it']},
+    bridge,
+  );
+
+  assert.equal(answered.ok, true);
+  assert.deepEqual(
+    calls.map(c => c.fn),
+    ['answerQuestion'],
+  );
 });

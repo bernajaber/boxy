@@ -66,6 +66,7 @@
     "electron-builder": "^26.18.0",
     "electron-vite": "^5.0.0",
     "elkjs": "^0.12.1",
+    "happy-dom": "^21.0.4",
     "lucide-react": "^1.49.0",
     "mermaid": "^11.17.2",
     "monaco-editor": "^0.52.2",

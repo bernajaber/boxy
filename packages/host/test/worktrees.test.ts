@@ -245,6 +245,41 @@ test('removing keeps unmerged branches and refuses dirty worktrees without force
   assert.equal(sh(root, 'branch', '--list', 'merged'), '');
 });
 
+test('removing a worktree keeps commits that are on no branch, and its status counts them', async () => {
+  const {root, dir} = repo();
+  const [r] = await createWorktrees([root], dir('d'), 'feat');
+  sh(r!.path, 'checkout', '-q', '--detach');
+  commit(r!.path, 'x.txt', 'x\n');
+  const sha = sh(r!.path, 'rev-parse', 'HEAD');
+  assert.equal((await branchStatus([r!])).ahead, 1);
+
+  const report = await removeWorktrees([r!], {
+    deleteBranch: true,
+    force: false,
+  });
+
+  assert.ok(!existsSync(r!.path));
+  const kept = sh(
+    root,
+    'branch',
+    '--format=%(refname:short)',
+    '--contains',
+    sha,
+  );
+
+  assert.equal(kept, `feat-rescued-${sha.slice(0, 7)}`);
+  assert.equal(report.warnings.length, 1);
+  assert.ok(report.warnings[0]!.includes(kept), 'and says where they are');
+
+  // One that is detached at a commit some branch has loses nothing.
+  const [m] = await createWorktrees([root], dir('m'), 'other');
+  sh(m!.path, 'checkout', '-q', '--detach');
+  assert.deepEqual(
+    (await removeWorktrees([m!], {deleteBranch: true, force: false})).warnings,
+    [],
+  );
+});
+
 test('a worktree whose folder was deleted can still be removed, and is reported as a problem', async () => {
   const {root, dir} = repo();
   const [r] = await createWorktrees([root], dir('g'), 'feat');

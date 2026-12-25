@@ -372,8 +372,8 @@ function JobStatus({job}: {job: JobInfo}) {
             <span className="text-[11.5px]">agent is waiting</span>
           )}
           <span className="relative inline-flex size-2">
-            <span className="absolute inline-flex size-full animate-ping rounded-full bg-success opacity-60" />
-            <span className="relative inline-flex size-2 rounded-full bg-success" />
+            <span className="absolute inline-flex size-full animate-ping rounded-full bg-success-ink opacity-60" />
+            <span className="relative inline-flex size-2 rounded-full bg-success-ink" />
           </span>
           <span className="font-mono text-[11.5px] tabular-nums">
             {clock(now - job.startedAt)}

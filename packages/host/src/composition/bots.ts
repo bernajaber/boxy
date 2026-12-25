@@ -16,6 +16,7 @@ import {smallModel} from '../bots/bot-gate';
 import {Bots, type StoredBot} from '../bots/bots';
 import {moveAutomationsToBots} from '../bots/move-automations';
 import {modelOwnSettings, threadOwnSettings} from '../threads/thread-defaults';
+import {removeProjectWorktrees} from '../worktrees/remove-clean';
 import {toModBotInfo} from './mods';
 
 /** Where a bot's own files are: its folder, which is all its place has. */
@@ -242,10 +243,13 @@ export async function composeBots(ctx: AppContext): Promise<Bots> {
       if (ctx.threads.status(bot.threadId) === 'running')
         ctx.threads.liveSession(bot.threadId)?.cancel();
 
-      if (store.project(bot.projectId)) {
+      const place = store.project(bot.projectId);
+
+      if (place) {
         void ctx.mcp?.closeProject?.(bot.projectId);
         for (const threadId of store.deleteProject(bot.projectId))
           ctx.threads.discard(threadId);
+        void removeProjectWorktrees(ctx, bot.projectId, place.worktrees ?? []);
       }
 
       rmSync(botFolder(env.dataDir, bot.id), {recursive: true, force: true});

@@ -1,3 +1,5 @@
+import type {Question, QuestionAnswer} from '@n8n-werk/protocol';
+
 import type {
   VoiceAppBridge,
   VoiceApprovalPolicy,
@@ -70,6 +72,97 @@ export function findBestByName<T>(
   }
 
   return bestScore >= 30 ? best : undefined;
+}
+
+const YES = [
+  'yes',
+  'y',
+  'yeah',
+  'yep',
+  'true',
+  'ok',
+  'okay',
+  'sure',
+  'go ahead',
+];
+
+const NO = ['no', 'n', 'nope', 'nah', 'false'];
+
+/** A spoken answer to a yes/no question: the words on one of its buttons (`labels`, yes first), or a plain yes or no. */
+function spokenYesNo(
+  answer: unknown,
+  labels: readonly string[] = [],
+): boolean | undefined {
+  const plain = (text: string) =>
+    text
+      .trim()
+      .toLowerCase()
+      .replace(/[.!]+$/, '');
+
+  const said = plain(String(answer));
+  const button = labels.findIndex(label => plain(label) === said);
+  if (button >= 0) return button === 0;
+  if (YES.includes(said)) return true;
+  if (NO.includes(said)) return false;
+
+  return undefined;
+}
+
+const isBlank = (answer: unknown) =>
+  answer === undefined || answer === null || answer === '';
+
+/** The voice model's answers, one per question in order, as the protocol takes them; null where there's none. */
+export function toQuestionAnswers(
+  questions: readonly Question[],
+  answers: readonly unknown[],
+): (QuestionAnswer | null)[] {
+  return questions.map((q, i) => {
+    const answer = answers[i];
+    if (isBlank(answer)) return null;
+
+    if (q.type === 'confirm') {
+      const yes = spokenYesNo(answer, q.labels);
+
+      return yes === undefined ? null : {yes};
+    }
+
+    if (typeof answer === 'object' && !Array.isArray(answer))
+      return answer as QuestionAnswer;
+
+    if (q.type === 'text') return {text: String(answer)};
+
+    const options = q.options ?? [];
+    const said = Array.isArray(answer) ? answer.map(String) : [String(answer)];
+    const picks = q.multiple
+      ? said.flatMap(entry =>
+          options.some(
+            o => o.label.toLowerCase() === entry.trim().toLowerCase(),
+          )
+            ? [entry]
+            : entry.split(','),
+        )
+      : said;
+
+    const choices: string[] = [];
+    const other: string[] = [];
+
+    for (const pick of picks.map(p => p.trim()).filter(Boolean)) {
+      const option = findBestByName(
+        options,
+        pick,
+        o => o.label,
+        o => o.label,
+      );
+
+      if (option) choices.push(option.label);
+      else other.push(pick);
+    }
+
+    return {
+      ...(choices.length ? {choices} : {}),
+      ...(other.length ? {text: other.join(', ')} : {}),
+    };
+  });
 }
 
 function suggestNames<T>(
@@ -1086,6 +1179,23 @@ export async function executeVoiceTool(
           ok: false,
           summary: 'No answer provided',
           detail: 'Give an answer or say skip.',
+        };
+      }
+
+      const unclear = skipped
+        ? undefined
+        : pending.questions?.find(
+            (q, i) =>
+              q.type === 'confirm' &&
+              !isBlank(answers?.[i]) &&
+              spokenYesNo(answers?.[i], q.options) === undefined,
+          );
+
+      if (unclear) {
+        return {
+          ok: false,
+          summary: 'Answer not understood',
+          detail: `"${unclear.prompt}" takes yes or no.`,
         };
       }
 

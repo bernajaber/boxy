@@ -64,6 +64,7 @@ import {SettingsPage} from '@/features/settings';
 import {NEED_DOT, sideNeed, useProjectSort} from '@/features/sidebar';
 import {archiveThreads} from '@/lib/archive';
 import {useBranding} from '@/lib/branding';
+import {DELETE_WORKSPACE_NOTE} from '@/lib/delete-workspace';
 import {useStableCallback} from '@/lib/hooks';
 import {host, local} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
@@ -393,7 +394,7 @@ const Rail = memo(function Rail({
               onClick={() => {
                 if (
                   confirm(
-                    `Delete "${p.name}" and all of its threads? Nothing on disk is touched.`,
+                    `Delete "${p.name}" and all of its threads? ${DELETE_WORKSPACE_NOTE}`,
                   )
                 ) {
                   void host.deleteProject(p.id);

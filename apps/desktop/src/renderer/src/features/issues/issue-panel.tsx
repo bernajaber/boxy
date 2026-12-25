@@ -76,7 +76,7 @@ export function IssuePanel({thread}: {thread: ThreadSummary}): ReactNode {
                 rel="noreferrer"
                 aria-label="Open in Linear"
                 title="Open in Linear"
-                className="flex size-6 items-center justify-center rounded-(--radius-control) text-muted-soft transition-colors hover:bg-hover hover:text-ink"
+                className="flex size-6 items-center justify-center rounded-(--radius-control) text-muted-soft transition-colors hover:bg-floor-hover hover:text-ink"
               >
                 <ArrowUpRightIcon size={14} />
               </a>

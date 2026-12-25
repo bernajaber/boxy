@@ -58,6 +58,7 @@ import {UnsavedChanges} from '@/components/unsaved-changes';
 import {WorkspaceMcpSection} from '@/features/mcp';
 import {useSettings} from '@/features/settings';
 import {cachedWorktreeStatus} from '@/features/sidebar/use-worktree-status';
+import {DELETE_WORKSPACE_NOTE} from '@/lib/delete-workspace';
 import {host, local} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {blockLeave} from '@/lib/unsaved-changes';
@@ -371,7 +372,7 @@ function ProjectEditor({
       deleting ||
       !project ||
       !confirm(
-        `Delete "${project.name}" and all of its threads? Nothing on disk is touched.`,
+        `Delete "${project.name}" and all of its threads? ${DELETE_WORKSPACE_NOTE}`,
       )
     )
       return;
@@ -815,7 +816,7 @@ function DeleteProjectSection({
       <SettingsCard>
         <SettingsRow
           title="Delete this workspace"
-          description={`Removes "${name}" and all of its threads. Nothing on disk is touched.`}
+          description={`Removes "${name}" and all of its threads. ${DELETE_WORKSPACE_NOTE}`}
         >
           <Button
             type="button"

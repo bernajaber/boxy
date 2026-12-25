@@ -918,7 +918,28 @@ export async function mergeCurrent(
   return report;
 }
 
-/** Removes worktrees. Without `force`, one with uncommitted changes stops it before anything is removed. */
+/** The commit checked out in a worktree when no branch, tag or remote has it, so that removing the worktree loses it. */
+export async function strandedCommit(
+  path: string,
+  g: Git = localRepos,
+): Promise<string> {
+  const out = await g.git(path, [
+    'rev-list',
+    '--max-count=1',
+    'HEAD',
+    '--not',
+    '--branches',
+    '--tags',
+    '--remotes',
+  ]);
+
+  return out.trim();
+}
+
+/**
+ * Removes worktrees. Without `force`, one with uncommitted changes stops it before anything is removed. Commits that are
+ * on no branch get one.
+ */
 export async function removeWorktrees(
   repos: WorktreeRepo[],
   options: {deleteBranch: boolean; force: boolean},
@@ -937,6 +958,17 @@ export async function removeWorktrees(
   }
 
   for (const r of repos) {
+    // Nothing to read when its folder is gone, or before its first commit.
+    const stranded = await strandedCommit(r.path, g).catch(() => '');
+
+    if (stranded) {
+      const branch = `${r.branch}-rescued-${stranded.slice(0, 7)}`;
+      await g.git(r.repoRoot, ['branch', branch, stranded]);
+      report.warnings.push(
+        `Commits in ${name(r.repoRoot)} that were on no branch are now on ${branch}.`,
+      );
+    }
+
     await g.removeWorktree(r.repoRoot, r.path);
 
     // The default branch is never deleted: `-d` would allow it whenever it matches its upstream, e.g. for a worktree an
@@ -1107,7 +1139,8 @@ async function checkoutStatus(
     g.statusSummary(path),
     g.integrationInProgress(path),
     resolved.then(c =>
-      c ? g.aheadBehind(path, c.base, c.branch) : {ahead: 0, behind: 0},
+      // HEAD, not the branch: commits made after it was detached count too.
+      c ? g.aheadBehind(path, c.base, 'HEAD') : {ahead: 0, behind: 0},
     ),
   ]);
 

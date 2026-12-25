@@ -17,6 +17,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import {ModMenuItems, useModUiContext} from '@/features/mods';
 import {archiveThreads} from '@/lib/archive';
+import {DELETE_WORKSPACE_NOTE} from '@/lib/delete-workspace';
 import {host} from '@/lib/host';
 
 import {SidebarAction} from './sidebar-parts';
@@ -106,7 +107,7 @@ export function ProjectMenu({
           onClick={() => {
             if (
               confirm(
-                `Delete "${project.name}" and all of its threads? Nothing on disk is touched.`,
+                `Delete "${project.name}" and all of its threads? ${DELETE_WORKSPACE_NOTE}`,
               )
             ) {
               void host.deleteProject(project.id);
