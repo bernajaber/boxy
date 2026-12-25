@@ -59,11 +59,11 @@ test('a reminder fires into its own thread once due, unattended like a routine, 
   });
 
   assert.equal(saved.nextRunAt, new Date(2026, 2, 10, 9, 30).getTime());
-  routines.tick();
+  await routines.tick();
   assert.equal(sent.length, 0, 'not due yet');
 
   now.t = saved.nextRunAt!;
-  routines.tick();
+  await routines.tick();
   assert.equal(sent.length, 1);
   assert.equal(sent[0]!.threadId, 't1');
   assert.equal(sent[0]!.message.text, 'Come back to the login fix');
@@ -74,11 +74,11 @@ test('a reminder fires into its own thread once due, unattended like a routine, 
   });
 
   assert.deepEqual(routines.list('t1'), [], 'a one-off is removed once fired');
-  routines.tick();
+  await routines.tick();
   assert.equal(sent.length, 1, 'claimed: not sent twice');
 
   await routines.flush();
-  (await open()).tick();
+  await (await open()).tick();
   assert.equal(sent.length, 1, 'does not re-fire after a restart');
 });
 
@@ -91,7 +91,7 @@ test('a recurring schedule advances after it runs and stays', async () => {
   });
 
   now.t = new Date(2026, 2, 10, 10, 0).getTime();
-  routines.tick();
+  await routines.tick();
   assert.equal(sent.length, 1);
   assert.equal(sent[0]!.message.intent?.kind, 'routine');
   assert.equal(
@@ -115,12 +115,12 @@ test('a busy thread keeps its due schedule for a later tick', async () => {
 
   now.t = NINE + 10 * 60_000;
   busy.add('t1');
-  routines.tick();
+  await routines.tick();
   assert.equal(sent.length, 0, 'waits while busy');
   assert.equal(routines.list('t1').length, 1, 'still there, unclaimed');
 
   busy.delete('t1');
-  routines.tick();
+  await routines.tick();
   assert.equal(sent.length, 1);
 });
 
@@ -185,11 +185,11 @@ test('run now sends at once and finishes a one-off; it refuses while the thread 
   });
 
   busy.add('t1');
-  assert.throws(() => routines.runNow('t1', r.id), /busy/);
+  await assert.rejects(routines.runNow('t1', r.id), /busy/);
   busy.delete('t1');
-  assert.throws(() => routines.runNow('t2', r.id), /not found/);
+  await assert.rejects(routines.runNow('t2', r.id), /not found/);
 
-  routines.runNow('t1', r.id);
+  await routines.runNow('t1', r.id);
   assert.equal(sent.length, 1);
   assert.deepEqual(routines.list('t1'), []);
 });
@@ -238,13 +238,13 @@ test('an archived thread keeps its schedules paused, and they pick up when it is
 
   archived.add('t1');
   now.t = saved.nextRunAt! + 60 * 60_000;
-  routines.tick();
+  await routines.tick();
   assert.equal(sent.length, 0, 'paused while archived');
   assert.equal(routines.list('t1').length, 1, 'kept, not removed');
-  assert.throws(() => routines.runNow('t1', saved.id), /archived/);
+  await assert.rejects(routines.runNow('t1', saved.id), /archived/);
 
   archived.delete('t1');
-  routines.tick();
+  await routines.tick();
   assert.equal(sent.length, 1, 'fires once after unarchiving');
   assert.deepEqual(routines.list('t1'), []);
 });
@@ -313,13 +313,13 @@ test('two routines due on the same thread in one tick send only one and keep the
   });
 
   now.t = new Date(2026, 2, 10, 10, 0).getTime();
-  routines.tick();
+  await routines.tick();
   assert.equal(sent.length, 1);
   assert.equal(sent[0]!.message.text, 'First reminder');
   assert.equal(routines.list('t1').length, 1);
   assert.equal(routines.list('t1')[0]!.prompt, 'Second reminder');
 
-  routines.tick();
+  await routines.tick();
   assert.equal(sent.length, 2);
   assert.equal(sent[1]!.message.text, 'Second reminder');
   assert.deepEqual(routines.list('t1'), []);
@@ -343,12 +343,12 @@ test('a recurring routine does not starve an overdue reminder with an earlier ne
 
   // Both are due by 10:05; the overdue reminder (09:30) must run before the hourly check (10:00).
   now.t = new Date(2026, 2, 10, 10, 5).getTime();
-  routines.tick();
+  await routines.tick();
   assert.equal(sent.length, 1);
   assert.equal(sent[0]!.message.text, 'Overdue reminder');
 
   // Next idle tick runs the hourly check.
-  routines.tick();
+  await routines.tick();
   assert.equal(sent.length, 2);
   assert.equal(sent[1]!.message.text, 'Hourly check');
 });
@@ -378,4 +378,29 @@ test('"Run now" on an overdue schedule is its run, and a paused one stays paused
     },
     {...paused, lastRunAt: now.t},
   ]);
+});
+
+test('a schedule moved while its turn starts still runs at its new time', async () => {
+  const now = {t: NINE};
+  let started!: () => void;
+  const routines = await ThreadRoutines.open({
+    documents: new MemoryDocuments(),
+    busy: () => false,
+    send: () => new Promise<void>(resolve => (started = resolve)),
+    changed: () => {},
+    now: () => now.t,
+  });
+
+  const input = (time: string) => ({
+    prompt: 'Ping me',
+    schedule: {kind: 'once', date: '2026-03-10', time} as const,
+  });
+
+  const {id, nextRunAt} = routines.save('t1', input('09:30'));
+  now.t = nextRunAt!;
+  const tick = routines.tick();
+  const moved = routines.save('t1', {id, ...input('11:00')});
+  started();
+  await tick;
+  assert.deepEqual(routines.list('t1'), [moved]);
 });
