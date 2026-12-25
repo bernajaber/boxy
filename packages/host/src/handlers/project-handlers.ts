@@ -1,6 +1,5 @@
 import {createHash} from 'node:crypto';
 import {mkdirSync, realpathSync} from 'node:fs';
-import {rm} from 'node:fs/promises';
 import path from 'node:path';
 
 import {memoryScopeKey} from '@n8n-werk/protocol';
@@ -19,10 +18,12 @@ import {
   flushGroupMemoryCleanup,
   queueGroupMemoryCleanup,
 } from '../memory/long-term-memory';
+import type {StoredWorktree} from '../sources';
 import type {WorkspaceStore} from '../stores/workspace-store';
 import {destroyThread, pruneThreadDrafts} from '../threads/archive-purge';
 import {threadOwnSettings} from '../threads/thread-defaults';
 import {listProjectThreadsView} from '../views/workspace';
+import {removeCleanWorktree} from '../worktrees/remove-clean';
 
 type ProjectHandlers = Pick<
   Handlers,
@@ -452,36 +453,47 @@ export function projectHandlers(ctx: AppContext): ProjectHandlers {
         });
       }
 
-      if (project?.worktrees?.length) {
-        const resolveReal = (p: string) => {
-          try {
-            return realpathSync(p);
-          } catch {
-            return path.resolve(p);
-          }
-        };
-
-        const worktreesRoot = resolveReal(
-          path.join(ctx.env.dataDir, 'worktrees'),
-        );
-
-        for (const wt of project.worktrees) {
-          if ((wt.placement ?? 'local') !== 'local') continue;
-
-          for (const repo of wt.repos) {
-            const target = resolveReal(repo.path);
-
-            if (target.startsWith(worktreesRoot + path.sep)) {
-              void rm(target, {recursive: true, force: true}).catch(() => {});
-            }
-          }
-        }
-      }
-
       ctx.places?.closeProject(id);
       ctx.terminals.closeProject(id);
+      // After its tabs, shells and threads were told to stop, so they don't write to what's being deleted.
+      void removeProjectWorktrees(ctx, project?.worktrees ?? []);
       if (wasActive) ctx.activate(store.activeProjectId, null);
       else ctx.broadcastWorkspace();
     },
   };
+}
+
+/**
+ * Deletes a deleted project's worktrees from the data folder. Stays: one added from disk, which isn't n8n Werk's to
+ * delete, one another project works in, and one with work that would be lost.
+ */
+async function removeProjectWorktrees(
+  ctx: AppContext,
+  worktrees: readonly StoredWorktree[],
+): Promise<void> {
+  const resolveReal = (p: string) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+
+  const root = resolveReal(path.join(ctx.env.dataDir, 'worktrees'));
+  const inUse = new Set(
+    ctx.store.projects
+      .flatMap(p => p.worktrees ?? [])
+      .flatMap(wt => wt.repos.map(repo => resolveReal(repo.path))),
+  );
+
+  for (const wt of worktrees) {
+    if ((wt.placement ?? 'local') !== 'local' || wt.adopted) continue;
+
+    for (const repo of wt.repos) {
+      const target = resolveReal(repo.path);
+      if (!target.startsWith(root + path.sep) || inUse.has(target)) continue;
+      if (!(await removeCleanWorktree(repo.repoRoot, target)))
+        console.warn(`Kept the worktree of a deleted project: ${target}`);
+    }
+  }
 }

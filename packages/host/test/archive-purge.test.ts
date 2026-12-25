@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {
   existsSync,
@@ -659,7 +660,87 @@ describe('archived thread auto-purge', () => {
     }
   });
 
-  it('deleteProject cleans up cloud blobs, drafts, and local worktree dirs', async () => {
+  it('deleteProject deletes only its own worktrees, and only when no work is lost', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'loop-delete-worktrees-'));
+    const dataDir = join(root, 'data');
+    const repo = join(root, 'app');
+    mkdirSync(dataDir, {recursive: true});
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync(
+        'git',
+        ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args],
+        {
+          cwd,
+          encoding: 'utf8',
+        },
+      );
+
+    execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'init');
+
+    const host = await createHost({
+      env: testEnv(dataDir),
+      loadCatalog: false,
+      storage: memoryStorage(),
+    });
+
+    try {
+      const {store} = host.context;
+      const project = store.createProject({name: 'Doomed', sources: []});
+      const other = store.createProject({name: 'Stays', sources: []});
+      const at = (id: string) =>
+        join(dataDir, 'worktrees', project.id, id, 'app');
+
+      const add = (id: string, extra: {adopted?: true} = {}) => {
+        git(repo, 'worktree', 'add', '-q', '-b', id, at(id));
+        const repos = [
+          {repoRoot: repo, path: at(id), branch: id, baseBranch: 'main'},
+        ];
+
+        store.addWorktree(project.id, {id, createdAt: 1, repos, ...extra});
+
+        return repos;
+      };
+
+      add('dirty');
+      writeFileSync(join(at('dirty'), 'new.txt'), 'only copy');
+      add('detached');
+      git(at('detached'), 'checkout', '-q', '--detach');
+      git(at('detached'), 'commit', '-q', '--allow-empty', '-m', 'no branch');
+      add('merging');
+      git(at('merging'), 'commit', '-q', '--allow-empty', '-m', 'ahead');
+      git(repo, 'commit', '-q', '--allow-empty', '-m', 'main moves on');
+      git(at('merging'), 'merge', '-q', '--no-commit', '--no-ff', 'main');
+      add('adopted', {adopted: true});
+      store.addWorktree(other.id, {
+        id: 'shared-there',
+        createdAt: 1,
+        repos: add('shared'),
+      });
+
+      // Last, so that it's gone only once the others were looked at.
+      add('clean');
+
+      host.handlers.deleteProject(project.id);
+      for (let i = 0; i < 100 && existsSync(at('clean')); i++)
+        await new Promise(resolve => setTimeout(resolve, 50));
+
+      assert.deepEqual(
+        ['clean', 'dirty', 'detached', 'merging', 'adopted', 'shared'].filter(
+          id => existsSync(at(id)),
+        ),
+        ['dirty', 'detached', 'merging', 'adopted', 'shared'],
+      );
+
+      assert.ok(existsSync(join(at('dirty'), 'new.txt')));
+      assert.doesNotMatch(git(repo, 'worktree', 'list'), /\[clean\]/);
+    } finally {
+      await host.dispose();
+      await rm(root, {recursive: true, force: true});
+    }
+  });
+
+  it('deleteProject cleans up cloud blobs, and drafts', async () => {
     const root = await mkdtemp(join(tmpdir(), 'loop-delete-project-'));
     const dataDir = join(root, 'data');
     mkdirSync(dataDir, {recursive: true});
@@ -677,20 +758,6 @@ describe('archived thread auto-purge', () => {
       const {store} = host.context;
       const project = store.createProject({name: 'Doomed', sources: []});
       const thread = store.createThread(project.id, 'Child');
-      const wtDir = join(dataDir, 'worktrees', project.id, 'wt-1');
-      mkdirSync(wtDir, {recursive: true});
-      store.addWorktree(project.id, {
-        id: 'wt-1',
-        createdAt: 1,
-        repos: [
-          {
-            repoRoot: root,
-            path: wtDir,
-            branch: 'feat/doomed',
-            baseBranch: 'main',
-          },
-        ],
-      });
 
       await blobs.put(`threads/${thread.id}/shot.png`, Buffer.from('png'));
       await host.context.storage.documents.write(
@@ -710,7 +777,6 @@ describe('archived thread auto-purge', () => {
         );
       });
 
-      assert.equal(existsSync(wtDir), false);
       assert.deepEqual(await blobs.list(`threads/${thread.id}`), []);
 
       const viewState = JSON.parse(
