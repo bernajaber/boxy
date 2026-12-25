@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
-import {mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
@@ -459,6 +465,32 @@ test('a save from another copy of the app is picked up, keeping what this copy h
   await mine.refresh();
   assert.ok(mine.thread(made.id));
   assert.equal(mine.activeThreadId, open.id);
+});
+
+test('a thread that another copy deleted is closed here when a failed save of it is retried', async t => {
+  t.mock.method(console, 'error', () => {});
+  const {dataDir, folder} = fresh();
+  t.after(() => chmodSync(dataDir, 0o700));
+  const mine = await WorkspaceStore.open(folder, dataDir);
+  const projectId = mine.projects[0]!.id;
+  const open = mine.createThread(projectId, 'open here');
+  mine.setActive(projectId, open.id);
+  await mine.flush();
+
+  chmodSync(dataDir, 0o500);
+  mine.updateThread(open.id, {title: 'renamed'});
+  await mine.flush();
+  chmodSync(dataDir, 0o700);
+
+  const other = await WorkspaceStore.open(null, dataDir);
+  await other.deleteThread(open.id);
+  await other.flush();
+  const file = path.join(dataDir, 'workspace.json');
+  writeFileSync(file, readFileSync(file));
+
+  await mine.flush();
+  assert.equal(mine.thread(open.id), undefined);
+  assert.equal(mine.activeThreadId, null);
 });
 
 test('migrating v4 -> v5 appends Prepare PR and gates Proof on legacy 3-stage preset boards only', () => {

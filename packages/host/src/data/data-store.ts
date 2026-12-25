@@ -93,6 +93,8 @@ export class DataStore {
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private retryMs = FIRST_RETRY_MS;
   private stopped = false;
+  /** Called after a retry took in what another copy of the app saved. */
+  onRetryReload: () => void = () => {};
   private batchDepth = 0;
   private batchDirty = false;
   private batchFullScan = false;
@@ -341,16 +343,20 @@ export class DataStore {
 
   /** Reading a kind again queues its failed writes. A backend that can't be read is down, and isn't written to. */
   private async retryUnsaved(): Promise<void> {
+    let changed = false;
+
     for (const {kind} of this.specs) {
       if (this.stopped || !this.unsaved.has(kind)) continue;
 
       try {
-        await this.reload(kind);
+        if ((await this.reload(kind)).length > 0) changed = true;
       } catch (err) {
         console.error(`DataStore couldn't retry saving ${kind}:`, err);
         this.scheduleRetry();
       }
     }
+
+    if (changed) this.onRetryReload();
   }
 
   /**

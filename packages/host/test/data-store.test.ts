@@ -612,11 +612,21 @@ test('workspace.json: failed saves are tried again, but not over what another co
   };
 
   chmodSync(dir, 0o500);
-  mine.replace('projects', projects().slice(0, 3));
+  mine.replace('projects', [
+    ...projects().slice(0, 3),
+    {id: 'new', name: 'new', sources: []},
+  ]);
+
   for (const p of projects()) p.name = 'mine';
   mine.commit();
   await mine.flush();
-  assert.equal((await open()).records('projects').length, 4);
+  await mine.flush();
+  assert.deepEqual(names((await file.load('projects')) as Item[]), [
+    'a',
+    'b',
+    'c',
+    'gone',
+  ]);
 
   chmodSync(dir, 0o700);
   await saveElsewhere(1);
@@ -632,7 +642,7 @@ test('workspace.json: failed saves are tried again, but not over what another co
 
   await mine.flush();
   await mine.flush();
-  const expected = ['mine', 'theirs', 'theirs'];
+  const expected = ['mine', 'theirs', 'theirs', 'mine'];
   assert.deepEqual(names((await open()).records<Item>('projects')), expected);
   assert.deepEqual(names(projects()), expected);
 });

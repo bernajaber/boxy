@@ -32,7 +32,7 @@ export class WorkspaceRecords {
   readonly store: DataStore;
   readonly data: WorkspaceData;
 
-  /** Called after `refresh` took in another copy's save, to check what's open still exists. */
+  /** Called after `refresh` or a retried save took in another copy's save, to check what's open still exists. */
   onReload: () => void = () => {};
 
   private constructor(
@@ -42,6 +42,7 @@ export class WorkspaceRecords {
     store: DataStore,
   ) {
     this.store = store;
+    store.onRetryReload = () => this.onReload();
     this.data = this.view();
   }
 
