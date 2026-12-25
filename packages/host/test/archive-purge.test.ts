@@ -26,6 +26,7 @@ import {
   importSyncMeta,
 } from '../src/data/sync.ts';
 import {passthroughImages, type HostEnv} from '../src/env.ts';
+import {GitLocks} from '../src/git/git-locks.ts';
 import {plainCipher} from '../src/key-cipher.ts';
 import {
   ARCHIVE_RETENTION_MS,
@@ -756,6 +757,61 @@ describe('archived thread auto-purge', () => {
 
       assert.ok(existsSync(join(at('dirty'), 'new.txt')));
       assert.doesNotMatch(git(repo, 'worktree', 'list'), /\[clean\]/);
+    } finally {
+      await host.dispose();
+      await rm(root, {recursive: true, force: true});
+    }
+  });
+
+  it('deleteProject waits for a worktree operation that is under way, and neither blocks the other', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'loop-delete-locks-'));
+    const dataDir = join(root, 'data');
+    const repo = join(root, 'app');
+    mkdirSync(dataDir, {recursive: true});
+    execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+
+    const host = await createHost({
+      env: testEnv(dataDir),
+      loadCatalog: false,
+      storage: memoryStorage(),
+    });
+
+    try {
+      const {gitLocks, store} = host.context;
+      const project = store.createProject({name: 'Busy', sources: []});
+      const path = join(dataDir, 'worktrees', project.id, 'wt', 'app');
+      store.addWorktree(project.id, {
+        id: 'wt',
+        createdAt: 1,
+        repos: [{repoRoot: repo, path, branch: 'wt', baseBranch: 'main'}],
+      });
+
+      // It has the project's lock, and asks for the repository's once it knows which ones it needs.
+      let resolved = () => {};
+
+      const roots = new Promise<void>(resolve => (resolved = resolve));
+      const operation = gitLocks.exclusive(
+        GitLocks.project(project.id, 'local'),
+        async () => {
+          await roots;
+
+          return [GitLocks.repo(repo)];
+        },
+        async () => 'done',
+      );
+
+      host.handlers.deleteProject(project.id);
+      await new Promise(resolve => setTimeout(resolve, 50));
+      resolved();
+
+      const stuck = new Promise(resolve => {
+        setTimeout(() => resolve('stuck'), 3_000).unref();
+      });
+
+      assert.equal(await Promise.race([operation, stuck]), 'done');
+      for (let i = 0; i < 100 && gitLocks.anyBusy(); i++)
+        await new Promise(resolve => setTimeout(resolve, 25));
+      assert.equal(gitLocks.anyBusy(), false);
     } finally {
       await host.dispose();
       await rm(root, {recursive: true, force: true});

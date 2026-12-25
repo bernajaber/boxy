@@ -75,12 +75,10 @@ export async function removeProjectWorktrees(
     const paths = await pathsOf([wt]);
     if (!paths.every(path => path.startsWith(root + sep))) continue;
 
-    await ctx.gitLocks.run(
-      [
-        GitLocks.project(projectId, 'local'),
-        ...wt.repos.map(repo => GitLocks.repo(repo.repoRoot)),
-        ...paths.map(GitLocks.repo),
-      ],
+    await ctx.gitLocks.exclusive(
+      GitLocks.project(projectId, 'local'),
+      async () =>
+        [...wt.repos.map(repo => repo.repoRoot), ...paths].map(GitLocks.repo),
       async () => {
         const clean = await Promise.all(paths.map(p => isCleanWorktree(p, g)));
 
@@ -105,6 +103,7 @@ export async function removeProjectWorktrees(
             .git(repo.repoRoot, ['worktree', 'remove', paths[i]!])
             .catch(err => console.warn(`Kept ${paths[i]}:`, err));
       },
+      true,
     );
   }
 }
