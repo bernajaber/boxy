@@ -82,6 +82,10 @@ const SED_FLAGS = new Set(
   ),
 );
 
+// A regex whose [...] sets are all closed, holding no other bracket than a leading ] and those of a class like [:alpha:].
+const SED_REGEX =
+  /^(?:[^[\\]|\\[^]|\[(?:\^?\]|(?!\^?\]))(?:\[:[a-z]+:\]|\\[^[\]]|[^[\]\\])*\])*$/;
+
 // Read-only curl options (HTTP GET/HEAD to stdout; no file writes, request bodies, config files or credentials).
 const CURL_FLAGS = new Set(
   '--silent --show-error --location --include --head --fail --fail-with-body --verbose --insecure --globoff --ipv4 --ipv6 --no-buffer --compressed --http1.1 --http2 --no-progress-meter --get'.split(
@@ -423,6 +427,8 @@ function isReadOnlySed(args: string[]): boolean {
 
     if (!a.startsWith('-') || a === '-') opts.rest.push(a);
     else if (
+      // BSD sed reads no options after the first operand: its script in `sed 'w x' -e p` is `w x`.
+      opts.rest.length ||
       !(a.startsWith('--') ? sedLongOption : sedShortOptions)(a, opts, next)
     )
       return false;
@@ -457,7 +463,10 @@ function sedLongOption(
   return true;
 }
 
-/** A cluster of sed's short options like `-nE` or `-ne 'p'`; false for -i, -f or one that isn't known. */
+/**
+ * A cluster of sed's short options like `-nE` or `-ne 'p'`; false for -i, -f or one that isn't known, and for -l, which
+ * takes a value in GNU sed but not in BSD sed.
+ */
 function sedShortOptions(
   a: string,
   opts: SedOptions,
@@ -466,9 +475,8 @@ function sedShortOptions(
   for (let j = 1; j < a.length; j++) {
     const flag = a[j] ?? '';
 
-    if (flag === 'e' || flag === 'l') {
-      const value = a.slice(j + 1) || next();
-      if (flag === 'e') opts.scripts.push(value);
+    if (flag === 'e') {
+      opts.scripts.push(a.slice(j + 1) || next());
 
       return true;
     }
@@ -479,17 +487,29 @@ function sedShortOptions(
   return true;
 }
 
-/** A sed script with no command that writes a file or runs one. Anything it can't follow counts as unsafe. */
+/**
+ * A sed script with no command that writes a file or runs one. Anything it can't follow counts as unsafe: that goes for
+ * what spans lines too (a pattern with a line break, the text of a, i and c), as BSD and GNU sed end it differently.
+ */
 function sedScriptReads(s: string): boolean {
   let i = 0;
 
-  // Moves past text ending at an unescaped `delim`, `i` starting just after the opening one.
+  // Moves past text on this line ending at an unescaped `delim`, `i` starting just after the opening one.
   const past = (delim: string): boolean => {
+    const start = i;
     while (i < s.length && s[i] !== delim) i += s[i] === '\\' ? 2 : 1;
     if (i >= s.length) return false;
     i++;
 
-    return true;
+    return !s.slice(start, i).includes('\n');
+  };
+
+  // BSD sed reads a delimiter inside [...] as part of the set, GNU sed as the regex's end. Only sets that both read the
+  // same way are followed.
+  const pastRegex = (delim: string): boolean => {
+    const start = i;
+
+    return past(delim) && SED_REGEX.test(s.slice(start, i - 1));
   };
 
   const toLineEnd = (also = '') => {
@@ -506,16 +526,16 @@ function sedScriptReads(s: string): boolean {
       // An address: /re/ or \cREc, maybe followed by I or M.
       if (c === '\\') i++;
       const delim = s[i++];
-      if (!delim || !past(delim)) return false;
+      if (!delim || !pastRegex(delim)) return false;
       while (s[i] === 'I' || s[i] === 'M') i++;
     } else if (c === 's' || c === 'y') {
       const delim = s[++i];
       if (!delim || delim === '\\' || delim === '\n') return false;
       i++;
-      if (!past(delim) || !past(delim)) return false;
+      if (!(c === 's' ? pastRegex : past)(delim) || !past(delim)) return false;
 
-      // The s command's flags; `w file` writes and `e` runs the pattern space.
-      while (c === 's' && /\w/.test(s[i] ?? '')) {
+      // The s command's flags, maybe with spaces between; `w file` writes and `e` runs the pattern space.
+      while (c === 's' && /\w|[^\S\n]/.test(s[i] ?? '')) {
         if (s[i] === 'w' || s[i] === 'e') return false;
         i++;
       }
@@ -523,16 +543,11 @@ function sedScriptReads(s: string): boolean {
       // A file to read or a comment: always ends at the newline (a trailing \ never escapes it).
       i++;
       toLineEnd();
-    } else if ('aic'.includes(c)) {
-      // Text commands: a trailing \ can continue onto the next line differently across BSD/GNU sed, so treat it as unsafe.
-      i++;
-      toLineEnd();
-      if (s[i] === '\n' && s[i - 1] === '\\') return false;
     } else if ('btT:v'.includes(c)) {
       i++;
       toLineEnd(';}');
     } else {
-      // w, W and e write or run something; anything else is unknown.
+      // w, W and e write or run something, and a, i and c take text; anything else is unknown.
       return false;
     }
   }
@@ -589,11 +604,12 @@ function curlLongOption(
   const value = inline ?? next();
   if (!value) return false;
   if (name === '--request') return CURL_READ_METHODS.has(value.toUpperCase());
-  if (name === '--header' || name === '--write-out')
-    return !value.startsWith('@');
+  if (name === '--header') return !value.startsWith('@');
+  if (name === '--write-out') return isPlainWriteOut(value);
 
   if (name === '--url') {
-    if (!isCurlHttpUrl(value)) return false;
+    // From curl 8.13, `--url @file` reads URLs from a file and saves each one.
+    if (value.startsWith('@') || !isCurlHttpUrl(value)) return false;
     state.urls++;
   }
 
@@ -616,7 +632,8 @@ function curlShortOptions(
       if (!value) return false;
       if (flag === 'X') return CURL_READ_METHODS.has(value.toUpperCase());
       if (flag === 'o') return value === '/dev/null';
-      if (flag === 'H' || flag === 'w') return !value.startsWith('@');
+      if (flag === 'H') return !value.startsWith('@');
+      if (flag === 'w') return isPlainWriteOut(value);
 
       return true;
     }
@@ -625,6 +642,11 @@ function curlShortOptions(
   }
 
   return true;
+}
+
+/** A curl --write-out format that only prints: not one read from a file, nor with `%output{file}`, which writes one. */
+function isPlainWriteOut(format: string): boolean {
+  return !format.startsWith('@') && !format.includes('%output');
 }
 
 function isCurlHttpUrl(url: string): boolean {

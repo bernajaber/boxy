@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import {describe, test} from 'node:test';
 
-import type {
-  AutoApprovalDecision,
-  Middleware,
-  ModelConfig,
+import {
+  type AutoApprovalDecision,
+  decideExec,
+  type Middleware,
+  type ModelConfig,
 } from '@n8n-werk/core';
+import {MockLanguageModelV4} from 'ai/test';
 
 import {createAutoGate} from '../src/auto-gate.ts';
 import {decisionThreadModel} from '../src/thread-model.ts';
@@ -27,6 +29,43 @@ function makeCall(overrides: Partial<ToolCallInfo> = {}): ToolCallInfo {
     ...overrides,
   };
 }
+
+/** A small model that asks when the action it's shown matches `risky`, and counts the times it was asked. */
+function judge(risky: RegExp) {
+  const model = new MockLanguageModelV4({
+    doGenerate: async ({prompt}) => {
+      const action = JSON.stringify(prompt.filter(m => m.role === 'user'));
+      const decision = risky.test(action) ? 'ask' : 'allow';
+
+      return {
+        content: [{type: 'text', text: JSON.stringify({decision, reason: ''})}],
+        finishReason: {unified: 'stop', raw: 'stop'},
+        usage: {
+          inputTokens: {total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0},
+          outputTokens: {total: 1, text: 1, reasoning: 0},
+        },
+        warnings: [],
+      };
+    },
+  });
+
+  return {
+    calls: model.doGenerateCalls,
+    mw: createAutoGate({
+      resolveSmall: () => ({model, providerOptions: undefined}),
+    }),
+  };
+}
+
+const execGate = (command: string): Gate => ({
+  decision: decideExec('auto', command),
+  action: {kind: 'exec', command},
+});
+
+const mcpGate = (input: unknown): Gate => ({
+  decision: 'allow',
+  action: {kind: 'mcp', server: 'browser', tool: 'browser_run', input},
+});
 
 describe('createAutoGate', () => {
   test('skips non-auto policies without calling the classifier', async () => {
@@ -242,6 +281,51 @@ describe('createAutoGate', () => {
     });
 
     assert.equal(calls, 3);
+  });
+
+  test('the risky end of a long command or call is judged too', async () => {
+    const {mw} = judge(/gh pr merge|git push|Pay/);
+    const notes = `cat > notes <<'EOF'\n${'line of notes\n'.repeat(200)}EOF\n`;
+
+    for (const [gate, decision] of [
+      [execGate(`${notes}git push`), 'ask'],
+      [execGate(`${notes}gh pr merge 1`), 'ask'],
+      [execGate(`${notes}pnpm test`), 'allow'],
+      [mcpGate({script: `${'//\n'.repeat(900)}click('Pay')`}), 'ask'],
+      [mcpGate({script: `${'//\n'.repeat(900)}page.read()`}), 'allow'],
+    ] as const)
+      assert.equal((await mw.gate!(makeCall(), gate))?.decision, decision);
+  });
+
+  test('an action too long to judge whole is asked about, without a guess from its start', async () => {
+    const {mw, calls} = judge(/nothing/);
+    const long = 'x'.repeat(50_000);
+
+    for (const gate of [
+      execGate(`echo ${long}; gh pr merge 1`),
+      mcpGate({text: long}),
+    ]) {
+      const out = await mw.gate!(makeCall(), gate);
+      assert.equal(out?.decision, 'ask');
+      assert.match(
+        out && 'reason' in out.action ? (out.action.reason ?? '') : '',
+        /too long/i,
+      );
+    }
+
+    assert.equal(calls.length, 0);
+  });
+
+  test('an allowed call says nothing about another that only starts the same', async () => {
+    const {mw, calls} = judge(/Pay/);
+    const start = '// open the page\n'.repeat(40);
+    const read = mcpGate({script: `${start}page.read()`});
+    const pay = mcpGate({script: `${start}page.clickText('Pay')`});
+
+    assert.equal((await mw.gate!(makeCall(), read))?.decision, 'allow');
+    assert.equal((await mw.gate!(makeCall(), pay))?.decision, 'ask');
+    assert.equal((await mw.gate!(makeCall(), read))?.decision, 'allow');
+    assert.equal(calls.length, 2);
   });
 
   test('falls back safely when model is missing or classifier throws', async () => {

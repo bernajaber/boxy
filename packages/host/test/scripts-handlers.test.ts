@@ -293,13 +293,13 @@ test('runHooksForTrigger queues burst events FIFO without killing in-flight hook
 async function scriptSetup() {
   const dir = mkdtempSync(join(tmpdir(), 'loop-scripts-stop-'));
   const store = await WorkspaceStore.open(null, join(dir, 'data'));
-  const project = store.createProject({
+  const project = store.createWorkspace({
     name: 'Stop Project',
     sources: [{kind: 'folder', path: dir}],
   });
 
   const place: Place = {
-    projectId: project.id,
+    workspaceId: project.id,
     worktreeId: null,
     placement: 'local',
   };

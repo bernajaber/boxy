@@ -33,6 +33,8 @@ export const PendingAction = z.discriminatedUnion('kind', [
     reason: z.string().optional(),
     /** Run without the sandbox, with the user's full permissions, because the sandbox blocked it. */
     outsideSandbox: z.boolean().optional(),
+    /** Let through unasked because it only reads, so it runs with the sandbox refusing writes to the workspace too. */
+    readOnly: z.boolean().optional(),
   }),
   z.object({kind: z.literal('write'), path: z.string(), preview: z.string()}),
   z.object({

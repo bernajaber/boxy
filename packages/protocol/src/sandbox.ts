@@ -12,6 +12,8 @@ export interface ExecOptions {
   onChunk?: (chunk: string) => void;
   /** Runs without OS isolation, with the user's full permissions. Only for commands the user approved running so. */
   unsandboxed?: boolean;
+  /** Refuses writes to the workspace and caches too, where the OS isolation can: Seatbelt only, for now. */
+  readOnly?: boolean;
 }
 
 export interface ExecResult {

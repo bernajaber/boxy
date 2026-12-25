@@ -438,6 +438,7 @@ export class LocalSandbox implements Sandbox {
               const [file, args, env] = this.buildCommand(
                 command,
                 sandboxed && this.backend === 'seatbelt',
+                opts.readOnly,
               );
 
               return spawn(file, args, {
@@ -512,6 +513,7 @@ export class LocalSandbox implements Sandbox {
   private buildCommand(
     command: string,
     sandboxed: boolean,
+    readOnly?: boolean,
   ): [string, string[], NodeJS.ProcessEnv] {
     const env = commandEnv(process.env);
 
@@ -542,6 +544,7 @@ export class LocalSandbox implements Sandbox {
         command,
         [...this.mounts, ...[...this.allowed].map(d => ({name: d, path: d}))],
         this.network,
+        readOnly,
       ),
       env,
     ];

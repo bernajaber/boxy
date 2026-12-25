@@ -54,6 +54,7 @@ export interface StartJob {
   command: string;
   cwd?: string;
   unsandboxed?: boolean;
+  readOnly?: boolean;
   /** True when the caller is explicitly starting a background job (checked against MAX_RUNNING_JOBS). */
   background?: boolean;
   /** Gets its output while its call is still running; after that it goes to the thread as `tool.output`. */
@@ -153,6 +154,7 @@ export class Job {
         signal: this.abort.signal,
         onChunk,
         ...(opts.unsandboxed && {unsandboxed: true}),
+        ...(opts.readOnly && {readOnly: true}),
       })
       .then(
         r => {
