@@ -312,7 +312,8 @@ function gitIgnored(dir: string, names: string[]): Promise<Set<string>> {
             'check-ignore',
             '--stdin',
           ]
-        : ['check-ignore', '--stdin'],
+        : // The folder may be in a repository that an agent made, whose config names a program here.
+          ['-c', 'core.fsmonitor=false', 'check-ignore', '--stdin'],
       {
         ...(wsl ? {} : {cwd: dir}),
         stdio: ['pipe', 'pipe', 'ignore'],
