@@ -1064,6 +1064,14 @@ export class AppContext {
           );
         }
       },
+      onTurnStopped: (threadId, withdrawn) => {
+        this.todos?.onThreadChanged(threadId);
+        if (withdrawn) return;
+        void this.snapshots?.request(threadId);
+        // Stopped to send it a message right away, it carries on with that: not an ending anyone waits for.
+        if (!this.queue.list(threadId).some(m => m.interrupting))
+          this.loopEvents.turnFinished(threadId);
+      },
       onAttention: threadId => {
         if (store.thread(threadId)?.reviewOf) return;
         if (this.attention.markUnread(threadId)) this.broadcastWorkspace();

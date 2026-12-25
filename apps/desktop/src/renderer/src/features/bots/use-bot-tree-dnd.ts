@@ -379,6 +379,12 @@ export function useBotTreeDnd(
 
     function up(e: PointerEvent) {
       if (pointerId !== e.pointerId) return;
+      // Before the cleanup, which forgets the drop shown: inside its slot, that is the one meant.
+      const drop =
+        active && !cancelled
+          ? resolveDrop(id, e.clientX, e.clientY, descendants)
+          : null;
+
       cleanup();
       if (!active) return;
 
@@ -389,14 +395,6 @@ export function useBotTreeDnd(
 
       window.addEventListener('click', swallow, {once: true, capture: true});
       setTimeout(() => window.removeEventListener('click', swallow, true), 0);
-
-      if (cancelled) {
-        setDrag(null);
-
-        return;
-      }
-
-      const drop = resolveDrop(id, e.clientX, e.clientY, descendants);
 
       if (drop?.valid && !drop.noop) {
         snapshot();
