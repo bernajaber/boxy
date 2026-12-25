@@ -211,7 +211,6 @@ export class ApprovalFlow {
       ? await def.policy.approval(input, policyCtx)
       : null;
 
-    info.signal.throwIfAborted();
     const rules = opts.permissions?.rules() ?? [];
     const ownRuled = own && rules.length ? checkRules(rules, own.action) : null;
     const ownEscalated =
@@ -419,9 +418,9 @@ export class ApprovalFlow {
     own = false,
   ): Promise<ApprovalOutcome> {
     const {opts} = this.host;
-    if (opts.askApproval) return opts.askApproval(gate, callId, signal);
     if (signal?.aborted)
       return Promise.resolve({approved: false, note: 'Cancelled'});
+    if (opts.askApproval) return opts.askApproval(gate, callId, signal);
     const question = own && gate.action.kind === 'question';
 
     // The user already wrote to the agent, which hasn't read it yet: the questions may be answered there.
