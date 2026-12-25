@@ -56,6 +56,7 @@ const ALLOWED: Record<string, string> = {
   'git/git-host.ts': 'git',
   'git/git-locks.ts': 'git',
   'git/ref-cache.ts': 'git',
+  'git/scratch-index.ts': 'git',
   'git/thread-commit.ts': 'git',
   'git/thread-git/local.ts': 'git',
   'triggers/git-commit-watch.ts':

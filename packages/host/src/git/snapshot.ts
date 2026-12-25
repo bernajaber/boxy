@@ -1,6 +1,7 @@
 import {join} from 'node:path/posix';
 
 import {type GitHost, localGit, tryGit} from './git-host.ts';
+import {keepKnownFiles} from './scratch-index.ts';
 
 /** Files that commonly hold secrets: never put in a snapshot, even when git doesn't ignore them. */
 export const SECRET_EXCLUDES = [
@@ -124,6 +125,8 @@ export async function snapshotThread({
 
   try {
     await git(root, ['read-tree', base], index);
+    // The real index is only within reach on this computer.
+    if (host === localGit) await keepKnownFiles(tmp, root, base);
     await git(root, ['add', '--all', '--', '.', ...pathspecs(exclude)], index);
 
     const tree = await git(root, ['write-tree'], index);

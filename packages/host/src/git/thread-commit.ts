@@ -20,6 +20,7 @@ import {locateFile} from '../locate-file';
 import {mapLimit} from '../map-limit';
 import {git} from './git';
 import {localGitWithInput} from './git-host';
+import {keepKnownFiles} from './scratch-index';
 
 /** Takes the paths given to git as names, not patterns: `[id].tsx` must not also match `i.tsx`. */
 const LITERAL = '--literal-pathspecs';
@@ -630,6 +631,8 @@ export async function commitFiles(
         'The repository is in the middle of a merge. Finish the merge instead, so it keeps all of its changes.',
       );
 
+    // Otherwise `git commit` hashes every file in the repository to see which ones changed.
+    await keepKnownFiles(index, root, tree);
     await git(root, ['commit', '-q', '-m', message], env);
   } finally {
     rmSync(index, {force: true});
