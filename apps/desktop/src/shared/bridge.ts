@@ -2,7 +2,7 @@ import type {FeatureFlagId} from '@n8n-werk/protocol';
 
 /**
  * What Electron main and the server process (`src/server`) say to each other over the utility process's own channel,
- * as `RpcPeer` calls and pushes. The server asks main for what needs Electron (dialogs, notifications, `nativeImage`,
+ * as `RpcPeer` calls and pushes. The server asks main for what needs Electron (dialogs, notifications,
  * the built-in browser, hidden windows); main tells the server about the window and asks it about running work.
  */
 
@@ -39,8 +39,6 @@ const MAIN_BRIDGE_CALLS = [
   'takeDevHubImport',
   'openInBrowser',
   'inspectPage',
-  'downscale',
-  'dataUrl',
   /** `(threadId, method, args)`: a `BrowserControl` method on that thread's browser. */
   'browser',
 ] as const;

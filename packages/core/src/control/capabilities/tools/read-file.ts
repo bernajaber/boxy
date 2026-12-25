@@ -1,5 +1,6 @@
 import {z} from 'zod';
 
+import {withFileLock} from '../../../execution/file-lock.ts';
 import type {Sandbox} from '../../../execution/sandbox.ts';
 import {INLINE_CHARS, isToolOutput} from '../../../execution/tool-output.ts';
 import {
@@ -39,12 +40,14 @@ export const readFile = toolFromDef({
     limit: z.number().int().min(1).max(MAX_READ_LINES).optional(),
   }),
   files: ({path}) => [path],
-  async run({path: p, offset = 1, limit}, {sandbox, reviewProfile}) {
+  async run({path: p, offset = 1, limit}, {sandbox, signal, reviewProfile}) {
     // Large tool outputs are saved outside the workspace; their notes point here to page through them.
     const saved = await isToolOutput(p, sandbox.toolOutputFiles);
     const read = saved
       ? {text: await sandbox.readAbsolute(p)}
-      : await readWorkspaceFile(sandbox, p);
+      : await withFileLock(sandbox.resolve(p), signal, () =>
+          readWorkspaceFile(sandbox, p),
+        );
 
     if ('result' in read) return read.result;
 

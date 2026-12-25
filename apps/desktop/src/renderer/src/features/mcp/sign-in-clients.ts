@@ -1,7 +1,10 @@
 import type {McpRequest, McpSignInClient, McpView} from '@n8n-werk/protocol';
 
-/** The clients from the n8n sign-in file the host has, and how to import the file. */
+/** The clients the host can sign in with, and how to import a file with more. */
 export interface SignInFile {
+  /** Ready to sign in with: imported, or n8n's own. */
+  available: McpSignInClient[];
+  /** From a file the user imported. */
   imported: McpSignInClient[];
   /** Sends the file's contents to the host; throws when it isn't a sign-in file. */
   import: (file: string) => Promise<void>;
@@ -13,18 +16,23 @@ export function signInFileOf(
   send: (req: McpRequest) => Promise<void>,
 ): SignInFile {
   return {
-    imported: view.clients,
+    available: view.clients,
+    // Hosts from before this field don't say.
+    imported: view.importedClients ?? [],
     import: file => send({type: 'mcp.importClients', file}),
   };
 }
 
 export type N8nOnlyClient = 'google' | 'slack';
 
-/** Built-in OAuth clients whose apps are not yet verified/published for external users. */
+/** Built-in OAuth clients whose apps are not yet verified/published for external users. An imported one is the user's. */
 export function isN8nOnlyClient(
   client: McpSignInClient | undefined,
+  imported: readonly McpSignInClient[] = [],
 ): client is N8nOnlyClient {
-  return client === 'google' || client === 'slack';
+  return (
+    (client === 'google' || client === 'slack') && !imported.includes(client)
+  );
 }
 
 /**
@@ -38,10 +46,10 @@ export const GITHUB_INSTALL_URL =
 export function signInNote(client: McpSignInClient, name: string): string {
   switch (client) {
     case 'google':
-      return "Once it's added, sign in with your n8n Google account. One sign-in covers Gmail, Drive, Calendar, Docs and Sheets.";
+      return "Once it's added, sign in with your Google account. One sign-in covers Gmail, Drive, Calendar, Docs and Sheets.";
     case 'github':
       return "Once it's added, sign in with your GitHub account, then choose the repositories it can use.";
     default:
-      return `Once it's added, sign in to ${name} with your n8n account.`;
+      return `Once it's added, sign in to ${name} with your account.`;
   }
 }

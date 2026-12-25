@@ -401,7 +401,6 @@ export function MainPage(props: Props): ReactNode {
           hourlyError={props.usage.hourlyError}
           workspace={workspace}
           bots={props.bots?.bots ?? []}
-          settings={settings}
           onClose={() => nav.uncover('usage')}
           onOpenThread={id => {
             nav.uncover('usage');

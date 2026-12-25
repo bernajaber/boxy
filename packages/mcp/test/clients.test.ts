@@ -117,6 +117,36 @@ test('only Google, Slack and GitHub servers sign in with a client from the file'
   assert.equal(signInClientFor('${N8N_INSTANCE_URL}/mcp'), undefined);
 });
 
+test("importing another client drops the sign-in made with n8n's own, importing the same one keeps it", () => {
+  const {auth} = setup();
+  const tokens = JSON.stringify({tokens: {access_token: 'a'}});
+  auth.set(clientAuthKey('google'), tokens);
+  auth.set(clientAuthKey('slack'), tokens);
+  importSignInFile(
+    auth,
+    JSON.stringify({
+      google: {client_id: 'own'},
+      slack: {client_id: BUILTIN_CLIENTS.slack.client_id},
+    }),
+  );
+
+  assert.equal(auth.get(clientAuthKey('google')), undefined);
+  assert.equal(auth.get(clientAuthKey('slack')), tokens);
+});
+
+test('the view tells the clients the user imported from the ones n8n offers', async () => {
+  const {service} = setup({oauthBrokerUrl: 'https://broker.example'});
+  assert.deepEqual(service.view().clients, ['google', 'slack', 'github']);
+  assert.deepEqual(service.view().importedClients, []);
+
+  await service.handle({
+    type: 'mcp.importClients',
+    file: JSON.stringify({installed: {client_id: 'own'}}),
+  });
+
+  assert.deepEqual(service.view().importedClients, ['google']);
+});
+
 test("Google, Slack and GitHub servers want the sign-in file before they'll sign in when the broker is disabled", async () => {
   const {service} = setup({oauthBrokerUrl: null});
   const gmail = service.server('gmail');

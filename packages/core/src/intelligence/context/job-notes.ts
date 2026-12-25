@@ -12,6 +12,8 @@ export function jobNotes(
   return {
     id: 'jobs',
     at: ['turn', 'step'],
+    // Asking marks the jobs as reported, and the context lists only running ones: left out, they'd never be told.
+    withContext: true,
     check() {
       const {jobs: ended, lost} = jobs.takeUnreported();
       if (!ended.length && !lost.length) return undefined;

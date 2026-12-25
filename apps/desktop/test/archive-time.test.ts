@@ -45,6 +45,11 @@ describe('formatArchiveDeletion', () => {
     );
 
     assert.equal(
+      formatArchiveDeletion(NOW - 3 * DAY - MINUTE, 3, NOW, true),
+      'Scheduled for permanent deletion, unless its worktree has unsaved work',
+    );
+
+    assert.equal(
       formatArchiveDeletion(NOW - 1 * DAY, 3, NOW),
       'Permanently deletes in 2 days',
     );

@@ -281,7 +281,9 @@ export function CommandTerminal({
     syncLigatures(getTerminalSettings().ligatures);
 
     const fileLinkDisposable = t.registerLinkProvider(
-      createFileLinkProvider(t, mac, path => openFileRef.current?.(path)),
+      createFileLinkProvider(t, mac, (path, line) =>
+        openFileRef.current?.(path, undefined, line),
+      ),
     );
 
     let disposed = false;

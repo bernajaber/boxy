@@ -7,6 +7,7 @@ import {Script, createContext} from 'node:vm';
 import type {ScriptStep, ToolFileEdit} from '@n8n-werk/protocol';
 import {z} from 'zod';
 
+import {withFileLock} from '../../../execution/file-lock.ts';
 import type {Job} from '../../../execution/jobs.ts';
 import {TOOL_OUTPUT_DIR, isToolOutput} from '../../../execution/tool-output.ts';
 import {imageType, looksBinaryText} from '../../../shared/file-kind.ts';
@@ -24,9 +25,10 @@ import {
   toolFromDef,
 } from './define-tool.ts';
 import {editFile} from './edit-file.ts';
-import {listFiles} from './list-files.ts';
+import {listAll, listFiles} from './list-files.ts';
 import {multiEdit} from './multi-edit.ts';
 import {readFile} from './read-file.ts';
+import {incompleteNote, ripgrep} from './ripgrep.ts';
 import {runCommandTool, settleStopped} from './run-command.ts';
 import {search as searchTool} from './search.ts';
 import type {ToolNamespace} from './tool-catalog.ts';
@@ -41,6 +43,8 @@ const MAX_SCRIPT_STEPS = 64;
 const MAX_STEP_SUBJECT_CHARS = 256;
 const MAX_STEP_OUTPUT_CHARS = 2_000;
 const MAX_TRACE_OUTPUT_CHARS = 12_000;
+/** Kept free after a shown list for the line that counts the rest. */
+const OMITTED_NOTE_CHARS = 40;
 /** How long before the script's own timeout a command it waits on moves to the background, so the timeout doesn't kill it. */
 const DEADLINE_MARGIN_MS = 3_000;
 
@@ -69,6 +73,11 @@ export interface SearchMatch {
   text: string;
 }
 
+interface FailedEdit {
+  path: string;
+  error: string;
+}
+
 interface BgScriptRecord {
   id: string;
   title: string;
@@ -78,6 +87,7 @@ interface BgScriptRecord {
   calls: number;
   logs: string[];
   fileEdits: ToolFileEdit[];
+  failedEdits: FailedEdit[];
   images: ToolImage[];
   detachedJobs: Job[];
   result?: unknown;
@@ -322,8 +332,9 @@ export function runScriptTool(options: RunScriptOptions = {}) {
       };
 
       const captureListOutput = (step: ScriptStep, files: string[]) => {
-        if (!files.length || remainingOutput <= 0) return;
-        const limit = Math.min(MAX_STEP_OUTPUT_CHARS, remainingOutput);
+        const limit =
+          Math.min(MAX_STEP_OUTPUT_CHARS, remainingOutput) - OMITTED_NOTE_CHARS;
+
         const kept: string[] = [];
         let used = 0;
 
@@ -334,6 +345,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           used = next;
         }
 
+        if (!kept.length) return;
         const omitted = files.length - kept.length;
         const lines = omitted
           ? [
@@ -407,7 +419,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
         images: ToolImage[],
         inFlight?: Set<string>,
         onOutput?: (chunk: string) => void,
-        failedEdits: Array<{path: string; error: string}> = [],
+        failedEdits: FailedEdit[] = [],
         /** When the script's timeout ends it; background scripts have none. */
         deadline?: number,
         /** Jobs detached by `sh()` during this script, so timeouts/returns/errors never hide them. */
@@ -481,7 +493,14 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           onCall();
         };
 
-        const authorizeAndRun = async (
+        /** Scripts get plain results, so what those leave out is said in the logs. */
+        const logSkipped = (helper: string, skipped: readonly string[]) => {
+          if (!skipped.length) return;
+          const line = `${helper}: ${incompleteNote(skipped)}`;
+          if (!logs.includes(line)) logs.push(line);
+        };
+
+        const authorize = async (
           tool: Tool,
           name: string,
           rawInput: Record<string, unknown>,
@@ -518,7 +537,15 @@ export function runScriptTool(options: RunScriptOptions = {}) {
             );
           }
 
-          return tool.run(parsed.input, nestedCtx);
+          return {input: parsed.input, runCtx: nestedCtx};
+        };
+
+        const authorizeAndRun = async (
+          ...call: Parameters<typeof authorize>
+        ) => {
+          const {input, runCtx} = await authorize(...call);
+
+          return call[0].run(input, runCtx);
         };
 
         const runNamespaceTool = async (
@@ -544,7 +571,8 @@ export function runScriptTool(options: RunScriptOptions = {}) {
 
           if (!tool || typeof tool.run !== 'function') {
             throw new Error(
-              `Unknown tool "${toolName}" in namespace "${namespace}". Available: ${Object.keys(ns.tools).join(', ')}`,
+              ns.problem?.() ??
+                `Unknown tool "${toolName}" in namespace "${namespace}". Available: ${Object.keys(ns.tools).join(', ')}`,
             );
           }
 
@@ -608,33 +636,21 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           {
             list: async (dir?: string, glob?: string): Promise<string[]> => {
               bumpCalls();
-              const res = await authorizeAndRun(listFiles, 'list_files', {
+              await authorize(listFiles, 'list_files', {
                 ...(dir !== undefined ? {path: dir} : {}),
                 ...(glob !== undefined ? {glob} : {}),
               });
 
-              if (!res.ok) throw new Error(res.output);
+              const {files, skipped} = await listAll(
+                scriptCtx.sandbox,
+                dir ?? '.',
+                glob,
+                scriptSignal,
+              );
 
-              const cleanDir = dir
-                ? dir.replace(/^\.\//, '').replace(/\/+$/, '')
-                : '';
+              logSkipped(`fs.list(${JSON.stringify(dir ?? '.')})`, skipped);
 
-              const prefix =
-                cleanDir && cleanDir !== '.' && !path.isAbsolute(cleanDir)
-                  ? `${cleanDir}/`
-                  : '';
-
-              return res.output
-                .split('\n')
-                .map(l => l.trim())
-                .filter(
-                  l => l && l !== '(no files)' && !l.startsWith('[Showing '),
-                )
-                .map(l =>
-                  prefix && !l.startsWith(prefix) && !path.isAbsolute(l)
-                    ? `${prefix}${l}`
-                    : l,
-                );
+              return files.map(f => path.posix.join(dir ?? '.', f));
             },
 
             read: async (
@@ -685,7 +701,11 @@ export function runScriptTool(options: RunScriptOptions = {}) {
                 scriptCtx.sandbox.toolOutputFiles,
               ))
                 ? await scriptCtx.sandbox.readAbsolute(filePath)
-                : await scriptCtx.sandbox.readFile(filePath);
+                : await withFileLock(
+                    scriptCtx.sandbox.resolve(filePath),
+                    scriptSignal,
+                    () => scriptCtx.sandbox.readFile(filePath),
+                  );
 
               if (looksBinaryText(text)) {
                 if (scriptCtx.sandbox.readBytes) {
@@ -826,26 +846,29 @@ export function runScriptTool(options: RunScriptOptions = {}) {
                     name: mount.name,
                   }));
 
+              const rg = async (cwd: string, target: string, name: string) => {
+                const r = await ripgrep(
+                  scriptCtx.sandbox,
+                  [...args, '-e', pattern, target],
+                  {cwd, signal: scriptSignal},
+                );
+
+                if (r.error) throw new Error(r.error);
+                logSkipped(
+                  'fs.search',
+                  r.skipped.map(s => (multi && name ? `${name}/${s}` : s)),
+                );
+
+                return r.stdout;
+              };
+
               if (opts?.filesOnly) {
                 const files: string[] = [];
 
                 for (const {cwd, target, name} of targets) {
-                  const r = await scriptCtx.sandbox.run(
-                    'rg',
-                    [...args, '-e', pattern, target],
-                    {cwd, signal: scriptSignal},
-                  );
-
-                  if (r.exitCode === 1) continue;
-
-                  if (r.exitCode !== 0) {
-                    throw new Error(
-                      r.stderr.trim() ||
-                        `ripgrep exited with code ${r.exitCode}`,
-                    );
-                  }
-
-                  for (const line of r.stdout.split('\n')) {
+                  for (const line of (await rg(cwd, target, name)).split(
+                    '\n',
+                  )) {
                     const trimmed = line.trim().replace(/^\.\//, '');
                     if (!trimmed) continue;
                     files.push(multi && name ? `${name}/${trimmed}` : trimmed);
@@ -865,21 +888,9 @@ export function runScriptTool(options: RunScriptOptions = {}) {
               const matches: SearchMatch[] = [];
 
               for (const {cwd, target, name} of targets) {
-                const r = await scriptCtx.sandbox.run(
-                  'rg',
-                  [...args, '-e', pattern, target],
-                  {cwd, signal: scriptSignal},
-                );
-
-                if (r.exitCode === 1) continue;
-
-                if (r.exitCode !== 0) {
-                  throw new Error(
-                    r.stderr.trim() || `ripgrep exited with code ${r.exitCode}`,
-                  );
-                }
-
-                for (const rawLine of r.stdout.split('\n')) {
+                for (const rawLine of (await rg(cwd, target, name)).split(
+                  '\n',
+                )) {
                   if (!rawLine) continue;
                   const match = /^(.+?):(\d+):(.*)$/.exec(rawLine);
                   if (!match) continue;
@@ -1109,10 +1120,13 @@ export function runScriptTool(options: RunScriptOptions = {}) {
                     }
                   } catch (err) {
                     if (scriptSignal.aborted) throw err;
-                    failed.push({
+                    const failure = {
                       path: entry.path,
                       error: err instanceof Error ? err.message : String(err),
-                    });
+                    };
+
+                    failed.push(failure);
+                    failedEdits.push(failure);
                   }
                 }
 
@@ -1306,7 +1320,16 @@ export function runScriptTool(options: RunScriptOptions = {}) {
               logFile: j.logFile,
             }));
 
+        // Straight into this script's result, so it can't leave them out.
+        const takeFailedEdits = (s: BgScriptRecord) => {
+          for (const f of s.failedEdits)
+            if (!failedEdits.includes(f)) failedEdits.push(f);
+        };
+
         const stopBgScript = async (s: BgScriptRecord) => {
+          // Now too, as this script can end before the other one does.
+          takeFailedEdits(s);
+
           if (s.status === 'running') {
             s.status = 'stopped';
             s.endedAt = Date.now();
@@ -1323,6 +1346,8 @@ export function runScriptTool(options: RunScriptOptions = {}) {
 
             if (grace) clearTimeout(grace);
           }
+
+          takeFailedEdits(s);
 
           const backgroundJobs = scriptDetachedJobs(s);
 
@@ -1374,6 +1399,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
                 );
               if (s.fileEdits.length) fileEdits.push(...s.fileEdits.splice(0));
               if (s.images.length) images.push(...s.images.splice(0));
+              takeFailedEdits(s);
 
               const backgroundJobs = scriptDetachedJobs(s);
 
@@ -1401,6 +1427,8 @@ export function runScriptTool(options: RunScriptOptions = {}) {
                     `Unknown background script "${id}" (if it was started before an app restart or settings change, it is no longer running).`,
                   );
 
+                // Now too, as this script can end before the wait does.
+                takeFailedEdits(s);
                 let note: string | undefined;
 
                 if (s.status === 'running') {
@@ -1451,6 +1479,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
                 if (s.fileEdits.length)
                   fileEdits.push(...s.fileEdits.splice(0));
                 if (s.images.length) images.push(...s.images.splice(0));
+                takeFailedEdits(s);
 
                 const backgroundJobs = scriptDetachedJobs(s);
 
@@ -1655,6 +1684,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           calls: 0,
           logs: [],
           fileEdits: [],
+          failedEdits: [],
           images: [],
           detachedJobs: [],
           logFile,
@@ -1675,6 +1705,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
                   calls: record.calls,
                   elapsedMs: (record.endedAt ?? Date.now()) - record.startedAt,
                   logs: record.logs,
+                  failedEdits: record.failedEdits,
                   result: record.result,
                   error: record.error,
                 },
@@ -1706,7 +1737,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           record.images,
           undefined,
           undefined,
-          [],
+          record.failedEdits,
           undefined,
           record.detachedJobs,
         ).then(
@@ -1752,7 +1783,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
       const startedAt = Date.now();
       const logs: string[] = [];
       const fileEdits: ToolFileEdit[] = [];
-      const failedEdits: Array<{path: string; error: string}> = [];
+      const failedEdits: FailedEdit[] = [];
       const images: ToolImage[] = [];
 
       // Pending operations can settle after timeout or a parallel rejection.
@@ -1864,6 +1895,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
             timeoutMs: timeout_ms,
             ...(inFlight.size > 0 ? {inFlight: [...inFlight]} : {}),
             ...(backgroundJobs.length > 0 ? {backgroundJobs} : {}),
+            ...(failedEdits.length > 0 ? {failedEdits} : {}),
             logs,
             meta: {calls: callCount, durationMs},
           };
@@ -1906,6 +1938,10 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           ? `\nEdits already applied to disk before error (${appliedPaths.length} ${appliedPaths.length === 1 ? 'file' : 'files'}): ${appliedPaths.join(', ')}`
           : '';
 
+        const failedTail = failedEdits.length
+          ? `\nEdits that failed before error:\n${failedEdits.map(e => `- ${e.path}: ${e.error}`).join('\n')}`
+          : '';
+
         const backgroundJobs = runningDetachedJobs();
         const jobsTail = backgroundJobs.length
           ? `\nBackground commands still running from this script (${backgroundJobs.length}) — wait with bg.wait(id) or stop with bg.stop(id):\n${backgroundJobs.map(j => `- ${j.id}: \`${j.command}\``).join('\n')}`
@@ -1916,7 +1952,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           : '';
 
         const res = fail(
-          `run_script failed (${title}): ${msg}${loc}${appliedTail}${jobsTail}${logTail}`,
+          `run_script failed (${title}): ${msg}${loc}${appliedTail}${failedTail}${jobsTail}${logTail}`,
         );
 
         return {...res, ...metadata()};

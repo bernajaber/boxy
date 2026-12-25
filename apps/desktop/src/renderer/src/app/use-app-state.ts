@@ -791,6 +791,15 @@ export function useAppState(callbacks: Callbacks) {
 
     window.addEventListener(HOST_RECONNECTED_EVENT, onReconnected);
 
+    const offKept = host.onWorktreesKept(({paths}) =>
+      showNotice({
+        tone: 'warning',
+        title: `Kept ${paths.length} worktree ${paths.length === 1 ? 'folder' : 'folders'}`,
+        lines: ['It wasn’t safe to delete what is in here:', ...paths],
+        sticky: true,
+      }),
+    );
+
     const offQueue = host.onQueueChanged(
       ({threadId, queued, botQueuePaused, botQueuePauseReason}) => {
         const cached = sessionCache.get(threadId);
@@ -945,6 +954,7 @@ export function useAppState(callbacks: Callbacks) {
       offEvent();
       offSession();
       offQueue();
+      offKept();
       offSpend();
       offWorkspace();
       offBots();
