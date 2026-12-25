@@ -41,6 +41,7 @@ import {
 } from '@n8n-werk/protocol/host-api/triggers';
 import {
   GlobeIcon,
+  PlugIcon,
   PlayIcon,
   Share2Icon,
   Trash2Icon,
@@ -966,11 +967,10 @@ export function BotEditPage({
     !models.some(m => m.id === d.model);
 
   const model = missingModel ? null : d.model;
-  const keptServers = d.mcpServers.filter(n => servers.some(s => s.name === n));
-  const missingApps =
-    importWarnings && mcp
-      ? d.mcpServers.filter(n => !keptServers.includes(n))
-      : [];
+  // Turned off in Settings, or not connected here.
+  const missingApps = mcp
+    ? d.mcpServers.filter(n => !servers.some(s => s.name === n))
+    : [];
 
   // Before one is picked, the model a new bot would start on: the subagent one, else the default.
   const shownModel = models.find(
@@ -1024,17 +1024,25 @@ export function BotEditPage({
     setSaveError('');
 
     try {
+      let apps = d.mcpServers;
+
+      // A bot keeps its apps, on or not. A new one gets those that are on, so it needs the list.
+      if (isNew && apps.length) {
+        const known = mcp ?? (await host.mcp({type: 'mcp.list'}));
+        apps = apps.filter(n =>
+          known.servers.some(s => s.name === n && s.state !== 'disabled'),
+        );
+      }
+
       await onSave({
         ...(d.icon && {icon: d.icon}),
         name: d.name,
         job: d.job,
         face: d.face,
         ...(d.shape && {shape: d.shape}),
-        mcpServers: keptServers,
+        mcpServers: apps,
         access: {
-          ...Object.fromEntries(
-            keptServers.map(n => [n, d.access[n] ?? 'ask']),
-          ),
+          ...Object.fromEntries(apps.map(n => [n, d.access[n] ?? 'ask'])),
           // Every bot has the browser, so its access is kept whatever apps it has.
           [BROWSER_APP]: accessIn(d.access, BROWSER_APP),
         },
@@ -1283,13 +1291,39 @@ export function BotEditPage({
               value={accessIn(d.access, BROWSER_APP)}
               onChange={v => set({access: {...d.access, [BROWSER_APP]: v}})}
             />
-            {servers.length === 0 && (
+            {mcp && servers.length === 0 && (isNew || !missingApps.length) && (
               <SettingsRow
                 className="border-t border-hairline-soft"
                 title="No apps connected yet"
                 description="Connect them in Settings → MCP servers."
               />
             )}
+            {!isNew &&
+              missingApps.map(name => (
+                <ItemRow key={name}>
+                  <ItemMain>
+                    <ItemIcon className="border border-hairline-soft bg-surface text-muted-ink">
+                      <PlugIcon size={16} />
+                    </ItemIcon>
+                    <ItemText>
+                      <ItemName>{name}</ItemName>
+                      <ItemDetail>
+                        Turned off or not connected. The bot keeps it.
+                      </ItemDetail>
+                    </ItemText>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      aria-label={`Remove ${name}`}
+                      onClick={() =>
+                        set({mcpServers: d.mcpServers.filter(n => n !== name)})
+                      }
+                    >
+                      Remove
+                    </Button>
+                  </ItemMain>
+                </ItemRow>
+              ))}
             {servers.map(s => (
               <ServerRow
                 key={s.name}
