@@ -1591,7 +1591,7 @@ export function ShowcaseStage({id}: {id: FeatureId}) {
                           : 'bg-ink text-canvas hover:opacity-90',
                       )}
                     >
-                      {annotationSent ? 'Sent to thread' : 'Ask Werk to fix'}
+                      {annotationSent ? 'Sent to thread' : 'Ask Boxy to fix'}
                     </button>
                   </div>
                 </div>

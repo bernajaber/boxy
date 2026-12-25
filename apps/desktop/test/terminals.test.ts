@@ -174,12 +174,21 @@ test('configured shell, env vars, and startup command are applied on spawn', asy
       onData: (_id, data) => void (out += data),
       onExit: () => undefined,
     },
-    () => ({
-      shell: '/bin/sh',
-      args: '',
-      startupCommand: 'echo "boot:$LOOP_CUSTOM:$TERM_PROGRAM"',
-      env: [{key: 'LOOP_CUSTOM', value: 'hello-hook'}],
-    }),
+    () =>
+      process.platform === 'win32'
+        ? {
+            shell: 'powershell.exe',
+            args: '-NoProfile',
+            startupCommand:
+              'Write-Output "boot:${env:LOOP_CUSTOM}:${env:TERM_PROGRAM}"',
+            env: [{key: 'LOOP_CUSTOM', value: 'hello-hook'}],
+          }
+        : {
+            shell: '/bin/sh',
+            args: '',
+            startupCommand: 'echo "boot:$LOOP_CUSTOM:$TERM_PROGRAM"',
+            env: [{key: 'LOOP_CUSTOM', value: 'hello-hook'}],
+          },
   );
 
   const id = terminals.start(mkdtempSync(join(tmpdir(), 'loop-term-')));

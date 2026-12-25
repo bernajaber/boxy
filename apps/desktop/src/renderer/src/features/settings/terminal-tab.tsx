@@ -29,6 +29,7 @@ import {useReducedMotion} from '@/lib/accessibility';
 import {deferred} from '@/lib/deferred';
 import {local} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
+import {platformUi} from '@/lib/platform';
 import {refreshTerminalDefaults} from '@/lib/terminal-defaults';
 import {
   isDefaultTerminalSettings,
@@ -108,14 +109,7 @@ async function queryBrowserFonts(): Promise<InstalledFont[]> {
   }
 }
 
-const PRESET_SHELLS = [
-  {value: '', label: 'System default ($SHELL)'},
-  {value: '/bin/zsh', label: '/bin/zsh'},
-  {value: '/bin/bash', label: '/bin/bash'},
-  {value: '/opt/homebrew/bin/fish', label: '/opt/homebrew/bin/fish'},
-  {value: '/opt/homebrew/bin/nu', label: '/opt/homebrew/bin/nu'},
-  {value: '__custom__', label: 'Custom path…'},
-];
+const PRESET_SHELLS = [...platformUi().terminalShellPresets];
 
 const PRESET_SHELL_VALUES = new Set(
   PRESET_SHELLS.map(o => o.value).filter(v => v !== '__custom__'),
@@ -670,7 +664,7 @@ export function TerminalTab({blurb}: {blurb: string}): ReactElement {
                       setShell(next);
                       updateShellConfig({shell: next});
                     }}
-                    placeholder="/usr/local/bin/zsh"
+                    placeholder={platformUi().terminalCustomShellPlaceholder}
                     className="w-60 font-mono text-xs"
                   />
                 )}
@@ -679,7 +673,7 @@ export function TerminalTab({blurb}: {blurb: string}): ReactElement {
 
             <SettingsRow
               title="Arguments"
-              description="Flags passed on launch. Defaults to -l for a login shell."
+              description={platformUi().terminalArgsDescription}
             >
               <Input
                 aria-label="Shell arguments"
@@ -689,7 +683,7 @@ export function TerminalTab({blurb}: {blurb: string}): ReactElement {
                   setArgs(next);
                   updateShellConfig({args: next});
                 }}
-                placeholder="-l"
+                placeholder={platformUi().terminalArgsPlaceholder}
                 className="w-40 font-mono text-xs"
               />
             </SettingsRow>
@@ -706,7 +700,7 @@ export function TerminalTab({blurb}: {blurb: string}): ReactElement {
                   setStartupCommand(next);
                   updateShellConfig({startupCommand: next});
                 }}
-                placeholder="source ~/.config/boxy.zsh"
+                placeholder={platformUi().terminalStartupPlaceholder}
                 className="w-60 font-mono text-xs"
               />
             </SettingsRow>

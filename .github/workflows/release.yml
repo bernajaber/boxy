@@ -192,11 +192,29 @@ jobs:
         with:
           retention-days: 7
 
-  verify:
-    needs: [plan, mac, linux]
+  windows:
+    needs: plan
     if: >-
       !cancelled() && needs.plan.result == 'success' &&
-      needs.mac.result == 'success' && needs.linux.result == 'success'
+      (needs.plan.outputs.operation == 'build' || needs.plan.outputs.operation == 'rehearse')
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup
+        with:
+          workspace: '@n8n-werk/desktop'
+      - *set-version
+      - uses: ./.github/actions/windows
+        with:
+          retention-days: 7
+
+  verify:
+    needs: [plan, mac, linux, windows]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      needs.mac.result == 'success' && needs.linux.result == 'success' &&
+      needs.windows.result == 'success'
     runs-on: ubuntu-24.04
     steps:
       - *checkout

@@ -96,7 +96,8 @@ function ThreadGroupItem({
           }}
           aria-expanded={open}
           aria-label={open ? 'Collapse sub-threads' : 'Expand sub-threads'}
-          className="-ml-0.5 flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-(--radius-xs) text-muted-soft hover:bg-hairline-soft hover:text-ink"
+          // In a project's tree the count at the row's end is the fold, and titles keep one column.
+          className="-ml-0.5 flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-(--radius-xs) text-muted-soft hover:bg-hairline-soft hover:text-ink in-[.project-tree]:hidden"
         >
           <ChevronDownIcon
             size={10}
@@ -112,16 +113,25 @@ function ThreadGroupItem({
           type="button"
           onClick={toggle}
           aria-expanded={open}
+          aria-label={open ? 'Collapse sub-threads' : 'Expand sub-threads'}
           title={open ? 'Collapse sub-threads' : 'Expand sub-threads'}
-          className="mr-0.5 inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-(--radius-xs) bg-floor-hover px-1.5 py-0.5 text-[10px] font-medium text-muted-ink hover:text-ink"
+          className="mr-0.5 inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-(--radius-xs) bg-floor-hover px-1.5 py-0.5 text-[10px] font-medium text-muted-ink hover:text-ink in-[.project-tree]:mr-1"
         >
           {!open && <GroupNeedDot threads={children} />}
           <span>{count}</span>
+          <ChevronDownIcon
+            size={10}
+            aria-hidden
+            className={cn(
+              'hidden in-[.project-tree]:block',
+              !open && '-rotate-90',
+            )}
+          />
         </button>
       }
     >
       {open && (
-        <div className={SUB_GUIDE}>
+        <div data-sub-threads="" className={SUB_GUIDE}>
           <ul className="flex flex-col gap-px empty:hidden">
             {drafts.map(t => (
               <DraftItem

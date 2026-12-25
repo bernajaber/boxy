@@ -165,7 +165,11 @@ export async function buildContext(
   if (jobs.length)
     out.push({
       title: TITLES.jobs,
-      body: `Started by you and still running; wait with command_output, stop with command_stop.\n${describeJobs(jobs)}`,
+      body: `${
+        hasRunScript
+          ? 'Started by you and still running; wait with bg.wait(id), stop with bg.stop(id).'
+          : 'Started by you and still running; wait with command_output, stop with command_stop.'
+      }\n${describeJobs(jobs)}`,
     });
 
   return out;

@@ -65,6 +65,8 @@ export interface SpillOptions {
   force?: boolean;
   /** Override the inline threshold (defaults to `INLINE_CHARS`). */
   maxChars?: number;
+  /** Formats follow-up hints with script-mode helpers (`fs.read` / `fs.search` / `sh`) when true. */
+  scriptMode?: boolean;
 }
 
 /**
@@ -81,6 +83,7 @@ export async function spillLargeOutput(
     preview = 'start',
     force = false,
     maxChars = INLINE_CHARS,
+    scriptMode = false,
   } = typeof opts === 'string' ? {id: opts} : opts;
 
   if (output.length <= maxChars && !force) {
@@ -118,9 +121,11 @@ export async function spillLargeOutput(
   }
 
   const lines = text.split('\n').length;
-  const where =
-    `All of it is saved at ${file}: page through it with read_file (offset/limit) or search it with the search ` +
-    'tool, rather than running it again. If you inspect it with jq or rg via run_command, pass the file path inline without shell variables or redirects.';
+  const where = scriptMode
+    ? `All of it is saved at ${file}: page through it with fs.read(path, {offset, limit}) or search it with fs.search, ` +
+      'rather than running it again. If you inspect it with jq or rg via sh(), pass the file path inline without shell variables or redirects.'
+    : `All of it is saved at ${file}: page through it with read_file (offset/limit) or search it with the search ` +
+      'tool, rather than running it again. If you inspect it with jq or rg via run_command, pass the file path inline without shell variables or redirects.';
 
   if (text.length <= PREVIEW_CHARS) return `${text}\n\n[${where}]`;
 

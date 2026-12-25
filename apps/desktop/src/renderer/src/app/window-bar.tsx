@@ -27,11 +27,9 @@ import {IS_MAC} from '@/lib/platform';
 import {shortcutHint} from '@/lib/shortcuts';
 import {cn} from '@/lib/utils';
 
-import {NextNeedyButton} from './next-needy-button';
 import {panelShortcutLabel} from './panel-shortcut';
 import type {PanelDock} from './panel-state';
 import {useNavHistory} from './use-nav-history';
-import type {NextNeedy} from './use-next-needy';
 
 const History = createContext<ReturnType<typeof useNavHistory> | null>(null);
 
@@ -71,8 +69,6 @@ export function WindowBar({
   panelNeed,
   voiceActive,
   onToggleVoice,
-  nextNeedy,
-  onNextNeedy,
   children,
 }: {
   sidebarOpen: boolean;
@@ -91,14 +87,10 @@ export function WindowBar({
    * do. With the panel closed its toggle wears the dot, so the Threads tab's signal isn't hidden with it.
    */
   panelNeed?: {count: number; dot: string} | null;
-  /** The next thread that needs the user; its button shows only while there is one. */
-  nextNeedy: NextNeedy | null;
-  onNextNeedy: () => void;
   /** Where you are: the breadcrumb and the thread's tabs. */
   children?: ReactNode;
 }) {
   const history = useContext(History);
-
   const need =
     !panelOpen && onTogglePanel && panelNeed?.count ? panelNeed : null;
 
@@ -114,11 +106,11 @@ export function WindowBar({
     // The background shorthand also overrides any image layers a theme gives [data-chrome].
     <header
       data-chrome="bar"
-      className="flex h-10 shrink-0 items-center gap-0.5 pr-2 select-none [background:var(--color-floor)] [-webkit-app-region:drag] [&_:is(button,input,[role=tab])]:[-webkit-app-region:no-drag]"
+      className="flex h-10 shrink-0 items-center gap-0.5 pr-2 wco:pr-[max(8px,calc(100vw-env(titlebar-area-x,0px)-env(titlebar-area-width,100vw)+8px))] select-none [background:var(--color-floor)] [-webkit-app-region:drag] [&_:is(button,input,[role=tab])]:[-webkit-app-region:no-drag]"
     >
       {/* As wide as the rail and the sidebar together, so the breadcrumb lines up with the page and follows the
           sidebar as it's resized. With the sidebar hidden it shrinks to fit its buttons. */}
-      <div className="flex h-full w-[calc(var(--rail-width)+var(--sidebar-width))] shrink-0 items-center gap-0.5 overflow-hidden pl-2 group-data-[sidebar=hidden]/app:w-auto group-data-[sidebar=hidden]/app:min-w-[108px] darwin:pl-[84px] darwin:group-data-[sidebar=hidden]/app:min-w-[184px]">
+      <div className="flex h-full w-[calc(var(--rail-width)+var(--sidebar-width))] shrink-0 items-center gap-0.5 overflow-hidden pl-2 wco:pl-[max(8px,env(titlebar-area-x,0px))] group-data-[sidebar=hidden]/app:w-[108px] darwin:pl-[84px] darwin:group-data-[sidebar=hidden]/app:w-[184px]">
         <BarButton
           onClick={onToggleSidebar}
           title={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
@@ -143,7 +135,6 @@ export function WindowBar({
         >
           <ChevronRightIcon size={15} />
         </BarButton>
-        {nextNeedy && <NextNeedyButton next={nextNeedy} onOpen={onNextNeedy} />}
       </div>
       <div className="flex min-w-0 flex-1 items-center pl-2">{children}</div>
       <div className="flex h-full shrink-0 items-center gap-0.5">
@@ -233,6 +224,21 @@ export function WindowBar({
         </Tooltip>
       </div>
     </header>
+  );
+}
+
+/**
+ * Minimal draggable 40px top bar shown on desktop when the full `WindowBar` isn't mounted
+ * (narrow/mobile layout in a zoomed desktop window, startup errors, or crash fallback), so
+ * users can still drag the window and native window controls never cover content below it.
+ */
+export function DesktopDragBar() {
+  return (
+    <header
+      data-chrome="bar"
+      aria-hidden="true"
+      className="hidden h-10 shrink-0 select-none [background:var(--color-floor)] [-webkit-app-region:drag] darwin:block wco:block"
+    />
   );
 }
 

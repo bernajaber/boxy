@@ -302,6 +302,8 @@ export {
 } from './skills/learned.ts';
 export {skillPass} from './intelligence/skills/pass.ts';
 export {askUserTools} from './control/capabilities/tools/ask-user.ts';
+export {jsonSchema, type JSONSchema7} from 'ai';
+export type {PromptSection} from './intelligence/context/system-prompt.ts';
 export {
   fail,
   ok,

@@ -15,9 +15,28 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test, type TestContext} from 'node:test';
 
+import {resolvConfBindTarget} from '../src/bubblewrap.ts';
 import {LocalSandbox} from '../src/index.ts';
 
 const linux = {skip: process.platform !== 'linux'};
+
+test('resolvConfBindTarget allows /run and /mnt/wsl targets only', () => {
+  assert.equal(
+    resolvConfBindTarget('/run/systemd/resolve/stub-resolv.conf'),
+    '/run/systemd/resolve/stub-resolv.conf',
+  );
+
+  assert.equal(
+    resolvConfBindTarget('/mnt/wsl/resolv.conf'),
+    '/mnt/wsl/resolv.conf',
+  );
+
+  assert.equal(resolvConfBindTarget('/etc/resolv.conf'), undefined);
+  assert.equal(
+    resolvConfBindTarget('/mnt/c/Windows/System32/drivers/etc/hosts'),
+    undefined,
+  );
+});
 
 function fixture(t: TestContext) {
   const parent = mkdtempSync(join(tmpdir(), 'loop-bwrap-'));

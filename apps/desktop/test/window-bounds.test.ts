@@ -24,6 +24,7 @@ class TestWindow extends EventEmitter {
     setWindowOpenHandler() {},
     loadFile() {},
     loadURL() {},
+    getZoomFactor: () => 1,
   });
   loadURL() {}
   bounds = {x: -1530, y: 90, width: 1170, height: 750};
@@ -70,6 +71,7 @@ mock.module('electron', {
     },
     BrowserWindow: TestWindow,
     shell: {},
+    nativeTheme: {shouldUseDarkColors: false, on() {}, off() {}},
   },
 });
 
