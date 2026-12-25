@@ -5,6 +5,7 @@ export {
   type ArtifactFix,
   ArtifactsContext,
   type ArtifactsContextValue,
+  CommentsRevisionContext,
 } from './context';
 export {
   getDraft,

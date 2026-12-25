@@ -27,10 +27,10 @@ import {
   XIcon,
 } from 'lucide-react';
 import {
-  type ComponentProps,
   type FormEvent,
   type ReactNode,
   type RefObject,
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -49,6 +49,7 @@ import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
 import {useArtifacts} from '@/features/artifacts/context';
 import {CommentPin, QUOTE_TAG} from '@/features/comments/comment-pin';
 import {WithSplitMenu} from '@/features/panes';
+import {useStableCallback} from '@/lib/hooks';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {notify} from '@/lib/notify';
 import {isShortcut, shortcutHint} from '@/lib/shortcuts';
@@ -70,7 +71,7 @@ import {
   UNIFIED_LIMITS,
 } from './diff-mounts';
 import {DiffStat, FilePath} from './diff-stat';
-import type {Draft} from './diff-viewer';
+import type {DiffNote, Draft} from './diff-viewer';
 import type {FileChange} from './file-changes';
 import {buildTree, treeOrder} from './file-tree';
 import {findingNotes} from './finding-notes';
@@ -295,11 +296,15 @@ export function ChangesPage({
   const viewedCount = changes.filter(c => viewed.has(c.path)).length;
   const allViewed = viewedCount === changes.length;
   const allCollapsed = changes.every(c => !isOpen(c.path));
-  const toggleOpen = (path: string) =>
-    setFolds(prev => new Map(prev).set(path, isOpen(path)));
+
+  // The app renders this page again and again while an agent works, and there can be hundreds of cards. They're memoized,
+  // so their handlers keep their identity.
+  const toggleOpen = useStableCallback((path: string) =>
+    setFolds(prev => new Map(prev).set(path, isOpen(path))),
+  );
 
   // Marking a file viewed folds it and unmarking opens it, whatever was chosen by hand before.
-  const toggleViewed = (path: string) => {
+  const toggleViewed = useStableCallback((path: string) => {
     setFolds(prev => {
       const next = new Map(prev);
       next.delete(path);
@@ -308,7 +313,24 @@ export function ChangesPage({
     });
 
     onToggleViewed(path);
-  };
+  });
+
+  const startDraft = useStableCallback(review.startDraft);
+  const changeDraft = useStableCallback(review.changeDraft);
+  const cancelDraft = useStableCallback(review.cancelDraft);
+  const addComment = useStableCallback(review.addComment);
+  const updateComment = useStableCallback(review.updateComment);
+  const removeComment = useStableCallback(review.removeComment);
+  const decideFinding = useStableCallback(review.decideFinding);
+  const askAbout = useStableCallback(
+    (path: string, key: string, question: string) => {
+      const target = drafts.find(d => d.key === key);
+      if (!target) return;
+      const {key: _k, text: _t, path: _p, ...where} = target;
+      review.ask({question, path, ...where});
+      review.cancelDraft(key);
+    },
+  );
 
   const pageRef = useRef<HTMLDivElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
@@ -662,6 +684,7 @@ export function ChangesPage({
    */
   function fileCard(change: FileChange, asking: boolean) {
     const path = change.path;
+    const own = commentsByPath.get(path) ?? EMPTY_COMMENTS;
     const asks = asking
       ? review.asks.filter(a => askOnLines(a, path, isBranchScope))
       : [];
@@ -675,41 +698,37 @@ export function ChangesPage({
         mounts={mounts}
         viewed={viewed.has(path)}
         open={isOpen(path)}
-        onToggleOpen={() => toggleOpen(path)}
-        onToggleViewed={
-          canReview && diffs.has(path) ? () => toggleViewed(path) : undefined
-        }
-        comments={commentsByPath.get(path) ?? EMPTY_COMMENTS}
+        onToggleOpen={toggleOpen}
+        onToggleViewed={canReview && diffs.has(path) ? toggleViewed : undefined}
+        comments={own}
         commentNumbers={commentNumbers}
         reviewing={comments.length > 0}
         drafts={draftsByPath.get(path) ?? EMPTY_DRAFTS}
-        onStartDraft={canReview ? d => review.startDraft(path, d) : undefined}
-        onChangeDraft={review.changeDraft}
-        onCancelDraft={review.cancelDraft}
-        onAddComment={review.addComment}
-        onAsk={
-          asking
-            ? (key, question) => {
-                const target = drafts.find(d => d.key === key);
-                if (!target) return;
-                const {key: _k, text: _t, path: _p, ...where} = target;
-                review.ask({question, path, ...where});
-                review.cancelDraft(key);
-              }
+        onStartDraft={canReview ? startDraft : undefined}
+        onChangeDraft={changeDraft}
+        onCancelDraft={cancelDraft}
+        onAddComment={addComment}
+        onAsk={asking ? askAbout : undefined}
+        findings={review.findings}
+        onDecideFinding={decideFinding}
+        asks={
+          asks.length > 0
+            ? asks.map(a => ({
+                key: a.id,
+                side: a.side ?? 'new',
+                line:
+                  (a.side === 'old' ? a.endLine : a.anchor) ?? a.endLine ?? 1,
+                node: askCard(a),
+              }))
             : undefined
         }
-        notes={[
-          ...findingNotes(review, path),
-          ...asks.map(a => ({
-            key: a.id,
-            side: a.side ?? 'new',
-            line: (a.side === 'old' ? a.endLine : a.anchor) ?? a.endLine ?? 1,
-            node: askCard(a),
-          })),
-        ]}
         commentEdits={review.commentEdits}
-        onEditComment={review.updateComment}
-        onDeleteComment={review.removeComment}
+        editing={own
+          .filter(c => review.commentEdits.get(c.id) !== undefined)
+          .map(c => c.id)
+          .join()}
+        onEditComment={updateComment}
+        onDeleteComment={removeComment}
       />
     );
   }
@@ -904,7 +923,8 @@ function placeholderHeight(change: FileChange, diff: LoadedDiff): number {
   return Math.min(additions + deletions + 7, 400) * 19;
 }
 
-function FileCard({
+/** A file's diff under its header. Memoized: what it shows comes in as props, or from a store it subscribes to. */
+const FileCard = memo(function FileCard({
   diff,
   change,
   sideBySide,
@@ -921,34 +941,42 @@ function FileCard({
   onCancelDraft,
   onAddComment,
   onAsk,
-  notes,
+  findings,
+  onDecideFinding,
+  asks,
   commentEdits,
+  editing,
   onEditComment,
   onDeleteComment,
   mounts,
 }: {
   mounts: DiffMounts;
-  onAsk?: (key: string, text: string) => void;
-  notes?: ComponentProps<typeof DiffViewer>['notes'];
+  onAsk?: (path: string, key: string, text: string) => void;
+  findings: ReviewApi['findings'];
+  onDecideFinding: ReviewApi['decideFinding'];
+  /** Questions on its lines, and their answers. */
+  asks?: DiffNote[];
   /** Undefined while it loads. */
   diff: LoadedDiff | undefined;
   change: FileChange;
   sideBySide: boolean;
   viewed: boolean;
   open: boolean;
-  onToggleOpen: () => void;
+  onToggleOpen: (path: string) => void;
   /** Absent on a threadless checkout where viewed state can't be saved yet, and until there's a diff to have seen. */
-  onToggleViewed?: () => void;
+  onToggleViewed?: (path: string) => void;
   comments: ReviewComment[];
   commentNumbers?: Map<string, number>;
   reviewing: boolean;
   drafts: ReviewDraft[];
   /** Without it the diff is view-only: no "+" to comment. */
-  onStartDraft?: (draft: Draft) => void;
+  onStartDraft?: (path: string, draft: Draft) => void;
   onChangeDraft: (key: string, text: string) => void;
   onCancelDraft: (key: string) => void;
   onAddComment: (key: string, text: string) => void;
   commentEdits: ReviewApi['commentEdits'];
+  /** Which of its comments are open for editing: `commentEdits` stays the same object as they open and close. */
+  editing: string;
   onEditComment: ReviewApi['updateComment'];
   onDeleteComment: (id: string) => void;
 }) {
@@ -990,9 +1018,7 @@ function FileCard({
     height: expectedHeight,
     near,
     // A draft or a comment being edited holds unsaved text: keep its editor.
-    pinned:
-      drafts.length > 0 ||
-      comments.some(c => commentEdits.get(c.id) !== undefined),
+    pinned: drafts.length > 0 || editing !== '',
   });
 
   const showDiff = canBuild && built;
@@ -1029,7 +1055,7 @@ function FileCard({
           <button
             type="button"
             className="shrink-0 cursor-pointer rounded p-1 text-muted-ink hover:bg-floor-hover hover:text-ink"
-            onClick={() => keepInView(onToggleOpen)}
+            onClick={() => keepInView(() => onToggleOpen(change.path))}
             title={open ? 'Collapse file' : 'Expand file'}
             aria-expanded={open}
           >
@@ -1081,7 +1107,9 @@ function FileCard({
             <ViewedToggle
               viewed={viewed}
               onToggle={() =>
-                viewed ? onToggleViewed() : keepInView(onToggleViewed)
+                viewed
+                  ? onToggleViewed(change.path)
+                  : keepInView(() => onToggleViewed(change.path))
               }
             />
           )}
@@ -1123,12 +1151,15 @@ function FileCard({
               commentNumbers={commentNumbers}
               drafts={drafts}
               reviewing={reviewing}
-              onStartDraft={onStartDraft}
+              onStartDraft={onStartDraft && (d => onStartDraft(change.path, d))}
               onChangeDraft={onChangeDraft}
               onCancelDraft={onCancelDraft}
               onAddComment={onAddComment}
-              onAsk={onAsk}
-              notes={notes}
+              onAsk={onAsk && ((key, text) => onAsk(change.path, key, text))}
+              notes={[
+                ...findingNotes(findings, change.path, onDecideFinding),
+                ...(asks ?? []),
+              ]}
               commentEdits={commentEdits}
               onEditComment={onEditComment}
               onDeleteComment={onDeleteComment}
@@ -1138,7 +1169,7 @@ function FileCard({
       )}
     </section>
   );
-}
+});
 
 /** Under the last file once every one is viewed: a calm finish line, with the next step. */
 function AllReviewed({

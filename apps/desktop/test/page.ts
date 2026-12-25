@@ -114,7 +114,10 @@ export async function render(node: ReactNode) {
 }
 
 /** Types over a field's text, through the setter React watches. */
-export function type(field: HTMLInputElement, text: string): Promise<void> {
+export function type(
+  field: HTMLInputElement | HTMLTextAreaElement,
+  text: string,
+): Promise<void> {
   return settle(() => {
     Object.getOwnPropertyDescriptor(
       Object.getPrototypeOf(field),
