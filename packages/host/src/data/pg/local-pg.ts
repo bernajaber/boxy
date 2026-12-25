@@ -48,7 +48,6 @@ export function localPgUrl(
 }
 
 const PG_USER = 'postgres';
-const PG_PASSWORD = 'loop-local-pg';
 
 /** Stable Postgres schema name for a directory, so profiles stay isolated on a shared local Postgres cluster. */
 export function localPgSchema(dir: string): string {
@@ -545,6 +544,58 @@ export async function clearStalePid(
 }
 
 /**
+ * Resets the bundled superuser's password on an already-initialised cluster, using single-user mode: it opens the
+ * data directory directly, with no listener and no password, so it replaces whatever password is on disk (including
+ * the fixed `loop-local-pg` that builds before 0.1.97 baked in). Called at every start with a fresh random password
+ * kept only in memory, so nothing a same-user process can read - the source, the data folder, the environment, the
+ * process arguments, the logs - lets it log in to the local database. The password is hex, so the SQL literal needs
+ * no escaping.
+ */
+async function resetSuperuserPassword(
+  postgresBin: string,
+  databaseDir: string,
+  password: string,
+  permissionIds: {uid: number; gid: number} | undefined,
+): Promise<void> {
+  await ensureBinaryExecutable(postgresBin);
+
+  await new Promise<void>((resolveReset, rejectReset) => {
+    const child = spawn(
+      postgresBin,
+      ['--single', '-D', databaseDir, '-c', 'exit_on_error=on', PG_USER],
+      {
+        ...permissionIds,
+        windowsHide: true,
+        stdio: ['pipe', 'ignore', 'pipe'],
+        env: {...process.env, LC_MESSAGES: 'C'},
+      },
+    );
+
+    let stderrOutput = '';
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderrOutput += chunk.toString('utf8');
+    });
+
+    child.once('error', rejectReset);
+    child.once('close', (code, signal) => {
+      if (code === 0) {
+        resolveReset();
+
+        return;
+      }
+
+      rejectReset(
+        new Error(
+          `password reset failed (code: ${code ?? 'null'}, signal: ${signal ?? 'null'}): ${stderrOutput.trim()}`,
+        ),
+      );
+    });
+
+    child.stdin?.end(`alter role "${PG_USER}" password '${password}';\n`);
+  });
+}
+
+/**
  * Starts (initialising if needed) an embedded native Postgres cluster in `pgDir` on a free localhost port.
  * Returns the connection URL and a `stop()` function that shuts the cluster down cleanly.
  */
@@ -659,6 +710,10 @@ export async function startEmbeddedPostgres(options: {
   await ensurePostgresSymlinks(bins.postgres);
   const permissionIds = resolvePosixRootDropIds();
 
+  // A fresh random password, held only in memory, for this start. A new cluster gets it via initdb; an existing one
+  // (including older clusters still on the fixed `loop-local-pg`) has its on-disk password replaced below.
+  const password = randomBytes(24).toString('hex');
+
   if (!existsSync(join(databaseDir, 'PG_VERSION'))) {
     await runPg('initialise', async () => {
       await ensureBinaryExecutable(bins.initdb);
@@ -669,7 +724,7 @@ export async function startEmbeddedPostgres(options: {
         `n8n-werk-pg-pw-${randomBytes(6).toString('hex')}`,
       );
 
-      await writeFile(passwordFile, `${PG_PASSWORD}\n`, {mode: 0o600});
+      await writeFile(passwordFile, `${password}\n`, {mode: 0o600});
 
       try {
         if (permissionIds) {
@@ -728,9 +783,18 @@ export async function startEmbeddedPostgres(options: {
         await unlink(passwordFile).catch(() => {});
       }
     });
+  } else {
+    await runPg('secure', () =>
+      resetSuperuserPassword(
+        bins.postgres,
+        databaseDir,
+        password,
+        permissionIds,
+      ),
+    );
   }
 
-  const url = `postgres://${PG_USER}:${PG_PASSWORD}@127.0.0.1:${port}/postgres`;
+  const url = `postgres://${PG_USER}:${password}@127.0.0.1:${port}/postgres`;
 
   // On Windows, spawn via `pg_ctl.exe` instead of direct `postgres.exe`: `pg_ctl.exe` automatically drops
   // elevated Administrator tokens via CreateRestrictedToken (just like `initdb.exe`), hides the console window,
