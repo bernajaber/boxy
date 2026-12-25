@@ -31,6 +31,7 @@ import {
   hasUpstream,
   isRepo as rawIsRepo,
   localRepos,
+  unfinishedMessage,
 } from '../git';
 import {GitLocks} from '../git-locks';
 import {
@@ -199,10 +200,8 @@ export class LocalThreadGit implements ThreadGit {
       if (!(await isRepo(f.path)) || !(await hasUpstream(f.path))) continue;
 
       // The user's own merge or rebase, maybe with conflicts resolved by hand: aborting it below would lose that work.
-      if (await localRepos.integrationInProgress(f.path))
-        throw new Error(
-          `${f.name} is in the middle of a merge or rebase. Finish or abort it first.`,
-        );
+      const unfinished = await localRepos.operationInProgress(f.path);
+      if (unfinished) throw new Error(unfinishedMessage(f.name, unfinished));
       const ahead = await git(f.path, ['rev-list', '--count', '@{u}..HEAD']);
 
       if (Number(ahead.trim()) === 0) {
