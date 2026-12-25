@@ -17,18 +17,8 @@ const MAX_CELL_CHARS = 4_000;
 const STATEMENT_TIMEOUT_MS = 3_000;
 
 /**
- * Restricted Postgres role created by Migration 9 (`memory_sql_reader_role_and_schema`).
- * Holds USAGE on `memory_api` and SELECT only on `memory_api.memories` and `memory_api.events`,
- * with all privileges on `public` revoked.
- */
-const READER_ROLE = 'loop_memory_reader';
-
-/**
- * Defense-in-depth blocklist for dangerous or session-mutating identifiers.
- * Primary table/privilege isolation is enforced by PostgreSQL itself via
- * `SET TRANSACTION READ ONLY` + `SET LOCAL ROLE loop_memory_reader` + `search_path = memory_api`.
- * Keeping `set_config` / `current_setting` blocked prevents a query from tampering with or
- * inspecting `app.account_id` / `app.visibilities` GUCs.
+ * Identifiers refused before a query is sent, so the model hears why. It's no boundary: what a query can reach is up to
+ * the role it logs in as (`Sql.queryAsReader`).
  */
 const FORBIDDEN_IDENT =
   /^(insert|update|delete|drop|alter|create|truncate|grant|revoke|copy|call|do|execute|prepare|deallocate|listen|notify|set|reset|show|lock|vacuum|analyze|cluster|reindex|comment|security|pg_catalog|information_schema|pg_.*|lo_import|lo_export|lo_get|lo_put|lo_from_bytea|lo_open|lo_unlink|dblink.*|current_setting|set_config|query_to_xml.*|table_to_xml.*|schema_to_xml.*|database_to_xml.*|cursor_to_xml.*|xpath|xpath_exists|xmlexists|xmltable)$/i;
@@ -44,11 +34,11 @@ interface MemorySqlTelemetry {
 export interface MemorySqlOptions {
   /** Postgres handle to execute read-only queries against. */
   sql: Sql;
-  /** Account id for tenant isolation (`set_config('app.account_id', ..., true)`). Default `'local'`. */
+  /** The account whose memory a query sees. Default `'local'`. */
   accountId?: string;
   /**
    * Optional allowed visibility tags (e.g. `['org', 'team:agent']`).
-   * Enforced at the Postgres layer via `set_config('app.visibilities', ..., true)` inside `memory_api.*` views.
+   * Enforced at the Postgres layer inside `memory_api.*` views.
    */
   visibilities?: readonly string[];
   /** Statement timeout in ms (default 3000). */
@@ -235,8 +225,8 @@ function tokenizeSql(sql: string): SqlToken[] {
  * Rejects empty queries, multiple statements, non-SELECT/WITH statements, Unicode escapes,
  * and session-mutating or system-function identifiers (like `set_config` / `pg_*`).
  *
- * Table and privilege isolation is enforced by PostgreSQL itself via the `loop_memory_reader`
- * role and the `memory_api` schema.
+ * Table and privilege isolation is enforced by PostgreSQL itself: the query logs in as `loop_memory_reader`, which has
+ * rights on the `memory_api` schema only.
  */
 export function validateMemorySql(query: string): string | null {
   const trimmed = query.trim().replace(/;+\s*$/, '');
@@ -274,11 +264,7 @@ export function validateMemorySql(query: string): string | null {
   return null;
 }
 
-/**
- * Executes a validated read-only SQL query inside a `READ ONLY` Postgres transaction under
- * the restricted `loop_memory_reader` role (`search_path = memory_api`), with `statement_timeout`,
- * tenant `app.account_id`, and ACL `app.visibilities`.
- */
+/** Executes a validated read-only SQL query, logged in as the restricted reader role (`Sql.queryAsReader`). */
 export async function runMemorySql(
   opts: MemorySqlOptions,
   rawQuery: string,
@@ -298,24 +284,10 @@ export async function runMemorySql(
   const visCsv = opts.visibilities ? opts.visibilities.join(',') : '';
   const start = performance.now();
 
-  const rows = await opts.sql.transaction(async tx => {
-    await tx.exec('set transaction read only');
-    await tx.query("select set_config('app.account_id', $1, true)", [
-      accountId,
-    ]);
-
-    await tx.query("select set_config('app.visibilities', $1, true)", [visCsv]);
-    await tx.query(
-      `set local statement_timeout = '${Math.floor(timeoutMs)}ms'`,
-    );
-
-    await tx.exec(`set local role ${READER_ROLE}`);
-    await tx.exec('set local search_path = memory_api');
-
-    const wrapped = `select * from (${cleaned}\n) as _q limit ${MAX_ROWS + 1}`;
-
-    return tx.query<Record<string, unknown>>(wrapped);
-  });
+  const rows = await opts.sql.queryAsReader(
+    `select * from (${cleaned}\n) as _q limit ${MAX_ROWS + 1}`,
+    {accountId, visibilities: visCsv, timeoutMs},
+  );
 
   const elapsedMs = performance.now() - start;
   const truncated = rows.length > MAX_ROWS;

@@ -58,9 +58,11 @@ async function counted(): Promise<{
             },
             exec: text => tx.exec(text),
             transaction: inner => tx.transaction(inner),
+            queryAsReader: (...args) => tx.queryAsReader(...args),
             close: () => tx.close(),
           }),
         ),
+      queryAsReader: (...args) => sql.queryAsReader(...args),
       close: () => sql.close(),
     },
   };

@@ -2012,6 +2012,57 @@ const MIGRATIONS: readonly Migration[] = [
   },
 ];
 
+/** Held while memory_api changes: there's one per database, so another schema's start may be changing it too. */
+const LOCK_MEMORY_API =
+  "select pg_advisory_xact_lock(hashtext('loop_memory_reader'))";
+
+/**
+ * Queries over memory_api log in as loop_memory_reader and can call set_config, so app.account_id and app.visibilities
+ * say nothing about what they may see. For that login the scope comes from memory_api.readers instead, which only the
+ * owner can use. An older server, logged in as the owner, still uses the settings.
+ *
+ * Not a numbered step: it changes what other steps define, so it runs with each step that does, and at every start.
+ * With nothing to do it writes nothing another schema's start could wait for, and it skips what went with a schema that
+ * was dropped.
+ */
+const READER_SCOPE = `
+  ${LOCK_MEMORY_API};
+
+  do $$
+  declare
+    def text;
+  begin
+    if to_regclass('memory_api.readers') is null then
+      create unlogged table memory_api.readers (
+        pid integer primary key,
+        account_id text not null,
+        visibilities text not null
+      );
+
+      revoke all on memory_api.readers from public, loop_memory_reader;
+    end if;
+
+    foreach def in array array[
+      'create or replace view memory_api.memories with (security_barrier = true) as '
+        || pg_get_viewdef(to_regclass('memory_api.memories')),
+      'create or replace view memory_api.events with (security_barrier = true) as '
+        || pg_get_viewdef(to_regclass('memory_api.events')),
+      pg_get_functiondef(to_regprocedure('memory_api.search_events(text, text, bigint, bigint, integer)'))
+    ] loop
+      continue when def is null or def like '%memory_api.readers%';
+
+      execute regexp_replace(
+        def,
+        'current_setting\\(''app\\.(account_id|visibilities)''(::text)?, true\\)',
+        '(select case when session_user = ''loop_memory_reader'' then '
+          '(select r.\\1 from memory_api.readers r where r.pid = pg_backend_pid()) else \\& end)',
+        'g'
+      );
+    end loop;
+  end
+  $$;
+`;
+
 /** Brings the schema up to date; gives the ids it ran. */
 export async function migrate(sql: Sql): Promise<number[]> {
   await sql.exec(
@@ -2032,7 +2083,10 @@ export async function migrate(sql: Sql): Promise<number[]> {
     try {
       await sql.transaction(async tx => {
         if (m.before) await m.before(tx);
+        const changesMemoryApi = m.sql?.includes('memory_api');
+        if (changesMemoryApi) await tx.exec(LOCK_MEMORY_API);
         if (m.sql) await tx.exec(m.sql);
+        if (changesMemoryApi) await tx.exec(READER_SCOPE);
         await tx.query(
           'insert into schema_migrations (id, name) values ($1, $2)',
           [m.id, m.name],
@@ -2050,6 +2104,8 @@ export async function migrate(sql: Sql): Promise<number[]> {
 
     ran.push(m.id);
   }
+
+  await sql.exec(READER_SCOPE);
 
   return ran;
 }
