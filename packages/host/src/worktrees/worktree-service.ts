@@ -202,20 +202,12 @@ export function worktreePlaces(ctx: AppContext) {
       placement,
     }));
 
-    const since = Date.now();
     const release = ctx.gitQueue.hold(places);
 
     try {
       return await change();
     } finally {
-      for (const id of release()) {
-        const last = ctx.queue.list(id).findLast(m => !m.botQueue);
-        // What a stopped turn left waiting before the change is still the user's to send, and a thread out of room takes
-        // only what the user writes.
-        if (last && (last.queuedAt ?? 0) < since) continue;
-        if (ctx.threads.lastTurnStatus(id) !== 'context-full' || last?.typed)
-          ctx.queue.resume(id);
-      }
+      release();
     }
   }
 
@@ -1570,7 +1562,9 @@ export function worktreeService(ctx: AppContext) {
         const m = machineFor(projectId, placement);
         assertIdle(projectId, [worktreeId]);
         await fetch();
-        const repos = w.repos.map(r => ({...r}));
+        // Read again: it may have been removed while the remote was asked.
+        const stored = worktree(project(projectId), worktreeId).repos;
+        const repos = stored.map(r => ({...r}));
         const report = await wt.syncWorktrees(
           repos,
           input.strategy,
@@ -1578,7 +1572,7 @@ export function worktreeService(ctx: AppContext) {
           m.g,
         );
 
-        if (repos.some((r, i) => r.baseCommit !== w.repos[i]?.baseCommit)) {
+        if (repos.some((r, i) => r.baseCommit !== stored[i]?.baseCommit)) {
           store.updateWorktreeRepos(projectId, worktreeId, repos);
         }
 

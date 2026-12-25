@@ -115,6 +115,9 @@ async function setup(t: TestContext) {
       }
     },
     answer: () => writeFileSync(answer, ''),
+    /** New connections are answered. */
+    reconnect: () =>
+      git(work, 'config', 'remote.origin.uploadpack', 'git-upload-pack'),
     silence: () => {
       for (const file of [answer, asked]) rmSync(file, {force: true});
       git(work, 'update-ref', 'refs/remotes/origin/main', 'main');
@@ -128,6 +131,12 @@ test('a new worktree is made from what was last fetched when origin does not ans
 
   assert.equal(s.head(made.worktreeId!), 'init');
   assert.match(made.warnings.join(), /origin didn't answer/);
+
+  // Back online, the next one to ask doesn't wait for the connection that is still stuck.
+  s.reconnect();
+  await s.h.checkDefaultBranch(s.projectId, 'local', true);
+  const next = await s.h.createWorktree(s.projectId, {branch: 'next'});
+  assert.equal(s.head(next.worktreeId!), 'newer');
 });
 
 test('no way of making a worktree holds up other git work in the project while origin is asked', async t => {

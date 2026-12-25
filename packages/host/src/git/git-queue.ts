@@ -26,6 +26,8 @@ export interface GitQueueDeps {
   onFinished(outcome: GitJobOutcome): void;
   /** A place's last job finished: messages its threads held back can go out. */
   onReleased(place: GitPlace): void;
+  /** Nothing holds the thread's messages any more. */
+  onFree(threadId: string): void;
 }
 
 interface Entry {
@@ -73,8 +75,10 @@ const jobTouches = (job: GitJob, place: GitPlace) =>
  */
 export class GitQueue {
   private entries: Entry[] = [];
-  /** The places of each change that runs without having waited in line, with the threads told to wait for it. */
-  private readonly direct = new Map<GitPlace[], Set<string>>();
+  /** The places of each change that runs without having waited in line. */
+  private readonly direct = new Set<GitPlace[]>();
+  /** The threads with a message that waits for a git change, wherever they are moved meanwhile. */
+  private readonly held = new Set<string>();
 
   constructor(private readonly deps: GitQueueDeps) {}
 
@@ -82,38 +86,36 @@ export class GitQueue {
     return this.entries.map(e => ({...e.job}));
   }
 
-  /** Whether a git change waits or runs in the thread's place, so its messages wait. */
-  holds(threadId: string): boolean {
+  /** Whether a git change waits or runs in the place the thread works in. */
+  covers(threadId: string): boolean {
     const place = this.deps.placeOf(threadId);
-    if (!place) return false;
 
-    for (const [places, told] of this.direct)
-      if (places.some(p => samePlace(p, place))) told.add(threadId);
+    return !!place && this.pending(place);
+  }
 
-    return this.pending(place);
+  /** `covers`, asked for a message that would go out now: when it has to wait, `onFree` says once it can go. */
+  holds(threadId: string): boolean {
+    const held = this.covers(threadId);
+    if (held) this.held.add(threadId);
+
+    return held;
   }
 
   /** Whether a git change waits or runs in the place, so another one there joins the line rather than running now. */
   pending(place: GitPlace): boolean {
     return (
       this.entries.some(e => jobTouches(e.job, place)) ||
-      [...this.direct.keys()].flat().some(p => samePlace(p, place))
+      [...this.direct].flat().some(p => samePlace(p, place))
     );
   }
 
-  /**
-   * Holds quiet places for a git change that runs at once, until the returned function is called. That gives the threads
-   * `holds` told to wait for it, wherever they are by then.
-   */
-  hold(places: GitPlace[]): () => string[] {
-    const told = new Set<string>();
-    this.direct.set(places, told);
+  /** Holds quiet places for a git change that runs at once, until the returned function is called. */
+  hold(places: GitPlace[]): () => void {
+    this.direct.add(places);
 
     return () => {
       this.direct.delete(places);
-      this.check();
-
-      return [...told];
+      this.goOn();
     };
   }
 
@@ -150,14 +152,10 @@ export class GitQueue {
     if (!entry || entry.job.running) return;
     this.entries = this.entries.filter(e => e !== entry);
     this.deps.onChanged();
-    let anyPending = false;
 
-    for (const place of jobPlaces(entry.job)) {
-      if (this.pending(place)) anyPending = true;
-      else this.deps.onReleased(place);
-    }
-
-    if (anyPending) this.check();
+    for (const place of jobPlaces(entry.job))
+      if (!this.pending(place)) this.deps.onReleased(place);
+    this.goOn();
   }
 
   /** Stops every turn the job waits for, so it runs as soon as they have wound down. */
@@ -175,9 +173,20 @@ export class GitQueue {
     }
   }
 
+  /** A git change is over or off: the next ones start, and then the messages that nothing holds any more go out. */
+  private goOn(): void {
+    this.check();
+
+    for (const threadId of this.held) {
+      if (this.covers(threadId)) continue;
+      this.held.delete(threadId);
+      this.deps.onFree(threadId);
+    }
+  }
+
   /** Starts the first job whose places have no earlier job ahead of it and whose threads have all gone quiet. */
   check(): void {
-    const blocked: GitPlace[] = [...this.direct.keys()].flat();
+    const blocked: GitPlace[] = [...this.direct].flat();
 
     for (const entry of this.entries) {
       const places = jobPlaces(entry.job);
@@ -208,13 +217,8 @@ export class GitQueue {
     this.deps.onFinished({job: {...entry.job, running: false}, result, error});
     this.deps.onChanged();
 
-    let anyPending = false;
-
-    for (const place of jobPlaces(entry.job)) {
-      if (this.pending(place)) anyPending = true;
-      else this.deps.onReleased(place);
-    }
-
-    if (anyPending) this.check();
+    for (const place of jobPlaces(entry.job))
+      if (!this.pending(place)) this.deps.onReleased(place);
+    this.goOn();
   }
 }
