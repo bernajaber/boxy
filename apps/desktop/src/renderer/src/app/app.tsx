@@ -1286,6 +1286,7 @@ export function App() {
 
   /** Opens a link in a browser tab of the thread, or in the default browser when there's no thread to hold one. */
   const openBrowserTab = browserTabs.open;
+  const closeBrowserTab = browserTabs.close;
   const openBesideChat = panes.openBesideChat;
   const openInBrowserTab = useCallback(
     async (url: string, side = false, split?: Edge) => {
@@ -1326,8 +1327,8 @@ export function App() {
         opened: openedModTabs.current,
         view: () => currentModFocusContext.current,
         list: () => local.browserTabs(),
-        open: () => browserTabs.open('mod'),
-        close: browserTabs.close,
+        open: () => openBrowserTab('mod'),
+        close: closeBrowserTab,
         current: () => origin === activeLocalThread.current,
         select: id => {
           dispatch({type: 'leave'});
@@ -1339,10 +1340,11 @@ export function App() {
     },
     [
       activeLocalThread,
-      browserTabs,
+      closeBrowserTab,
       currentModFocusContext,
       dispatch,
       local,
+      openBrowserTab,
       selectTab,
       threadId,
     ],

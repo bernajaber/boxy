@@ -227,18 +227,26 @@ export function ProjectThreads({
     viewingCloud && project.cloud?.state === 'ready',
   );
 
-  const issues = useMemo<SidebarIssues>(
-    () => ({
-      local: localIssues,
-      cloud: cloudIssues,
-      worktrees: Object.fromEntries(
+  const linkedIssues = useMemo<SidebarIssues['worktrees']>(
+    () =>
+      Object.fromEntries(
         project.worktrees.map(w => [
           w.id,
           worktreeIssueId(threads.filter(t => t.worktreeId === w.id)),
         ]),
       ),
-    }),
-    [localIssues, cloudIssues, project.worktrees, threads],
+    [project.worktrees, threads],
+  );
+
+  // The threads change far more often than the issues they link to, and every row reads these: the same ones keep the
+  // object the rows already drew from.
+  const [worktreeIssues, setWorktreeIssues] = useState(linkedIssues);
+  const worktrees = shareStructure(worktreeIssues, linkedIssues);
+  if (worktrees !== worktreeIssues) setWorktreeIssues(worktrees);
+
+  const issues = useMemo<SidebarIssues>(
+    () => ({local: localIssues, cloud: cloudIssues, worktrees}),
+    [localIssues, cloudIssues, worktrees],
   );
 
   const groupBy = useThreadGroupBy();
