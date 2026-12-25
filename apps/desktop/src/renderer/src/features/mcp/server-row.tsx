@@ -158,8 +158,12 @@ export function ServerRow({
 
   const needsSecrets = asks.length > 0;
   const missingClient = Boolean(
-    s.client && signInFile && !signInFile.imported.includes(s.client),
+    s.client && signInFile && !signInFile.available.includes(s.client),
   );
+
+  const n8nOnly = isN8nOnlyClient(s.client, signInFile?.imported)
+    ? s.client
+    : undefined;
 
   const submitSecrets = async () => {
     setSavingSecrets(true);
@@ -205,7 +209,7 @@ export function ServerRow({
             label: open === 'sign-in-file' ? 'Cancel' : 'Sign in',
             run: () => toggleOpen('sign-in-file'),
           }
-        : isN8nOnlyClient(s.client)
+        : n8nOnly
           ? {
               label: open === 'n8n-only' ? 'Cancel' : 'Sign in',
               run: () => toggleOpen('n8n-only'),
@@ -226,7 +230,7 @@ export function ServerRow({
             <ItemName className={cn('font-medium', off && 'text-muted-ink')}>
               {title ?? s.name}
             </ItemName>
-            {isN8nOnlyClient(s.client) && <N8nOnlyBadge client={s.client} />}
+            {n8nOnly && <N8nOnlyBadge client={n8nOnly} />}
           </div>
           <span className="flex min-w-0 items-center gap-1.5 type-caption text-muted-ink [--text-caption-size:11px]">
             {subtitle && <span className="truncate">{subtitle}</span>}
@@ -412,39 +416,33 @@ export function ServerRow({
         </form>
       )}
 
-      {open === 'sign-in-file' &&
-        missingClient &&
-        s.client &&
-        signInFile &&
+      {((open === 'sign-in-file' && missingClient) ||
+        (open === 'n8n-only' && !missingClient && n8nOnly)) &&
         !readOnly && (
-          <div className="ml-11">
-            <SignInFileField
-              client={s.client}
-              file={{
-                ...signInFile,
-                import: async content => {
-                  await signInFile.import(content);
+          <div className="ml-11 flex flex-col gap-2">
+            {n8nOnly && !missingClient && (
+              <N8nOnlyNotice
+                client={n8nOnly}
+                actionLabel="Continue to sign in"
+                onAction={() => {
                   setOpen(null);
                   actions.signIn();
-                },
-              }}
-            />
-          </div>
-        )}
-
-      {open === 'n8n-only' &&
-        !missingClient &&
-        isN8nOnlyClient(s.client) &&
-        !readOnly && (
-          <div className="ml-11">
-            <N8nOnlyNotice
-              client={s.client}
-              actionLabel="Continue to sign in"
-              onAction={() => {
-                setOpen(null);
-                actions.signIn();
-              }}
-            />
+                }}
+              />
+            )}
+            {s.client && signInFile && (
+              <SignInFileField
+                client={s.client}
+                file={{
+                  ...signInFile,
+                  import: async content => {
+                    await signInFile.import(content);
+                    setOpen(null);
+                    actions.signIn();
+                  },
+                }}
+              />
+            )}
           </div>
         )}
 
