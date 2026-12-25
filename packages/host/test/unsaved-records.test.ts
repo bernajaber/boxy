@@ -167,7 +167,7 @@ test('cleanup deletes the conversation of a deleted thread, not of one whose rec
   }
 
   t.mock.timers.enable({apis: ['Date'], now: Date.now() + 2 * 60 * 60 * 1000});
-  await new ArchivePurger(ctx).runOnce();
+  await new ArchivePurger(ctx, {removeWorktree: () => {}}).runOnce();
   assert.deepEqual(await storage.threadLog.ids(), [unsaved]);
   assert.equal(existsSync(join(dataDir, 'threads', deleted)), false);
   assert.ok(existsSync(join(dataDir, 'threads', unsaved)));
