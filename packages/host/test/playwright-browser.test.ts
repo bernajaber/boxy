@@ -294,6 +294,36 @@ return [
   ]);
 });
 
+test('clickText clicks the element with the text, also when two are clicked at once', async t => {
+  if (missing) return t.skip(missing);
+  const {deferred} = browserTools({browser: browser.forThread('text')});
+  const run = deferred?.[0]?.tools.browser_run as Tool;
+  const page = join(site, 'text.html');
+  writeFileSync(
+    page,
+    `<!doctype html><title>Text</title>
+<button onclick="document.title += ' saved'">Save  changes</button>
+<button onclick="document.title += ' closed'">Close</button>
+<a href="done.html">Next page</a>`,
+  );
+
+  const result = await run.run(
+    {
+      title: 'Click',
+      script: `await page.open(${JSON.stringify(pathToFileURL(page).href)});
+await Promise.all([page.clickText('Save changes'), page.clickText('close')]);
+const left = await page.eval('document.querySelectorAll("[data-loop-click]").length');
+const title = await page.title();
+return [title.split(' ').sort().join(' '), left, (await page.clickText('next')).title];`,
+    },
+    {callId: 'c3', signal: new AbortController().signal} as never,
+  );
+
+  const {ok, output} = result as {ok: boolean; output: string};
+  assert.equal(ok, true, output);
+  assert.deepEqual(JSON.parse(output), ['Text closed saved', 0, 'Done']);
+});
+
 test('browser_run drives the page through the same script API', async t => {
   if (missing) return t.skip(missing);
   const {deferred} = browserTools({browser: browser.forThread('t3')});
