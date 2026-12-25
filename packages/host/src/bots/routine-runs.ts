@@ -37,12 +37,12 @@ export function plannedRun(
 }
 
 /**
- * Marks a routine as run at `now`, claiming it so another copy of the app reading the file next sees it isn't due any
- * more. Returns `'remove'` for a one-off, which is done once it runs.
+ * Marks a routine as run at `now`: its next run is the one after. Returns `'remove'` for a one-off, which is done once
+ * it runs.
  */
 export function advanceAfterRun(r: Timed, now: number): 'remove' | 'kept' {
   if (r.schedule.kind === 'once') return 'remove';
-  r.nextRunAt = nextRunAt(r.schedule, now);
+  if (r.enabled) r.nextRunAt = nextRunAt(r.schedule, now);
   r.lastRunAt = now;
 
   return 'kept';
