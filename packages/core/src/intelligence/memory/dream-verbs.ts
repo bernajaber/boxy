@@ -31,7 +31,7 @@ export interface DreamParse {
   entries: readonly MemoryEntry[];
   scope: MemoryScope;
   byId: ReadonlyMap<string, MemoryEntry>;
-  /** Entries a line already changed; a later line naming one is dropped. */
+  /** Entries with a change already, waiting for the user or from an earlier line; a line naming one is dropped. */
   used: Set<string>;
   out: MemoryProposalInput[];
   checking: ReadonlySet<string>;
@@ -54,13 +54,14 @@ export function newDreamParse(
     checking?: ReadonlySet<string>;
     now?: number;
     recent?: ReadonlySet<string>;
+    busy?: ReadonlySet<string>;
   },
 ): DreamParse {
   return {
     entries,
     scope,
     byId: new Map(entries.map(e => [e.id, e])),
-    used: new Set<string>(),
+    used: new Set(opts.busy),
     out: [],
     checking: opts.checking ?? new Set<string>(),
     recent: opts.recent ?? new Set<string>(),
