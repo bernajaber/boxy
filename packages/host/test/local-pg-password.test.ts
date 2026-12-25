@@ -14,12 +14,16 @@ import {startEmbeddedPostgres} from '../src/data/pg/local-pg.ts';
  */
 const FORMER_CONSTANT = 'loop-local-pg';
 
-/** Whether `postgres` accepts `password` on the loopback listener. Closes its own connection either way. */
-async function canLogIn(port: number, password: string): Promise<boolean> {
+/** Whether `user` can authenticate with `password` on the loopback listener. Closes its own connection either way. */
+async function canLogInAs(
+  port: number,
+  user: string,
+  password: string,
+): Promise<boolean> {
   const client = new Client({
     host: '127.0.0.1',
     port,
-    user: 'postgres',
+    user,
     password,
     database: 'postgres',
     connectionTimeoutMillis: 5_000,
@@ -36,6 +40,9 @@ async function canLogIn(port: number, password: string): Promise<boolean> {
     return false;
   }
 }
+
+const canLogIn = (port: number, password: string) =>
+  canLogInAs(port, 'postgres', password);
 
 function passwordOf(url: string): string {
   return decodeURIComponent(new URL(url).password);
@@ -63,17 +70,24 @@ test('the bundled superuser password is not the old hardcoded constant', async (
   }
 });
 
-test('an existing cluster is given a new password at each start and keeps its data', async () => {
+test('an existing cluster with the old password and reader login is secured at the next start without losing data', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'loop-pg-rot-'));
 
   try {
     const first = await startEmbeddedPostgres({databaseDir: dir});
     const firstPw = passwordOf(first.url);
 
+    // Put the cluster into the shape an older build left on disk: the superuser on the fixed password, a
+    // loop_memory_reader that can log in with a known password, and a row of data to protect.
     const seed = new Client({connectionString: first.url});
     await seed.connect();
     await seed.query('create table sentinel (x int)');
     await seed.query('insert into sentinel values (42)');
+    await seed.query(
+      "create role loop_memory_reader login password 'reader-known'",
+    );
+
+    await seed.query(`alter role postgres password '${FORMER_CONSTANT}'`);
     await seed.end();
     await first.stop();
 
@@ -87,14 +101,24 @@ test('an existing cluster is given a new password at each start and keeps its da
       );
 
       assert.equal(
+        await canLogIn(second.port, FORMER_CONSTANT),
+        false,
+        'the former fixed password must no longer work',
+      );
+
+      assert.equal(
         await canLogIn(second.port, firstPw),
         false,
         "the previous start's password must no longer work",
       );
 
-      assert.equal(await canLogIn(second.port, FORMER_CONSTANT), false);
+      assert.equal(
+        await canLogInAs(second.port, 'loop_memory_reader', 'reader-known'),
+        false,
+        'the reader role must not be left able to log in with a known password',
+      );
 
-      // The data the first start wrote is intact.
+      // The data the first start wrote is intact, and the app still connects.
       const read = new Client({connectionString: second.url});
       await read.connect();
       const {rows} = await read.query('select x from sentinel');
