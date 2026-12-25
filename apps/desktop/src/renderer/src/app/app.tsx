@@ -629,6 +629,7 @@ export function App() {
     botQueueState,
     sending,
     chimed,
+    blankKey,
     restored,
     clearRestored,
     draft,
@@ -822,27 +823,13 @@ export function App() {
     telemetry.setSuperProperties({sidebar_view: sidebarView});
   }, [sidebarView]);
 
-  /** A new thread's page, one per place, so what's typed or opened in one worktree's page stays there. */
-  const blankKey = session?.projectId
-    ? newThreadKey(
-        session.projectId,
-        placeWorktreeId,
-        placement,
-        session.threadId ? null : (workspace?.activeDraftParentId ?? null),
-        session.threadId ? undefined : workspace?.activeDraftGroupId,
-      )
-    : null;
-
   const send: typeof sendMessage = useCallback(
     (...args) => {
-      if (blankKey && !session?.threadId)
-        startedFrom.current = {key: blankKey, at: Date.now()};
+      if (blankKey) startedFrom.current = {key: blankKey, at: Date.now()};
 
       return sendMessage(...args);
     },
-    // By the thread and not the whole session: that one is made again with each model call (its spend), and every
-    // tool row and file link of the transcript reads what this is part of.
-    [session?.threadId, blankKey, sendMessage],
+    [blankKey, sendMessage],
   );
 
   /** Sends a prompt to the agent, or always queues it behind the running turn (never steering or interrupting). */
@@ -962,14 +949,14 @@ export function App() {
         if (!busy || !threadId) {
           fixTexts.current.set(key, text);
 
-          return send(text, []);
+          return send(text, [], undefined, threadId);
         }
 
         const old = waiting(key);
         fixTexts.current.set(key, text);
         if (old) await actOnQueued(old.id, 'remove');
 
-        return queue(text, [], undefined, 'queue');
+        return queue(text, [], undefined, 'queue', threadId);
       },
       queued: (key: string) => !!waiting(key),
       running: (key: string) =>
@@ -1262,8 +1249,6 @@ export function App() {
     const started = startedFrom.current;
     if (!started || !threadId) return;
     startedFrom.current = null;
-    // Its message went out: the page is no longer a draft.
-    keptDrafts.drop(started.key);
     const thread = workspace?.threads.find(t => t.id === threadId);
 
     if (
@@ -2964,6 +2949,14 @@ export function App() {
       ? (subscriptionLabel(threadCredential) ?? undefined)
       : undefined;
 
+  // To the thread whose key failed, though another may be open by the time the new one works.
+  const resendLast = () => {
+    const last = transcript.items.findLast(item => item.kind === 'user');
+
+    if (last?.kind === 'user')
+      void send(last.text, [], last.intent, last.threadId);
+  };
+
   const desktopApi = localApi();
   const keyFix = threadModel
     ? {
@@ -2979,11 +2972,7 @@ export function App() {
                   ),
                 );
 
-                const last = transcript.items.findLast(
-                  item => item.kind === 'user',
-                );
-
-                if (last?.kind === 'user') void send(last.text, []);
+                resendLast();
               }
             : undefined,
         cancelSubscriptionReconnect:
@@ -2997,9 +2986,7 @@ export function App() {
         openCloudSettings: () => openSettings('cloud'),
         save: async (apiKey: string) => {
           setSettings(await host.testModelKey(threadModel.id, apiKey));
-          const last = transcript.items.findLast(item => item.kind === 'user');
-
-          if (last?.kind === 'user') void send(last.text, []);
+          resendLast();
         },
       }
     : undefined;
@@ -3507,7 +3494,13 @@ export function App() {
         onComposingChange={openBotOf ? undefined : setThreadComposing}
         attachments={attachments}
         onSend={(text, files, typed) =>
-          void send(withComments(text), files, undefined, undefined, typed)
+          void send(
+            withComments(text),
+            files,
+            undefined,
+            session.threadId,
+            typed,
+          )
         }
         // A blank thread has no turn to wait for, so only a real one queues.
         onQueue={
@@ -4735,7 +4728,7 @@ export function App() {
           mode === 'steer' ? 'steer' : 'queue',
         );
       } else {
-        await send(outgoing, []);
+        await send(outgoing, [], undefined, session.threadId);
       }
     },
     stopTurn: threadId => {
