@@ -5,6 +5,7 @@ import {
   estimateContextBreakdown,
   harnessSessionOptions,
   Jobs,
+  ScriptProcess,
   MEMORY_EVENT,
   type Middleware,
   modelView,
@@ -215,6 +216,8 @@ export class ThreadRegistry {
   private readonly live = new Map<string, LiveThread>();
   /** Each thread's background commands; kept apart from `live`, since they outlast its sessions and its eviction. */
   private readonly jobs = new Map<string, Jobs>();
+  /** Where each thread's scripts run, for as long as `jobs`: a script can be left running in the background too. */
+  private readonly scripts = new Map<string, ScriptProcess>();
   /** Like jobs, saved output grants survive session rebuilds and live-thread eviction. */
   private readonly outputFiles = new Map<string, Set<string>>();
   /** How each thread's most recent turn ended in this host run, so the UI knows whether a finish was positive or negative. */
@@ -279,6 +282,7 @@ export class ThreadRegistry {
       if (!(await recovery)) return;
       t?.session?.dispose();
       this.live.delete(id);
+      this.releaseScripts();
       this.tailCache.delete(id);
     } finally {
       this.recovering.delete(id);
@@ -873,6 +877,7 @@ export class ThreadRegistry {
       ...(!this.deps.ephemeral && {workspaceKey: meta.projectId}),
       sandbox,
       jobs: this.jobsOf(threadId),
+      scripts: this.scriptsOf(threadId),
       readAttachment: attachmentReader(
         this.deps.store.attachmentsDir(threadId),
       ),
@@ -1069,15 +1074,18 @@ export class ThreadRegistry {
     return n;
   }
 
-  /** Stops a thread's background commands, e.g. when it's archived. */
+  /** Stops a thread's background commands and scripts, e.g. when it's archived. */
   stopJobs(id: string): void {
     this.jobs.get(id)?.stopAll();
+    this.scripts.get(id)?.stop();
   }
 
   discard(id: string): void {
     const busy = (this.live.get(id)?.status ?? 'idle') !== 'idle';
     this.stopJobs(id);
     this.jobs.delete(id);
+    this.scripts.get(id)?.dispose();
+    this.scripts.delete(id);
     this.outputFiles.delete(id);
     const session = this.live.get(id)?.session;
     session?.cancel();
@@ -1103,6 +1111,7 @@ export class ThreadRegistry {
     for (const [id, t] of this.live) this.stopLease(id, t);
     // They can't outlive the app; the next launch marks them as ended when it closed.
     for (const jobs of this.jobs.values()) jobs.stopAll();
+    for (const scripts of this.scripts.values()) scripts.dispose();
     this.deps.store.flushAgentSaves();
     await Promise.all([...this.live.values()].map(t => t.writeQueue));
   }
@@ -1111,6 +1120,25 @@ export class ThreadRegistry {
   async flush(threadId?: string): Promise<void> {
     if (threadId) return this.live.get(threadId)?.writeQueue;
     await Promise.all([...this.live.values()].map(t => t.writeQueue));
+  }
+
+  private scriptsOf(threadId: string): ScriptProcess {
+    const scripts = this.scripts.get(threadId) ?? new ScriptProcess();
+    this.scripts.set(threadId, scripts);
+
+    return scripts;
+  }
+
+  /**
+   * Ends the script processes of threads that left memory. One with a script left running in it goes at a later call,
+   * once that is over.
+   */
+  private releaseScripts(): void {
+    for (const [id, scripts] of this.scripts) {
+      if (this.live.has(id) || scripts.running) continue;
+      scripts.dispose();
+      this.scripts.delete(id);
+    }
   }
 
   private jobsOf(threadId: string): Jobs {
@@ -1270,6 +1298,7 @@ export class ThreadRegistry {
         ) {
           live.session?.dispose();
           this.live.delete(id);
+          this.releaseScripts();
         }
 
         this.deps.onThreadChanged(id);
@@ -1431,6 +1460,7 @@ export class ThreadRegistry {
         t.stale ||
         t.writing ||
         this.jobs.get(id)?.running().length ||
+        this.scripts.get(id)?.running ||
         t.saved < t.events.length ||
         t.unsavedFrom !== undefined;
 
@@ -1442,6 +1472,8 @@ export class ThreadRegistry {
       excess--;
       bytes -= t.bytes;
     }
+
+    this.releaseScripts();
   }
 
   private onSessionEvent(threadId: string, event: CoreEvent): void {

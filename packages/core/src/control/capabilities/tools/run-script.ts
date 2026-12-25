@@ -65,7 +65,7 @@ export interface RunScriptOptions {
   namespaces?: readonly ToolNamespace[];
   /** Live lookup for namespaces that connect mid-turn. */
   liveNamespaces?: () => readonly ToolNamespace[];
-  /** Where scripts run, for a caller that disposes of it. */
+  /** Where scripts run, instead of with the thread's. */
   scripts?: ScriptProcess;
 }
 
@@ -98,6 +98,9 @@ interface BgScriptRecord {
   abort: AbortController;
   done: Promise<void>;
 }
+
+/** Background scripts by the process they run in, as a session that loads its tools again gets a new `run_script`. */
+const bgScriptsOf = new WeakMap<ScriptProcess, Map<string, BgScriptRecord>>();
 
 const countLines = (s: string) =>
   s === '' ? 0 : s.replace(/\n$/, '').split('\n').length;
@@ -229,10 +232,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
     (options.namespaces ?? []).map(ns => [ns.name, ns]),
   );
 
-  /** Keeps `state` across `run_script` calls, so fetched datasets never need re-fetching. */
-  const scripts = options.scripts ?? new ScriptProcess();
-  /** Background scripts started in this session. */
-  const bgScripts = new Map<string, BgScriptRecord>();
+  const own = options.scripts ?? new ScriptProcess();
 
   const currentByName = () => {
     const live = options.liveNamespaces?.();
@@ -298,6 +298,12 @@ export function runScriptTool(options: RunScriptOptions = {}) {
       {title, code, timeout_ms = DEFAULT_TIMEOUT_MS, background = false},
       ctx,
     ) {
+      /** Keeps `state` across `run_script` calls, so fetched datasets never need re-fetching. */
+      const scripts = options.scripts ?? ctx.scripts ?? own;
+      const bgScripts =
+        bgScriptsOf.get(scripts) ?? new Map<string, BgScriptRecord>();
+
+      bgScriptsOf.set(scripts, bgScripts);
       const scriptSteps: ScriptStep[] = [];
       let callCount = 0;
       let singleRead:
@@ -1389,7 +1395,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
               const s = bgScripts.get(id);
               if (!s)
                 throw new Error(
-                  `Unknown background script "${id}" (if it was started before an app restart or settings change, it is no longer running).`,
+                  `Unknown background script "${id}" (if it was started before an app restart, it is no longer running).`,
                 );
               if (s.fileEdits.length) fileEdits.push(...s.fileEdits.splice(0));
               if (s.images.length) images.push(...s.images.splice(0));
@@ -1418,7 +1424,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
                 const s = bgScripts.get(id);
                 if (!s)
                   throw new Error(
-                    `Unknown background script "${id}" (if it was started before an app restart or settings change, it is no longer running).`,
+                    `Unknown background script "${id}" (if it was started before an app restart, it is no longer running).`,
                   );
 
                 // Now too, as this script can end before the wait does.
@@ -1508,7 +1514,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
               const s = bgScripts.get(id);
               if (!s)
                 throw new Error(
-                  `Unknown background script "${id}" (if it was started before an app restart or settings change, it is no longer running).`,
+                  `Unknown background script "${id}" (if it was started before an app restart, it is no longer running).`,
                 );
 
               return guarded(stopBgScript)(s);

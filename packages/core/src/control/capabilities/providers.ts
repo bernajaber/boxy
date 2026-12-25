@@ -33,8 +33,6 @@ export interface ToolProvider {
    * Returns a function that stops the notifications.
    */
   onChange?: (changed: () => void) => () => void;
-  /** Frees what the tools hold, once their session is done with them. */
-  dispose?: () => void;
 }
 
 /** @deprecated Use `ToolProvider`. */
@@ -79,7 +77,6 @@ export function mergeProviders(...parts: ToolProvider[]): ToolProvider {
 
   const notes = parts.flatMap(p => p.notes ?? []);
   const watchers = parts.flatMap(p => (p.onChange ? [p.onChange] : []));
-  const disposers = parts.flatMap(p => (p.dispose ? [p.dispose] : []));
   const omitBuiltins = parts.some(p => p.omitBuiltins);
 
   return {
@@ -99,13 +96,6 @@ export function mergeProviders(...parts: ToolProvider[]): ToolProvider {
             return () => {
               for (const stop of stops) stop();
             };
-          },
-        }
-      : {}),
-    ...(disposers.length
-      ? {
-          dispose: () => {
-            for (const dispose of disposers) dispose();
           },
         }
       : {}),

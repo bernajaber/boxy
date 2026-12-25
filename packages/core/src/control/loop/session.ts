@@ -16,6 +16,7 @@ import {
 import type {ModelMessage, ToolResultPart} from 'ai';
 
 import type {Jobs} from '../../execution/jobs.ts';
+import {ScriptProcess} from '../../execution/script-process.ts';
 import {
   DEFAULT_IMAGE_BYTES,
   DEFAULT_MAX_IMAGES,
@@ -193,6 +194,7 @@ export class Session {
    * continues from observations, as one over the window does.
    */
   private overflowed = false;
+  private readonly scripts: ScriptProcess;
   /** What the running turn's message was for, so its cards can expire when nobody is there to answer them. */
   private turnIntent: MessageIntent | undefined;
   /** The running step's tool results before they join `messages`, so context-window notes include them live. */
@@ -209,6 +211,7 @@ export class Session {
     this.learnedLimits = opts.learnedLimits ?? new Map();
 
     this.opts = {policy: 'ask', maxSteps: 200, ...opts};
+    this.scripts = opts.scripts ?? new ScriptProcess();
     this.historyTool = historyTool(() => this.messages, opts.loadThreadHistory);
 
     this.tools = commandTools(opts.tools ?? builtinTools, Boolean(this.jobs));
@@ -272,6 +275,7 @@ export class Session {
       approvals: this.approvals,
       tools: () => this.tools,
       jobs: () => this.jobs,
+      scripts: this.scripts,
       history: () => this.historyAccess(),
       steered: () => this.steers.length > 0,
       emit,
@@ -426,11 +430,11 @@ export class Session {
     await this.memory.observing;
   }
 
-  /** Lets go of the tool providers. The session can still run; it just won't hear about changes. */
+  /** Stops listening to tool providers, and ends the scripts unless the host keeps them. */
   dispose(): void {
     this.unwatch?.();
     this.unwatch = undefined;
-    this.extra.dispose?.();
+    if (!this.opts.scripts) this.scripts.dispose();
     this.memory.dispose();
   }
 
@@ -1297,9 +1301,7 @@ export class Session {
     if (this.systemPrompt && !this.toolsStale) return this.systemPrompt;
     this.toolsStale = false;
     this.unwatch?.();
-    const extra = await (this.opts.loadTools?.() ?? NO_PROVIDER);
-    this.extra.dispose?.();
-    this.extra = extra;
+    this.extra = await (this.opts.loadTools?.() ?? NO_PROVIDER);
     this.unwatch = this.extra.onChange?.(() => this.reloadTools());
     this.tools = assembleTools(
       this.extra,

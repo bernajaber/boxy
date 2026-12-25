@@ -126,7 +126,7 @@ test('a script that loops after an await ends at its timeout, and the agent is t
 });
 
 test(
-  'a session ends its script process when its tools are reloaded and when it is disposed of',
+  'a session keeps its script process when its tools are reloaded, and ends it when it is disposed of',
   {timeout: 30_000},
   async t => {
     const {dir, sandbox} = tempSandbox();
@@ -159,9 +159,8 @@ test(
     assert.ok(process.kill(pids[0]!, 0));
     session.reloadTools();
     await session.run('two');
-    await gone(pids[0]!);
-    assert.ok(process.kill(pids[1]!, 0));
+    assert.equal(pids[1], pids[0]);
     session.dispose();
-    await gone(pids[1]!);
+    await gone(pids[0]!);
   },
 );

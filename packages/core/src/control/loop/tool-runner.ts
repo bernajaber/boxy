@@ -5,6 +5,7 @@ import type {ToolResultPart} from 'ai';
 
 import {fileKey} from '../../execution/file-lock.ts';
 import type {Jobs} from '../../execution/jobs.ts';
+import type {ScriptProcess} from '../../execution/script-process.ts';
 import {spillLargeOutput} from '../../execution/tool-output.ts';
 import {
   type ModelInputs,
@@ -64,6 +65,7 @@ export interface ToolRunnerHost {
   readonly approvals: ApprovalFlow;
   tools(): Tools;
   jobs(): Jobs | undefined;
+  readonly scripts: ScriptProcess;
   history?(): HistoryAccess | undefined;
   /** Whether the user steered the turn with a message the agent hasn't read yet. */
   steered(): boolean;
@@ -434,6 +436,7 @@ export class ToolRunner {
       signal,
       callId: toolCallId,
       ...(jobs && {jobs}),
+      scripts: this.host.scripts,
       ...(history && {history}),
       ...(this.host.approvals.parentPolicy && {subagent: true}),
       askApproval: (gate, own = signal) =>

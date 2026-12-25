@@ -1,7 +1,6 @@
 import type {ToolProvider} from '../control/capabilities/providers.ts';
 import {runScriptTool} from '../control/capabilities/tools/run-script.ts';
 import type {ToolNamespace} from '../control/capabilities/tools/tool-catalog.ts';
-import {ScriptProcess} from '../execution/script-process.ts';
 
 const SCRIPT_MODE_BODY = [
   'Use `run_script` (always with a short `title`) for file operations, image viewing (`fs.readImage`), shell commands, and multi-step MCP tasks. Use `Promise.all` for independent reads.',
@@ -20,14 +19,10 @@ export function scriptModeProvider(
     liveNamespaces?: () => readonly ToolNamespace[];
   } = {},
 ): ToolProvider {
-  const scripts = new ScriptProcess();
-
   return {
     omitBuiltins: true,
-    dispose: () => scripts.dispose(),
     tools: {
       run_script: runScriptTool({
-        scripts,
         namespaces: [...(opts.namespaces ?? [])],
         ...(opts.liveNamespaces && {liveNamespaces: opts.liveNamespaces}),
       }),

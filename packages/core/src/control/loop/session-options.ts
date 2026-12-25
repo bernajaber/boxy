@@ -8,6 +8,7 @@ import type {LanguageModel, ModelMessage} from 'ai';
 
 import type {Jobs} from '../../execution/jobs.ts';
 import type {Sandbox} from '../../execution/sandbox.ts';
+import type {ScriptProcess} from '../../execution/script-process.ts';
 import type {
   AttachmentReader,
   ImageLimits,
@@ -55,6 +56,8 @@ export interface SessionOptions {
    * get their own child-scoped `Jobs`, stopped when they finish.
    */
   jobs?: Jobs;
+  /** Where the thread's scripts run, kept by the host like `jobs`. Without it they end with the session. */
+  scripts?: ScriptProcess;
   policy?: ApprovalPolicy;
   /** Ephemeral one-off run (no persistent project id): share prompt caches by workspace prefix hash. */
   ephemeral?: boolean;

@@ -8,6 +8,7 @@ import {toJSONSchema, type z} from 'zod';
 
 import type {Jobs} from '../../../execution/jobs.ts';
 import type {Sandbox, WorkspaceView} from '../../../execution/sandbox.ts';
+import type {ScriptProcess} from '../../../execution/script-process.ts';
 import type {ToolSpec, ToolSpecs} from '../../../intelligence/tool-view.ts';
 import type {ToolResult} from '../../../shared/tool-result.ts';
 import type {Spawn} from '../../loop/types.ts';
@@ -43,6 +44,8 @@ export interface RunContext {
   approved?: PendingAction;
   /** The thread's background commands; absent where commands can't outlive their call (read-only subagents, cloud sandboxes). */
   jobs?: Jobs;
+  /** Where the thread's scripts run. */
+  scripts?: ScriptProcess;
   /** Whether the user steered the turn with a message the agent hasn't read yet. */
   steered?: () => boolean;
   /** True when running inside a subagent rather than the main thread. */

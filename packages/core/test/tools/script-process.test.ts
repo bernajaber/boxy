@@ -296,25 +296,40 @@ describe('ScriptProcess', {concurrency: true, timeout: 60_000}, () => {
     assert.equal(await run('return 1;'), 1);
   });
 
-  test('disposing ends the process and the scripts still in it', async t => {
+  test('stopping ends the process and the scripts still in it, and another one can start', async t => {
     const {scripts, run} = setup(t);
     const pid = (await run(
       `state.kept = true; return ${PROCESS}.pid;`,
     )) as number;
 
+    assert.equal(scripts.running, false);
     const last = assert.rejects(
       run('await new Promise(() => {});'),
-      /its session is over/,
+      /it was stopped/,
     );
 
-    scripts.dispose();
+    assert.equal(scripts.running, true);
+    scripts.stop();
+    assert.equal(scripts.running, false);
     await last;
     await gone(pid);
-    assert.match(scripts.takeLoss() ?? '', /its session is over/);
+    assert.match(scripts.takeLoss() ?? '', /it was stopped/);
 
     // With no process there was nothing to lose.
-    scripts.dispose();
+    scripts.stop();
     assert.equal(scripts.takeLoss(), undefined);
+    assert.equal(await run('return state.kept;'), undefined);
+  });
+
+  test('disposing ends the process for good', async t => {
+    const {scripts, run} = setup(t);
+    const pid = (await run(
+      `state.kept = true; return ${PROCESS}.pid;`,
+    )) as number;
+
+    scripts.dispose();
+    await gone(pid);
+    await assert.rejects(run('return 1;'), /ended here/);
   });
 
   test('a script stopped before it starts never runs', async t => {

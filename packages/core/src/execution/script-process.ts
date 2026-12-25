@@ -63,6 +63,12 @@ export class ScriptProcess {
   private beat: ReturnType<typeof setInterval> | undefined;
   private missed = 0;
   private lost: string | undefined;
+  private disposed = false;
+
+  /** Whether a script is running, in the background or not. */
+  get running(): boolean {
+    return this.runs.size > 0;
+  }
 
   /** Resolves with what the script returns. Aborted, it rejects once the calls the script made have settled. */
   run(
@@ -72,6 +78,7 @@ export class ScriptProcess {
   ): Promise<unknown> {
     return new Promise((resolve, reject) => {
       signal?.throwIfAborted();
+      if (this.disposed) throw new Error('Scripts have ended here.');
       const program = (this.program ??= this.start(sandbox));
       const id = ++this.lastRun;
       const calls = new Set<Promise<void>>();
@@ -114,9 +121,15 @@ export class ScriptProcess {
     return lost;
   }
 
-  /** Ends the process, and the scripts still in it. */
+  /** Ends the process, and the scripts still in it. Another script starts a new one. */
+  stop(): void {
+    if (this.program) this.lose('it was stopped');
+  }
+
+  /** Ends the process for good. */
   dispose(): void {
-    if (this.program) this.lose('its session is over');
+    this.disposed = true;
+    this.stop();
   }
 
   private start(sandbox: Sandbox): IsolatedProgram {
