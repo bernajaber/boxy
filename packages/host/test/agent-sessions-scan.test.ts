@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
-import {mkdirSync, mkdtempSync, realpathSync, writeFileSync} from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -10,6 +16,7 @@ import {
   parseClaudeSessionFile,
   parseCodexSessionFile,
   readSessionTranscript,
+  scanAgentSessions,
   searchAgentSessions,
   sessionInScope,
 } from '../src/handlers/agent-sessions-scan.ts';
@@ -335,6 +342,30 @@ test('searchAgentSessions returns nothing for a query no session body contains',
   );
 
   assert.deepEqual(matches, []);
+});
+
+test('a session file is read again for its title only once it has changed', async () => {
+  const home = tmp('loop-home-');
+  const bucket = join(home, '.claude', 'projects', 'bucket');
+  mkdirSync(bucket, {recursive: true});
+  const file = join(bucket, '77777777-7777-7777-7777-777777777777.jsonl');
+
+  const save = (content: string, seconds: number) => {
+    writeFileSync(file, JSON.stringify({type: 'user', message: {content}}));
+    utimesSync(file, seconds, seconds);
+  };
+
+  const titles = async () =>
+    (await scanAgentSessions(home, {scope: 'all', checkoutDirs: []})).map(
+      s => s.title,
+    );
+
+  save('first', 1000);
+  assert.deepEqual(await titles(), ['first']);
+  save('not seen', 1000);
+  assert.deepEqual(await titles(), ['first']);
+  save('second', 2000);
+  assert.deepEqual(await titles(), ['second']);
 });
 
 test('readSessionTranscript collapses a tool call to one line and keeps user/assistant text', async () => {
