@@ -259,10 +259,24 @@ describe('remote-storage (Cloud SQL single source of truth RPC)', () => {
       readRetries: 0,
     });
 
-    await assert.rejects(
-      () => remote.workspace.load('projects'),
-      /timed out after 30ms/i,
-    );
+    // A real request's socket keeps the process running until the timeout, whose own timer doesn't. Without this one
+    // the process could end here, with code 0, and skip the tests after it.
+    let alive: NodeJS.Timeout | undefined;
+    const never = new Promise<never>((_resolve, reject) => {
+      alive = setTimeout(
+        () => reject(new Error('The request never timed out.')),
+        10_000,
+      );
+    });
+
+    try {
+      await assert.rejects(
+        () => Promise.race([remote.workspace.load('projects'), never]),
+        /timed out after 30ms/i,
+      );
+    } finally {
+      clearTimeout(alive);
+    }
   });
 
   it('overrides local scratchpads with the signed-in account’s Postgres store', async () => {
