@@ -593,8 +593,14 @@ describe('archived thread auto-purge', () => {
       const project = store.createProject({name: 'Sweep', sources: []});
       const liveThread = store.createThread(project.id, 'Live');
 
-      const orphanOldId = randomUUID();
-      const orphanFreshId = randomUUID();
+      // Deleted threads, whose files the deletion left behind.
+      const orphanOldId = store.createThread(project.id, 'Old').id;
+      const orphanFreshId = store.createThread(project.id, 'Fresh').id;
+      await store.deleteThread(orphanOldId);
+      await store.deleteThread(orphanFreshId);
+      await store.flush();
+      // A thread whose record was lost, not deleted.
+      const unlistedId = randomUUID();
       const now = Date.now();
       const twoHoursAgo = new Date(now - 2 * 60 * 60 * 1000);
       const twoDaysAgo = new Date(now - 2 * 24 * 60 * 60 * 1000);
@@ -604,6 +610,8 @@ describe('archived thread auto-purge', () => {
       mkdirSync(join(threadsDir, orphanOldId), {recursive: true});
       writeFileSync(join(threadsDir, `${orphanOldId}.json`), '{}');
       mkdirSync(join(threadsDir, orphanFreshId), {recursive: true});
+      mkdirSync(join(threadsDir, unlistedId), {recursive: true});
+      utimesSync(join(threadsDir, unlistedId), twoHoursAgo, twoHoursAgo);
       utimesSync(join(threadsDir, orphanOldId), twoHoursAgo, twoHoursAgo);
       utimesSync(
         join(threadsDir, `${orphanOldId}.json`),
@@ -642,6 +650,7 @@ describe('archived thread auto-purge', () => {
       // Orphaned cloud blob vs live cloud blob
       await blobs.put(`threads/${orphanOldId}/pic.png`, Buffer.from('x'));
       await blobs.put(`threads/${liveThread.id}/pic.png`, Buffer.from('y'));
+      await blobs.put(`threads/${unlistedId}/pic.png`, Buffer.from('z'));
 
       const sweep = await sweepOrphanedStorage(host.context, {now});
 
@@ -655,6 +664,7 @@ describe('archived thread auto-purge', () => {
       assert.equal(existsSync(join(threadsDir, `${orphanOldId}.json`)), false);
       // Fresh orphan within 1h grace period is kept.
       assert.equal(existsSync(join(threadsDir, orphanFreshId)), true);
+      assert.equal(existsSync(join(threadsDir, unlistedId)), true);
       assert.equal(existsSync(liveWtDir), true);
       assert.equal(existsSync(orphanWtDir), false);
       assert.equal(existsSync(staleStage), false);
@@ -663,6 +673,8 @@ describe('archived thread auto-purge', () => {
       assert.deepEqual(await blobs.list(`threads/${liveThread.id}`), [
         `threads/${liveThread.id}/pic.png`,
       ]);
+
+      assert.equal((await blobs.list(`threads/${unlistedId}`)).length, 1);
     } finally {
       await host.dispose();
       await rm(root, {recursive: true, force: true});
@@ -830,8 +842,12 @@ describe('archived thread auto-purge', () => {
     });
 
     try {
-      // Seed an orphaned thread_logs row that is not referenced in workspace records.
-      const orphanDbId = randomUUID();
+      // Seed the thread_logs row of a deleted thread.
+      const {store} = host.context;
+      const project = store.createProject({name: 'Upgrade', sources: []});
+      const orphanDbId = store.createThread(project.id, 'Deleted').id;
+      await store.deleteThread(orphanDbId);
+      await store.flush();
       await storage.threadLog.write(orphanDbId, {
         history: [{role: 'user', content: [{type: 'text', text: 'ghost'}]}],
         events: [],

@@ -22,6 +22,7 @@ class TestWindow extends EventEmitter {
   webContents = Object.assign(new EventEmitter(), {
     session: {setPermissionRequestHandler() {}},
     setWindowOpenHandler() {},
+    getURL: () => 'http://localhost:5173/index.html',
     loadFile() {},
     loadURL() {},
     getZoomFactor: () => 1,
@@ -110,6 +111,24 @@ test('restores the last window on its display and keeps it reachable after unplu
   assert.equal(restored.y, 25);
   assert.equal(restored.width, 1024);
   assert.equal(restored.height, 650);
+});
+
+test('the page may load itself again, as Retry does, and go nowhere else', () => {
+  const {webContents} = open();
+
+  const blocked = (url: string) => {
+    let prevented = false;
+    webContents.emit('will-navigate', {
+      url,
+      preventDefault: () => (prevented = true),
+    });
+
+    return prevented;
+  };
+
+  assert.equal(blocked(webContents.getURL()), false);
+  assert.equal(blocked('http://localhost:5173/other.html'), true);
+  assert.equal(blocked('https://example.com/'), true);
 });
 
 test('preserves a window spanning displays unless there is a gap', () => {

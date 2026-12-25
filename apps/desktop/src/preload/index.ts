@@ -158,6 +158,8 @@ if (server) {
       );
 
       port.onmessage = message => next.receive(message.data);
+      // The server's process ended: main reloads the page once there's another.
+      port.addEventListener('close', () => next.close());
       peer = next;
       const waiting = whenConnected;
       whenConnected = [];
