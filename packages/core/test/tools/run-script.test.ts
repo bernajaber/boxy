@@ -134,6 +134,35 @@ test('Script mode can calculate a total without sending the source rows to the m
   assert.equal(JSON.parse(output).result, 30);
 });
 
+for (const scriptMode of [true, false]) {
+  test(`the model is told not to change files from the shell (Script mode ${scriptMode ? 'on' : 'off'})`, async t => {
+    const {dir, sandbox} = tempSandbox();
+    t.after(() => rmSync(dir, {recursive: true, force: true}));
+    const model = new MockLanguageModelV4({doStream: [textStep('Done')]});
+    const session = new Session({
+      model,
+      sandbox,
+      policy: 'read-only',
+      watchWorkspace: false,
+      onEvent: () => {},
+      loadTools: () =>
+        harnessTools({
+          skills: {projectDirs: [dir], home: dir, appDir: dir},
+          services: {provider: {tools: {}}, namespaces: []},
+          scriptMode,
+        }),
+    });
+
+    t.after(() => session.dispose());
+    assert.equal((await session.run('Hi')).status, 'completed');
+    const shellTool = model.doStreamCalls[0]?.tools?.find(
+      tool => tool.name === (scriptMode ? 'run_script' : 'run_command'),
+    );
+
+    assert.match(JSON.stringify(shellTool), /no sed -i/);
+  });
+}
+
 test('run_script enforces ApprovalFlow for gated catalog tools (reject blocks execution)', async () => {
   const {dir, sandbox} = tempSandbox();
   let mutated = 0;
