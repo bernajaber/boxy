@@ -26,7 +26,7 @@ import {pathToFileURL} from 'node:url';
 
 import {osPlatform} from '../../platform';
 import {ServerSql} from './server-sql';
-import type {Sql, SqlValue} from './sql';
+import type {ReaderScope, Sql, SqlValue} from './sql';
 import {
   isSysvShmExhaustedError,
   parsePostmasterShm,
@@ -1034,6 +1034,13 @@ class EmbeddedPostgresSql implements Sql {
 
   transaction<T>(fn: (tx: Sql) => Promise<T>): Promise<T> {
     return this.inner.transaction(fn);
+  }
+
+  queryAsReader<T = Record<string, unknown>>(
+    text: string,
+    scope: ReaderScope,
+  ): Promise<T[]> {
+    return this.inner.queryAsReader<T>(text, scope);
   }
 
   async close(): Promise<void> {
