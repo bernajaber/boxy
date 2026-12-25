@@ -491,6 +491,38 @@ async function pickBranch(
   return `${base}-${id.slice(0, 4)}`;
 }
 
+/** Where a pull request's commits are fetched to: beside the branches, one of which may have commits of its own. */
+const prRef = (pr: number) => `refs/werk/pull/${pr}`;
+
+/**
+ * Points a branch at a fetched pull request: a new one, by the pull request's own name for it (`head`) when that's
+ * free, or else `pr-<n>`, `pr-<n>-2` and so on. One of those from an earlier checkout is used again when nothing has it
+ * checked out and it has no commits of its own to lose.
+ */
+async function branchForPr(
+  g: Git,
+  root: string,
+  pr: number,
+  head: string | undefined,
+): Promise<string> {
+  const open = new Set((await g.listWorktrees(root)).map(w => w.branch));
+  let branch = head || `pr-${pr}`;
+
+  for (let n = 1; await g.branchExists(root, branch); n++) {
+    branch = n === 1 ? `pr-${pr}` : `pr-${pr}-${n}`;
+    if (open.has(branch)) continue;
+    const own = await g
+      .git(root, ['rev-list', '-n1', `${prRef(pr)}..refs/heads/${branch}`])
+      .catch(() => null);
+
+    if (own?.trim() === '') break;
+  }
+
+  await g.git(root, ['update-ref', `refs/heads/${branch}`, prRef(pr)]);
+
+  return branch;
+}
+
 /**
  * A project's threads work in places: a main checkout (Local on this computer, Cloud on the project's cloud machine,
  * `worktreeId` null) or one of its worktrees, each of which is on one of those two machines. Cloud mirrors Local: the
@@ -1054,7 +1086,7 @@ export function worktreeService(ctx: AppContext) {
     ];
   }
 
-  const create = (
+  const create = async (
     projectId: string,
     input: Parameters<Handlers['createWorktree']>[1],
     activate = true,
@@ -1062,12 +1094,33 @@ export function worktreeService(ctx: AppContext) {
     const placement =
       input.placement ?? (ctx.env.cloudOnly ? 'cloud' : 'local');
 
+    const m = machineFor(projectId, placement);
+    const {pr} = input;
+    let fetched = true;
+    let prHead: string | undefined;
+
+    // The network can take long, so it's asked before the lock that other git work in the project waits for.
+    if (pr && !input.adopt) {
+      if (placement !== 'local')
+        throw new Error(
+          'Checking out a pull request is only supported for local worktrees.',
+        );
+      const [root] = await requireRoots(m);
+      prHead = (await inspectPullRequest(root!, pr))?.headRefName;
+      await m.g.git(
+        root!,
+        ['fetch', '-f', 'origin', `pull/${pr}/head:${prRef(pr)}`],
+        {GIT_TERMINAL_PROMPT: '0'},
+      );
+    } else if (!input.adopt && !input.existing && !input.from) {
+      fetched = await wt.fetchForNewWorktree(await requireRoots(m), m.g);
+    }
+
     return exclusive(
       projectId,
       placement,
       async () => {
         if (placement === 'cloud') await checkCloudDiskSpace(projectId);
-        const m = machineFor(projectId, placement);
         const roots = await requireRoots(m);
         const id = randomUUID();
         const branch = input.branch ?? `werk/${id.slice(0, 8)}`;
@@ -1082,36 +1135,8 @@ export function worktreeService(ctx: AppContext) {
                 'Only worktrees on this computer can be added from disk.',
               );
             repos = await adoptCheckout(projectId, roots, input.adopt, m);
-          } else if (input.pr) {
-            if (placement !== 'local')
-              throw new Error(
-                'Checking out a pull request is only supported for local worktrees.',
-              );
-            const firstRoot = roots[0];
-            if (!firstRoot)
-              throw new Error(
-                "None of this project's folders is a git repository.",
-              );
-            const prInfo = await inspectPullRequest(firstRoot, input.pr);
-            const desired = prInfo?.headRefName || `pr-${input.pr}`;
-            const target = (await m.g.branchExists(firstRoot, desired))
-              ? `pr-${input.pr}`
-              : desired;
-
-            await m.g.git(
-              firstRoot,
-              [
-                'fetch',
-                '-f',
-                'origin',
-                `pull/${input.pr}/head:refs/heads/${target}`,
-              ],
-              {GIT_TERMINAL_PROMPT: '0'},
-            );
-
-            prBranch = target;
-          } else if (!input.existing && !input.from) {
-            await wt.fetchDefaultBranches(roots, m.g);
+          } else if (pr) {
+            prBranch = await branchForPr(m.g, roots[0]!, pr, prHead);
           }
 
           const existingRef = prBranch ?? input.existing;
@@ -1178,6 +1203,11 @@ export function worktreeService(ctx: AppContext) {
 
         return result(`Created ${name ?? 'a worktree'} on ${on}${tracking}.`, {
           worktreeId: id,
+          ...(!fetched && {
+            warnings: [
+              "origin didn't answer in time, so it starts from what was last fetched.",
+            ],
+          }),
         });
       },
       true,
