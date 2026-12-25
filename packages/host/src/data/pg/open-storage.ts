@@ -65,12 +65,15 @@ export function dataState(dataDir: string): DataState {
 }
 
 /** Opens the data folder's database, creating it and bringing its schema up to date as needed. */
-export async function openDatabase(dataDir: string): Promise<PgStorage> {
+export async function openDatabase(
+  dataDir: string,
+  onDeath?: (err: Error) => void,
+): Promise<PgStorage> {
   const dir = join(dataDir, DATABASE_DIR);
   mkdirSync(dir, {recursive: true, mode: 0o700});
   const pgDir = join(dir, 'pg');
   const sharedLocalPg = Boolean(localPgUrl());
-  const sql = await openLocalPostgres(pgDir);
+  const sql = await openLocalPostgres(pgDir, onDeath);
 
   try {
     await migrate(sql);
@@ -103,6 +106,7 @@ export async function openDatabase(dataDir: string): Promise<PgStorage> {
 export async function openStorage(
   dataDir: string,
   database: boolean,
+  onDeath?: (err: Error) => void,
 ): Promise<OpenedStorage> {
   const mark = join(dataDir, DATABASE_DIR, IN_USE);
   const inUse = dataState(dataDir) === 'database';
@@ -133,7 +137,7 @@ export async function openStorage(
 
   if (inUse) await maybeRecoverSetAside(dataDir);
 
-  const db = await openDatabase(dataDir);
+  const db = await openDatabase(dataDir, onDeath);
   if (inUse) return {storage: db, backend: 'database'};
   const started = performance.now();
 
