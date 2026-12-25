@@ -1,8 +1,6 @@
 import {lstat, readdir, rm, rmdir, stat} from 'node:fs/promises';
 import {join} from 'node:path';
 
-import {DEFAULT_ARCHIVE_RETENTION_DAYS} from '@n8n-werk/protocol';
-
 import type {AppContext} from '../app-context';
 import {stagedDir} from '../canvas/preview';
 import {deleteThreadBlobs} from '../data/blob-sync';
@@ -11,11 +9,6 @@ import type {DocumentStore} from '../data/storage';
 import {localRepos} from '../git/git';
 import {VIEW_STATE_DOC} from '../view-state';
 import {canDelete} from '../worktrees/remove-clean';
-
-/** Archived threads older than this are automatically purged along with their blobs and orphaned worktrees. */
-export const ARCHIVE_RETENTION_DAYS = DEFAULT_ARCHIVE_RETENTION_DAYS;
-export const ARCHIVE_RETENTION_MS =
-  ARCHIVE_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
 /** Minimum age before an unreferenced on-disk file/directory is treated as an orphan (protects in-flight writes). */
 export const ORPHAN_MIN_AGE_MS = 60 * 60 * 1000;
@@ -61,7 +54,7 @@ export interface OrphanSweepResult {
 export interface ArchivePurgeOptions {
   /** Current timestamp in ms (defaults to `Date.now()`). */
   now?: number;
-  /** Retention window in ms (defaults to `ctx.settings.archiveRetentionDays` days, 3 days by default). */
+  /** Retention window in ms (defaults to `ctx.settings.archiveRetentionDays` days, or no purge when that's 0). */
   retentionMs?: number;
   /** Removes a worktree left with no threads. */
   removeWorktree: (
@@ -199,7 +192,7 @@ async function holdsWork(
 
 /**
  * Deletes every non-bot, idle thread whose `archivedAt` is older than `retentionMs` (defaults to the configured
- * `archiveRetentionDays` setting, 3 days by default; 0 disables auto-purge), including its database rows,
+ * `archiveRetentionDays` setting; 0, the default, disables auto-purge), including its database rows,
  * local/legacy files, cloud blobs, snapshots, drafts, and any worktrees left with zero threads. The threads of a
  * worktree with unsaved work stay, and so does the worktree.
  */
