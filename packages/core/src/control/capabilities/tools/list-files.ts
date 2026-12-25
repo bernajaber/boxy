@@ -169,7 +169,9 @@ async function walk(
       } else if (!re || re.test(rel)) {
         if (out.length >= MAX_WALK_ENTRIES) {
           full = true;
-          skipped.push(`files after the first ${MAX_WALK_ENTRIES}`);
+          skipped.push(
+            `... (only the first ${MAX_WALK_ENTRIES} files are listed)`,
+          );
 
           return;
         }

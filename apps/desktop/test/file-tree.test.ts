@@ -1,0 +1,35 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+
+import {createElement} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+
+import {FileTree} from '../src/renderer/src/components/file-tree.tsx';
+
+/** The text of a listing as shown, one piece per element. */
+const shown = (output: string) =>
+  renderToStaticMarkup(createElement(FileTree, {output}))
+    .split(/<[^>]*>/)
+    .filter(Boolean);
+
+const INCOMPLETE = '[Results are incomplete. Not covered: locked: denied]';
+
+test('a listing shows every note it comes with', () => {
+  assert.deepEqual(
+    shown(`${INCOMPLETE}\na.txt\n\n[Showing 1-1 of 2 files (1 more).]`),
+    ['a.txt', INCOMPLETE.slice(1, -1), 'Showing 1-1 of 2 files (1 more).'],
+  );
+});
+
+test('an empty listing says what it leaves out', () => {
+  assert.deepEqual(shown(`${INCOMPLETE}\n(no files)`), [
+    'No files',
+    INCOMPLETE.slice(1, -1),
+  ]);
+
+  assert.deepEqual(shown('(no files)'), ['No files']);
+});
+
+test('a path that starts with a bracket is a file, not a note', () => {
+  assert.deepEqual(shown('[slug]/page.tsx'), ['[slug]', '1', 'page.tsx']);
+});

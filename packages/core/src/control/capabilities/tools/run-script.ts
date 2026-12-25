@@ -1339,6 +1339,8 @@ export function runScriptTool(options: RunScriptOptions = {}) {
             if (grace) clearTimeout(grace);
           }
 
+          takeFailedEdits(s);
+
           const backgroundJobs = scriptDetachedJobs(s);
 
           return {

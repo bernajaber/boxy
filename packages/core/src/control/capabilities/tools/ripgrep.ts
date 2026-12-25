@@ -20,13 +20,17 @@ export async function ripgrep(
   const skipped = stderr
     .split('\n')
     .filter(Boolean)
-    .map(line => line.replace(/^rg: (?:\.\/)?/, ''));
+    .map(line => line.replace(/^rg: (?:\.[\\/])?/, ''));
 
   if (
     exitCode === 2 &&
     (stdout || (skipped.length && skipped.every(s => UNREADABLE.test(s))))
   )
-    return {stdout, skipped};
+    return {
+      stdout,
+      // A user's ripgrep config can hold back its messages.
+      skipped: skipped.length ? skipped : ['some paths, unnamed by ripgrep'],
+    };
 
   return {
     stdout: '',
