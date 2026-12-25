@@ -1414,12 +1414,11 @@ export class PgThreadLog implements ThreadLog {
     let journal = 0;
 
     await this.sql.transaction(async tx => {
+      journal = await this.bumpJournal(tx, id);
       await tx.query(
         'delete from thread_journal where account_id = $1 and thread_id = $2',
         [this.accountId, id],
       );
-
-      journal = await this.bumpJournal(tx, id);
     });
 
     this.emptyJournals.add(id);
@@ -1506,12 +1505,13 @@ export class PgThreadLog implements ThreadLog {
 
   async remove(id: string): Promise<void> {
     await this.sql.transaction(async tx => {
+      // The thread's row first, as in a save: two that lock the same rows in another order can wait for each other.
       for (const table of [
+        'thread_logs',
         'thread_messages',
         'thread_events',
         'thread_journal',
         'thread_leases',
-        'thread_logs',
       ])
         await tx.query(
           `delete from ${table} where account_id = $1 and thread_id = $2`,

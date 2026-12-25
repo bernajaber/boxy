@@ -533,3 +533,22 @@ test('a read overtaken by a save loses nothing of that save, now or after the th
     events: [...third.events, ...events(1, 'four')],
   });
 });
+
+test('a thread deleted while it is saved does not lock against the save', async () => {
+  const sql = await openLocalPostgres();
+  openDbs.push(sql);
+  await migrate(sql);
+  const saving = new PgThreadLog(sql);
+  const deleting = new PgThreadLog(sql);
+
+  // Postgres ends one of two that wait for each other.
+  for (let i = 0; i < 40; i++) {
+    const id = `t${i}`;
+    await saving.write(id, {history: [], events: events(1)});
+    await saving.appendJournal(id, {seq: 2} as never);
+    await Promise.all([
+      saving.write(id, {history: [], events: events(3)}),
+      deleting.remove(id),
+    ]);
+  }
+});
