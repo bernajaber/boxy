@@ -83,6 +83,7 @@ const MAX_WRITTEN_STATE = 6;
 const MAX_KEPT_HASHES = 64;
 
 interface WrittenState {
+  version: number;
   historyRefs: readonly unknown[];
   msgLengths: number[];
   userCounts: number[];
@@ -771,7 +772,8 @@ export class PgThreadLog implements ThreadLog {
 
     let version = 0;
     let journal = 0;
-    const prevText = this.texts.get(id);
+    // A read that this thread's last save overtook may have put the text from before it back.
+    const prevText = prev && this.cachedText(id, prev.version);
     this.dropText(id);
 
     try {
@@ -813,6 +815,7 @@ export class PgThreadLog implements ThreadLog {
 
     if (!this.sharedWriter) {
       this.rememberWritten(id, {
+        version,
         historyRefs: [...data.history],
         msgLengths,
         userCounts,
