@@ -2092,12 +2092,13 @@ export interface FindResult {
 
 /**
  * A search in the window's code editor: a new query, the next or previous match, or the end of it (`focus`: back to the
- * editor, as when the user closed the bar).
+ * editor, as when the user closed the bar). `page`: whether the bar searches the window's page instead.
  */
 export type FindEditorCommand =
   | {type: 'search'; query: string; matchCase: boolean}
   | {type: 'step'; forward: boolean}
-  | {type: 'close'; focus: boolean};
+  | {type: 'close'; focus: boolean}
+  | {type: 'page'; searching: boolean};
 
 /** What's going on in the host that a restart would cut short. */
 export interface RunningWork {
