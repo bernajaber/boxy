@@ -11,14 +11,17 @@ import {createRoot, type Root} from 'react-dom/client';
 
 import {Button} from '@/components/ui/button';
 import {CommentPin, QUOTE_TAG} from '@/features/comments/comment-pin';
+import {onPageFind, pageFindOpen} from '@/features/find/editor-find';
 import {
   getActiveEditorSelection,
   setActiveEditorSelection,
 } from '@/features/voice/active-selection';
+import {screenReaderEnabled} from '@/lib/accessibility';
 import {isShortcut, shortcutHint} from '@/lib/shortcuts';
 import {cn} from '@/lib/utils';
 
 import {codeEditorOptions} from './code-theme';
+import {drawnSpan} from './drawn-span';
 import {EDITOR_OPTIONS} from './editor-options';
 
 import './diff-viewer.css';
@@ -84,7 +87,8 @@ const NO_NOTES: DiffNote[] = [];
 
 /**
  * One file's unified diff in Monaco, in the app's code theme. It grows to fit its content so the page scrolls,
- * not the editor, and review comments sit under the lines they're on.
+ * not the editor, and review comments sit under the lines they're on. In a tall diff the editor itself only covers the
+ * part near the window and follows the page's scroll, as Monaco draws every line the editor is tall enough to show.
  */
 export function DiffViewer(props: Props) {
   const {
@@ -225,6 +229,7 @@ export function DiffViewer(props: Props) {
 
       side = plain;
     } else {
+      announceTokenized(originalModel);
       diff = monaco.editor.createDiffEditor(hostEl, {
         ...options,
         originalEditable: false,
@@ -336,7 +341,58 @@ export function DiffViewer(props: Props) {
       laidOutWidth = width;
       laidOutHeight = height;
       stale = false;
-      (diff ?? side).layout({width, height});
+      draw(true);
+
+      // The width a comment is measured at while its place isn't drawn.
+      for (const e of editors)
+        e.getContainerDomNode().style.setProperty(
+          '--review-zone-width',
+          `${e.getLayoutInfo().contentWidth}px`,
+        );
+    };
+
+    const editors = diff
+      ? [diff.getOriginalEditor(), diff.getModifiedEditor()]
+      : [side];
+
+    // The part of the diff the editor covers.
+    let drawn = {top: 0, height: 0};
+
+    const holdScroll = () => {
+      for (const e of editors)
+        if (e.getScrollTop() !== drawn.top)
+          e.setScrollTop(drawn.top, monaco.editor.ScrollType.Immediate);
+    };
+
+    /** Puts the editor over the part of the diff near the window, scrolled to the lines that belong there. */
+    const draw = (resized = false) => {
+      if (laidOutHeight === 0 || hostEl.clientWidth === 0) return;
+      let next = {top: 0, height: laidOutHeight};
+
+      // Chromium's find and screen readers only reach lines that are in the page.
+      if (!pageFindOpen() && !screenReaderEnabled()) {
+        const hostTop = hostEl.getBoundingClientRect().top;
+        next = drawnSpan(
+          laidOutHeight,
+          -hostTop,
+          window.innerHeight,
+          heldZones(hostEl).map(zone => {
+            const box = zone.getBoundingClientRect();
+
+            return {top: box.top - hostTop, bottom: box.bottom - hostTop};
+          }),
+        );
+      }
+
+      const moved = next.top !== drawn.top;
+      const sized = resized || next.height !== drawn.height;
+      drawn = next;
+      (hostEl.firstElementChild as HTMLElement).style.top = `${next.top}px`;
+      if (sized)
+        (diff ?? side).layout({width: laidOutWidth, height: next.height});
+      holdScroll();
+      // Now rather than in Monaco's next frame, so the lines never trail the editor's move.
+      if (moved) for (const e of editors) e.render();
     };
 
     const fit = () => {
@@ -412,6 +468,27 @@ export function DiffViewer(props: Props) {
     orig?.onDidContentSizeChange(fit);
     fit();
 
+    // Only the page scrolls: Monaco reveals the cursor and find's matches by scrolling itself.
+    for (const e of editors) {
+      e.onDidScrollChange(holdScroll);
+      e.onDidContentSizeChange(holdScroll);
+    }
+
+    const onScroll = (e: Event) => {
+      if ((e.target as Node).contains(hostEl)) draw();
+    };
+
+    window.addEventListener('scroll', onScroll, {capture: true, passive: true});
+    const offPageFind = onPageFind(() => draw());
+
+    // The diff also moves without a scroll, as when a file above it folds or the window grows: then the view leaves
+    // the drawn part, which changes how much of it shows.
+    const uncovered = new IntersectionObserver(() => draw(), {
+      threshold: Array.from({length: 101}, (_, i) => i / 100),
+    });
+
+    uncovered.observe(hostEl.firstElementChild!);
+
     // Whole-file added/deleted views are already "folded" and don't wait on the diff worker; lay out and reveal
     // once Monaco has painted its first frame at real width.
     if (whole && hostEl.clientWidth > 0) {
@@ -470,6 +547,51 @@ export function DiffViewer(props: Props) {
         return;
       scroller.scrollBy({top: top - view.top - view.height / 3});
     });
+
+    // The focus can go to something away from the drawn part: a card (by Tab, or a new comment under a tall block of
+    // removed lines), or the code, whose input sits at the cursor. The page scrolls to where that belongs, as the
+    // browser does for what's drawn.
+    const onFocusIn = (e: FocusEvent) => {
+      const target = e.target as HTMLElement;
+      const editor = editors.find(x =>
+        x.getContainerDomNode().contains(target),
+      );
+
+      const scroller = scrollParent(hostEl);
+      if (!editor || !scroller) return;
+      const zone = target.closest<HTMLElement>('.review-zone');
+      let top: number;
+
+      if (zone) {
+        // A card just added near the view is only waiting for Monaco's next frame.
+        editor.render();
+        if (zone.hasAttribute('monaco-visible-view-zone')) return;
+        const line = Number(zone.dataset.line);
+        const end =
+          line < editor.getModel()!.getLineCount()
+            ? editor.getTopForLineNumber(line + 1)
+            : editor.getContentHeight();
+
+        top = end - zone.scrollHeight;
+      } else {
+        // Not on a click, which brings the cursor to it, or when the window gets the focus back.
+        if (!e.relatedTarget || hostEl.matches(':active')) return;
+        top = editor.getTopForLineNumber(editor.getPosition()?.lineNumber ?? 1);
+        if (top >= drawn.top && top < drawn.top + drawn.height) return;
+      }
+
+      const view = scroller.getBoundingClientRect();
+      scroller.scrollBy({
+        top:
+          hostEl.getBoundingClientRect().top + top - view.top - view.height / 3,
+      });
+
+      draw();
+      // Still hidden, its line is folded away: the focus would sit on something unseen.
+      if (zone && !zone.hasAttribute('monaco-visible-view-zone')) target.blur();
+    };
+
+    hostEl.addEventListener('focusin', onFocusIn);
 
     const hoverable = [
       monaco.editor.MouseTargetType.GUTTER_LINE_NUMBERS,
@@ -629,35 +751,28 @@ export function DiffViewer(props: Props) {
       ...host.current!.querySelectorAll('.view-lines.line-delete'),
     ];
 
+    // Monaco adds a block for each change that removed lines, in order; most aren't drawn, so their place on screen
+    // can't tell which change they're for.
+    const blockChanges = () => {
+      const changes = (diff?.getLineChanges() ?? []).filter(
+        c => c.originalEndLineNumber > 0,
+      );
+
+      return new Map(removedBlocks().map((b, i) => [b, changes[i]]));
+    };
+
     /** The line after which a removed-lines block sits, and the removed line each of its rows shows. */
     const blockLines = (
       block: Element,
+      change = blockChanges().get(block),
     ): {anchor: number; lines: number[]} | null => {
-      if (!diff) return null;
-      const box = block.getBoundingClientRect();
-      const target = side.getTargetAtClientPoint(box.left + 1, box.top + 1);
-
-      if (
-        !target ||
-        (target.type !== monaco.editor.MouseTargetType.CONTENT_VIEW_ZONE &&
-          target.type !== monaco.editor.MouseTargetType.GUTTER_VIEW_ZONE)
-      ) {
-        return null;
-      }
-
-      const anchor = (target.detail as monaco.editor.IMouseTargetViewZoneData)
-        .afterLineNumber;
-
-      // The block for a change sits after the line before it, or after the line a pure deletion followed.
-      const change = (diff.getLineChanges() ?? []).find(
-        c =>
-          c.originalEndLineNumber > 0 &&
-          (c.modifiedEndLineNumber === 0
-            ? c.modifiedStartLineNumber
-            : c.modifiedStartLineNumber - 1) === anchor,
-      );
-
       if (!change) return null;
+      // The block sits after the line before the change, or after the line a pure deletion followed.
+      const anchor =
+        change.modifiedEndLineNumber === 0
+          ? change.modifiedStartLineNumber
+          : change.modifiedStartLineNumber - 1;
+
       // A wrapped line takes several rows: each removed line uses rows until its text is used up.
       const rows = [...block.children];
       const lines: number[] = [];
@@ -737,8 +852,9 @@ export function DiffViewer(props: Props) {
       const range = selection.getRangeAt(0);
       const blocks = removedBlocks().filter(b => range.intersectsNode(b));
       if (blocks.length === 0) return;
+      const changes = blockChanges();
       const text = blocks
-        .map(b => removedText(b, range, blockLines(b)?.lines))
+        .map(b => removedText(b, range, blockLines(b, changes.get(b))?.lines))
         .filter(t => t !== '')
         .join('\n');
 
@@ -802,6 +918,10 @@ export function DiffViewer(props: Props) {
     return () => {
       disposed = true;
       resizeObserver.disconnect();
+      uncovered.disconnect();
+      window.removeEventListener('scroll', onScroll, {capture: true});
+      hostEl.removeEventListener('focusin', onFocusIn);
+      offPageFind();
       relayout.current = null;
 
       if (!sideBySide) {
@@ -1073,6 +1193,7 @@ function useViewZones(
         if (!z) {
           const dom = document.createElement('div');
           dom.className = 'review-zone';
+          dom.dataset.line = String(item.line);
 
           // Clicks and keys in a card would bubble up to Monaco, which captures the pointer on press and takes keys
           // for its own shortcuts. The card's events stay with the card.
@@ -1172,6 +1293,55 @@ function noteAnchor(
   }
 
   return note.line + offset;
+}
+
+/**
+ * The comment cards and removed lines that hold the focus or an end of a native selection: Monaco hides them once
+ * they're outside the editor's view, which would drop either.
+ */
+function heldZones(host: HTMLElement): Element[] {
+  const selection = document.getSelection();
+  const ends = selection?.isCollapsed
+    ? []
+    : [selection?.anchorNode, selection?.focusNode];
+
+  return [document.activeElement, ...ends].flatMap(node => {
+    const el = node instanceof Element ? node : node?.parentElement;
+    const zone = el?.closest('.review-zone, .view-lines.line-delete');
+
+    return zone?.hasAttribute('monaco-visible-view-zone') && host.contains(zone)
+      ? [zone]
+      : [];
+  });
+}
+
+/**
+ * Monaco 0.52 draws a unified diff's removed lines again once the original file's syntax colours are worked out, which
+ * it reads on each token change. But it only marks a file done after the last of those, so when the diff landed first,
+ * as for the first file of a language, the removed lines could stay uncoloured. This sends one more change then.
+ */
+function announceTokenized(model: monaco.editor.ITextModel) {
+  const {tokenization} = model as unknown as {
+    tokenization: {
+      backgroundTokenizationState: number;
+      onDidChangeTokens(listener: () => void): monaco.IDisposable;
+      _emitModelTokensChangedEvent(e: object): void;
+    };
+  };
+
+  const done = () => tokenization.backgroundTokenizationState === 2;
+
+  // Goes with the model.
+  tokenization.onDidChangeTokens(() => {
+    if (done()) return;
+    queueMicrotask(() => {
+      if (done() && !model.isDisposed())
+        tokenization._emitModelTokensChangedEvent({
+          semanticTokensApplied: false,
+          ranges: [],
+        });
+    });
+  });
 }
 
 /** The nearest ancestor that scrolls vertically. */

@@ -58,6 +58,34 @@ let current: {
 
 let report: (result: FindResult) => void = () => {};
 
+/** What the open find bar searches in the window: its page, through Chromium's find, or a code editor. */
+let searching: 'page' | 'editor' | null = null;
+
+const pageFindListeners = new Set<() => void>();
+
+/** The find bar opened over the window (or moved to searching something else in it), or closed (null). */
+export function setSearching(next: typeof searching): void {
+  const was = pageFindOpen();
+  searching = next;
+  if (pageFindOpen() !== was) for (const l of pageFindListeners) l();
+}
+
+/** The view changed while the bar was open: main searches the page from then on, whatever it searched before. */
+export function searchPageIfOpen(): void {
+  if (searching) setSearching('page');
+}
+
+/** Whether Chromium's find searches the page, so an editor has to have all its lines in it to be searched whole. */
+export function pageFindOpen(): boolean {
+  return searching === 'page';
+}
+
+export function onPageFind(listener: () => void): () => void {
+  pageFindListeners.add(listener);
+
+  return () => pageFindListeners.delete(listener);
+}
+
 /** Called for every code editor Monaco makes, including a diff's two sides. */
 export function trackEditor(editor: FindableEditor): void {
   editors.add(editor);
@@ -124,6 +152,7 @@ export function targetEditor(editor: FindableEditor): void {
 
 /** Runs what the find bar asked of the editor search. */
 export async function runEditorFind(command: FindEditorCommand) {
+  if (command.type === 'closed') return setSearching(null);
   if (command.type === 'close') return end(command.focus);
   const target = current;
 

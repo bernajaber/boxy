@@ -1953,12 +1953,13 @@ export interface FindResult {
 
 /**
  * A search in the window's code editor: a new query, the next or previous match, or the end of it (`focus`: back to the
- * editor, as when the user closed the bar).
+ * editor, as when the user closed the bar). `closed`: the bar closed, whatever it searched.
  */
 export type FindEditorCommand =
   | {type: 'search'; query: string; matchCase: boolean}
   | {type: 'step'; forward: boolean}
-  | {type: 'close'; focus: boolean};
+  | {type: 'close'; focus: boolean}
+  | {type: 'closed'};
 
 /**
  * The app's own updates. `disabled` in builds that can't update themselves (the dev build); `ready` once a new

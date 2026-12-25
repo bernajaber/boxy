@@ -152,6 +152,7 @@ export class AppFind {
     page?.focus();
     // After the window has the focus, so the editor can take it back inside it; it keeps the match selected.
     if (editor) this.window.push('findEditor', {type: 'close', focus: true});
+    this.window.push('findEditor', {type: 'closed'});
   }
 
   dispose(): void {

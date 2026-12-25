@@ -9,6 +9,8 @@ import {
   focusedEditor,
   onEditorFindResult,
   runEditorFind,
+  searchPageIfOpen,
+  setSearching,
   targetEditor,
 } from './editor-find';
 import {findShortcut} from './find-shortcut';
@@ -40,6 +42,7 @@ export function useFindShortcut(view: string): void {
       e.stopPropagation();
       if (action !== 'open') return void api.findStep(action === 'next');
       const editor = focusedEditor();
+      setSearching(editor ? 'editor' : 'page');
 
       if (editor) {
         targetEditor(editor);
@@ -63,7 +66,10 @@ export function useFindShortcut(view: string): void {
     const api = local();
     if (!api) return;
     // A moment later, so the new view has rendered (and a thread's messages arrived) before it's searched.
-    const timer = setTimeout(() => void api.findRefresh(), 300);
+    const timer = setTimeout(() => {
+      searchPageIfOpen();
+      void api.findRefresh();
+    }, 300);
 
     return () => clearTimeout(timer);
   }, [view]);

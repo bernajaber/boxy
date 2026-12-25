@@ -9,7 +9,11 @@ import {
   type FindableEditor,
   focusedEditor,
   onEditorFindResult,
+  onPageFind,
+  pageFindOpen,
   runEditorFind,
+  searchPageIfOpen,
+  setSearching,
   targetEditor,
   trackEditor,
 } from '../src/renderer/src/features/find/editor-find.ts';
@@ -296,4 +300,28 @@ test('the find bar searches the whole of a focused code editor through its own f
   editor.focus(true);
   assert.equal(focusedEditor(), null);
   onEditorFindResult(() => {});
+});
+
+test('diffs know while the find bar searches the page, which only finds lines that are in it', async () => {
+  const seen: boolean[] = [];
+  const off = onPageFind(() => seen.push(pageFindOpen()));
+
+  // A view change with the bar closed searches nothing.
+  searchPageIfOpen();
+  assert.equal(pageFindOpen(), false);
+
+  setSearching('page');
+  setSearching('page');
+  assert.deepEqual(seen, [true]);
+  await runEditorFind({type: 'closed'});
+  assert.deepEqual(seen, [true, false]);
+
+  // From a code editor the search is Monaco's, until the view changes under it and it becomes one of the page.
+  setSearching('editor');
+  assert.equal(pageFindOpen(), false);
+  searchPageIfOpen();
+  assert.equal(pageFindOpen(), true);
+  await runEditorFind({type: 'closed'});
+  assert.equal(pageFindOpen(), false);
+  off();
 });
