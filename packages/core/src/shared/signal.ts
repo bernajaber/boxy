@@ -28,7 +28,11 @@ export async function unlessAborted<T>(
   try {
     if (signal.aborted) onAbort();
 
-    return await Promise.race([aborted, wait]);
+    const settled = await Promise.race([aborted, wait]);
+    // It can abort between the two settling and this going on.
+    signal.throwIfAborted();
+
+    return settled;
   } finally {
     signal.removeEventListener('abort', onAbort);
   }

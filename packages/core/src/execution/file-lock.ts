@@ -1,5 +1,7 @@
 import {realpathSync} from 'node:fs';
 
+import {unlessAborted} from '../shared/signal.ts';
+
 const CASE_INSENSITIVE_FS =
   process.platform === 'darwin' || process.platform === 'win32';
 
@@ -42,24 +44,10 @@ export async function withFileLock<T>(
   });
 
   try {
-    await unlessAborted(before, signal);
+    await unlessAborted(Promise.resolve(before), signal);
 
     return await work();
   } finally {
     release();
   }
-}
-
-/** Waits for a promise that never rejects, or throws as soon as the signal aborts. */
-async function unlessAborted(
-  promise: Promise<unknown> | undefined,
-  signal: AbortSignal,
-): Promise<void> {
-  signal.throwIfAborted();
-  let onAbort!: () => void;
-  const aborted = new Promise<void>(resolve => (onAbort = resolve));
-  signal.addEventListener('abort', onAbort, {once: true});
-  await Promise.race([promise, aborted]);
-  signal.removeEventListener('abort', onAbort);
-  signal.throwIfAborted();
 }

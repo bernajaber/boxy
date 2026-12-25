@@ -182,6 +182,35 @@ test('an edit whose turn was stopped changes nothing, also when no other call ho
   assert.equal(readFileSync(file, 'utf8'), 'text');
 });
 
+test('a call stopped just as its turn comes does nothing', async t => {
+  const {dir} = workspace(t);
+  const file = path.join(dir, 'a.txt');
+  let ran = 0;
+  const work = async () => void ran++;
+
+  const free = new AbortController();
+  const first = withFileLock(file, free.signal, work);
+  free.abort();
+  await assert.rejects(first, {name: 'AbortError'});
+
+  let release!: () => void;
+  const {signal} = new AbortController();
+  const holding = withFileLock(
+    file,
+    signal,
+    () => new Promise<void>(resolve => (release = resolve)),
+  );
+
+  const waiting = new AbortController();
+  const next = withFileLock(file, waiting.signal, work);
+  await new Promise(resolve => setImmediate(resolve));
+  release();
+  await holding;
+  waiting.abort();
+  await assert.rejects(next, {name: 'AbortError'});
+  assert.equal(ran, 0);
+});
+
 test('a script never reads a file that is half written', async t => {
   const {dir, sandbox} = workspace(t);
   const text = 'line of content\n'.repeat(50_000);
