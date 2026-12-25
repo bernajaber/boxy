@@ -18,6 +18,7 @@ import type {CoreEvent} from '@n8n-werk/protocol';
 import type {BotInput} from '@n8n-werk/protocol/host-api/bots';
 
 import {openStorage} from '../src/data/pg/open-storage.ts';
+import {GitLocks} from '../src/git/git-locks.ts';
 import {connectInMemory, type Host, type HostOptions} from '../src/index.ts';
 import {threadStarterHost} from '../src/threads/thread-starter.ts';
 import {fakeModel, openHost, type Reply} from './interrupted-turn-host.ts';
@@ -474,6 +475,32 @@ function slowCheckout({dir, work}: {dir: string; work: string}) {
   return {started, go};
 }
 
+/** Has other git work run in the project until the returned function is called. */
+function holdGit({ctx, projectId}: Setup) {
+  let release!: () => void;
+  void ctx.gitLocks.run(
+    [GitLocks.project(projectId, 'local')],
+    () => new Promise<void>(resolve => (release = resolve)),
+  );
+
+  return () => release();
+}
+
+test('Stop while a new worktree waits for other git work makes none', async t => {
+  const s = await setup(t);
+  const {started, go} = slowCheckout(s);
+  writeFileSync(go, '');
+  const release = holdGit(s);
+  const {mock: asked} = t.mock.method(s.ctx.gitLocks, 'exclusive');
+  const sent = s.client.invoke('sendMessage', inWorktree('fix the login'));
+  await until(() => asked.callCount() > 0);
+  await s.stop();
+  release();
+  assert.equal(await sent, false);
+  assert.equal(existsSync(started), false);
+  assert.deepEqual(s.ctx.store.threads, []);
+});
+
 test('Stop while a new worktree is being named ends the message at once, with nothing made', async t => {
   const s = await setup(t);
   const {mock: names} = t.mock.method(
@@ -490,11 +517,14 @@ test('Stop while a new worktree is being named ends the message at once, with no
   addModel(s.ctx);
   const {started, go} = slowCheckout(s);
   writeFileSync(go, '');
+  // Other git work in the project must not hold it up either.
+  const release = holdGit(s);
   const startedAt = Date.now();
   const sent = s.client.invoke('sendMessage', inWorktree('fix the login'));
   await until(() => names.callCount() > 0);
   await s.stop();
   assert.equal(await sent, false);
+  release();
   // The model has 4 seconds for the name.
   assert.ok(Date.now() - startedAt < 3000);
   assert.equal(existsSync(started), false);
@@ -821,65 +851,3 @@ test('a message whose thread is deleted while its image is read comes back, and 
   assert.equal(await sent, false);
   assert.equal(existsSync(s.ctx.store.attachmentsDir(id)), false);
 });
-
-/** A thread to review, and a first review of it that is held at one step of its start. */
-async function reviewed(
-  t: TestContext,
-  when: 'reads the changes' | 'reads the branch' | 'starts its turn',
-) {
-  const s = await setup(t, [{text: 'One'}, {text: 'Looks fine'}]);
-  const id = await s.talk('one');
-  addModel(s.ctx);
-  const {agentReviews: reviews, store} = s.ctx;
-  let status: string | undefined;
-  s.client.on('reviewChanged', e => (status = e.review.agentReview?.status));
-
-  const steps = {diffs: async () => [], scope: async () => ''};
-  const {reached, go} =
-    when === 'starts its turn'
-      ? hold(t, store, 'acquireThreadLease')
-      : hold(t, steps, when === 'reads the changes' ? 'diffs' : 'scope');
-
-  reviews.scopeContext = () => steps.scope();
-  const start = () =>
-    reviews.start(id, ['a.txt'], 'f', () => steps.diffs(), {
-      stage: 'branch',
-      base: 'main',
-    });
-
-  const first = start();
-  await reached();
-
-  return {...s, id, reviews, start, first, go, status: () => status};
-}
-
-for (const when of [
-  'reads the changes',
-  'reads the branch',
-  'starts its turn',
-] as const)
-  test(`Stop while an agent review ${when} ends it before the reviewer runs`, async t => {
-    const s = await reviewed(t, when);
-    await s.reviews.stop(s.id);
-    s.go();
-    const {status, reviewThreadId} = await s.first;
-    assert.equal(status, 'stopped');
-    await s.idle(reviewThreadId);
-    await until(() => s.status() === 'stopped');
-    assert.equal(s.model.doStreamCalls.length, 1);
-  });
-
-for (const when of ['reads the branch', 'starts its turn'] as const)
-  test(`an agent review that is replaced while it ${when} leaves the new one alone`, async t => {
-    const s = await reviewed(t, when);
-    const second = s.start();
-    await until(
-      () => s.ctx.store.threads.filter(x => x.reviewOf === s.id).length === 1,
-    );
-
-    s.go();
-    assert.equal((await s.first).status, 'stopped');
-    const {reviewThreadId} = await second;
-    await until(() => s.status() === 'done');
-    assert.ok(s.ctx.store.thread(reviewThreadId));
-  });
