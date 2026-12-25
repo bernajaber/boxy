@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {existsSync, mkdirSync, utimesSync, writeFileSync} from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -477,10 +483,17 @@ describe('archived thread auto-purge', () => {
       for (const id of ['empty', 'checkout', 'ignored'])
         utimesSync(folder(id), twoHoursAgo, twoHoursAgo);
 
+      // Elsewhere, with nothing in it but folders.
+      const outside = join(root, 'outside');
+      mkdirSync(join(outside, 'kept'), {recursive: true});
+      utimesSync(outside, twoHoursAgo, twoHoursAgo);
+      symlinkSync(outside, folder('link'));
+
       const sweep = await sweepOrphanedStorage(host.context, {now});
 
       assert.equal(sweep.removedWorktreeDirs, 1);
       assert.equal(existsSync(folder('empty')), false);
+      assert.ok(existsSync(join(outside, 'kept')), 'a link is not followed');
       assert.ok(existsSync(join(folder('checkout'), 'app', '.git')));
       assert.ok(existsSync(join(folder('ignored'), 'app', 'src', '.env')));
       assert.ok(existsSync(join(folder('ignored'), 'app', 'empty')));

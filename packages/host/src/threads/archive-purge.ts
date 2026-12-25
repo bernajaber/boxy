@@ -1,4 +1,4 @@
-import {readdir, realpath, rm, rmdir, stat} from 'node:fs/promises';
+import {lstat, readdir, realpath, rm, rmdir, stat} from 'node:fs/promises';
 import {join, resolve, sep} from 'node:path';
 
 import {DEFAULT_ARCHIVE_RETENTION_DAYS} from '@n8n-werk/protocol';
@@ -348,8 +348,9 @@ async function sweepOrphanThreadFiles(
   return removed;
 }
 
-/** Whether there's anything but folders in `dir`, at any depth. */
+/** Whether there's anything but folders in `dir`, at any depth. A link is something, and never followed. */
 async function holdsFiles(dir: string): Promise<boolean> {
+  if (!(await lstat(dir)).isDirectory()) return true;
   const entries = await readdir(dir, {withFileTypes: true});
   if (entries.some(e => !e.isDirectory())) return true;
   for (const e of entries) if (await holdsFiles(join(dir, e.name))) return true;
