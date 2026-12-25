@@ -119,7 +119,7 @@ export async function snapshotThread({
       reason: `Uncommitted files take ${Math.ceil(bytes / 1024 / 1024)} MB, over the ${Math.floor(maxBytes / 1024 / 1024)} MB limit.`,
     };
 
-  const tmp = host.tempPath();
+  const tmp = host.tempPath(root);
   const index = {GIT_INDEX_FILE: tmp};
 
   try {

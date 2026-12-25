@@ -14,6 +14,7 @@ export {
   type ResolvedTelemetryConfig,
 } from './config.ts';
 export type {
+  TelemetryDistribution,
   TelemetryEnvironment,
   TelemetryErrorContext,
   TelemetryEventMap,

@@ -1,6 +1,5 @@
 import {randomUUID} from 'node:crypto';
 import {
-  copyFileSync,
   existsSync,
   readFileSync,
   rmSync,
@@ -19,7 +18,7 @@ import type {LineCount, SharedFile} from '@n8n-werk/protocol/host-api/types';
 import {locateFile} from '../locate-file';
 import {mapLimit} from '../map-limit';
 import {git} from './git';
-import {localGitWithInput} from './git-host';
+import {localGit, localGitWithInput} from './git-host';
 
 /** Takes the paths given to git as names, not patterns: `[id].tsx` must not also match `i.tsx`. */
 const LITERAL = '--literal-pathspecs';
@@ -254,15 +253,29 @@ export async function sharedFiles(
 
   if (byOthers.size === 0) return [];
   const mine = threadEdits(folders, events);
-  const out: SharedDetail[] = [];
+  const candidates: {
+    path: string;
+    root: string;
+    absolute: string;
+    theirs: {threads: {id: string; title: string}[]; edits: Edit[]};
+  }[] = [];
 
   for (const path of paths) {
     const file = locateFile(folders, path);
     const theirs = file && byOthers.get(file.absolute);
     // A deleted file has nothing of anyone's left to tell apart.
     if (!file || !theirs || !existsSync(file.absolute)) continue;
-    const head = (await headText(file.root, file.absolute)) ?? '';
-    const disk = readFileSync(file.absolute, 'utf8');
+    candidates.push({path, root: file.root, absolute: file.absolute, theirs});
+  }
+
+  if (candidates.length === 0) return [];
+  const heads = await headTexts(candidates);
+  const out: SharedDetail[] = [];
+
+  for (const {path, absolute, theirs} of candidates) {
+    const head = heads.get(absolute) ?? '';
+    const disk = readFileSync(absolute, 'utf8');
+    const file = {absolute};
     const own = ownVersion(head, mine.get(file.absolute) ?? []);
     if (own !== null && own === disk) continue;
     const separable = own !== null && ownVersion(own, theirs.edits) === disk;
@@ -283,6 +296,44 @@ export async function sharedFiles(
  * other threads in the checkout edited the same file. Null when nobody else touched it, or when the thread's part
  * can't be told apart (it wrote the whole file, or its edits no longer match), so the caller shows the file on disk.
  */
+export interface ResolvedOwnContext {
+  mine: Map<string, Edit[]>;
+  otherAbsolutes: Set<string>;
+}
+
+/** Pre-resolves this thread's edits and sibling threads' touched files once for a batch of `ownFileTextResolved` calls. */
+export function resolveOwnContext(
+  folders: Folder[],
+  events: readonly CoreEvent[],
+  others: OtherThread[],
+): ResolvedOwnContext {
+  const otherAbsolutes = new Set<string>();
+
+  for (const t of others) {
+    for (const abs of resolveEdits(folders, t.edits).keys()) {
+      otherAbsolutes.add(abs);
+    }
+  }
+
+  return {
+    mine: otherAbsolutes.size > 0 ? threadEdits(folders, events) : new Map(),
+    otherAbsolutes,
+  };
+}
+
+/** Like `ownFileText`, reusing pre-resolved edits across a batch of files in O(1) per file. */
+export function ownFileTextResolved(
+  absolute: string,
+  head: string,
+  ctx: ResolvedOwnContext,
+): string | null {
+  if (!ctx.otherAbsolutes.has(absolute)) return null;
+  const edits = ctx.mine.get(absolute);
+  if (!edits?.length) return null;
+
+  return ownVersion(head, edits);
+}
+
 export function ownFileText(
   folders: Folder[],
   absolute: string,
@@ -349,6 +400,7 @@ export async function othersOnly(
       : [];
   });
 
+  if (files.length === 0) return new Set();
   const heads = await headTexts(files);
   const candidates: typeof files = [];
 
@@ -435,6 +487,136 @@ export async function forkAndHead(
   return [before ?? '', after ?? ''];
 }
 
+export interface BranchFileDiffResult {
+  original: string;
+  modified: string;
+  additions: number;
+  deletions: number;
+  binary?: true;
+}
+
+/**
+ * Batched branch diffs per repository root: runs 1 `merge-base`, 1 `cat-file --batch`, and 1 `git diff --numstat -z`
+ * per repo instead of 3 git subprocesses + 2 temp files per file.
+ */
+export async function forkAndHeadBatch(
+  files: {root: string; absolute: string}[],
+  base: string,
+  head = 'HEAD',
+): Promise<Map<string, BranchFileDiffResult | {error: string}>> {
+  const byRoot = new Map<string, string[]>();
+
+  for (const f of files) {
+    const list = byRoot.get(f.root);
+    if (list) list.push(f.absolute);
+    else byRoot.set(f.root, [f.absolute]);
+  }
+
+  const out = new Map<string, BranchFileDiffResult | {error: string}>();
+
+  await Promise.all(
+    [...byRoot].map(async ([root, absolutes]) => {
+      const unique = [...new Set(absolutes)];
+
+      try {
+        const fork = await mergeBase(root, base, head);
+        if (!fork) throw new Error(`The branch and ${base} share no history.`);
+
+        // cat-file --batch reads one spec per line; isolate paths with newlines so they can't shift the batch.
+        const safeItems: {abs: string; rel: string}[] = [];
+
+        for (const abs of unique) {
+          const rel = toRel(root, abs);
+
+          if (/[\r\n]/.test(rel)) {
+            out.set(abs, {
+              error: `Path contains a newline and cannot be diffed in batch: ${rel}`,
+            });
+          } else {
+            safeItems.push({abs, rel});
+          }
+        }
+
+        if (safeItems.length === 0) return;
+
+        // Scope numstat to the requested paths first so we never read/UTF-8-decode binary blobs via cat-file.
+        const numstatOut = await git(root, [
+          LITERAL,
+          'diff',
+          ...NUMSTAT,
+          fork,
+          head,
+          '--',
+          ...safeItems.map(({rel}) => rel),
+        ]);
+
+        const statsByRel = new Map<
+          string,
+          {additions: number; deletions: number; binary?: true}
+        >();
+
+        for (const record of numstatOut.split('\0')) {
+          const [added, removed, ...rest] = record.split('\t');
+          if (!rest.length) continue;
+          const rel = rest.join('\t');
+
+          if (added === '-') {
+            statsByRel.set(rel, {additions: 0, deletions: 0, binary: true});
+          } else {
+            statsByRel.set(rel, {
+              additions: Number(added) || 0,
+              deletions: Number(removed) || 0,
+            });
+          }
+        }
+
+        const textItems: {abs: string; rel: string}[] = [];
+
+        for (const item of safeItems) {
+          const stat = statsByRel.get(item.rel);
+
+          if (stat?.binary) {
+            out.set(item.abs, {original: '', modified: '', ...stat});
+          } else {
+            textItems.push(item);
+          }
+        }
+
+        const specs = textItems.flatMap(({rel}) => [
+          `${fork}:./${rel}`,
+          `${head}:./${rel}`,
+        ]);
+
+        const blobs = await catFile(root, specs);
+
+        for (let i = 0; i < textItems.length; i++) {
+          const {abs, rel} = textItems[i]!;
+          const original = blobs[i * 2] ?? '';
+          const modified = blobs[i * 2 + 1] ?? '';
+          const stat = statsByRel.get(rel);
+
+          if (stat) {
+            out.set(abs, {original, modified, ...stat});
+          } else if (original === modified) {
+            out.set(abs, {original, modified, additions: 0, deletions: 0});
+          } else {
+            out.set(abs, {
+              original,
+              modified,
+              ...(await textNumstat(original, modified)),
+            });
+          }
+        }
+      } catch (err) {
+        const error = err instanceof Error ? err.message : String(err);
+        for (const abs of unique) out.set(abs, {error});
+      }
+    }),
+  );
+
+  return out;
+}
+
 /** Each named file's content from one `git cat-file --batch`, in order; null for a name git has no file for. */
 async function catFile(
   root: string,
@@ -452,6 +634,13 @@ async function catFile(
 
   return names.map(() => {
     const end = out.indexOf(10, at);
+
+    if (end === -1) {
+      at = out.length;
+
+      return null;
+    }
+
     // "blob 12" then the content and a newline; a name it can't find is echoed back with "missing".
     const header = /^(\w+) (\d+)$/.exec(out.toString('utf8', at, end));
     at = end + 1;
@@ -462,18 +651,6 @@ async function catFile(
 
     return header[1] === 'blob' ? text : null;
   });
-}
-
-/** The file's text at HEAD, or null when it isn't there. */
-async function headText(
-  root: string,
-  absolute: string,
-): Promise<string | null> {
-  try {
-    return await git(root, ['show', `HEAD:./${toRel(root, absolute)}`]);
-  } catch {
-    return null;
-  }
 }
 
 const toRel = (root: string, absolute: string) =>
@@ -537,8 +714,8 @@ export async function stage(
 
   for (const f of files) {
     if (f.content === null) continue;
-    const blob = join(tmpdir(), `n8n-werk-blob-${randomUUID()}`);
-    writeFileSync(blob, f.content);
+    const blob = localGit.tempPath(root);
+    await localGit.writeFile(blob, f.content);
 
     try {
       const sha = (
@@ -559,7 +736,7 @@ export async function stage(
         env,
       );
     } finally {
-      rmSync(blob, {force: true});
+      await localGit.remove(blob).catch(() => {});
     }
   }
 }
@@ -604,7 +781,7 @@ export async function commitFiles(
   files: Planned[],
   message: string,
 ): Promise<boolean> {
-  const index = join(tmpdir(), `n8n-werk-index-${randomUUID()}`);
+  const index = localGit.tempPath(root);
   const env = {GIT_INDEX_FILE: index};
 
   try {
@@ -632,7 +809,7 @@ export async function commitFiles(
 
     await git(root, ['commit', '-q', '-m', message], env);
   } finally {
-    rmSync(index, {force: true});
+    await localGit.remove(index);
   }
 
   await git(root, [
@@ -759,10 +936,10 @@ export async function commitStagedIn(
     ])
   ).trim();
 
-  const index = join(tmpdir(), `n8n-werk-index-${randomUUID()}`);
+  const index = localGit.tempPath(root);
   const env = {GIT_INDEX_FILE: index};
   const outside = [':(top)', ':(exclude).'];
-  copyFileSync(real, index);
+  await localGit.copyFile(real, index);
 
   try {
     const hasHead = Boolean(
@@ -795,7 +972,7 @@ export async function commitStagedIn(
     await git(root, ['commit', '-q', '-m', message], env);
     if (planned) await takeHookChanges(root, planned);
   } finally {
-    rmSync(index, {force: true});
+    await localGit.remove(index);
   }
 }
 
@@ -1039,8 +1216,19 @@ const MAX_COUNTED_BYTES = 2 * 1024 * 1024;
  * The lines in each of these untracked files, counted like git would add them: null for a binary file, a folder, or
  * one too big to read.
  */
+const UNTRACKED_CACHE_MAX = 8192;
+const untrackedLineCache = new Map<
+  string,
+  {
+    ino: number;
+    size: number;
+    mtimeMs: number;
+    ctimeMs: number;
+    lines: number | null;
+  }
+>();
+
 function untrackedLines(root: string, rels: string[]) {
-  // shortcut: reads every untracked file on each call; cache by size and mtime if checkouts with thousands of them lag.
   return mapLimit(rels, 8, async rel => {
     try {
       const file = join(root, rel);
@@ -1048,15 +1236,51 @@ function untrackedLines(root: string, rels: string[]) {
       // git diffs a symlink as one line: its target.
       if (info.isSymbolicLink()) return 1;
       if (!info.isFile() || info.size > MAX_COUNTED_BYTES) return null;
+
+      const hit = untrackedLineCache.get(file);
+
+      if (
+        hit &&
+        hit.ino === info.ino &&
+        hit.size === info.size &&
+        hit.mtimeMs === info.mtimeMs &&
+        hit.ctimeMs === info.ctimeMs
+      ) {
+        untrackedLineCache.delete(file);
+        untrackedLineCache.set(file, hit);
+
+        return hit.lines;
+      }
+
       const text = await readFile(file);
       // git's own test for binary: a NUL byte near the start.
-      if (text.subarray(0, 8000).includes(0)) return null;
-      let lines = 0;
-      for (let i = text.indexOf(10); i !== -1; i = text.indexOf(10, i + 1))
-        lines++;
+      let result: number | null;
 
-      // A last line without a newline still counts.
-      return text.length && text.at(-1) !== 10 ? lines + 1 : lines;
+      if (text.subarray(0, 8000).includes(0)) {
+        result = null;
+      } else {
+        let lines = 0;
+        for (let i = text.indexOf(10); i !== -1; i = text.indexOf(10, i + 1))
+          lines++;
+        // A last line without a newline still counts.
+        result = text.length && text.at(-1) !== 10 ? lines + 1 : lines;
+      }
+
+      untrackedLineCache.delete(file);
+      untrackedLineCache.set(file, {
+        ino: info.ino,
+        size: info.size,
+        mtimeMs: info.mtimeMs,
+        ctimeMs: info.ctimeMs,
+        lines: result,
+      });
+
+      if (untrackedLineCache.size > UNTRACKED_CACHE_MAX) {
+        const oldest = untrackedLineCache.keys().next().value;
+        if (oldest !== undefined) untrackedLineCache.delete(oldest);
+      }
+
+      return result;
     } catch {
       return null; // Gone since git listed it.
     }

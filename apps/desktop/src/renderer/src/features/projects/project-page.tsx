@@ -63,12 +63,14 @@ import {ipcErrorMessage} from '@/lib/ipc-error';
 import {blockLeave} from '@/lib/unsaved-changes';
 import {cn} from '@/lib/utils';
 
+import {NewWorkspacePage} from './new-workspace-page';
 import {projectChanged} from './project-draft';
 import {ProjectIconPicker} from './project-icon';
 import {PROJECT_TABS, type ProjectTabId} from './project-tabs';
 import {SourceIcon} from './source-icon';
 import {
   addableKinds,
+  useWslDistros,
   draftName,
   repoInput,
   sourceDetail,
@@ -392,6 +394,8 @@ function ProjectEditor({
   };
 
   if (!project) {
+    if (onLaptop) return <NewWorkspacePage onClose={onClose} />;
+
     return (
       <Page wide onKeyDown={e => e.key === 'Escape' && onClose()}>
         <PageBody>
@@ -837,7 +841,8 @@ function AddMenu({
   className?: string;
   variant?: 'ghost' | 'outline';
 }) {
-  const kinds = addableKinds();
+  const wslDistros = useWslDistros();
+  const kinds = addableKinds(wslDistros);
   const [typingUrl, setTypingUrl] = useState(false);
   if (kinds.length === 0) return null;
 
@@ -893,7 +898,10 @@ function AddMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
         {kinds.map(k => (
-          <DropdownMenuItem key={k.kind} onClick={() => void choose(k)}>
+          <DropdownMenuItem
+            key={k.key ?? k.kind}
+            onClick={() => void choose(k)}
+          >
             <SourceIcon kind={k.kind} size={13} />
             {k.label}
           </DropdownMenuItem>

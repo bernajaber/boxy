@@ -1,77 +1,224 @@
-/* Project guides follow the chevron. Thread guides follow the 16px icon slot
-   after the worktree row's 8px inset. Both stay outside the row highlights. */
+/* A project's tree is on one grid, measured from the sidebar's inner left edge. Row boxes, and so their fills, run
+   from 4px in to 4px short of the right edge. A slot is 16px and holds a 12px icon; its label starts 4px after it; a
+   level steps 12px. Project: slot at 8, name at 28. A place (Threads, a worktree, the main checkout): slot at 20,
+   label at 40. Thread titles start at 40, sub-threads at 52. Guides run under a place's slot (28) and under a
+   sub-thread parent (44). */
 .project-tree {
   --guide: color-mix(in srgb, var(--color-ink) 17%, var(--color-canvas));
-  position: relative;
-  padding-left: 14px;
 }
 
-.project-tree::after,
-.project-tree .place-threads::after {
+/* 8px under an open project's rows, so its own row never moves when it opens; none between folded ones. 4px above
+   a place but its project's first. */
+[data-project-group][data-open]:not(:last-child) {
+  padding-bottom: 8px;
+}
+
+.project-tree [data-tree-place] {
+  margin: 4px 0 0;
+}
+
+.project-tree > [data-tree-place]:first-child,
+.project-tree
+  > :first-child
+  > [role='presentation']:first-child
+  > [data-tree-place] {
+  margin-top: 0;
+}
+
+/* Rows are 28px with nothing between them. A fill stays 1px inside its row, top and bottom, so two never touch. */
+.project-tree ul {
+  gap: 0;
+}
+
+.project-tree > :is(ul, p, button),
+.project-tree .place-threads > * {
+  margin-block: 0;
+}
+
+.project-tree :has(> [data-thread-row]) {
+  height: 28px;
+}
+
+.project-tree .group\/row {
+  border-block: 1px solid transparent;
+  background-clip: padding-box;
+}
+
+/* A project's + and menu keep a 24px target once they show. */
+[data-project-group] .group\/head > [data-slot] {
+  width: 24px;
+  height: 24px;
+}
+
+/* A place's row: slot at 20, label at 40; what stands at its end stops 8px from the edge. */
+.project-tree [data-tree-place] > .group\/row > [role='presentation'] {
+  gap: 4px;
+  padding-inline: 16px 4px;
+}
+
+/* The slot shows a checkout's state and, under the pointer or with the keyboard on its name, the chevron that folds
+   it. Threads has no state: its slot always shows the chevron. The icon stays while its own picker is open. */
+.project-tree [data-place-chevron]:first-child,
+.project-tree
+  .group\/row:is(:hover, :has([data-place-name]:focus-visible)):not(
+    :has([data-place-icon] [data-popup-open])
+  )
+  [data-place-chevron] {
+  display: flex;
+}
+
+.project-tree
+  .group\/row:is(:hover, :has([data-place-name]:focus-visible)):not(
+    :has([data-place-icon] [data-popup-open])
+  )
+  [data-place-icon]:not([data-place-icon='picker']) {
+  display: none;
+}
+
+/* A main checkout's icon opens its branch picker and stays; its chevron shows after its name instead. */
+.project-tree
+  .group\/row:is(:hover, :has([data-place-name]:focus-visible))
+  [data-place-chevron-after] {
+  display: block;
+}
+
+/* Threads: titles on the place's label column, sub-threads a step in. */
+.project-tree [data-thread-row] {
+  padding-inline: 8px 4px;
+}
+
+.project-tree [data-sub-threads] [data-thread-row] {
+  padding-left: 4px;
+}
+
+/* A thread row's fill starts just right of its guide, 8px before the title, and leaves the guide in view. */
+.project-tree li > .group\/row:has(> [data-thread-row]) {
+  margin-left: 28px;
+}
+
+.project-tree [data-sub-threads] li > .group\/row:has(> [data-thread-row]) {
+  margin-left: 44px;
+}
+
+/* "Show 5 more", "No threads" and a plain project's own lines: rows like the others, their words at 40. */
+.project-tree > :is(p, button),
+.project-tree [data-place-empty],
+.project-tree [data-more-fewer] {
+  height: 28px;
+  padding-block: 0;
+  padding-inline: 36px 4px;
+}
+
+/* One guide under a place's slot down to its last row, one under a sub-thread parent, in one tint. They lie behind
+   the rows, whose fills are laid over the sidebar's own colour so a guide never shows through one. */
+.project-tree .place-threads,
+.project-tree [data-sub-threads] {
+  position: relative;
+  isolation: isolate;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+
+.project-tree .place-threads::after,
+.project-tree [data-sub-threads]::after {
   content: '';
   pointer-events: none;
   position: absolute;
-  inset: 0 auto 5px 12px;
+  z-index: -1;
+  inset: 0 auto 0 23.5px;
   border-left: 1px solid var(--guide);
 }
 
-/* The last worktree already has 4px below its thread list. */
-.project-tree > [data-tree-place]:last-child,
-.project-tree [role='presentation']:last-child > [data-tree-place]:last-child {
-  margin-bottom: 0;
+.project-tree [data-sub-threads]::after {
+  left: 39.5px;
 }
 
-.project-tree > button {
-  margin-left: 7px;
-  width: calc(100% - 7px);
-  padding-left: 2px;
+.project-tree li > .group\/row:is(:hover, :has([data-popup-open])) {
+  background:
+    linear-gradient(var(--color-floor-hover), var(--color-floor-hover))
+      padding-box,
+    var(--color-canvas) padding-box;
 }
 
-.project-tree > ul > li,
-.project-tree > p {
-  margin-left: 9px;
+/* The open thread's fill is the app's selected colour, over the sidebar's own so no guide shows through. */
+.project-tree li > .group\/row[data-active] {
+  background:
+    linear-gradient(var(--color-selected), var(--color-selected)) padding-box,
+    var(--color-canvas) padding-box;
 }
 
-.project-tree .place-threads {
-  position: relative;
-  margin-left: 0;
-  border: 0;
-  padding-left: 28px;
+/* A thread row's end stops 8px from the edge: its age, a pin 4px before it, or its mark centred in 16px. */
+.project-tree [data-row-end] {
+  padding-inline: 0 4px;
 }
 
-.project-tree .place-threads::after {
-  left: 15.5px;
-  bottom: 9px;
+.project-tree [data-row-end='mark'] {
+  width: 20px;
 }
 
-/* A tighter highlight around the title than the sidebar's 8px. */
-.project-tree .place-threads [data-thread-row] {
-  padding-left: 2px;
+.project-tree [data-row-pin] {
+  margin-right: 4px;
 }
 
-/* Thread rows sit a little closer than the sidebar's 28px. */
-.project-tree .place-threads :has(> [data-thread-row]) {
-  height: 26px;
+.project-tree [data-row-pin] svg {
+  width: 12px;
+  height: 12px;
 }
 
-.project-tree .place-threads [data-more-fewer] {
-  padding-left: 2px;
+/* Under the pointer or the keyboard the menu's 24px target takes the age's place and every row shows the pin, to pin
+   or unpin it. The room comes off the title's end; its start never moves. */
+.project-tree
+  .group\/row:is(
+    :hover,
+    :has([data-row-actions] :focus-visible),
+    :has(> [data-row-pin]:focus-visible),
+    :has([data-row-actions] [data-popup-open])
+  )
+  > [data-row-end] {
+  display: none;
 }
 
-/* The same on the right: the highlight ends 4px sooner, and the age or mark keeps its place. */
-.project-tree .place-threads [data-row-end] {
-  padding-right: 2px;
+.project-tree
+  .group\/row:is(
+    :hover,
+    :has([data-row-actions] :focus-visible),
+    :has(> [data-row-pin]:focus-visible),
+    :has([data-row-actions] [data-popup-open])
+  )
+  > [data-row-pin] {
+  display: flex;
+  overflow: visible;
+  width: auto;
+  margin-right: 4px;
 }
 
-.project-tree .place-threads [data-row-end='mark'] {
-  width: 18px;
+/* An unpinned row's pin waits with no room rather than no box: focus can't move to what isn't drawn, so Shift+Tab
+   from the menu would skip it. */
+.project-tree .group\/row > [data-row-pin][aria-pressed='false'] {
+  display: flex;
+  overflow: hidden;
+  width: 0;
+  margin-right: 0;
 }
 
-/* A project's Threads group has no guide; its rows' highlight starts under the group's icon. */
-.project-tree .place-threads-plain {
-  padding-left: 6px;
+.project-tree [data-row-actions] > span {
+  margin-right: 0;
 }
 
-.project-tree .place-threads-plain::after {
-  content: none;
+.project-tree [data-row-actions] button {
+  width: 24px;
+  height: 24px;
+}
+
+.project-tree [data-row-actions] svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* One focus ring in the tree: the thin inset one its thread rows draw. */
+[data-project-group] button:not([data-thread-row]):focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--color-focus-ring) 50%, transparent);
 }

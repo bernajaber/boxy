@@ -62,12 +62,23 @@ export function VirtualRows<T>({
     });
 
     mutations.observe(scroller, {childList: true});
-    scroller.addEventListener('scroll', update, {passive: true});
+    let scrollRaf = 0;
+
+    const onScroll = () => {
+      if (scrollRaf !== 0) return;
+      scrollRaf = requestAnimationFrame(() => {
+        scrollRaf = 0;
+        update();
+      });
+    };
+
+    scroller.addEventListener('scroll', onScroll, {passive: true});
 
     return () => {
+      cancelAnimationFrame(scrollRaf);
       resize.disconnect();
       mutations.disconnect();
-      scroller.removeEventListener('scroll', update);
+      scroller.removeEventListener('scroll', onScroll);
     };
   }, [rowHeight]);
 
