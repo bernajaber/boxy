@@ -630,6 +630,8 @@ test(
     );
 
     execFileSync('/usr/bin/plutil', ['-convert', 'binary1', itermPath]);
+    // Its first start on a machine can take longer than the app waits for it.
+    execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', '1']);
     const iterm = await read({}, 'darwin');
     assert.deepEqual(iterm, {
       source: 'iTerm2',
