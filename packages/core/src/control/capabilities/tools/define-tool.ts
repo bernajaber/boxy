@@ -48,12 +48,20 @@ export interface RunContext {
   /** True when running inside a subagent rather than the main thread. */
   subagent?: boolean;
   /** Asks the user to approve a runtime gate (e.g. MCP sign-in after a 401); bubbles to the parent in subagents. */
-  askApproval?: (gate: Gate) => Promise<{approved: boolean; note?: string}>;
-  /** Runs the session's full approval pipeline for a nested tool call (e.g. inside `run_script`). */
+  askApproval?: (
+    gate: Gate,
+    /** Closes the card when it aborts; the turn's by default. */
+    signal?: AbortSignal,
+  ) => Promise<{approved: boolean; note?: string}>;
+  /**
+   * Runs the session's full approval pipeline for a nested tool call (e.g. inside `run_script`). Throws once `signal`
+   * aborts, which is the turn's by default.
+   */
   authorizeTool?: (
     def: Tool,
     input: unknown,
     toolName: string,
+    signal?: AbortSignal,
   ) => Promise<Authorization>;
   /** Stable id of the top-level thread that owns the approval UI, shared across its subagents. */
   approvalScope?: string;

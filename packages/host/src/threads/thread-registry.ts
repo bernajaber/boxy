@@ -42,6 +42,7 @@ import {INITIAL_EVENT_TAIL} from '../views/workspace';
 import {reviewerSession} from './agent-review';
 import {attachmentReader, saveAttachment} from './attachments';
 import {rewindThreadData} from './fork';
+import {turnKey} from './thread-recovery';
 import {changedTurnRuntime, lastTurnRuntime, turnRuntime} from './turn-runtime';
 
 /**
@@ -113,6 +114,10 @@ interface LiveThread {
   writeQueue: Promise<void>;
   /** Set while a write is in flight so eviction waits for it to land. */
   writing: boolean;
+  /** Storage has a turn this copy lacks, running elsewhere or cut off; saving this copy would delete it. */
+  missesTurn?: boolean;
+  /** The turns that started in this copy, by `turnKey`; one the user took back is no longer in `events`. */
+  begun?: Set<string>;
   /** Just created empty on this host; avoids redundant DB reads before its first turn. */
   fresh?: boolean;
   /** Periodic lease-renewal timer while a turn is running. */
@@ -253,6 +258,36 @@ export class ThreadRegistry {
   }
 
   /**
+   * Recovers a turn that was cut off, here or on another host, as the next one would replace it. For the holder of the
+   * thread's lease.
+   */
+  async recoverTurn(id: string): Promise<void> {
+    // A load that runs meanwhile could read the thread from before and the journal from after, and miss the turn.
+    for (;;) {
+      const load = this.loading.get(id) ?? this.tailLoading.get(id);
+      if (!load) break;
+      await load.catch(() => {});
+    }
+
+    const t = this.live.get(id);
+    if (t?.fresh) return;
+    // A journal of this copy's own turn is about to be replaced by a save, or that failed: the copy has more of it.
+    const recovery = this.deps.store.recoverTurn(id, t?.begun);
+    this.recovering.set(id, recovery);
+
+    try {
+      if (!(await recovery)) return;
+      t?.session?.dispose();
+      this.live.delete(id);
+      this.tailCache.delete(id);
+    } finally {
+      this.recovering.delete(id);
+    }
+
+    this.deps.onThreadChanged(id);
+  }
+
+  /**
    * Returns the last `limit` events (plus total count and omittedFinishedTurns) without loading the entire thread
    * history into memory when backed by Postgres/remote storage. Falls back to `events(id)` when the thread is
    * already in `live`, is currently loading, has a crash-recovery journal, or uses file storage.
@@ -268,7 +303,7 @@ export class ThreadRegistry {
     // Fast path 1: already in live — return immediately (stale-while-revalidate in background for idle hits).
     const existing = this.live.get(id);
 
-    if (existing) {
+    if (existing && !existing.missesTurn) {
       this.live.delete(id);
       this.live.set(id, existing);
 
@@ -279,8 +314,8 @@ export class ThreadRegistry {
       return this.sliceEventTail(existing.events, limit);
     }
 
-    // If a full load is already in flight, reuse it.
-    if (this.loading.has(id)) {
+    // If a full load is already in flight, reuse it. A copy that misses a turn is replaced by one.
+    if (existing || this.loading.has(id) || this.recovering.has(id)) {
       return this.sliceEventTail((await this.get(id)).events, limit);
     }
 
@@ -701,6 +736,7 @@ export class ThreadRegistry {
 
     if (!ready()) return false;
     const t = await this.get(threadId);
+    if (t.missesTurn) return false;
     const write = t.writeQueue.then(async () => {
       const savedHistory = await this.ensureHistory(threadId, t);
       const owner = await store.threadLeaseOwner(threadId);
@@ -1280,17 +1316,27 @@ export class ThreadRegistry {
   /** Concurrent loads of the same thread share one read so two callers never race on recovery. */
   private readonly loading = new Map<string, Promise<LiveThread>>();
 
+  /** Threads whose cut off turn is being recovered; loads wait for it. */
+  private readonly recovering = new Map<string, Promise<boolean>>();
+
   /** The thread, reloaded if it is idle and another running copy of the app has saved it since. */
   private async get(id: string): Promise<LiveThread> {
+    await this.recovering.get(id)?.catch(() => {});
     const existing = this.live.get(id);
 
     if (existing) {
-      if (
+      const current =
         existing.fresh ||
         existing.session?.running ||
         existing.writing ||
-        existing.version === (await this.deps.store.threadVersion(id))
-      ) {
+        (!existing.missesTurn &&
+          existing.version === (await this.deps.store.threadVersion(id)));
+
+      // A recovery began or finished while the version was read.
+      if (this.recovering.has(id) || this.live.get(id) !== existing)
+        return this.get(id);
+
+      if (current) {
         // Map order is recency order: move it to the end.
         this.live.delete(id);
         this.live.set(id, existing);
@@ -1326,12 +1372,17 @@ export class ThreadRegistry {
         bytes,
         writeQueue: Promise.resolve(),
         writing: false,
+        missesTurn: data.missesTurn,
       };
 
       this.tailCache.delete(id);
       this.live.set(id, t);
-      if (this.endLostJobs(id, t.events)) this.persist(id);
-      void this.backfillContextBreakdown(id, t);
+
+      if (!t.missesTurn) {
+        if (this.endLostJobs(id, t.events)) this.persist(id);
+        void this.backfillContextBreakdown(id, t);
+      }
+
       this.evict(id);
 
       return t;
@@ -1382,6 +1433,8 @@ export class ThreadRegistry {
     const t = this.live.get(threadId);
     if (!t) return;
     t.events.push(event);
+    if (event.type === 'turn.started')
+      (t.begun ??= new Set()).add(turnKey(event));
     this.deps.onEvent(event);
     this.deps.onThreadEvent?.(threadId, event);
 
@@ -1406,13 +1459,13 @@ export class ThreadRegistry {
     else if (event.type === 'turn.finished') t.asking.clear();
 
     // Still waiting while any card is open, whatever else the turn does meanwhile (a background command's output, a
-    // parallel call finishing, a subagent working).
-    const status: ThreadStatus =
-      event.type === 'turn.finished'
-        ? 'idle'
-        : t.asking.size
-          ? 'waiting'
-          : 'running';
+    // parallel call finishing, a subagent working). With none open it's busy only during a turn: the card of a background
+    // script can be answered after its turn ended.
+    const status: ThreadStatus = t.asking.size
+      ? 'waiting'
+      : t.session?.running && event.type !== 'turn.finished'
+        ? 'running'
+        : 'idle';
 
     if (event.type === 'turn.started') {
       t.catchUpBefore = this.deps.store.thread(threadId)?.catchUp;
