@@ -629,6 +629,7 @@ export function App() {
     botQueueState,
     sending,
     chimed,
+    blankKey,
     restored,
     clearRestored,
     draft,
@@ -822,27 +823,13 @@ export function App() {
     telemetry.setSuperProperties({sidebar_view: sidebarView});
   }, [sidebarView]);
 
-  /** A new thread's page, one per place, so what's typed or opened in one worktree's page stays there. */
-  const blankKey = session?.projectId
-    ? newThreadKey(
-        session.projectId,
-        placeWorktreeId,
-        placement,
-        session.threadId ? null : (workspace?.activeDraftParentId ?? null),
-        session.threadId ? undefined : workspace?.activeDraftGroupId,
-      )
-    : null;
-
   const send: typeof sendMessage = useCallback(
     (...args) => {
-      if (blankKey && !session?.threadId)
-        startedFrom.current = {key: blankKey, at: Date.now()};
+      if (blankKey) startedFrom.current = {key: blankKey, at: Date.now()};
 
       return sendMessage(...args);
     },
-    // By the thread and not the whole session: that one is made again with each model call (its spend), and every
-    // tool row and file link of the transcript reads what this is part of.
-    [session?.threadId, blankKey, sendMessage],
+    [blankKey, sendMessage],
   );
 
   /** Sends a prompt to the agent, or always queues it behind the running turn (never steering or interrupting). */
@@ -969,7 +956,7 @@ export function App() {
         fixTexts.current.set(key, text);
         if (old) await actOnQueued(old.id, 'remove');
 
-        return queue(text, [], undefined, 'queue');
+        return queue(text, [], undefined, 'queue', threadId);
       },
       queued: (key: string) => !!waiting(key),
       running: (key: string) =>

@@ -57,13 +57,10 @@ export interface Restored {
 }
 
 /** The new thread's page a workspace has open, when it has no thread open. */
-const pageOf = (
-  ws: Workspace | null,
-  projectId = ws?.activeProjectId,
-): NewThreadPage | null =>
-  ws && projectId
+const pageOf = (ws: Workspace | null): NewThreadPage | null =>
+  ws?.activeProjectId
     ? {
-        projectId,
+        projectId: ws.activeProjectId,
         worktreeId: ws.activeWorktreeId,
         placement: ws.activePlacement,
         parentId: ws.activeDraftParentId ?? null,
@@ -186,9 +183,19 @@ export function useAppState(callbacks: Callbacks) {
     [],
   );
 
-  // By the session's project, as the composer's own key is: the workspace moves on a moment before the session does.
-  const page = session?.threadId ? null : pageOf(workspace, session?.projectId);
-  const openKey = page ? pageKey(page) : session?.threadId;
+  // The new thread's page that's shown. Read from the workspace alone, whose selection changes all at once: the session
+  // comes a moment later, so the two together could name a page that doesn't exist. Until the session of a thread that
+  // was opened elsewhere comes, the page before it is still the one shown.
+  const [onPage, setOnPage] = useState(workspace);
+  if (workspace !== onPage && !workspace?.activeThreadId) setOnPage(workspace);
+  const page = session && !session.threadId ? pageOf(onPage) : null;
+  const blankKey = page && pageKey(page);
+  const shownPage = useRef(page);
+  useLayoutEffect(() => {
+    shownPage.current = page;
+  });
+
+  const openKey = blankKey ?? session?.threadId;
   const restored =
     givenBack.find(m => !m.draftKey || m.draftKey === openKey) ?? null;
 
@@ -475,13 +482,14 @@ export function useAppState(callbacks: Callbacks) {
 
     const offBots = host.onBotsChanged(loadBots);
 
-    const catchUp = (threadId: string) => {
+    const catchUp = (threadId: string, buffered: CoreEvent[] = []) => {
+      catchingUp = buffered;
       void host
         .threadEventsSince(threadId, lastSeq)
         .catch(() => ({resumed: true, events: [] as CoreEvent[]}))
         .then(({resumed, events}) => {
-          if (openThread.current !== threadId || !catchingUp) return;
-          const buffered = catchingUp;
+          if (openThread.current !== threadId || catchingUp !== buffered)
+            return;
           catchingUp = null;
 
           if (!resumed) {
@@ -513,8 +521,7 @@ export function useAppState(callbacks: Callbacks) {
       }
 
       if (event.seq > lastSeq + 1 && lastSeq >= 0) {
-        catchingUp = [event];
-        catchUp(event.sessionId);
+        catchUp(event.sessionId, [event]);
 
         return;
       }
@@ -625,6 +632,9 @@ export function useAppState(callbacks: Callbacks) {
               return;
             if (!opening.current && full.threadId !== expectedThread) return;
             showSession(full, navigated, replaced);
+
+            // The end of its turn can have been pushed while this was on its way, when the thread wasn't open yet.
+            if (full.threadId && store.get().running) catchUp(full.threadId);
           });
         }
 
@@ -831,7 +841,6 @@ export function useAppState(callbacks: Callbacks) {
       loadBots();
       const id = openThread.current;
       if (!id || catchingUp) return;
-      catchingUp = [];
       catchUp(id);
     };
 
@@ -1027,25 +1036,19 @@ export function useAppState(callbacks: Callbacks) {
       attemptRef.current = attempt;
       setSending(true);
 
-      const sentAt = Date.now();
       const ws = lastWorkspace.current;
-      const thread = threadId === undefined ? openThread.current : threadId;
-      const page = thread ? null : pageOf(ws);
+      const page = threadId === null ? shownPage.current : null;
+      const to = page ?? threadId ?? undefined;
+      // The page it starts a thread from; the host's, when no thread is named.
+      const from = page ?? (to || ws?.activeThreadId ? null : pageOf(ws));
 
       const giveBack = () => {
         if (intent) return false;
-        // Refused once its thread was made and shown: it belongs there now, and no longer on the page.
-        const made =
-          page &&
-          lastWorkspace.current?.threads.find(
-            t =>
-              t.id === openThread.current &&
-              t.projectId === page.projectId &&
-              t.createdAt >= sentAt,
-          );
-
-        const draftKey = made?.id ?? (page ? pageKey(page) : thread);
-        putBack({text, files: attachments, draftKey});
+        putBack({
+          text,
+          files: attachments,
+          draftKey: page ? pageKey(page) : threadId,
+        });
 
         return false;
       };
@@ -1057,22 +1060,16 @@ export function useAppState(callbacks: Callbacks) {
         if (attempt.stopped) return giveBack();
 
         // A blank thread in the main checkout set to start in a new worktree asks the host to create it atomically on send.
-        const projectId = ws?.activeProjectId;
-        const placement = ws?.activePlacement ?? 'local';
-        const wantFresh = Boolean(
-          !threadId &&
+        const wantFresh =
+          from &&
           !intent &&
-          ws &&
-          projectId &&
-          !ws.activeThreadId &&
-          !ws.activeWorktreeId &&
+          !from.worktreeId &&
           // A thread started in a project keeps to the main checkout.
-          !ws.activeDraftGroupId &&
-          freshWorktree(projectId, placement),
-        );
+          !from.groupId &&
+          freshWorktree(from.projectId, from.placement);
 
         const started = await host.sendMessage({
-          ...(threadId !== undefined && {to: threadId ?? page ?? undefined}),
+          ...(to && {to}),
           text,
           attachments: inputs,
           ...(intent ? {intent} : {}),
@@ -1080,15 +1077,15 @@ export function useAppState(callbacks: Callbacks) {
           ...(typed && !intent ? {typed: true as const} : {}),
         });
 
-        if (started && wantFresh && projectId) {
-          clearFreshWorktree(projectId, placement);
+        if (started && wantFresh) {
+          clearFreshWorktree(from.projectId, from.placement);
         }
 
         if (!started) return giveBack();
 
         if (!intent) {
           telemetry.track('message_sent', {
-            is_new_thread: !threadId && !ws?.activeThreadId,
+            is_new_thread: Boolean(from),
             has_attachments: attachments.length > 0,
           });
         }
@@ -1322,6 +1319,8 @@ export function useAppState(callbacks: Callbacks) {
     queued,
     botQueueState,
     sending,
+    /** The new thread's page that's shown, one per place, so what's typed or opened in one worktree's page stays there. */
+    blankKey,
     restored,
     clearRestored,
     draft,

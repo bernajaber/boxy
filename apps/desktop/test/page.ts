@@ -204,5 +204,5 @@ export async function openHost() {
     ),
   });
 
-  return {dataDir, call};
+  return {dataDir, call, context: host.context};
 }
