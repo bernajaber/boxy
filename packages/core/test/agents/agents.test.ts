@@ -811,8 +811,6 @@ test('a subagent the user stopped is not continued by asking for the same work a
   const {model, session} = setup(
     [
       spawn('call-1', {task: 'Look around'}),
-      // The parent's call already under way when the turn is cancelled.
-      textStep('(cut off)'),
       spawn('call-2', {task: 'Look around'}),
       textStep('Found it.'),
       textStep('Done.'),
@@ -842,7 +840,7 @@ test('a subagent the user stopped is not continued by asking for the same work a
   // A new subagent started from the brief, rather than the stopped one carrying on.
   assert.equal(store.load('call-2')?.report, 'Found it.');
   assert.doesNotMatch(
-    JSON.stringify(model.doStreamCalls[3]!.prompt),
+    JSON.stringify(model.doStreamCalls[2]!.prompt),
     /You were interrupted/,
   );
 });
@@ -1187,11 +1185,12 @@ test('general subagent auto-stops running background jobs in finally on completi
       fullAgents: true,
       policy: 'yolo',
       ...(mode === 'step-limit' ? {maxSteps: 1} : {}),
-      ...(mode === 'aborted' ? {timeoutMs: 200} : {}),
+      ...(mode === 'aborted' ? {timeoutMs: 3000} : {}),
     });
 
     if (mode === 'aborted') {
-      // Stall on the child's second model call (index 2) until the subagent timeout aborts it.
+      // Stall on the child's second model call (index 2) until the subagent timeout aborts it. The timeout leaves its
+      // command time to move to the background first: a run stopped before that makes no second call.
       const doStream = model.doStream.bind(model);
       let calls = 0;
 

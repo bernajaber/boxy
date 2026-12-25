@@ -12,14 +12,19 @@ import {join} from 'node:path';
 import {after, beforeEach, test} from 'node:test';
 
 import {previewKey} from '@n8n-werk/protocol/host-api/preview';
+import {LocalSandbox} from '@n8n-werk/sandbox';
 
 import type {AppContext} from '../src/app-context.ts';
+import {ThemeChoices} from '../src/canvas/canvas-theme.ts';
+import {pageTools} from '../src/canvas/page.ts';
 import {fileHandlers} from '../src/handlers/file-handlers.ts';
 import {UserEdits} from '../src/threads/user-edits.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'loop-file-handlers-'));
 const root = join(dir, 'app');
 const threadsDir = join(dir, 'threads');
+// Pages opened in other apps are written to the temporary folder.
+process.env.TMPDIR = dir;
 
 after(() => rmSync(dir, {recursive: true, force: true}));
 
@@ -303,41 +308,102 @@ test('openFile reveals an existing file or the nearest existing parent of an uns
   );
 });
 
-test('pagePath and openPage resolve snapshotted show_page files and reject escapes or missing pages', async () => {
+/** Runs the agent's real show_page in a thread. */
+async function showPage(threadId: string, callId: string, input: object) {
+  const sandbox = new LocalSandbox({root, isolation: 'none'});
+  const {tools} = pageTools({
+    threadId,
+    threadDir: join(threadsDir, threadId),
+    sandbox,
+    projectKey: 'p1',
+    choices: new ThemeChoices(join(dir, 'themes.json')),
+  });
+
+  const result = await tools.show_page!.run(input, {
+    callId,
+    sandbox,
+    signal: new AbortController().signal,
+  } as never);
+
+  assert.equal(result.ok, true, result.output);
+}
+
+test('a page the agent showed opens, reveals and copies as a file that is on disk and works on its own', async () => {
   const {handlers, revealed, browserOpened} = setup();
-  const previewDir = join(threadsDir, 't1', 'previews', previewKey('call_1'));
-  mkdirSync(join(previewDir, 'sub'), {recursive: true});
-  const indexHtml = join(previewDir, 'index.html');
-  const optionHtml = join(previewDir, 'sub', 'option-b.htm');
-  writeFileSync(indexHtml, '<!doctype html><title>A</title>');
-  writeFileSync(optionHtml, '<!doctype html><title>B</title>');
-  writeFileSync(join(previewDir, 'asset.js'), 'console.log(1);');
-
-  assert.equal(
-    await handlers.pagePath('t1', 'call_1', 'index.html'),
-    indexHtml,
+  const built = join(root, '.n8n-loop/pages/t1/demo');
+  mkdirSync(join(built, 'sub'), {recursive: true});
+  // It links a file that isn't there, under the name the store gives its own list.
+  const first = '<title>A</title><link rel="manifest" href="manifest.json">';
+  writeFileSync(join(built, 'index.html'), first);
+  writeFileSync(join(built, 'app.js'), 'draw();');
+  writeFileSync(
+    join(built, 'sub/index.html'),
+    '<title>B</title><script src="../app.js"></script>',
   );
 
-  assert.equal(
-    await handlers.pagePath('t1', 'call_1', 'sub/option-b.htm'),
-    optionHtml,
-  );
+  await showPage('t1', 'call_1', {
+    title: 'Demo',
+    dir: '.n8n-loop/pages/t1/demo',
+  });
 
-  // Non-HTML files, missing files, and path traversal are rejected.
-  assert.equal(await handlers.pagePath('t1', 'call_1', 'asset.js'), null);
-  assert.equal(await handlers.pagePath('t1', 'call_1', 'missing.html'), null);
-  assert.equal(
-    await handlers.pagePath('t1', 'call_1', '../../escaped.html'),
-    null,
-  );
+  // Pages of the same name: another call's, and another thread's under the same call id.
+  await showPage('t1', 'call_2', {title: 'Next', html: '<p>next call</p>'});
+  await showPage('t2', 'call_1', {title: 'Other', html: '<p>other thread</p>'});
 
+  // A page from before previews were kept in the store, or one that was imported: a plain folder.
+  const plain = join(threadsDir, 't1', 'previews', previewKey('call_0'));
+  mkdirSync(plain, {recursive: true});
+  writeFileSync(join(plain, 'old.htm'), '<title>Old</title>');
+
+  const copied = await handlers.pagePath('t1', 'call_1', 'index.html');
+  const old = await handlers.pagePath('t1', 'call_0', 'old.htm');
   await handlers.openPage('t1', 'call_1', 'index.html', 'browser');
-  await handlers.openPage('t1', 'call_1', 'sub/option-b.htm', 'reveal');
-  assert.deepEqual(browserOpened, [indexHtml]);
-  assert.deepEqual(revealed, [optionHtml]);
+  await handlers.openPage('t1', 'call_1', 'sub/index.html', 'reveal');
+  await handlers.openPage('t1', 'call_2', 'index.html', 'browser');
+  await handlers.openPage('t2', 'call_1', 'index.html', 'browser');
 
-  await assert.rejects(
-    handlers.openPage('t1', 'call_1', 'missing.html', 'browser'),
-    /isn't saved on disk/,
+  assert.equal(readFileSync(copied!, 'utf8'), first);
+  assert.equal(readFileSync(old!, 'utf8'), '<title>Old</title>');
+  assert.equal(readFileSync(browserOpened[0]!, 'utf8'), first);
+  assert.equal(
+    readFileSync(revealed[0]!, 'utf8'),
+    '<title>B</title><script>draw();</script>',
   );
+
+  assert.match(readFileSync(browserOpened[1]!, 'utf8'), /next call/);
+  assert.match(readFileSync(browserOpened[2]!, 'utf8'), /other thread/);
+});
+
+test('pagePath and openPage refuse other files, missing pages and paths outside the page', async () => {
+  const {handlers, revealed, browserOpened} = setup();
+  const built = join(root, '.n8n-loop/pages/t1/demo');
+  mkdirSync(built, {recursive: true});
+  writeFileSync(join(built, 'index.html'), '<title>A</title>');
+  writeFileSync(join(built, 'app.js'), 'draw();');
+  writeFileSync(join(threadsDir, 'escaped.html'), 'not a page');
+  await showPage('t1', 'call_1', {
+    title: 'Demo',
+    dir: '.n8n-loop/pages/t1/demo',
+  });
+
+  for (const page of ['app.js', 'missing.html', '../../../escaped.html']) {
+    assert.equal(await handlers.pagePath('t1', 'call_1', page), null);
+
+    for (const action of ['browser', 'reveal'] as const)
+      await assert.rejects(
+        handlers.openPage('t1', 'call_1', page, action),
+        /isn't saved on disk/,
+      );
+  }
+
+  // A page whose files are gone from the store, as in a thread imported from an older export.
+  rmSync(join(dir, 'preview-assets'), {recursive: true});
+
+  for (const action of ['browser', 'reveal'] as const)
+    await assert.rejects(
+      handlers.openPage('t1', 'call_1', 'index.html', action),
+      /isn't saved on disk/,
+    );
+
+  assert.deepEqual([...revealed, ...browserOpened], []);
 });

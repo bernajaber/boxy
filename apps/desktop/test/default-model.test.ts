@@ -43,6 +43,17 @@ test('openai skips mini, pro and codex variants', () => {
   assert.equal(defaultModel('openai', models)?.id, 'gpt-6.1-sol');
 });
 
+test('google starts on its flagship, not a newer image or open model', () => {
+  const models = [
+    m('gemini-4-pro-image-preview', '2026-11-20'),
+    m('gemma-4-26b-a4b-it', '2026-11-10'),
+    m('gemini-4-hydrogen', '2026-11-01'),
+    m('gemini-3.8-flash', '2026-08-01'),
+  ];
+
+  assert.equal(defaultModel('google', models)?.id, 'gemini-4-hydrogen');
+});
+
 test('falls back to the newest model, and to nothing for an empty provider', () => {
   assert.equal(
     defaultModel('other', [m('a-mini', '2026-01-01')])?.id,

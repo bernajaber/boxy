@@ -19,6 +19,7 @@ import {
   toolFromDef,
 } from '../../src/control/capabilities/tools/define-tool.ts';
 import {builtinTools} from '../../src/control/capabilities/tools/registry.ts';
+import {Jobs} from '../../src/execution/jobs.ts';
 import {
   latestObservation,
   MEMORY_EVENT,
@@ -3464,6 +3465,67 @@ test('files modified while the observer is in flight are detected as changed on 
     resumedPrompt,
     /changed since the observations were written[^"]*live\.txt/,
   );
+});
+
+test('a background command that ended between turns is reported on resume, not left as running', async () => {
+  const {dir, sandbox} = tempSandbox();
+  const jobs = new Jobs();
+  const events: CoreEvent[] = [];
+  const observer = new MockLanguageModelV4({
+    doStream: async () =>
+      reply('<observations>\n* 🔴 Started the build.\n</observations>', 120),
+  });
+
+  const model = new MockLanguageModelV4({
+    doStream: [
+      callsStep([
+        'run_command',
+        {
+          command: 'until [ -f go ]; do sleep 0.05; done; exit 3',
+          description: 'Running the build',
+          background: true,
+        },
+        'c1',
+      ]),
+      textStep('Started the build.'),
+      textStep('It failed.'),
+    ],
+  });
+
+  const session = new Session({
+    model,
+    policy: 'yolo',
+    contextWindow: 10_000,
+    memory: {
+      model: {model: observer, contextWindow: 10_000},
+      observeAtShare: 0,
+      cacheTtlMs: -1,
+    },
+    sandbox,
+    jobs,
+    onEvent: e => events.push(e),
+  });
+
+  await session.run('start the build in the background');
+  await session.settled();
+  const [job] = jobs.running();
+  assert.ok(job);
+  writeFileSync(path.join(dir, 'go'), '');
+  await job.done;
+  // A command of an earlier run of the app, which ended when it closed.
+  jobs.markLost({id: 'job_old', command: 'npm run dev'});
+
+  await session.run('how did it go?');
+  assert.ok(
+    events.some(e => e.type === 'memory.updated' && e.phase === 'resumed'),
+  );
+
+  const prompt = textOf(model.doStreamCalls.at(-1)!.prompt);
+  assert.match(prompt, /Background commands that ended:/);
+  assert.match(prompt, new RegExp(`${job.id} .* exited 3`));
+  assert.match(prompt, /job_old .* ended when Boxy closed/);
+  assert.match(prompt, /<coding-ledger>/);
+  assert.doesNotMatch(prompt, /-> RUNNING/);
 });
 
 test('run_script intermediate failed shell output never leaks into model input after compaction', async () => {
