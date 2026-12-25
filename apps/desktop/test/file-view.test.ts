@@ -148,3 +148,49 @@ test('a new file the agent made first is where the agent put it', async () => {
   assert.ok(tab.find('[title="repo/src/new.ts"]'));
   await tab.unmount();
 });
+
+test('a diff tab is asked about anew when only the bytes behind its text changed', async () => {
+  let stamp = 'one';
+  answerHost({
+    capabilities: {},
+    getFileDiff: async () => ({
+      original: '',
+      modified: 'a\uFFFD',
+      additions: 1,
+      deletions: 0,
+      stamp,
+    }),
+  });
+
+  const view = (version: number) =>
+    createElement(FileView, {
+      tab: {id: 'd', path: 'a.ts', title: 'a.ts', diff: 'unstaged'},
+      jump: null,
+      at: 'thread',
+      version,
+      scope: 'thread',
+      active: true,
+      focused: false,
+      pulse: 0,
+      askClose: false,
+      reviewMenu: {
+        review: {
+          threadId: 'thread',
+          comments: [],
+          quotes: [],
+          drafts: [],
+          isViewed: (_: string, d: {stamp: string}) => d.stamp === 'one',
+        },
+      },
+    });
+
+  const page = await render(view(0));
+  const viewed = () =>
+    page.find<HTMLInputElement>('input[type=checkbox]')!.checked;
+
+  assert.equal(viewed(), true);
+  stamp = 'two';
+  await page.rerender(view(1));
+  assert.equal(viewed(), false);
+  await page.unmount();
+});

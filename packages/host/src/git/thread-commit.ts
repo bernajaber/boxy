@@ -469,13 +469,29 @@ export async function headAndIndex(
   return [head ?? '', index ?? ''];
 }
 
-/** A file's text where the branch left `base` and at `head` (HEAD unless given), "" where git has none. */
+/** The file's versions at HEAD and in the index, named by their hashes; empty when nothing of it is staged. */
+export const stagedVersions = (
+  root: string,
+  absolute: string,
+): Promise<string> =>
+  git(root, [
+    LITERAL,
+    'diff',
+    '--cached',
+    '--raw',
+    '--no-abbrev',
+    '--no-renames',
+    '--',
+    toRel(root, absolute),
+  ]);
+
+/** A file's text where the branch left `base` and at `head`, "" where git has none, and the commits those are. */
 export async function forkAndHead(
   root: string,
   absolute: string,
   base: string,
-  head = 'HEAD',
-): Promise<[string, string]> {
+  head: string,
+): Promise<[string, string, string]> {
   const fork = await mergeBase(root, base, head);
   if (!fork) throw new Error(`The branch and ${base} share no history.`);
   const rel = toRel(root, absolute);
@@ -484,7 +500,7 @@ export async function forkAndHead(
     `${head}:./${rel}`,
   ]);
 
-  return [before ?? '', after ?? ''];
+  return [before ?? '', after ?? '', `${fork}..${head}`];
 }
 
 export interface BranchFileDiffResult {

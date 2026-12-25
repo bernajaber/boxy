@@ -476,3 +476,55 @@ test('a link that leads nowhere costs no other file its place in the lists', asy
 
   await host.dispose(0);
 });
+
+test("a diff tab's stamp tells apart versions that read as the same text", async () => {
+  const {host, app, id} = await setup();
+  // Two letters of Latin-1, which both decode to U+FFFD.
+  const write = (letter: number) =>
+    writeFileSync(join(app, 'a.txt'), Uint8Array.from([0x61, letter, 0x0a]));
+
+  const seen = async (stage: 'staged' | 'unstaged' | 'branch') => {
+    const d = await host.handlers.getFileDiff(id, 'a.txt', stage, 'main~1');
+
+    return {text: d.modified, stamp: d.stamp};
+  };
+
+  const change = async (
+    stage: 'staged' | 'unstaged' | 'branch',
+    letter: number,
+  ) => {
+    write(letter);
+    if (stage !== 'unstaged') sh(app, 'add', 'a.txt');
+    if (stage === 'branch') sh(app, 'commit', '-qm', 'letter');
+
+    return seen(stage);
+  };
+
+  sh(app, 'commit', '-q', '--allow-empty', '-m', 'second');
+  sh(app, 'checkout', '-qb', 'feature');
+
+  for (const stage of ['unstaged', 'staged', 'branch'] as const) {
+    const one = await change(stage, 0xe9);
+    assert.deepEqual(await seen(stage), one, `${stage}: the same, read again`);
+    const two = await change(stage, 0xe8);
+    assert.equal(two.text, one.text);
+    assert.notEqual(two.stamp, one.stamp, stage);
+  }
+
+  // The Changes page and the tab mark the same diff.
+  write(0xe9);
+  const [page] = await host.handlers.getFileDiffs(id, ['a.txt']);
+  assert.ok(page && 'stamp' in page);
+  assert.equal(page.stamp, (await seen('unstaged')).stamp);
+  const scope = {
+    stage: 'branch' as const,
+    base: 'main~1',
+    head: sh(app, 'rev-parse', 'HEAD'),
+  };
+
+  const [branch] = await host.handlers.getFileDiffs(id, ['a.txt'], scope);
+  assert.ok(branch && 'stamp' in branch);
+  assert.equal(branch.stamp, (await seen('branch')).stamp);
+
+  await host.dispose(0);
+});

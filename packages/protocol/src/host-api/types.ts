@@ -752,7 +752,7 @@ export interface FileDiff {
   binary?: boolean;
   /** Set when other threads edited the file too: `modified` then holds only this thread's edits on top of HEAD. */
   othersExcluded?: boolean;
-  /** The file's {@link GitState.stamps} when it was read; for a branch's file, the commits it's between. */
+  /** What it was made from: the file's {@link GitState.stamps} when it was read, a branch's commits, the index's version. */
   stamp?: string;
 }
 

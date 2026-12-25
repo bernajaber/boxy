@@ -70,6 +70,7 @@ import {
   sharedFiles,
   stage,
   stageFiles,
+  stagedVersions,
   textNumstat,
   unstageFiles,
   workingFiles,
@@ -438,16 +439,25 @@ export class LocalThreadGit implements ThreadGit {
     if (!file) throw new Error(`${path} is outside the project's folders.`);
     let original: string;
     let modified: string;
+    let stamp: string;
 
     if (stage === 'branch') {
       if (!base) throw new Error('A branch diff needs a base.');
-      [original, modified] = await forkAndHead(
+      [original, modified, stamp] = await forkAndHead(
         file.root,
         file.absolute,
         base,
-        head,
+        head ?? (await headSha(file.root)),
       );
     } else {
+      // Read before the texts, as `atHead` does. With nothing staged, what isn't is the whole diff, and has its stamp.
+      const at = await headSha(file.root);
+      const versions = await stagedVersions(file.root, file.absolute);
+      stamp =
+        stage === 'staged'
+          ? `${at}:${versions}`
+          : (await diffStamp(at, file.absolute)) + versions;
+
       const [head, index] = await headAndIndex(file.root, file.absolute);
       const onDisk = () =>
         existsSync(file.absolute) ? readFileSync(file.absolute, 'utf8') : '';
@@ -456,7 +466,12 @@ export class LocalThreadGit implements ThreadGit {
         stage === 'staged' ? [head, index] : [index, onDisk()];
     }
 
-    return {original, modified, ...(await textNumstat(original, modified))};
+    return {
+      original,
+      modified,
+      ...(await textNumstat(original, modified)),
+      stamp,
+    };
   }
 
   /** The files each folder's repository should stage or unstage, relative to the folder. */
