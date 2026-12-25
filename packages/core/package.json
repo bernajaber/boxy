@@ -20,6 +20,7 @@
     "@ai-sdk/openai": "^4.0.123",
     "@ai-sdk/openai-compatible": "^3.0.94",
     "@n8n-werk/protocol": "workspace:*",
+    "@n8n-werk/sandbox": "workspace:*",
     "@openrouter/ai-sdk-provider": "^3.1.0",
     "ai": "^7.0.181",
     "minisearch": "^7.2.0",
@@ -28,7 +29,6 @@
   "devDependencies": {
     "@ai-sdk/provider": "^4.0.39",
     "@n8n-werk/config": "workspace:*",
-    "@n8n-werk/sandbox": "workspace:*",
     "fast-check": "^4.11.1"
   }
 }

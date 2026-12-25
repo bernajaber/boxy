@@ -3,12 +3,14 @@ import {
   chmodSync,
   existsSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
+import {setTimeout as wait} from 'node:timers/promises';
 
 import {
   ClaudeCliError,
@@ -70,6 +72,75 @@ if (args[0] === 'auth' && args[1] === 'login') { console.log('Opening browser to
   assert.match(err.detail ?? '', /exited with code 1/);
   assert.match(err.detail ?? '', /access_denied/);
 });
+
+test('what Claude Code printed keeps the characters that came in two parts', async () => {
+  const err = await failure(`
+if (args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({loggedIn: false})); process.exit(0); }
+const next = bytes => bytes.length ? process.stderr.write(bytes.subarray(0, 1), () => setImmediate(next, bytes.subarray(1))) : process.exit(1);
+next(Buffer.from('Sessão expirada 🎉'));
+`);
+
+  assert.match(err.detail ?? '', /Sessão expirada 🎉/);
+});
+
+test(
+  'cancelling a sign-in stops what Claude Code left running when it ended',
+  {skip: process.platform === 'win32' ? 'uses process groups' : false},
+  async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'loop-claude-left-'));
+    const pidFile = join(dir, 'pid');
+    // It holds the output open, and says who it is once the process that started it is gone.
+    writeFileSync(
+      join(dir, 'left.mjs'),
+      `import {renameSync, writeFileSync} from 'node:fs';
+const parent = Number(process.argv[2]);
+const timer = setInterval(() => {
+  if (process.ppid === parent) return;
+  clearInterval(timer);
+  setInterval(() => {}, 1000);
+  writeFileSync(${JSON.stringify(`${pidFile}.new`)}, String(process.pid));
+  renameSync(${JSON.stringify(`${pidFile}.new`)}, ${JSON.stringify(pidFile)});
+}, 10);`,
+    );
+
+    const fake = fakeClaude(`
+if (args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({loggedIn: false})); process.exit(0); }
+const {spawn} = await import('node:child_process');
+spawn(process.execPath, [${JSON.stringify(join(dir, 'left.mjs'))}, String(process.pid)], {stdio: 'inherit'}).unref();
+process.exit(0);
+`);
+
+    const stop = new AbortController();
+    const signingIn = claudeSignIn({signal: stop.signal, command: fake.path});
+
+    const until = async (done: () => boolean, what: string) => {
+      for (const end = Date.now() + 10_000; !done(); await wait(10))
+        assert.ok(Date.now() < end, what);
+    };
+
+    let pid = 0;
+
+    const running = () => {
+      try {
+        return process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+    };
+
+    t.after(() => {
+      if (pid && running()) process.kill(pid, 'SIGKILL');
+      fake.done();
+      rmSync(dir, {recursive: true, force: true});
+    });
+
+    await until(() => existsSync(pidFile), 'it started');
+    pid = Number(readFileSync(pidFile, 'utf8'));
+    stop.abort();
+    await assert.rejects(signingIn, /canceled/);
+    await until(() => !running(), 'it was stopped');
+  },
+);
 
 test('a login that exits cleanly without a readable status is "incomplete", not a contradiction', async () => {
   const err = await failure(`

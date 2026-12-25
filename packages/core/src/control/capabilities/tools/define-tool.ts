@@ -8,6 +8,7 @@ import {toJSONSchema, type z} from 'zod';
 
 import type {Jobs} from '../../../execution/jobs.ts';
 import type {Sandbox, WorkspaceView} from '../../../execution/sandbox.ts';
+import type {NoteCall} from '../../../intelligence/context/notes.ts';
 import type {ToolSpec, ToolSpecs} from '../../../intelligence/tool-view.ts';
 import type {ToolResult} from '../../../shared/tool-result.ts';
 import type {Spawn} from '../../loop/types.ts';
@@ -63,6 +64,11 @@ export interface RunContext {
     toolName: string,
     signal?: AbortSignal,
   ) => Promise<Authorization>;
+  /**
+   * Whether a call inside this one (e.g. in `run_script`) has to wait until the model has read the memory rules for it.
+   * Named in the result's `meta.heldCalls`, it gets them to the model.
+   */
+  holdForRules?: (call: NoteCall) => Promise<boolean>;
   /** Stable id of the top-level thread that owns the approval UI, shared across its subagents. */
   approvalScope?: string;
   /** Access to this thread's raw history (and optional cross-thread reader) for `run_script`'s `history.*` API. */

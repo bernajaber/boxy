@@ -4,6 +4,8 @@ import type {
   ToolFileEdit,
 } from '@n8n-werk/protocol';
 
+import type {NoteCall} from '../intelligence/context/notes.ts';
+
 /** Hint for how the model boundary (`ToolRunner`) should spill an oversized tool output to disk. */
 export interface ToolSpillHint {
   /** Which part the model sees when spilled: `'start'` (default) or `'ends'` (start + end, e.g. for commands). */
@@ -25,6 +27,8 @@ export interface ToolResultMeta {
   /** File edits made inside a compound tool such as `run_script`, in order. */
   fileEdits?: ToolFileEdit[];
   scriptSteps?: ScriptStep[];
+  /** Calls inside a compound tool that wait for the model to read memory rules, which the session adds to the results. */
+  heldCalls?: NoteCall[];
   /** Optional spilling hint applied at the model boundary (`ToolRunner`). */
   spill?: ToolSpillHint;
   /** A command that kept running as a background job after its call returned: the job's id. */

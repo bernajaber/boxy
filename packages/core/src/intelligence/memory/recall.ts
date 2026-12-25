@@ -531,6 +531,17 @@ const PASSIVE = new Set(
   ),
 );
 
+/** Stands in for quoted text in a command, so an option's quoted value still counts as its value. */
+const QUOTED = '\0';
+
+/** Options before the subcommand that take the next word as their value. */
+const VALUE_OPTIONS: Readonly<Record<string, ReadonlySet<string>>> = {
+  git: new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace']),
+  gh: new Set(['-R', '--repo']),
+  npm: new Set(['--prefix', '-w', '--workspace']),
+  pnpm: new Set(['-C', '--dir', '-F', '--filter']),
+};
+
 /**
  * What a shell command does, without what it does it to: the program and its subcommands ("git commit", "pnpm
  * test", "npx vite build") of each part of the line. Paths, flags, quoted text and programs that only read are left
@@ -545,7 +556,7 @@ function commandActions(command: string): string {
       // Single quotes take no escapes in a shell; a quote still open runs to the end of the cut.
       .replace(
         /"(?:\\[\s\S]|[^"\\])*"|`(?:\\[\s\S]|[^`\\])*`|'[^']*'|["'`][\s\S]*$/g,
-        ' ',
+        QUOTED,
       )
       .split(/&&|\|\||[;|\n]/)
       .flatMap(part => {
@@ -555,6 +566,7 @@ function commandActions(command: string): string {
           .split(/\s+/)
           .filter(t => t && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(t));
 
+        while (tokens[0] === QUOTED) tokens.shift();
         const program = tokens[0]?.split('/').at(-1);
         if (
           !program ||
@@ -564,9 +576,15 @@ function commandActions(command: string): string {
           return [];
         const action = [program];
 
-        for (const t of tokens.slice(1)) {
-          if (action.length >= 3) break;
-          if (t.startsWith('-')) continue;
+        for (let i = 1; i < tokens.length && action.length < 3; i++) {
+          const t = tokens[i]!;
+
+          if (VALUE_OPTIONS[program]?.has(t)) {
+            i++;
+            continue;
+          }
+
+          if (t === QUOTED || t.startsWith('-')) continue;
           // The first path, number or expansion is where what it does ends and what it does it to begins.
           if (!/^[a-z][a-z0-9:_-]*$/i.test(t)) break;
           action.push(t);
@@ -579,17 +597,37 @@ function commandActions(command: string): string {
 }
 
 /**
+ * The call, and after it what it did when it was a script, as calls of their own. Only to match entries against: the
+ * model may not have seen what a script's steps were about.
+ */
+function withScriptSteps(call: NoteCall): NoteCall[] {
+  const steps = (call.meta?.scriptSteps ?? [])
+    .filter(step => step.status !== 'denied')
+    .flatMap(({tool, subject}): NoteCall[] => {
+      if (tool === RUN_COMMAND) return [{tool, input: {command: subject}}];
+      if (FILE_WRITES.has(tool)) return [{tool, input: {path: subject}}];
+      if (tool !== CALL_TOOL) return [];
+      const [namespace, ...name] = subject.split('.');
+
+      return [{tool, input: {namespace, tool: name.join('.')}}];
+    });
+
+  return [call, ...steps];
+}
+
+/**
  * What a step's calls say about the moment: the outside systems whose tools were called, and what the commands run
  * did (where a project's gotchas and conventions apply). Files read or edited are left out of the words, and so are
  * the paths in a command: they match too much. They only say which packages the work is in (`places`), and with the
  * calls themselves which moments it is at (`moments`).
  */
-export function callsSubject(calls: readonly NoteCall[]): {
+export function callsSubject(made: readonly NoteCall[]): {
   text: string;
   systems: string[];
   places: string[];
   moments: MemoryMoment[];
 } {
+  const calls = made.flatMap(withScriptSteps);
   const systems = new Set<string>();
   const commands: string[] = [];
   const places = new Set<string>();
