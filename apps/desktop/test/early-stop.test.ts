@@ -4,7 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {mkdirSync, mkdtempSync, realpathSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {before, mock, test, type TestContext} from 'node:test';
+import {before, test, type TestContext} from 'node:test';
 
 import {connectInMemory, createHost, passthroughImages} from '@n8n-werk/host';
 import {plainCipher} from '@n8n-werk/host/desktop';
@@ -16,7 +16,7 @@ import type {
 import {LocalSandbox, localSandboxes} from '@n8n-werk/sandbox';
 import {createElement, useEffect} from 'react';
 
-import {load, render, rendererUrl, settle, until} from './page.ts';
+import {answerHost, load, render, settle, until} from './page.ts';
 
 /** What the test uses of the window's state. */
 interface AppState {
@@ -41,15 +41,8 @@ let useAppState: (callbacks: object) => AppState;
 let pickFreshWorktree: (id: string, place: 'local', on: boolean) => void;
 
 before(async () => {
-  // Of the composer and the transcript the state uses only these; the rest draws, with style sheets only Vite reads.
-  for (const [feature, file] of [
-    ['composer', 'use-attachments.ts'],
-    ['transcript', 'transcript-reducer.ts'],
-  ] as const)
-    mock.module(rendererUrl(`features/${feature}/index.ts`), {
-      exports: await load<object>(`features/${feature}/${file}`),
-    });
-
+  // Modules read the host's capabilities as they load.
+  answerHost({});
   ({useAppState} = await load<{useAppState: typeof useAppState}>(
     'app/use-app-state.ts',
   ));

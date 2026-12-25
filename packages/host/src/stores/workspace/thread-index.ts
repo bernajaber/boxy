@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
 
+import {clipDisplayText} from '@n8n-werk/protocol';
 import type {ImportedFrom} from '@n8n-werk/protocol/host-api/thread-bundle';
 
 import type {ThreadMeta, ThreadRunOptions} from './types';
@@ -12,11 +13,7 @@ export const NEW_THREAD_TITLE = 'New thread';
 
 /** A thread's title from its first message: the first line, cut short. Empty for an empty message. */
 export function titleFrom(firstMessage: string): string {
-  const line = firstMessage.trim().split('\n')[0]!.trim();
-
-  return line.length > MAX_TITLE
-    ? `${line.slice(0, MAX_TITLE - 1).trimEnd()}…`
-    : line;
+  return clipDisplayText(firstMessage.trim().split('\n')[0]!.trim(), MAX_TITLE);
 }
 
 /** What a thread's metadata may be changed to after it's made. */

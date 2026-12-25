@@ -1,3 +1,4 @@
+import {clipDisplayText} from '@n8n-werk/protocol';
 import {generateText, Output, type LanguageModel} from 'ai';
 import {z} from 'zod';
 
@@ -178,9 +179,7 @@ export function cleanTitle(text: string): string | null {
   line = line.replace(/[.。!！:;,]+$/, '').trim();
   if (!line) return null;
 
-  return line.length > MAX_TITLE_LENGTH
-    ? `${line.slice(0, MAX_TITLE_LENGTH - 1).trimEnd()}…`
-    : line;
+  return clipDisplayText(line, MAX_TITLE_LENGTH);
 }
 
 const TRIVIAL_FOLLOW_UP =

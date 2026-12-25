@@ -221,6 +221,11 @@ export class McpService {
   /** Non-preview project checkouts that have been opened, so global removal preserves their secrets. */
   private readonly openProjects = new Map<string, McpProject>();
   private readonly connectBudgetMs: number;
+  /**
+   * Launches that were still connecting when a session's wait ran out. No session waits for them again until they
+   * connect or the user changes a server.
+   */
+  private readonly slow = new Set<string>();
 
   constructor(opts: McpServiceOptions = {}) {
     this.connectBudgetMs = opts.connectBudgetMs ?? CONNECT_BUDGET_MS;
@@ -593,6 +598,7 @@ export class McpService {
       }
     }
 
+    this.slow.clear();
     await this.sync(project, this.autoStart);
   }
 
@@ -754,7 +760,7 @@ export class McpService {
    *
    * Waits only briefly for servers to connect: one that's slow or hung mustn't hold up the message. Servers still
    * connecting are in the catalog anyway; looking up or calling their tools waits for them, and the session is told to
-   * reload its tools once they connect, so the next message lists their tools.
+   * reload its tools once they connect, so the next message lists their tools. Only one session waits for a hung one.
    */
   async forSession(
     only?: readonly string[],
@@ -778,7 +784,16 @@ export class McpService {
       clearTimeout(timer);
     };
 
-    await withinBudget(all.map(c => c.ready));
+    await withinBudget(
+      all.filter(c => !this.slow.has(c.hash)).map(c => c.ready),
+    );
+
+    for (const c of all) {
+      if (c.state === 'connected') this.slow.delete(c.hash);
+      // One that was closed meanwhile, e.g. by a restart, still says it's starting.
+      else if (c.state === 'starting' && c.current?.() === c && waitMs > 0)
+        this.slow.add(c.hash);
+    }
 
     const conns = all.filter(
       c => c.state === 'connected' || c.state === 'starting',
