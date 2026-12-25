@@ -18,8 +18,10 @@ import {load, openHost, render, settle, type, until} from './page.ts';
 
 let page: Awaited<ReturnType<typeof render>>;
 let call: Awaited<ReturnType<typeof openHost>>['call'];
+let context: Awaited<ReturnType<typeof openHost>>['context'];
 let baseURL: string;
 let projectId: string;
+let dataDir: string;
 
 /** The app's way to the host, whose answers a test can hold. */
 let api: Record<string, unknown>;
@@ -44,7 +46,7 @@ async function openApp() {
   // The browser asks this of its own undo, which the page here doesn't have.
   Object.assign(document, {queryCommandEnabled: () => true});
   const host = await openHost();
-  ({call} = host);
+  ({call, context, dataDir} = host);
   api = window.n8nWerk as unknown as Record<string, unknown>;
   // As in a browser: no terminals or windows of its own, and files are read here.
   api.capabilities = {local: false};
@@ -303,23 +305,64 @@ test('what is written in the composer stays where it was written', async t => {
   );
 
   await t.test(
-    'the first message of a thread, refused once the thread is made, waits in the thread',
-    async () => {
+    'the first message of a thread that cannot start is back on its page, and no thread is left',
+    async t => {
+      const before = await threads();
       await openPage();
-      await script({expect: 'almost', say: 'too late'});
       await write('almost there');
-
-      api.sendMessage = async (input: unknown) => {
-        await call('sendMessage', input);
-        throw new Error('The agent could not start.');
-      };
+      let fail!: (err: Error) => void;
+      const starting = new Promise<never>((_, reject) => (fail = reject));
+      const session = t.mock.method(context.threads, 'session', () => starting);
 
       await pressEnter();
+      await until(() => session.mock.callCount() > 0);
+      // Whatever the host sent before this answer is on the page by now.
+      await settle(workspace);
+      await write('and one more thing');
+      fail(new Error('The agent could not start.'));
       await until(() => page.text().includes('The agent could not start.'));
-      delete api.sendMessage;
-      assert.equal(written(), 'almost there');
+      assert.match(written()!, /almost there\s*and one more thing/);
+      assert.deepEqual(await threads(), before);
+    },
+  );
+
+  await t.test(
+    'the first message of a thread, stopped while it starts, is back on its page and never runs',
+    async t => {
+      const before = await threads();
       await openPage();
-      assert.equal(written(), '');
+      await write('on second thought');
+      const real = context.threads.session.bind(context.threads);
+      let go!: () => void;
+      const starting = new Promise<void>(resolve => (go = resolve));
+      t.after(() => go());
+      const session = t.mock.method(
+        context.threads,
+        'session',
+        async (id: string) => {
+          await starting;
+
+          return real(id);
+        },
+      );
+
+      const events: CoreEvent[] = [];
+      t.after(
+        context.events.subscribe((name, event) => {
+          if (name === 'event') events.push(event as CoreEvent);
+        }),
+      );
+
+      await pressEnter();
+      await until(() => session.mock.callCount() > 0 && !!stop());
+      await settle(() => stop()!.click());
+      // Asked after Stop, so the host has that by now.
+      await settle(workspace);
+      go();
+      await until(() => written() === 'on second thought' && !stop());
+      assert.doesNotMatch(page.text(), /no longer ready/);
+      assert.deepEqual(await threads(), before);
+      assert.deepEqual(events, []);
     },
   );
 
@@ -354,6 +397,113 @@ test('what is written in the composer stays where it was written', async t => {
   );
 
   await t.test(
+    'a message typed on the page of another project, before that is all there, starts in that project',
+    async t => {
+      const here = projectId;
+      const parentId = await thread('in the other project');
+      const work = join(dataDir, 'work2');
+      mkdirSync(work);
+      await settle(() =>
+        call('createProject', {
+          name: 'second',
+          sources: [{kind: 'folder', path: work}],
+        }),
+      );
+
+      await until(() => page.text().includes('What would you like to do'));
+      const before = await threads();
+      let read!: () => void;
+      const reading = new Promise<void>(resolve => (read = resolve));
+      t.after(() => read());
+      const info = context.sessionInfo.bind(context);
+      const slow = t.mock.method(
+        context,
+        'sessionInfo',
+        async (withEvents?: boolean) => {
+          await reading;
+
+          return info(withEvents);
+        },
+      );
+
+      await settle(() =>
+        call('newThread', here, undefined, undefined, parentId),
+      );
+
+      await settle(workspace);
+      await script({expect: 'look into it', say: 'looking'});
+      await write('look into it');
+      await pressEnter();
+      let made: Workspace['threads'][number] | undefined;
+
+      await until(async () => {
+        made = (await workspace()).threads.find(x => !before.includes(x.id));
+
+        return made !== undefined;
+      });
+
+      slow.mock.restore();
+      await settle(read);
+      assert.deepEqual([made!.projectId, made!.startedBy], [here, parentId]);
+      await until(() => page.text().includes('looking') && !stop());
+    },
+  );
+
+  await t.test(
+    'text stays on its page while a thread opened elsewhere is on its way, and starts a thread there',
+    async t => {
+      const here = projectId;
+      const other = await thread('opened elsewhere');
+      const work = join(dataDir, 'work3');
+      mkdirSync(work);
+      await settle(() =>
+        call('createProject', {
+          name: 'third',
+          sources: [{kind: 'folder', path: work}],
+        }),
+      );
+
+      const third = (await workspace()).activeProjectId!;
+      await until(() => page.text().includes('What would you like to do'));
+      await write('for the third project');
+      const before = await threads();
+      let read!: () => void;
+      const reading = new Promise<void>(resolve => (read = resolve));
+      t.after(() => read());
+      const info = context.sessionInfo.bind(context);
+      const slow = t.mock.method(
+        context,
+        'sessionInfo',
+        async (withEvents?: boolean) => {
+          await reading;
+
+          return info(withEvents);
+        },
+      );
+
+      await settle(() => call('openThread', other));
+      await settle(workspace);
+      assert.equal(written(), 'for the third project');
+      await script({expect: 'for the third project', say: 'started'});
+      await pressEnter();
+      let made: Workspace['threads'][number] | undefined;
+
+      await until(async () => {
+        made = (await workspace()).threads.find(x => !before.includes(x.id));
+
+        return made !== undefined;
+      });
+
+      slow.mock.restore();
+      await settle(read);
+      assert.equal(made!.projectId, third);
+      assert.deepEqual(await sentIn(made!.id), ['for the third project']);
+      await until(() => page.text().includes('answer to opened elsewhere'));
+      assert.equal((await workspace()).activeProjectId, here);
+    },
+  );
+
+  await t.test(
     'a message goes to the thread it was written in, also when another is open once it arrives',
     async () => {
       const here = await thread('written here');
@@ -370,6 +520,39 @@ test('what is written in the composer stays where it was written', async t => {
         ['written here', 'and this'],
         ['not here'],
       ]);
+    },
+  );
+
+  await t.test(
+    'a stopped turn is continued in its own thread, also when another is open once that arrives',
+    async () => {
+      const other = await thread('not stopped');
+      await openPage();
+      await script(
+        {expect: 'stop this', say: 'got as far as this', hang: true},
+        {say: 'the rest'},
+      );
+
+      await write('stop this');
+      await pressEnter();
+      await until(() => page.text().includes('got as far as'));
+      await settle(() => stop()!.click());
+      const here = ((await call('getSession')) as SessionInfo).threadId!;
+
+      const again = () =>
+        [...document.querySelectorAll('button')].find(
+          b => b.textContent === 'Continue',
+        );
+
+      await until(() => !!again());
+      const sending = hold('sendMessage');
+      await settle(() => again()!.click());
+      await sending.reached;
+      await openThread(other);
+      await settle(() => sending.release());
+      const [inHere, inOther] = await sent(3, here, other);
+      assert.equal(inHere!.length, 2);
+      assert.deepEqual(inOther, ['not stopped']);
     },
   );
 

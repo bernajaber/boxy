@@ -905,34 +905,46 @@ function Transcript({
           onResume={
             cantSend
               ? undefined
-              : () => void send(RESUME_MESSAGE, [], {kind: 'resume'})
+              : () =>
+                  void send(
+                    RESUME_MESSAGE,
+                    [],
+                    {kind: 'resume'},
+                    session.threadId,
+                  )
           }
           onContinue={
             cantSend
               ? undefined
               : () =>
-                  void send(CONTINUE_MESSAGE, [], {
-                    kind: 'resume',
-                    after: 'stopped',
-                  })
+                  void send(
+                    CONTINUE_MESSAGE,
+                    [],
+                    {kind: 'resume', after: 'stopped'},
+                    session.threadId,
+                  )
           }
           onRetry={
             cantSend
               ? undefined
               : () =>
-                  void send(RETRY_MESSAGE, [], {
-                    kind: 'resume',
-                    after: 'failed',
-                  })
+                  void send(
+                    RETRY_MESSAGE,
+                    [],
+                    {kind: 'resume', after: 'failed'},
+                    session.threadId,
+                  )
           }
           onCondense={
             cantSend
               ? undefined
               : () =>
-                  void send(CONDENSE_MESSAGE, [], {
-                    kind: 'resume',
-                    after: 'context-full',
-                  })
+                  void send(
+                    CONDENSE_MESSAGE,
+                    [],
+                    {kind: 'resume', after: 'context-full'},
+                    session.threadId,
+                  )
           }
           onSwitchModel={frozen || bot ? undefined : onSwitchModel}
           currentModel={currentModel}
