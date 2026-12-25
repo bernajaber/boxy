@@ -18,7 +18,7 @@ import type {LineCount, SharedFile} from '@n8n-werk/protocol/host-api/types';
 import {locateFile} from '../locate-file';
 import {mapLimit} from '../map-limit';
 import {git} from './git';
-import {localGit, localGitWithInput} from './git-host';
+import {localGit, localGitWithInput, withOneGitSlot} from './git-host';
 
 /** Takes the paths given to git as names, not patterns: `[id].tsx` must not also match `i.tsx`. */
 const LITERAL = '--literal-pathspecs';
@@ -689,6 +689,19 @@ export function plan(
   return byRoot;
 }
 
+/** The folder's place in its repository as git gives it: `packages/app/`, or "" at the top. */
+export async function folderPrefix(root: string): Promise<string> {
+  // Only the newline goes: a folder's name can start with a space.
+  return (await git(root, ['rev-parse', '--show-prefix'])).replace(/\n$/, '');
+}
+
+/** The commit HEAD is on, "" before the first one. */
+export async function headId(root: string): Promise<string> {
+  return (
+    await git(root, ['rev-parse', '-q', '--verify', 'HEAD']).catch(() => '')
+  ).trim();
+}
+
 /**
  * Puts the files into an index: whole ones as they are on disk, deletions included, and partial ones as their own
  * content, with the file's mode.
@@ -712,6 +725,11 @@ export async function stage(
     );
   }
 
+  // Unlike every other command here, `--cacheinfo` takes paths from the top of the repository.
+  const prefix = files.some(f => f.content !== null)
+    ? await folderPrefix(root)
+    : '';
+
   for (const f of files) {
     if (f.content === null) continue;
     const blob = localGit.tempPath(root);
@@ -732,7 +750,12 @@ export async function stage(
 
       await git(
         root,
-        ['update-index', '--add', '--cacheinfo', `${mode},${sha},${f.rel}`],
+        [
+          'update-index',
+          '--add',
+          '--cacheinfo',
+          `${mode},${sha},${prefix}${f.rel}`,
+        ],
         env,
       );
     } finally {
@@ -772,15 +795,37 @@ async function merging(root: string): Promise<boolean> {
 }
 
 /**
+ * Commits an index made for `base`. Returns false, with nothing done, when HEAD is on another commit by now: an agent
+ * or a terminal committed without the lock, and this commit would take its changes out again. Once git has started it
+ * refuses by itself when HEAD moves, e.g. while the hooks run, so the check and git's start share one slot: waiting for
+ * a second one would leave time for another commit.
+ */
+function commitOn(
+  root: string,
+  base: string,
+  message: string,
+  env: Record<string, string>,
+): Promise<boolean> {
+  return withOneGitSlot(async () => {
+    if ((await headId(root)) !== base) return false;
+    await git(root, ['commit', '-q', '-m', message], env);
+
+    return true;
+  });
+}
+
+/**
  * Commits the files in a scratch index that starts from HEAD, so whatever else is staged stays out and partial files
  * commit just their own part. Hooks run as usual. Afterwards the real index catches up for those files, leaving
- * anything of other threads' in them unstaged. Returns false when there was nothing to commit.
+ * anything of other threads' in them unstaged. Returns false when there was nothing to commit, and null, with nothing
+ * done, when HEAD is no longer `base`, the commit the files were planned on.
  */
 export async function commitFiles(
   root: string,
   files: Planned[],
   message: string,
-): Promise<boolean> {
+  base: string,
+): Promise<boolean | null> {
   const index = localGit.tempPath(root);
   const env = {GIT_INDEX_FILE: index};
 
@@ -807,7 +852,7 @@ export async function commitFiles(
         'The repository is in the middle of a merge. Finish the merge instead, so it keeps all of its changes.',
       );
 
-    await git(root, ['commit', '-q', '-m', message], env);
+    if (!(await commitOn(root, base, message, env))) return null;
   } finally {
     await localGit.remove(index);
   }
@@ -918,7 +963,7 @@ export async function commitStagedIn(
   root: string,
   message: string,
 ): Promise<void> {
-  const prefix = (await git(root, ['rev-parse', '--show-prefix'])).trim();
+  const prefix = await folderPrefix(root);
   if (!prefix) return void (await git(root, ['commit', '-q', '-m', message]));
 
   // A merge committed from here would be recorded as done while leaving out what it brought outside the folder.
@@ -939,16 +984,13 @@ export async function commitStagedIn(
   const index = localGit.tempPath(root);
   const env = {GIT_INDEX_FILE: index};
   const outside = [':(top)', ':(exclude).'];
+  const base = await headId(root);
   await localGit.copyFile(real, index);
 
   try {
-    const hasHead = Boolean(
-      await git(root, ['rev-parse', '-q', '--verify', 'HEAD']).catch(() => ''),
-    );
-
     await git(
       root,
-      hasHead
+      base
         ? ['reset', '-q', '--', ...outside]
         : // Forced past the check for a file edited again since it was staged: only the copy loses it.
           [
@@ -969,7 +1011,8 @@ export async function commitStagedIn(
       await git(root, ['write-tree'], env).catch(() => '')
     ).trim();
 
-    await git(root, ['commit', '-q', '-m', message], env);
+    if (!(await commitOn(root, base, message, env)))
+      return commitStagedIn(root, message);
     if (planned) await takeHookChanges(root, planned);
   } finally {
     await localGit.remove(index);
@@ -1021,7 +1064,7 @@ async function topNames(
   root: string,
   files: Planned[],
 ): Promise<Map<string, string>> {
-  const prefix = (await git(root, ['rev-parse', '--show-prefix'])).trim();
+  const prefix = await folderPrefix(root);
 
   return new Map(files.map(f => [prefix + f.rel, f.path]));
 }
