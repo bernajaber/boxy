@@ -30,7 +30,8 @@ const log = join(base, 'gh-calls.jsonl');
 /**
  * A stand-in for `gh` on PATH: it writes down each call and the folder it ran in, and answers as GitHub would for
  * `acme/app`, with an open pull request whose head is the branch checked out where it ran. FAKE_GH_MODE makes it
- * fail: `no-pr`, `no-auth`, or `fail` for anything that isn't a read.
+ * fail: `no-pr`, `no-auth`, `no-checks`, `rate-limit` for the checks and the user, or `fail` for anything that isn't
+ * a read.
  */
 const fake = `import {appendFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
@@ -48,9 +49,16 @@ if (a === 'repo' && b === 'view') {
   const head = execFileSync('git', ['branch', '--show-current'], {encoding: 'utf8'}).trim();
   process.stdout.write(JSON.stringify({number: 7, title: 'T', state: 'OPEN', url: 'https://github.com/acme/app/pull/7',
     isDraft: false, reviewDecision: null, mergeStateStatus: null, mergeable: null, baseRefName: 'main', headRefName: head}));
-} else if (a === 'pr' && b === 'checks') process.stdout.write('[]');
+} else if (a === 'pr' && b === 'checks') {
+  if (mode === 'no-checks') fail("no checks reported on the 'feat' branch\\n");
+  if (mode === 'rate-limit') fail('API rate limit exceeded for user ID 1.\\n');
+  process.stdout.write('[]');
+} else if (a === 'pr' && b === 'list') {
+  const pr = {number: 7, title: 'T', url: 'https://github.com/acme/app/pull/7', headRefName: 'feat', baseRefName: 'main', author: {login: 'octocat'}};
+  process.stdout.write(JSON.stringify(mode === 'no-pr' ? [] : [pr]));
+}
 else if (a === 'stack' && mode === 'stack') process.stdout.write('{"trunk":"main","branches":[{"name":"feat","isCurrent":true,"pr":{"number":7}}]}');
-else if (a === 'api' && b === 'user') process.stdout.write('octocat\\n');
+else if (a === 'api' && b === 'user') { if (mode === 'rate-limit') fail('API rate limit exceeded for user ID 1.\\n'); process.stdout.write('octocat\\n'); }
 else if (a === 'api' && b === 'graphql' && args.some(x => x.startsWith('query=query'))) process.stdout.write('{"data":{}}');
 else if (mode === 'fail') fail('HTTP 404\\n');
 else process.stdout.write('line 1\\nline 2\\n');
@@ -364,5 +372,74 @@ test('getChecks returns unavailable detached-head cleanly on a detached HEAD', a
     delete process.env.FAKE_GH_MODE;
   }
 
+  await host.dispose(0);
+});
+
+test('getChecks tells checks that could not be read from a pull request without any', async () => {
+  const {host, feat} = await setup();
+
+  const read = async (mode: string, act: () => unknown) => {
+    process.env.FAKE_GH_MODE = mode;
+
+    try {
+      return ((await act()) as {checks: unknown}).checks;
+    } finally {
+      delete process.env.FAKE_GH_MODE;
+    }
+  };
+
+  const get = () => host.handlers.getChecks(feat);
+  assert.deepEqual(await read('no-checks', get), []);
+  assert.equal(await read('rate-limit', get), null);
+
+  // A comment GitHub took must not look refused, or it's sent twice.
+  const url = 'https://github.com/acme/app/pull/7';
+  const post = () => host.handlers.postPrComment(feat, url, 'hi');
+  assert.equal(await read('rate-limit', post), null);
+  await host.dispose(0);
+});
+
+test('the signed-in user is asked for again after a failed lookup', async () => {
+  const {host, feat} = await setup();
+
+  const viewer = async () => {
+    const view = await host.handlers.getChecks(feat);
+
+    return view.kind === 'pr' && view.viewer;
+  };
+
+  process.env.FAKE_GH_MODE = 'rate-limit';
+
+  try {
+    assert.equal(await viewer(), null);
+  } finally {
+    delete process.env.FAKE_GH_MODE;
+  }
+
+  assert.equal(await viewer(), 'octocat');
+  await host.dispose(0);
+});
+
+test('a pull request created in the app shows at once wherever its branch is shown', async () => {
+  const {host, feat} = await setup();
+  const h = host.handlers;
+  const {projectId, worktreeId} = feat;
+
+  const shown = async () => [
+    (await h.getBranchPr(feat))?.number,
+    (await h.getWorktreePrs(projectId))[worktreeId]?.number,
+    (await h.listPullRequests(projectId))[0]?.number,
+  ];
+
+  process.env.FAKE_GH_MODE = 'no-pr';
+
+  try {
+    assert.deepEqual(await shown(), [undefined, undefined, undefined]);
+  } finally {
+    delete process.env.FAKE_GH_MODE;
+  }
+
+  await h.createPullRequest(feat, {title: 'T', body: 'B'});
+  assert.deepEqual(await shown(), [7, 7, 7]);
   await host.dispose(0);
 });

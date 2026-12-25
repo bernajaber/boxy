@@ -112,6 +112,8 @@ export class WorkspaceStore {
       records?: WorkspaceRecords;
       threadLog?: ThreadLog;
       defaultPlacement?: 'local' | 'cloud';
+      /** No other running host has this one's id, so a lease it holds at open is from a run that was killed. */
+      ownsDataDir?: boolean;
     } = {},
   ): Promise<WorkspaceStore> {
     const file = backends.records ?? (await WorkspaceRecords.inFolder(dataDir));
@@ -142,6 +144,10 @@ export class WorkspaceStore {
 
           return;
         }
+
+        // Left in place, it reads as another host still writing the turn.
+        if (backends.ownsDataDir)
+          await store.releaseThreadLease(t.id).catch(() => {});
 
         if (await files.interrupted(t.id)) {
           interruptedIds.add(t.id);
@@ -745,6 +751,7 @@ export class WorkspaceStore {
     events: CoreEvent[];
     history: History | null;
     recovered: boolean;
+    missesTurn?: boolean;
     version?: number;
     size?: number;
   }> {
@@ -753,6 +760,11 @@ export class WorkspaceStore {
       data => this.saveThread(id, data),
       () => this.prepareRecover(id),
     );
+  }
+
+  /** Recovers a turn that was cut off, unless it's one of `known`, while this host holds the thread's lease. */
+  async recoverTurn(id: string, known?: ReadonlySet<string>): Promise<boolean> {
+    return this.files.recoverTurn(id, data => this.saveThread(id, data), known);
   }
 
   async loadThreadEventTail(

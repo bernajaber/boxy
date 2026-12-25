@@ -68,7 +68,9 @@ async function inlineKit(html: string, kitDir?: string): Promise<string> {
 
   const wanted = (name: string) => {
     if (name === 'mermaid.js') return /\bmermaid\b/.test(own);
-    if (name === 'elk.js') return /\bdiagram\s*\(/.test(own);
+    // `compare` draws the diagrams it's given, and `flowchart` is a diagram's old name.
+    if (name === 'elk.js')
+      return /\b(?:diagram|compare|flowchart)\s*\(/.test(own);
 
     return true;
   };

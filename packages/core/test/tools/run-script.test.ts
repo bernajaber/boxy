@@ -134,6 +134,35 @@ test('Script mode can calculate a total without sending the source rows to the m
   assert.equal(JSON.parse(output).result, 30);
 });
 
+for (const scriptMode of [true, false]) {
+  test(`the model is told not to change files from the shell (Script mode ${scriptMode ? 'on' : 'off'})`, async t => {
+    const {dir, sandbox} = tempSandbox();
+    t.after(() => rmSync(dir, {recursive: true, force: true}));
+    const model = new MockLanguageModelV4({doStream: [textStep('Done')]});
+    const session = new Session({
+      model,
+      sandbox,
+      policy: 'read-only',
+      watchWorkspace: false,
+      onEvent: () => {},
+      loadTools: () =>
+        harnessTools({
+          skills: {projectDirs: [dir], home: dir, appDir: dir},
+          services: {provider: {tools: {}}, namespaces: []},
+          scriptMode,
+        }),
+    });
+
+    t.after(() => session.dispose());
+    assert.equal((await session.run('Hi')).status, 'completed');
+    const shellTool = model.doStreamCalls[0]?.tools?.find(
+      tool => tool.name === (scriptMode ? 'run_script' : 'run_command'),
+    );
+
+    assert.match(JSON.stringify(shellTool), /no sed -i/);
+  });
+}
+
 test('run_script enforces ApprovalFlow for gated catalog tools (reject blocks execution)', async () => {
   const {dir, sandbox} = tempSandbox();
   let mutated = 0;
@@ -2586,6 +2615,37 @@ test('bg.wait(scriptId) clamps to run_script timeout_ms, wakes on jobs.wake(), a
     jobs.stopAll();
     rmSync(dir, {recursive: true, force: true});
   }
+});
+
+test('bg.stop ends a script that waits for a server to connect at once, without its grace period', async t => {
+  const {dir, sandbox} = tempSandbox();
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const ns = makeNamespace(() => {});
+  ns.ready = () => new Promise<void>(() => {});
+  const tool = runScriptTool({namespaces: [ns]});
+  const ctx = {
+    sandbox,
+    signal: new AbortController().signal,
+    onOutput: () => {},
+  };
+
+  const {scriptId} = JSON.parse(
+    (
+      await tool.run(
+        {title: 'waits', background: true, code: 'await demo.read_item({});'},
+        ctx,
+      )
+    ).output,
+  ) as {scriptId: string};
+
+  // The grace period would outlast this script's own timeout.
+  const stopped = await tool.run(
+    {title: 'stop', timeout_ms: 1000, code: `return bg.stop('${scriptId}');`},
+    ctx,
+  );
+
+  assert.doesNotMatch(stopped.output, /timedOut/);
+  assert.match(stopped.output, /"status":"stopped"/);
 });
 
 test('bg.wait(jobId) reports stoppedBy: user and warns not to restart when the user stops the job', async () => {
