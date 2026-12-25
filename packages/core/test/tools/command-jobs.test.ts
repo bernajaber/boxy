@@ -18,7 +18,7 @@ import {
   stateOf,
 } from '../../src/intelligence/context/context-block.ts';
 import {jobNotes} from '../../src/intelligence/context/job-notes.ts';
-import {textStep} from '../helpers.ts';
+import {callsStep, textStep} from '../helpers.ts';
 
 function setup() {
   const dir = mkdtempSync(path.join(tmpdir(), 'loop-jobs-'));
@@ -201,6 +201,64 @@ test('a thread runs at most four jobs at once', async () => {
   );
 
   jobs.stopAll();
+});
+
+/** The shell prints its pid and ends; the server it leaves holds the output open, so the job runs until that ends. */
+const LEFTOVER = 'sleep 30 & echo "shell=$$"';
+
+async function shellEnded(output: string): Promise<void> {
+  const pid = Number(/shell=(\d+)/.exec(output)![1]);
+
+  for (;;) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return;
+    }
+
+    await new Promise(r => setTimeout(r, 10));
+  }
+}
+
+test('command_stop ends servers whose shells have finished, which frees their places', async () => {
+  const {jobs, ctx} = setup();
+  const started = [];
+  for (let i = 0; i < 4; i++)
+    started.push(await run({command: LEFTOVER, background: true}, ctx()));
+
+  for (const r of started) {
+    await shellEnded(r.output);
+    const stopped = await stop({job: jobId(r.output)}, ctx());
+    assert.match(stopped.output, /was stopped after/);
+    assert.equal(jobs.get(jobId(r.output))!.running, false);
+  }
+
+  const fifth = await run({command: 'echo hi', background: true}, ctx());
+  assert.match(fifth.output, /hi/);
+});
+
+test('stopping the turn ends a server whose shell has finished', async () => {
+  const {sandbox, jobs} = setup();
+  let cancelled: Promise<void> | undefined;
+  const session: Session = new Session({
+    model: new MockLanguageModelV4({
+      doStream: [
+        callsStep(['run_command', {command: LEFTOVER}, 'c1']),
+        textStep('done'),
+      ],
+    }),
+    sandbox,
+    policy: 'yolo',
+    jobs,
+    onEvent: e => {
+      if (e.type !== 'tool.output' || cancelled) return;
+      cancelled = shellEnded(e.chunk).then(() => session.cancel());
+    },
+  });
+
+  await session.run('start the server');
+  assert.ok(cancelled);
+  assert.equal(jobs.running().length, 0);
 });
 
 test('without jobs, background commands are refused rather than run in the foreground', async () => {
