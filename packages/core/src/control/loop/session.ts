@@ -812,6 +812,7 @@ export class Session {
       );
 
       this.checkpoint();
+      abort.signal.throwIfAborted();
       const systemPrompt = await this.loadTools();
       const toolParts = toolSizes(specsOf(this.tools));
       this.budget.toolChars =

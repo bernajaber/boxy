@@ -265,6 +265,8 @@ export class AppContext {
   >();
   /** Threads currently in `startTurn` async pre-flight, guarded synchronously against concurrent starts. */
   private readonly startingTurns = new Set<string>();
+  /** Aborted by the next Stop in each thread; under null, by one for a message whose thread is still to be made. */
+  private readonly stops = new Map<string | null, AbortController>();
   /** Monotonic token for active turn cleanup. */
   private nextTurnToken = 0;
   /** Turn start timestamps, TTFT, cost, and tool-call counts keyed by thread id, for duration & usage telemetry. */
@@ -483,6 +485,7 @@ export class AppContext {
       this.threadRoutines?.removeThread(id);
       this.follows?.removeThread(id);
       this.commitTrackers.delete(id);
+      this.stops.delete(id);
     };
 
     store.onCreated = (thread, source) =>
@@ -1082,6 +1085,20 @@ export class AppContext {
           const meta = store.thread(threadId);
           if (!meta || this.threads.running(threadId)) return;
           const wasActive = store.activeThreadId === threadId;
+
+          // It's there for more than that message.
+          if (
+            meta.pinned ||
+            this.bots.ofThread(threadId) ||
+            this.isStartingTurn(threadId) ||
+            this.queue.list(threadId).length
+          ) {
+            // The window puts the message back in the box once the empty thread is shown.
+            if (wasActive) void this.broadcastSession();
+
+            return;
+          }
+
           this.threads.discard(threadId);
           this.queue.clear(threadId);
           // If the withdrawn thread was this project's cloud setup thread, don't leave cloud stuck in 'setting-up'.
@@ -1099,6 +1116,8 @@ export class AppContext {
               null,
               meta.worktreeId,
               meta.placement,
+              meta.startedBy,
+              meta.workspaceGroupId,
             );
           else this.broadcastWorkspace();
         });
@@ -1301,6 +1320,25 @@ export class AppContext {
     return this.startingTurns.has(threadId);
   }
 
+  /** Aborts at the next Stop in the thread, for a message on its way there: it has no turn to cancel yet. */
+  stopSignal(threadId: string | null): AbortSignal {
+    let stop = this.stops.get(threadId);
+
+    if (!stop) {
+      stop = new AbortController();
+      this.stops.set(threadId, stop);
+    }
+
+    return stop.signal;
+  }
+
+  /** Stops the thread's turn, also one that is still starting; with null, messages whose thread is still to be made. */
+  stopTurn(threadId: string | null): void {
+    this.stops.get(threadId)?.abort();
+    this.stops.delete(threadId);
+    if (threadId) this.threads.liveSession(threadId)?.cancel();
+  }
+
   /** Starts a turn in the thread with a message whose attachments are already saved with it. */
   async startTurn(
     threadId: string,
@@ -1314,6 +1352,7 @@ export class AppContext {
       firstTurn,
     }: OutgoingMessage,
     canStart?: () => boolean,
+    stop = this.stopSignal(threadId),
   ): Promise<void> {
     if (this.startingTurns.has(threadId) || this.threads.running(threadId)) {
       throw new Error('The agent is still working.');
@@ -1353,7 +1392,7 @@ export class AppContext {
         throw new Error('This delivery is no longer ready.');
 
       // Picking an archived thread back up brings it back.
-      if (meta?.archivedAt) {
+      if (meta?.archivedAt && !stop.aborted) {
         this.store.updateThread(threadId, {archivedAt: undefined});
         this.broadcastWorkspace();
       }
@@ -1438,6 +1477,9 @@ export class AppContext {
 
           return this.releaseTurnLease(threadId, renewal);
         });
+
+      // Stopped while it was starting: it ends as a turn stopped right after its start does.
+      if (stop.aborted) session.cancel();
     } finally {
       this.startingTurns.delete(threadId);
     }

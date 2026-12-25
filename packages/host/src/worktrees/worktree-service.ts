@@ -1266,7 +1266,7 @@ export function worktreeService(ctx: AppContext) {
 
   /**
    * Makes a new worktree for a thread that is about to start from a blank main-checkout draft, without changing what's
-   * open on the host. Returns the new worktree's id, or null when the workspace has no git repositories.
+   * open on the host. Returns the new worktree's id, or null when the workspace has no git repositories or `stop` aborts.
    */
   const createForNewThread = async (
     projectId: string,
@@ -1274,6 +1274,7 @@ export function worktreeService(ctx: AppContext) {
     text: string,
     /** A name for the branch a model wrote (or a callback that fetches it once repos are confirmed); falls back to the first words of `text`. */
     suggestedSlug?: string | null | (() => Promise<string | null>),
+    stop?: AbortSignal,
   ): Promise<string | null> => {
     const m = machineFor(projectId, placement);
     if ((await m.roots()).length === 0) return null;
@@ -1291,7 +1292,7 @@ export function worktreeService(ctx: AppContext) {
         async () => {
           const roots = await m.roots();
           const first = roots[0];
-          if (!first) return null;
+          if (!first || stop?.aborted) return null;
           if (placement === 'cloud') await checkCloudDiskSpace(projectId);
 
           const id = randomUUID();
@@ -1320,6 +1321,17 @@ export function worktreeService(ctx: AppContext) {
             );
           } catch (err) {
             throw placement === 'cloud' ? classifyCloudGitError(err) : err;
+          }
+
+          // Nothing has worked in it yet.
+          if (stop?.aborted) {
+            await wt.removeWorktrees(
+              repos,
+              {deleteBranch: true, force: true},
+              m.g,
+            );
+
+            return null;
           }
 
           store.addWorktree(projectId, {
