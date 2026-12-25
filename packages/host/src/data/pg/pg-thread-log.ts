@@ -23,6 +23,7 @@ import {
   pgTextArray,
   UNNEST_CHUNK,
 } from './pg-helpers';
+import {PgOrgEventStore} from './pg-org-events';
 import {
   buildOrTsQuery,
   computeMessageOccurredAt,
@@ -1516,6 +1517,8 @@ export class PgThreadLog implements ThreadLog {
           `delete from ${table} where account_id = $1 and thread_id = $2`,
           [this.accountId, id],
         );
+
+      await new PgOrgEventStore(tx, this.accountId).removeSummary(id);
     });
 
     this.kept.delete(id);

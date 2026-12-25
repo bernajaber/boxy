@@ -724,6 +724,11 @@ export class AppContext {
               occurredAt: Date.now(),
               metadata: {projectId},
             })
+            .then(() => {
+              // Deleted meanwhile, when this summary wasn't there to delete yet.
+              if (!store.thread(threadId))
+                return eventStore.removeSummary(threadId);
+            })
             .catch(err => {
               console.warn(
                 `[memory] failed to persist session summary for ${threadId}:`,
