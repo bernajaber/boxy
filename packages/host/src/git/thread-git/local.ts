@@ -49,6 +49,7 @@ import {
   discardFiles,
   discardUnstaged,
   forkAndHead,
+  forkPoint,
   headAndIndex,
   headTexts,
   indexedFiles,
@@ -63,6 +64,7 @@ import {
   stage,
   stageFiles,
   textNumstat,
+  textNumstats,
   unstageFiles,
   workingFiles,
 } from '../thread-commit';
@@ -406,15 +408,8 @@ export class LocalThreadGit implements ThreadGit {
     paths: string[],
     scope?: DiffScope,
   ): Promise<(FileDiff | {error: string})[]> {
-    if (scope?.stage === 'branch') {
-      return mapLimit(paths, DIFF_CONCURRENCY, async path => {
-        await nextTurn();
-
-        return this.stageDiff(path, 'branch', scope.base, scope.head).catch(
-          asError,
-        );
-      });
-    }
+    if (scope?.stage === 'branch')
+      return this.branchDiffs(paths, scope.base, scope.head);
 
     const head = await atHead(this.folders, paths);
     let others: Promise<OtherThread[]> | undefined;
@@ -438,31 +433,60 @@ export class LocalThreadGit implements ThreadGit {
     path: string,
     stage: ChangeStage,
     base?: string,
-    head?: string,
   ): Promise<FileDiff> {
     const file = locateFile(this.folders, path);
     if (!file) throw new Error(`${path} is outside the project's folders.`);
-    let original: string;
-    let modified: string;
 
     if (stage === 'branch') {
       if (!base) throw new Error('A branch diff needs a base.');
-      [original, modified] = await forkAndHead(
-        file.root,
-        file.absolute,
-        base,
-        head,
-      );
-    } else {
-      const [head, index] = await headAndIndex(file.root, file.absolute);
-      const onDisk = () =>
-        existsSync(file.absolute) ? readFileSync(file.absolute, 'utf8') : '';
+      const fork = await forkPoint(file.root, base, 'HEAD');
 
-      [original, modified] =
-        stage === 'staged' ? [head, index] : [index, onDisk()];
+      return branchFileDiff(file.root, file.absolute, fork, 'HEAD');
     }
 
+    const [head, index] = await headAndIndex(file.root, file.absolute);
+    const onDisk = () =>
+      existsSync(file.absolute) ? readFileSync(file.absolute, 'utf8') : '';
+
+    const [original, modified] =
+      stage === 'staged' ? [head, index] : [index, onDisk()];
+
     return {original, modified, ...(await textNumstat(original, modified))};
+  }
+
+  /**
+   * What the branch committed to each file since it left `base`, with a few git processes per folder however many files
+   * there are: starting three for each made a branch of 300 files take seconds.
+   */
+  private async branchDiffs(
+    paths: string[],
+    base: string,
+    head = 'HEAD',
+  ): Promise<(FileDiff | {error: string})[]> {
+    const files = paths.map(path => locateFile(this.folders, path));
+    const roots = new Set(files.flatMap(f => (f ? [f.root] : [])));
+    const out = files.map((_, i): FileDiff | {error: string} =>
+      asError(new Error(`${paths[i]} is outside the project's folders.`)),
+    );
+
+    await Promise.all(
+      [...roots].map(async root => {
+        const mine = files.flatMap((f, i) =>
+          f?.root === root ? [{absolute: f.absolute, i}] : [],
+        );
+
+        const diffs = await folderBranchDiffs(
+          root,
+          mine.map(m => m.absolute),
+          base,
+          head,
+        ).catch((err: unknown) => mine.map(() => asError(err)));
+
+        mine.forEach(({i}, n) => (out[i] = diffs[n]!));
+      }),
+    );
+
+    return out;
   }
 
   /** The files each folder's repository should stage or unstage, relative to the folder. */
@@ -562,6 +586,51 @@ export class LocalThreadGit implements ThreadGit {
       modified,
       ...lineCounts(original, modified, head.counts.get(file.absolute)),
     };
+  }
+}
+
+/** One file's change between the commits `fork` and `head`. */
+async function branchFileDiff(
+  root: string,
+  absolute: string,
+  fork: string,
+  head: string,
+): Promise<FileDiff> {
+  const [texts] = await forkAndHead(root, [absolute], fork, head);
+  const [original, modified] = texts!;
+
+  return {original, modified, ...(await textNumstat(original, modified))};
+}
+
+/** {@link branchFileDiff} for many of a folder's files, since the branch left `base`. */
+async function folderBranchDiffs(
+  root: string,
+  absolutes: string[],
+  base: string,
+  head: string,
+): Promise<(FileDiff | {error: string})[]> {
+  if (!base) throw new Error('A branch diff needs a base.');
+  // Asked again when it fails: the one answer is every file's, so git being stopped once would lose them all.
+  const fork = await forkPoint(root, base, head).catch(() =>
+    forkPoint(root, base, head),
+  );
+
+  try {
+    const texts = await forkAndHead(root, absolutes, fork, head);
+    const counts = await textNumstats(texts);
+
+    return texts.map(([original, modified], i) => ({
+      original,
+      modified,
+      ...counts[i]!,
+    }));
+  } catch {
+    // One file git can't read, e.g. a damaged object, fails the whole call; then go one by one, so only it fails.
+    return mapLimit(absolutes, DIFF_CONCURRENCY, async absolute => {
+      await nextTurn();
+
+      return branchFileDiff(root, absolute, fork, head).catch(asError);
+    });
   }
 }
 

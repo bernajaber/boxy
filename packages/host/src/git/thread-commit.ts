@@ -2,12 +2,14 @@ import {randomUUID} from 'node:crypto';
 import {
   copyFileSync,
   existsSync,
+  mkdirSync,
+  mkdtempSync,
   readFileSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
-import {lstat, readFile} from 'node:fs/promises';
+import {lstat, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, relative} from 'node:path';
 import {setImmediate as nextTurn} from 'node:timers/promises';
@@ -19,7 +21,7 @@ import type {LineCount, SharedFile} from '@n8n-werk/protocol/host-api/types';
 import {locateFile} from '../locate-file';
 import {mapLimit} from '../map-limit';
 import {git} from './git';
-import {localGitWithInput} from './git-host';
+import {localGitProbe, localGitWithInput} from './git-host';
 
 /** Takes the paths given to git as names, not patterns: `[id].tsx` must not also match `i.tsx`. */
 const LITERAL = '--literal-pathspecs';
@@ -329,6 +331,59 @@ export async function textNumstat(
   }
 }
 
+/** Long enough for thousands of files; past it, the caller counts them one at a time. */
+const NUMSTAT_TIMEOUT_MS = 60_000;
+
+/**
+ * {@link textNumstat} for many pairs of texts with one git process. It compares the texts outside the repository like
+ * textNumstat does, not the commits inside it, so the repository's own attributes and settings don't change the counts.
+ */
+export async function textNumstats(
+  pairs: [original: string, modified: string][],
+): Promise<Awaited<ReturnType<typeof textNumstat>>[]> {
+  const dir = mkdtempSync(join(tmpdir(), 'n8n-werk-'));
+
+  try {
+    mkdirSync(join(dir, 'a'));
+    mkdirSync(join(dir, 'b'));
+
+    for (const [i, [original, modified]] of pairs.entries()) {
+      // A turn of the event loop per file, so writing thousands doesn't hold up the host in Electron's main process.
+      await nextTurn();
+      writeFileSync(join(dir, 'a', `${i}`), original);
+      writeFileSync(join(dir, 'b', `${i}`), modified);
+    }
+
+    const {code, stdout} = await localGitProbe(
+      dir,
+      ['diff', '--no-index', '--numstat', '--no-renames', 'a', 'b'],
+      NUMSTAT_TIMEOUT_MS,
+    );
+
+    // 1 when any of the files differ.
+    if (code !== 0 && code !== 1)
+      throw new Error('git could not count the changed lines.');
+
+    const counts = pairs.map((): Awaited<ReturnType<typeof textNumstat>> => ({
+      additions: 0,
+      deletions: 0,
+    }));
+
+    // "2<TAB>1<TAB>{a => b}/12", with "-" for a binary file's lines; files that are the same aren't listed.
+    for (const [, added, removed, i] of stdout.matchAll(
+      /^(\d+|-)\t(\d+|-)\t.*\/(\d+)$/gm,
+    ))
+      counts[Number(i)] =
+        added === '-'
+          ? {additions: 0, deletions: 0, binary: true}
+          : {additions: Number(added), deletions: Number(removed)};
+
+    return counts;
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+}
+
 /**
  * Of the thread's uncommitted paths, those holding none of its own changes any more: every edit it made is in HEAD,
  * and another thread edited the file, so what's left is theirs. Other threads are only read when a file qualifies.
@@ -417,22 +472,43 @@ export async function headAndIndex(
   return [head ?? '', index ?? ''];
 }
 
-/** A file's text where the branch left `base` and at `head` (HEAD unless given), "" where git has none. */
-export async function forkAndHead(
+/** The commit where the branch (at `head`) left `base`; throws when they share no history. */
+export async function forkPoint(
   root: string,
-  absolute: string,
   base: string,
-  head = 'HEAD',
-): Promise<[string, string]> {
+  head: string,
+): Promise<string> {
   const fork = await mergeBase(root, base, head);
   if (!fork) throw new Error(`The branch and ${base} share no history.`);
-  const rel = toRel(root, absolute);
-  const [before, after] = await catFile(root, [
-    `${fork}:./${rel}`,
-    `${head}:./${rel}`,
-  ]);
 
-  return [before ?? '', after ?? ''];
+  return fork;
+}
+
+/** Each file's text at the commits `fork` and `head`, "" where git has none, with one git process for all of them. */
+export async function forkAndHead(
+  root: string,
+  absolutes: string[],
+  fork: string,
+  head: string,
+): Promise<[original: string, modified: string][]> {
+  // cat-file reads one name per line: a path with a newline in it would shift every answer after it.
+  const named = absolutes.filter(a => !a.includes('\n'));
+  const texts = await catFile(
+    root,
+    named.flatMap(a => {
+      const rel = toRel(root, a);
+
+      return [`${fork}:./${rel}`, `${head}:./${rel}`];
+    }),
+  );
+
+  const at = new Map(named.map((a, i) => [a, i * 2]));
+
+  return absolutes.map(a => {
+    const i = at.get(a);
+
+    return i === undefined ? ['', ''] : [texts[i] ?? '', texts[i + 1] ?? ''];
+  });
 }
 
 /** Each named file's content from one `git cat-file --batch`, in order; null for a name git has no file for. */
