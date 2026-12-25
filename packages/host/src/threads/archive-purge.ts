@@ -6,11 +6,11 @@ import {stagedDir} from '../canvas/preview';
 import {deleteThreadBlobs} from '../data/blob-sync';
 import {sweepOrphanPreviewAssets} from '../data/optimize-storage';
 import type {DocumentStore} from '../data/storage';
-import type {Handlers} from '../dispatcher';
 import {localRepos} from '../git/git';
 import type {ThreadMeta} from '../stores/workspace/types';
 import {VIEW_STATE_DOC} from '../view-state';
 import {canDelete} from '../worktrees/remove-clean';
+import {worktreePlaces, worktreeService} from '../worktrees/worktree-service';
 
 /** How long an archived thread keeps the worktree it worked in. The thread itself stays. */
 export const ARCHIVED_WORKTREE_MS = 3 * 24 * 60 * 60 * 1000;
@@ -61,7 +61,11 @@ export interface ArchivePurgeOptions {
   now?: number;
   /** Retention window in ms (defaults to `ctx.settings.archiveRetentionDays` days, or no purge when that's 0). */
   retentionMs?: number;
-  removeWorktree: Handlers['removeWorktree'];
+  /** Removes a worktree left with no threads. */
+  removeWorktree: (
+    projectId: string,
+    worktreeId: string,
+  ) => unknown | Promise<unknown>;
 }
 
 export interface OrphanSweepOptions {
@@ -158,7 +162,8 @@ const archivedSince = (ctx: AppContext, t: ThreadMeta, cutoff: number) =>
   typeof t.archivedAt === 'number' &&
   t.archivedAt <= cutoff &&
   !ctx.bots.ofThread(t.id) &&
-  ctx.threads.status(t.id) === 'idle';
+  ctx.threads.status(t.id) === 'idle' &&
+  !ctx.isStartingTurn(t.id);
 
 /** Forgets a worktree that can't be removed because there's nothing left to remove. False when its folders are there. */
 async function forgetGoneWorktree(
@@ -180,7 +185,10 @@ async function forgetGoneWorktree(
   }
 
   await ctx.mcp?.closeWorktree?.(projectId, worktreeId);
+  const {threadsIn, changed} = worktreePlaces(ctx);
+  const threads = threadsIn(projectId, worktreeId);
   ctx.store.removeWorktree(projectId, worktreeId);
+  changed(threads.map(t => t.id));
 
   return true;
 }
@@ -193,32 +201,11 @@ async function holdsWork(
 ): Promise<boolean> {
   const own = ctx.store.project(projectId)?.worktrees ?? [];
   const wt = own.find(w => w.id === worktreeId);
-  if (!wt || wt.adopted || (wt.placement ?? 'local') !== 'local') return false;
+  if (!wt || (wt.placement ?? 'local') !== 'local') return false;
+  // Only its entry goes, and that's for the computer it's on to say.
+  if (wt.adopted) return wt.repos.some(repo => !repo.path);
 
   return !(await canDelete(ctx, projectId, own, wt));
-}
-
-/** Removes a worktree no one works in. False when it's still there. */
-async function removeUnused(
-  ctx: AppContext,
-  {removeWorktree}: Pick<ArchivePurgeOptions, 'removeWorktree'>,
-  projectId: string,
-  worktreeId: string,
-  keepBranch = false,
-): Promise<boolean> {
-  try {
-    await removeWorktree(projectId, worktreeId, {
-      threads: 'local',
-      force: false,
-      keepBranch,
-    });
-
-    return true;
-  } catch (err) {
-    console.warn(`Couldn't remove worktree ${worktreeId}:`, err);
-
-    return forgetGoneWorktree(ctx, projectId, worktreeId);
-  }
 }
 
 /**
@@ -229,10 +216,10 @@ async function removeUnused(
  */
 export async function releaseArchivedWorktrees(
   ctx: AppContext,
-  options: Pick<ArchivePurgeOptions, 'now' | 'removeWorktree'>,
+  now = Date.now(),
 ): Promise<string[]> {
   const {store} = ctx;
-  const cutoff = (options.now ?? Date.now()) - ARCHIVED_WORKTREE_MS;
+  const cutoff = now - ARCHIVED_WORKTREE_MS;
   const released: string[] = [];
 
   for (const {projectId, worktreeId} of store.projects.flatMap(p =>
@@ -240,7 +227,7 @@ export async function releaseArchivedWorktrees(
       .filter(w => (w.placement ?? 'local') === 'local')
       .map(w => ({projectId: p.id, worktreeId: w.id})),
   )) {
-    const unused = () => {
+    const left = () => {
       const threads = store.threads.filter(
         t => t.projectId === projectId && t.worktreeId === worktreeId,
       );
@@ -255,11 +242,20 @@ export async function releaseArchivedWorktrees(
       );
     };
 
-    if (!unused() || (await holdsWork(ctx, projectId, worktreeId))) continue;
-    // Git took a while: a thread can have been restored meanwhile.
-    if (!unused()) continue;
-    if (await removeUnused(ctx, options, projectId, worktreeId, true))
-      released.push(worktreeId);
+    // Git takes a while, in which a thread can be restored.
+    const unused = async () =>
+      left() && !(await holdsWork(ctx, projectId, worktreeId)) && left();
+
+    if (!left()) continue;
+
+    try {
+      if (await worktreeService(ctx).release(projectId, worktreeId, unused))
+        released.push(worktreeId);
+    } catch (err) {
+      console.warn(`Couldn't remove worktree ${worktreeId}:`, err);
+      if (left() && (await forgetGoneWorktree(ctx, projectId, worktreeId)))
+        released.push(worktreeId);
+    }
   }
 
   return released;
@@ -360,8 +356,14 @@ export async function purgeExpiredArchivedThreads(
     // Looked at again, as deleting the threads took a while.
     if (await holdsWork(ctx, projectId, worktreeId)) continue;
 
-    if (await removeUnused(ctx, options, projectId, worktreeId))
+    try {
+      await options.removeWorktree(projectId, worktreeId);
       removedWorktrees.push(worktreeId);
+    } catch (err) {
+      console.warn(`Couldn't remove worktree ${worktreeId}:`, err);
+      if (await forgetGoneWorktree(ctx, projectId, worktreeId))
+        removedWorktrees.push(worktreeId);
+    }
   }
 
   if (deletedThreads.length > 0) {
@@ -705,10 +707,7 @@ export class ArchivePurger {
       });
 
       result.removedWorktrees.push(
-        ...(await releaseArchivedWorktrees(this.ctx, {
-          now,
-          removeWorktree: this.options.removeWorktree,
-        })),
+        ...(await releaseArchivedWorktrees(this.ctx, now)),
       );
 
       const sweep = await sweepOrphanedStorage(this.ctx, {now});

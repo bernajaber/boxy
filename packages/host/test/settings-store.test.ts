@@ -2878,11 +2878,15 @@ test('archived threads are kept unless the user sets a time, and older versions 
   const saved = () =>
     JSON.parse(readFileSync(path.join(dataDir, 'settings.json'), 'utf8'));
 
+  // As the version before this one leaves it, which deletes them after 3 days when it isn't there.
+  writeFileSync(
+    path.join(dataDir, 'settings.json'),
+    JSON.stringify({version: 5, maxSteps: 50}),
+  );
+
   const store = await SettingsStore.open(testEnv(dataDir));
   assert.equal(store.archiveRetentionDays, 0);
-  store.update({maxSteps: 50});
-  await store.flush();
-  // Versions before this one delete after 3 days when it isn't there.
+  assert.equal(saved().maxSteps, 50);
   assert.equal(saved().archiveRetentionDays, 0);
 
   store.update({archiveRetentionDays: 7});

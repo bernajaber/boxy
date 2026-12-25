@@ -68,7 +68,7 @@ export function ArchivedThreadBar({
           {formerBranch && (
             <span className="text-muted-ink">
               {' '}
-              · Its worktree ({formerBranch}) was removed
+              · Its worktree ({formerBranch}) is no longer in Boxy
             </span>
           )}
           {deletion && <span className="text-muted-ink"> · {deletion}</span>}
