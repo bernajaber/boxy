@@ -352,3 +352,30 @@ test('a recurring routine does not starve an overdue reminder with an earlier ne
   assert.equal(sent.length, 2);
   assert.equal(sent[1]!.message.text, 'Hourly check');
 });
+
+test('"Run now" on an overdue schedule is its run, and a paused one stays paused', async () => {
+  const now = {t: NINE};
+  const {routines, sent} = await setup(now);
+  const schedule = {kind: 'daily', time: '10:00'} as const;
+  const due = routines.save('t1', {prompt: 'Check the deploy', schedule});
+  const paused = routines.save('t1', {
+    prompt: 'Check the mail',
+    schedule,
+    enabled: false,
+  });
+
+  // It waited for two hours, as the thread was busy.
+  now.t = due.nextRunAt! + 2 * 60 * 60_000;
+  await routines.runNow('t1', due.id);
+  await routines.runNow('t1', paused.id);
+  await routines.tick();
+  assert.equal(sent.length, 2);
+  assert.deepEqual(routines.list('t1'), [
+    {
+      ...due,
+      lastRunAt: now.t,
+      nextRunAt: due.nextRunAt! + 24 * 60 * 60_000,
+    },
+    {...paused, lastRunAt: now.t},
+  ]);
+});

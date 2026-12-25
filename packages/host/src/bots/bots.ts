@@ -913,7 +913,7 @@ export class Bots {
     this.deps.changed();
   }
 
-  /** Sends a routine now, whatever its schedule. */
+  /** Sends a routine now, whatever its schedule; a one-off is then done. */
   runRoutine(botId: string, routineId: string): void {
     const bot = this.read().bots.find(b => b.id === botId);
     const routine = bot?.routines.find(r => r.id === routineId);
@@ -922,11 +922,11 @@ export class Bots {
       throw new Error(`${bot.name} is busy. Try again when it's done.`);
     this.deps.send(bot.threadId, routineMessage(routine));
     this.update(data => {
-      const r = data.bots
-        .find(b => b.id === botId)
-        ?.routines.find(x => x.id === routineId);
-
-      if (r) r.lastRunAt = this.now();
+      const b = data.bots.find(x => x.id === botId);
+      const r = b?.routines.find(x => x.id === routineId);
+      if (!b || !r) return;
+      if (advanceAfterRun(r, this.now()) === 'remove')
+        b.routines = b.routines.filter(x => x !== r);
     });
 
     this.deps.changed();

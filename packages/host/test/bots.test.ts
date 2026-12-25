@@ -1071,3 +1071,28 @@ test('two due routines for the same bot run across separate ticks instead of dro
   assert.deepEqual(sent, ['Run first', 'Run second']);
   assert.equal(bots.all()[0]!.routines.length, 0);
 });
+
+test('"Run now" on an overdue routine is its run, and a paused one stays paused', async () => {
+  const now = {t: NINE};
+  const {bots, sent} = await makeBots(now);
+  const bot = bots.save(null, {
+    ...input,
+    routines: [...input.routines, {...input.routines[0]!, enabled: false}],
+  });
+
+  const [due, paused] = bot.routines;
+  // It waited for two hours, as the bot was busy.
+  now.t = due!.nextRunAt! + 2 * 60 * 60_000;
+  await bots.runRoutine(bot.id, due!.id);
+  await bots.runRoutine(bot.id, paused!.id);
+  await bots.tick();
+  assert.equal(sent.length, 2);
+  assert.deepEqual(bots.all()[0]!.routines, [
+    {
+      ...due,
+      lastRunAt: now.t,
+      nextRunAt: due!.nextRunAt! + 24 * 60 * 60_000,
+    },
+    {...paused, lastRunAt: now.t},
+  ]);
+});
