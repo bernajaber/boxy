@@ -112,6 +112,8 @@ export class WorkspaceStore {
       records?: WorkspaceRecords;
       threadLog?: ThreadLog;
       defaultPlacement?: 'local' | 'cloud';
+      /** No other running host has this one's id, so leases it holds at open are from a run that was killed. */
+      ownsDataDir?: boolean;
     } = {},
   ): Promise<WorkspaceStore> {
     const file = backends.records ?? (await WorkspaceRecords.inFolder(dataDir));
@@ -132,6 +134,15 @@ export class WorkspaceStore {
     const journaled = files.log.journalIds
       ? new Set(await files.log.journalIds())
       : null;
+
+    // Left in place, the lease of a turn that was cut off reads as another host still writing it.
+    if (backends.ownsDataDir) {
+      await Promise.all(
+        [...(journaled ?? store.threads.map(t => t.id))].map(id =>
+          store.releaseThreadLease(id),
+        ),
+      );
+    }
 
     await Promise.all(
       store.threads.map(async t => {
