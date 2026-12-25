@@ -806,12 +806,12 @@ export class ThreadRegistry {
     const skillDirs = discovery && (await discovery);
     while (t.updating || !t.history)
       await (t.updating ?? this.ensureHistory(threadId, t));
+    const meta = this.deps.store.thread(threadId);
+    if (!meta) throw new Error('Thread not found.');
     // Meanwhile the thread may have been dropped from memory, or another caller may have created the session. Nothing
     // is awaited from here on, so it gets only one.
     if (this.live.get(threadId) !== t) return this.session(threadId);
     if (t.session) return t.session;
-    const meta = this.deps.store.thread(threadId);
-    if (!meta) throw new Error('Thread not found.');
     const files = this.outputFiles.get(threadId) ?? new Set<string>();
     this.outputFiles.set(threadId, files);
     const {

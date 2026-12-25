@@ -415,6 +415,17 @@ test('a caller whose read of the history took long does not bring back the one f
   assert.equal(history.filter(m => m.role === 'user').length, 2);
 });
 
+test('a thread that is deleted while its history is read is not loaded again', async t => {
+  const {ctx, client, id, reached, go} = await savedThread(t);
+  const session = ctx.threads.session(id);
+  await reached();
+  await client.invoke('deleteThread', id);
+  const {mock} = t.mock.method(ctx.store, 'loadThreadEvents');
+  go();
+  await assert.rejects(session, /Thread not found/);
+  assert.equal(mock.callCount(), 0);
+});
+
 test('a turn is kept when its thread is dropped from memory while its history is read', async t => {
   const s = await savedThread(t, [{text: 'Two'}]);
   const {threads, store} = s.ctx;
@@ -703,6 +714,29 @@ for (const turn of [1, 0])
     assert.equal(s.model.doStreamCalls.length, 2);
   });
 
+test('a message cannot be edited while a turn starts in its thread', async t => {
+  const s = await setup(t, [{text: 'One'}, {text: 'Two'}]);
+  const id = await s.talk('one');
+  const {reached, go} = hold(t, s.ctx.store, 'acquireThreadLease');
+  const sent = s.say('two');
+  await reached();
+  await assert.rejects(
+    s.client.invoke('rewindThread', id, 0, 'edited'),
+    /Wait for the agent to finish/,
+  );
+
+  go();
+  await sent;
+  await s.asked(2);
+  await s.idle(id);
+  assert.deepEqual(turns(await s.ctx.threads.events(id)), [
+    'one',
+    'completed',
+    'two',
+    'completed',
+  ]);
+});
+
 test('Stop before an edited message has cut its thread leaves the thread as it was', async t => {
   const s = await setup(t, [{text: 'One'}, {text: 'Two'}]);
   const id = await s.talk('one', 'two');
@@ -772,10 +806,26 @@ test('a thread deleted while a turn starts in it runs nothing', async t => {
   assert.equal(s.model.doStreamCalls.length, 1);
 });
 
+test('a message whose thread is deleted while its image is read comes back, and writes nothing', async t => {
+  const s = await setup(t, [{text: 'One'}]);
+  const id = await s.talk('one');
+  const {reached, go} = hold(t, s.ctx.env.images!, 'downscale');
+  const sent = s.client.invoke('sendMessage', {
+    text: 'two',
+    attachments: [image],
+  });
+
+  await reached();
+  await s.client.invoke('deleteThread', id);
+  go();
+  assert.equal(await sent, false);
+  assert.equal(existsSync(s.ctx.store.attachmentsDir(id)), false);
+});
+
 /** A thread to review, and a first review of it that is held at one step of its start. */
 async function reviewed(
   t: TestContext,
-  when: 'reads the branch' | 'starts its turn',
+  when: 'reads the changes' | 'reads the branch' | 'starts its turn',
 ) {
   const s = await setup(t, [{text: 'One'}, {text: 'Looks fine'}]);
   const id = await s.talk('one');
@@ -784,17 +834,18 @@ async function reviewed(
   let status: string | undefined;
   s.client.on('reviewChanged', e => (status = e.review.agentReview?.status));
 
+  const steps = {diffs: async () => [], scope: async () => ''};
+  const {reached, go} =
+    when === 'starts its turn'
+      ? hold(t, store, 'acquireThreadLease')
+      : hold(t, steps, when === 'reads the changes' ? 'diffs' : 'scope');
+
+  reviews.scopeContext = () => steps.scope();
   const start = () =>
-    reviews.start(id, ['a.txt'], 'f', async () => [], {
+    reviews.start(id, ['a.txt'], 'f', () => steps.diffs(), {
       stage: 'branch',
       base: 'main',
     });
-
-  reviews.scopeContext = async () => '';
-  const {reached, go} =
-    when === 'reads the branch'
-      ? hold(t, reviews as Required<typeof reviews>, 'scopeContext')
-      : hold(t, store, 'acquireThreadLease');
 
   const first = start();
   await reached();
@@ -802,16 +853,23 @@ async function reviewed(
   return {...s, id, reviews, start, first, go, status: () => status};
 }
 
-for (const when of ['reads the branch', 'starts its turn'] as const) {
+for (const when of [
+  'reads the changes',
+  'reads the branch',
+  'starts its turn',
+] as const)
   test(`Stop while an agent review ${when} ends it before the reviewer runs`, async t => {
     const s = await reviewed(t, when);
     await s.reviews.stop(s.id);
     s.go();
-    await s.idle((await s.first).reviewThreadId);
+    const {status, reviewThreadId} = await s.first;
+    assert.equal(status, 'stopped');
+    await s.idle(reviewThreadId);
     await until(() => s.status() === 'stopped');
     assert.equal(s.model.doStreamCalls.length, 1);
   });
 
+for (const when of ['reads the branch', 'starts its turn'] as const)
   test(`an agent review that is replaced while it ${when} leaves the new one alone`, async t => {
     const s = await reviewed(t, when);
     const second = s.start();
@@ -825,4 +883,3 @@ for (const when of ['reads the branch', 'starts its turn'] as const) {
     await until(() => s.status() === 'done');
     assert.ok(s.ctx.store.thread(reviewThreadId));
   });
-}

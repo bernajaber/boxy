@@ -443,6 +443,9 @@ export function threadHandlers(
       const stop = ctx.stopSignal(id);
       await claim(id);
       if (stop.aborted) return;
+      if (ctx.isStartingTurn(id))
+        throw new Error('Wait for the agent to finish before editing.');
+
       btwRuns.get(id)?.abort();
       btwRuns.delete(id);
       ctx.queue.clear(id);
