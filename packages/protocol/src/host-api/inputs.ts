@@ -160,8 +160,20 @@ export const AttachmentInput = z.union([
 ]);
 export type AttachmentInput = z.infer<typeof AttachmentInput>;
 
+/** A new thread's page, as `newThread` opened it: where the thread its first message starts will work. */
+export const NewThreadPage = z.strictObject({
+  projectId: Id,
+  worktreeId: Id.nullable(),
+  placement: Placement,
+  parentId: Id.nullable(),
+  groupId: Id.optional(),
+});
+export type NewThreadPage = z.infer<typeof NewThreadPage>;
+
 export const MessageInput = z
   .strictObject({
+    /** The thread, or the new thread's page, it was written in; what's open when it arrives, if not given. */
+    to: z.union([Id, NewThreadPage]).optional(),
     text: text(200_000),
     attachments: z.array(AttachmentInput).max(MAX_ATTACHMENTS),
     intent: MessageIntent.optional(),
