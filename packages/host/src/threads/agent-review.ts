@@ -273,6 +273,7 @@ export class AgentReviews {
     );
 
     this.lines.set(thread.id, counts);
+    const stop = this.ctx.stopSignal(thread.id);
 
     const run: AgentReviewRun = {
       reviewThreadId: thread.id,
@@ -307,6 +308,8 @@ export class AgentReviews {
       `Changed files (report findings on these only, with the path exactly as written):\n${paths.join('\n')}`,
     ].join('\n\n');
 
+    if (stop.aborted) return {...run, status: 'stopped'};
+
     try {
       await this.ctx.startTurn(thread.id, {text, attachments: []});
     } catch (err) {
@@ -329,9 +332,9 @@ export class AgentReviews {
     const review = await readReview(this.dir(parentId));
     const run = review.agentReview;
     if (!run || run.status !== 'running') return;
-    if (this.ctx.threads.running(run.reviewThreadId))
-      await this.ctx.threads.liveSession(run.reviewThreadId)?.cancel();
-    else
+    const running = this.ctx.threads.running(run.reviewThreadId);
+    this.ctx.stopTurn(run.reviewThreadId);
+    if (!running)
       await this.update(parentId, prev =>
         prev.agentReview?.reviewThreadId === run.reviewThreadId
           ? {...prev, agentReview: {...prev.agentReview, status: 'stopped'}}

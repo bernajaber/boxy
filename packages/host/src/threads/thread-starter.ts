@@ -963,11 +963,7 @@ export function threadStarterHost(
           }
 
           if (p.archived && id !== parentId) {
-            if (ctx.threads.status?.(id) !== 'idle') {
-              const live = ctx.threads.liveSession?.(id);
-              if (live) void live.handle({type: 'session.cancel'});
-            }
-
+            ctx.stopTurn(id);
             ctx.threads.stopJobs?.(id);
           }
 

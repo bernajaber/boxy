@@ -228,6 +228,7 @@ async function setup(
       intents.set(threadId, m.intent);
       if (m.typed) typed.add(threadId);
     },
+    stopTurn: () => {},
     threads: {
       status: () => 'idle',
       peekEvents: async (id: string) => events.get(id) ?? [],

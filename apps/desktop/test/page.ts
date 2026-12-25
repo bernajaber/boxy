@@ -27,7 +27,8 @@ for (const key of Object.getOwnPropertyNames(page))
 
 Object.assign(globalThis, {window: page, IS_REACT_ACT_ENVIRONMENT: true});
 
-const rendererUrl = (path: string) => pathToFileURL(join(RENDERER, path)).href;
+export const rendererUrl = (path: string) =>
+  pathToFileURL(join(RENDERER, path)).href;
 
 // These read what only Vite defines (`import.meta.env`, `import.meta.glob`) as they load.
 mock.module(rendererUrl('lib/telemetry.ts'), {

@@ -440,6 +440,7 @@ export function threadHandlers(
       if (ctx.threads.running(id))
         throw new Error('Wait for the agent to finish before editing.');
 
+      const stop = ctx.stopSignal(id);
       await claim(id);
       btwRuns.get(id)?.abort();
       btwRuns.delete(id);
@@ -472,7 +473,7 @@ export function threadHandlers(
       };
 
       if (ctx.gitQueue.holds(id)) ctx.queue.add(id, message);
-      else await ctx.startTurn(id, message);
+      else await ctx.startTurn(id, message, undefined, stop);
 
       if (turns > 0) void topicTracker.onMessageSent(id, trimmed);
     },
@@ -494,11 +495,7 @@ export function threadHandlers(
         if (archived && ctx.bots.ofThread(id)) continue;
 
         if (archived) {
-          if (ctx.threads.status(id) !== 'idle') {
-            const live = ctx.threads.liveSession(id);
-            if (live) run(live.handle({type: 'session.cancel'}));
-          }
-
+          ctx.stopTurn(id);
           ctx.queue.clear(id);
           ctx.threads.stopJobs(id);
           if (store.activeThreadId === id) leftActive = meta;
@@ -570,7 +567,12 @@ export function threadHandlers(
       if (msg.type === 'session.message')
         throw new Error('Messages are sent with sendMessage.');
       const threadId = store.activeThreadId;
-      if (!threadId) return;
+
+      if (!threadId) {
+        if (msg.type === 'session.cancel') ctx.stopTurn(null);
+
+        return;
+      }
 
       if (msg.type === 'approval.respond') {
         ctx.telemetry.track('approval_responded', {
@@ -582,11 +584,12 @@ export function threadHandlers(
                 : 'approve',
           tool_name: ctx.approvalToolName(msg.requestId),
         });
-      } else if (
-        msg.type === 'session.cancel' &&
-        ctx.threads.running(threadId)
-      ) {
-        ctx.telemetry.track('turn_steered', {mode: 'cancel'});
+      } else if (msg.type === 'session.cancel') {
+        if (ctx.threads.running(threadId))
+          ctx.telemetry.track('turn_steered', {mode: 'cancel'});
+        ctx.stopTurn(threadId);
+
+        return;
       }
 
       const session = await ctx.threads.session(threadId);
@@ -596,6 +599,7 @@ export function threadHandlers(
     async sendMessage({text, attachments, intent, freshWorktree, typed}) {
       // Read before waiting on images or worktree creation, so the message goes where the user sent it even if they switch meanwhile.
       let threadId = store.activeThreadId;
+      const stop = ctx.stopSignal(threadId);
       // The guess at this message is used up (or wasn't it); one still coming back is stale.
       if (threadId) ctx.promptSuggestions.clear(threadId);
       const projectId = store.activeProjectId;
@@ -628,13 +632,16 @@ export function threadHandlers(
               placement,
               text,
               async () => {
-                const names = await suggestNames(text, projectId);
+                const names = await suggestNames(text, projectId, stop);
                 modelTitle = names.title;
 
                 return names.slug ?? names.title;
               },
+              stop,
             )) ?? undefined;
         }
+
+        if (stop.aborted) return false;
 
         const title =
           modelTitle ||
@@ -702,6 +709,8 @@ export function threadHandlers(
         !(await ctx.threads.peekEvents(threadId)).some(
           e => e.type === 'turn.started',
         );
+
+      if (stop.aborted) return false;
 
       if (untitled) {
         store.updateThread(threadId, {title: titleFrom(text)});
@@ -889,11 +898,12 @@ export function threadHandlers(
                 : 'approve',
           tool_name: ctx.approvalToolName(msg.requestId),
         });
-      } else if (
-        msg.type === 'session.cancel' &&
-        ctx.threads.running(threadId)
-      ) {
-        ctx.telemetry.track('turn_steered', {mode: 'cancel'});
+      } else if (msg.type === 'session.cancel') {
+        if (ctx.threads.running(threadId))
+          ctx.telemetry.track('turn_steered', {mode: 'cancel'});
+        ctx.stopTurn(threadId);
+
+        return;
       }
 
       const session = await ctx.threads.session(threadId);
@@ -901,6 +911,7 @@ export function threadHandlers(
     },
 
     async messageThread(threadId, {text, attachments, intent, typed}) {
+      const stop = ctx.stopSignal(threadId);
       const prepared = await prepareAttachments(attachments);
       if (!store.thread(threadId)) throw new Error('Thread not found.');
       if (ctx.threads.running(threadId))
@@ -913,6 +924,7 @@ export function threadHandlers(
       };
 
       await claim(threadId);
+      if (stop.aborted) return false;
       if (ctx.gitQueue.holds(threadId)) ctx.queue.add(threadId, message);
       else await ctx.startTurn(threadId, message);
 
@@ -1255,6 +1267,7 @@ export function threadHandlers(
   async function suggestNames(
     message: string,
     projectId: string,
+    stop: AbortSignal,
   ): Promise<{title: string | null; slug: string | null}> {
     const none = {title: null, slug: null};
     if (!message.trim()) return none;
@@ -1268,10 +1281,13 @@ export function threadHandlers(
         providerOptions: small.providerOptions,
         message,
         branch: true,
-        abortSignal: AbortSignal.timeout(NAMES_TIMEOUT_MS),
+        abortSignal: AbortSignal.any([
+          stop,
+          AbortSignal.timeout(NAMES_TIMEOUT_MS),
+        ]),
       });
     } catch (err) {
-      console.error('Thread names error:', err);
+      if (!stop.aborted) console.error('Thread names error:', err);
 
       return none;
     }

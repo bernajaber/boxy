@@ -123,7 +123,7 @@ interface LiveThread {
   /** Periodic lease-renewal timer while a turn is running. */
   leaseTimer?: ReturnType<typeof setInterval>;
   renewal?: Promise<void>;
-  /** High-water mark for event sequence numbers after an in-place rewind so new events never reuse dropped seqs. */
+  /** High-water mark for event sequence numbers after events were cut, so new events never reuse dropped seqs. */
   minNextSeq?: number;
   /** Keep a new turn from overtaking a transcript-only write. */
   updating?: Promise<void>;
@@ -804,8 +804,11 @@ export class ThreadRegistry {
     const discovery = this.deps.globalSkillDirs?.(threadId);
 
     const skillDirs = discovery && (await discovery);
-    // Another caller may have created the session while discovery was reading the filesystem.
-    while (t.updating) await t.updating;
+    while (t.updating || !t.history)
+      await (t.updating ?? this.ensureHistory(threadId, t));
+    // Meanwhile the thread may have been dropped from memory, or another caller may have created the session. Nothing
+    // is awaited from here on, so it gets only one.
+    if (this.live.get(threadId) !== t) return this.session(threadId);
     if (t.session) return t.session;
     const meta = this.deps.store.thread(threadId);
     if (!meta) throw new Error('Thread not found.');
@@ -855,7 +858,7 @@ export class ThreadRegistry {
       Boolean(this.deps.ephemeral) &&
       (meta.policy ?? this.deps.settings.policy) === 'read-only';
 
-    const history = [...(await this.ensureHistory(threadId, t))];
+    const history = [...t.history];
     const initialContextTokens = lastMeasuredContextTokens(
       t.events,
       history,
@@ -1487,6 +1490,8 @@ export class ThreadRegistry {
       if (event.withdrawn) {
         const start = t.events.findLastIndex(e => e.type === 'turn.started');
         t.events.length = Math.max(0, start);
+        t.minNextSeq = event.seq;
+        t.saved = Math.min(t.saved, t.events.length);
         // Its start replaced the last real turn's outcome, which catch-up should still show.
         this.deps.store.updateThread(threadId, {catchUp: t.catchUpBefore});
         if (event.status === 'context-full')
