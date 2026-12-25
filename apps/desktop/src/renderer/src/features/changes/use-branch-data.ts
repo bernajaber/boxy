@@ -157,7 +157,7 @@ export function usePlaceStatus(
 const branchPrCache = new LruMap<string, BranchPr | null>(30);
 
 /** Asks again in every view that shows a pull request, so refreshing one doesn't leave another on the old target. */
-const prLookups = new Set<() => void>();
+export const prLookups = new Set<() => void>();
 
 /**
  * The branch's pull request, asked for again when the branch changes, after a commit, on a refresh, and when the window

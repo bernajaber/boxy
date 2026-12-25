@@ -12,6 +12,7 @@ import type {Placement} from '@n8n-werk/protocol/host-api/types';
 
 import type {AppContext} from '../app-context';
 import {type Handlers, ProjectNotFoundError} from '../dispatcher';
+import {forgetBranchPr} from '../git/branch-pr';
 import {currentBranch, defaultBranch, git, isRepo} from '../git/git';
 import {sandboxMounts} from '../sources';
 import type {StoredProject} from '../stores/workspace-store';
@@ -90,12 +91,13 @@ type GhResult =
 
 /**
  * Checks: a checkout's pull request, its CI checks and review comments, read and acted on with the `gh` CLI on the
- * host machine. Review threads and comment replies are best-effort: a GraphQL hiccup hides them but not the checks.
+ * host machine. Only the pull request itself has to be read: checks that couldn't be are null, and a GraphQL hiccup
+ * hides review threads and comment replies.
  */
 export function checksHandlers(ctx: AppContext): ChecksHandlers {
   const {store} = ctx;
-  // Fetched once per app run: the signed-in gh user doesn't change while the host keeps running.
-  let cachedLogin: string | null | undefined;
+  // Kept for the app's run once found: the signed-in gh user doesn't change while the host keeps running.
+  let cachedLogin: string | undefined;
   // shortcut: each folder's `owner/repo` as gh first named it, kept for the app's run; a changed remote or `gh repo
   // set-default` shows after a restart. Only found repositories are kept, so signing in or installing gh shows at once.
   const repoOf = new Map<string, string>();
@@ -156,13 +158,13 @@ export function checksHandlers(ctx: AppContext): ChecksHandlers {
     }
   }
 
-  /** The signed-in gh user's login, read once and cached for the rest of the app's run. */
+  /** The signed-in gh user's login; null when it couldn't be read. */
   async function viewerLogin(dir: string): Promise<string | null> {
-    if (cachedLogin !== undefined) return cachedLogin;
+    if (cachedLogin) return cachedLogin;
     const r = await gh(['api', 'user', '--jq', '.login'], dir);
-    cachedLogin = r.ok ? r.stdout.trim() || null : null;
+    if (r.ok) cachedLogin = r.stdout.trim();
 
-    return cachedLogin;
+    return cachedLogin || null;
   }
 
   /** The place's repository, as `gh` sees it (`owner/repo`), or why the Checks tab can't use it. */
@@ -288,11 +290,21 @@ export function checksHandlers(ctx: AppContext): ChecksHandlers {
       stackOf(dir, repo),
     ]);
 
+    // `gh pr checks` also exits with an error when the pull request has no checks.
+    const noChecks =
+      !checksResult.ok &&
+      classifyGhError(checksResult.code, checksResult.stderr).kind ===
+        'no-checks';
+
     return {
       kind: 'pr',
       pr: info,
       ...(stack && {stack}),
-      checks: checksResult.ok ? parseChecks(checksResult.stdout) : [],
+      checks: checksResult.ok
+        ? parseChecks(checksResult.stdout)
+        : noChecks
+          ? []
+          : null,
       threads: threadsResult.ok ? parseReviewThreads(threadsResult.stdout) : [],
       comments: threadsResult.ok ? parsePrComments(threadsResult.stdout) : [],
       viewer,
@@ -350,6 +362,9 @@ export function checksHandlers(ctx: AppContext): ChecksHandlers {
           );
         throw new Error(cleaned || "Couldn't create the pull request.");
       }
+
+      const branch = await currentBranch(r.dir);
+      if (branch) forgetBranchPr(branch);
 
       const view = await viewOf(r.dir, r.repo);
       ctx.telemetry.track('pr_created', {

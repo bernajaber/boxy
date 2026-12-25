@@ -7,6 +7,7 @@ import type {
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 
 import {shareStructure} from '@/app/share-structure';
+import {prLookups} from '@/features/changes/use-branch-data';
 import {host} from '@/lib/host';
 
 type PrTarget = Pick<ThreadSummary, 'projectId' | 'placement' | 'worktreeId'>;
@@ -88,6 +89,7 @@ const POLL_MS = 65_000;
 // Check for reviews and CI finishing while Loop stays focused. Match the host's branch cache.
 function watchPrs(load: () => Promise<void>, poll: boolean) {
   window.addEventListener('focus', load);
+  prLookups.add(load);
   const interval =
     poll &&
     setInterval(() => {
@@ -96,6 +98,7 @@ function watchPrs(load: () => Promise<void>, poll: boolean) {
 
   return () => {
     window.removeEventListener('focus', load);
+    prLookups.delete(load);
     if (interval) clearInterval(interval);
   };
 }
