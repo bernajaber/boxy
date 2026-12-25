@@ -43,6 +43,7 @@ import {
 import {
   availableClients,
   clientAuthKey,
+  importedClients,
   importSignInFile,
   oauthBrokerUrl,
   presetClient,
@@ -347,6 +348,7 @@ export class McpService {
       globalFile: this.globalFile,
       canSaveSecrets: Boolean(this.secrets.set),
       clients: availableClients(this.auth, this.brokerUrl),
+      importedClients: importedClients(this.auth),
     };
   }
 

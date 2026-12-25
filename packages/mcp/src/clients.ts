@@ -148,7 +148,8 @@ export function oauthBrokerUrl(
   return DEFAULT_OAUTH_BROKER_URL;
 }
 
-function importedClients(store: AuthStore): McpSignInClient[] {
+/** Clients the user imported from a sign-in file. */
+export function importedClients(store: AuthStore): McpSignInClient[] {
   return ALL_CLIENTS.filter(c => importedClient(store, c));
 }
 

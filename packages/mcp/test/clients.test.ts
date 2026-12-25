@@ -117,6 +117,19 @@ test('only Google, Slack and GitHub servers sign in with a client from the file'
   assert.equal(signInClientFor('${N8N_INSTANCE_URL}/mcp'), undefined);
 });
 
+test('the view tells the clients the user imported from the ones n8n offers', async () => {
+  const {service} = setup({oauthBrokerUrl: 'https://broker.example'});
+  assert.deepEqual(service.view().clients, ['google', 'slack', 'github']);
+  assert.deepEqual(service.view().importedClients, []);
+
+  await service.handle({
+    type: 'mcp.importClients',
+    file: JSON.stringify({installed: {client_id: 'own'}}),
+  });
+
+  assert.deepEqual(service.view().importedClients, ['google']);
+});
+
 test("Google, Slack and GitHub servers want the sign-in file before they'll sign in when the broker is disabled", async () => {
   const {service} = setup({oauthBrokerUrl: null});
   const gmail = service.server('gmail');

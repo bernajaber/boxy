@@ -1,7 +1,10 @@
 import type {McpRequest, McpSignInClient, McpView} from '@n8n-werk/protocol';
 
-/** The clients from the n8n sign-in file the host has, and how to import the file. */
+/** The clients the host can sign in with, and how to import a file with more. */
 export interface SignInFile {
+  /** Ready to sign in with: imported, or n8n's own. */
+  available: McpSignInClient[];
+  /** From a file the user imported. */
   imported: McpSignInClient[];
   /** Sends the file's contents to the host; throws when it isn't a sign-in file. */
   import: (file: string) => Promise<void>;
@@ -13,18 +16,22 @@ export function signInFileOf(
   send: (req: McpRequest) => Promise<void>,
 ): SignInFile {
   return {
-    imported: view.clients,
+    available: view.clients,
+    imported: view.importedClients,
     import: file => send({type: 'mcp.importClients', file}),
   };
 }
 
 export type N8nOnlyClient = 'google' | 'slack';
 
-/** Built-in OAuth clients whose apps are not yet verified/published for external users. */
+/** Built-in OAuth clients whose apps are not yet verified/published for external users. An imported one is the user's. */
 export function isN8nOnlyClient(
   client: McpSignInClient | undefined,
+  imported: readonly McpSignInClient[] = [],
 ): client is N8nOnlyClient {
-  return client === 'google' || client === 'slack';
+  return (
+    (client === 'google' || client === 'slack') && !imported.includes(client)
+  );
 }
 
 /**
