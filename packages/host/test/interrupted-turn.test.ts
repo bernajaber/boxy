@@ -4,7 +4,7 @@ import {once} from 'node:events';
 import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {test, type TestContext} from 'node:test';
+import {after, test, type TestContext} from 'node:test';
 import {setTimeout as wait} from 'node:timers/promises';
 
 import type {CoreEvent} from '@n8n-werk/protocol';
@@ -37,9 +37,17 @@ async function until(check: () => boolean | Promise<boolean>) {
   }
 }
 
-function folder(t: TestContext) {
+const folders: string[] = [];
+
+// Once every test has stopped its hosts: they still write there until then.
+after(() => {
+  for (const dir of folders)
+    rmSync(dir, {recursive: true, force: true, maxRetries: 10});
+});
+
+function folder() {
   const dir = mkdtempSync(join(tmpdir(), 'loop-interrupted-'));
-  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  folders.push(dir);
 
   return dir;
 }
@@ -62,7 +70,7 @@ async function finished(host: Host, id: string) {
 
 /** A thread whose host was killed, for real, after the first step of a turn: it read a file and waits for the model. */
 async function killedMidTurn(t: TestContext) {
-  const dir = folder(t);
+  const dir = folder();
   writeFileSync(join(dir, 'notes.txt'), 'the server is blue\n');
   const child = fork(
     join(import.meta.dirname, 'interrupted-turn-host.ts'),
@@ -264,7 +272,7 @@ async function hostWith(
   interfere: (log: ThreadLog) => Partial<ThreadLog>,
   given?: Storage,
 ) {
-  const dir = folder(t);
+  const dir = folder();
   const storage = given ?? (await openStorage(dir, true)).storage;
   const model = fakeModel(replies);
   const host = await openHost(dir, model, {
@@ -701,7 +709,7 @@ test("another host's running turn is left alone, and recovered once that host is
   const shared = memoryStorage();
 
   const open = async () => {
-    const dir = folder(t);
+    const dir = folder();
     const host = await openHost(dir, fakeModel([]), {
       storage: {
         ...shared,
