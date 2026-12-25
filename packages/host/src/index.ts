@@ -260,3 +260,4 @@ export {
   sweepOrphanedStorage,
   TOMBSTONE_RETENTION_MS,
 } from './threads/archive-purge.ts';
+export {LocalWorkspaceFS} from './workspace/workspace-fs.ts';

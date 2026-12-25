@@ -50,8 +50,14 @@ test('cloud file handlers list, search, read text and images from the cloud sand
   const boxRoot = join(dir, 'boxes');
   const boxes = localBoxes(boxRoot);
   // Like Daytona's download, a text read drops the byte order mark.
+  let reachable = true;
   const provider = {
     ...boxes,
+    stat: async (id: string, abs: string) => {
+      if (!reachable) throw new Error('The sandbox did not answer.');
+
+      return boxes.stat(id, abs);
+    },
     readFile: async (id: string, abs: string) =>
       new TextDecoder().decode(await boxes.readBytes(id, abs)),
   };
@@ -137,6 +143,24 @@ test('cloud file handlers list, search, read text and images from the cloud sand
     );
 
     assert.deepEqual(readFileSync(file), latin1);
+
+    // A file that can't be looked up isn't a missing one: creating it would write over what it holds.
+    reachable = false;
+    await assert.rejects(
+      async () => host.handlers.findFile('origin/hello.txt'),
+      /did not answer/,
+    );
+
+    await assert.rejects(
+      async () => host.handlers.saveFile('origin/hello.txt', 'mine\n', null),
+      /did not answer/,
+    );
+
+    reachable = true;
+    assert.equal(
+      readFileSync(join(provider.workdir, 'origin', 'hello.txt'), 'utf8'),
+      'hello cloud world\n',
+    );
 
     const imgFile = await host.handlers.readFile('origin/dot.png');
     assert.equal(imgFile.type, 'image');
