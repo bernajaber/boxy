@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import {type ReactNode, useState} from 'react';
 
-import {PencilIcon, TerminalIcon, XIcon} from '@/components/icons';
+import {KeyIcon, PencilIcon, TerminalIcon, XIcon} from '@/components/icons';
 import {
   ItemIcon,
   ItemMain,
@@ -368,6 +368,12 @@ export function ServerRow({
                   Sign out
                 </DropdownMenuItem>
               )}
+              {s.client && signInFile && (
+                <DropdownMenuItem onClick={() => setOpen('sign-in-file')}>
+                  <KeyIcon size={13} />
+                  Use your own OAuth client
+                </DropdownMenuItem>
+              )}
               {actions.edit && (
                 <DropdownMenuItem onClick={actions.edit}>
                   <PencilIcon size={13} />
@@ -416,11 +422,11 @@ export function ServerRow({
         </form>
       )}
 
-      {((open === 'sign-in-file' && missingClient) ||
+      {(open === 'sign-in-file' ||
         (open === 'n8n-only' && !missingClient && n8nOnly)) &&
         !readOnly && (
           <div className="ml-11 flex flex-col gap-2">
-            {n8nOnly && !missingClient && (
+            {n8nOnly && open === 'n8n-only' && (
               <N8nOnlyNotice
                 client={n8nOnly}
                 actionLabel="Continue to sign in"

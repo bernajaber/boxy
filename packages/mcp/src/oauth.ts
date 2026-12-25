@@ -727,8 +727,15 @@ export function singleFlightRefreshFetch(
   };
 }
 
+/** OAuth errors that end a sign-in, whatever HTTP status they come with. */
+const ENDED = new Set<unknown>([
+  'invalid_grant',
+  'invalid_client',
+  'unauthorized_client',
+]);
+
 /**
- * Gives a token refresh that failed for now (offline, HTTP 429 or 5xx) an OAuth error of its own. The SDK takes a
+ * Gives a token refresh that failed for now (offline, HTTP 408, 429 or 5xx) an OAuth error of its own. The SDK takes a
  * refresh without one for a sign-in that ended, while the saved one works again as soon as the token server does.
  */
 export function reportFailedRefresh(baseFetch: typeof fetch): typeof fetch {
@@ -738,14 +745,18 @@ export function reportFailedRefresh(baseFetch: typeof fetch): typeof fetch {
 
     try {
       const res = await baseFetch(input, init);
-      if (res.status !== 429 && res.status < 500) return res;
       const body = (await res
         .clone()
         .json()
         .catch(() => null)) as {error?: unknown} | null;
 
-      // Any other OAuth error, such as `invalid_grant`, already says what happened.
-      if (body?.error && body.error !== 'server_error') return res;
+      const forNow =
+        res.status === 408 ||
+        res.status === 429 ||
+        res.status >= 500 ||
+        body?.error === 'server_error';
+
+      if (!forNow || ENDED.has(body?.error)) return res;
       reason = `HTTP ${res.status}`;
     } catch (err) {
       if (init?.signal?.aborted) throw err;

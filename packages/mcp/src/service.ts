@@ -427,7 +427,7 @@ export class McpService {
           servers[req.name] = req.config;
         });
 
-        await this.manager.close(this.key('global', req.name));
+        await this.manager.replace(this.key('global', req.name));
         break;
       }
 
@@ -537,7 +537,7 @@ export class McpService {
 
         if (url) {
           this.auth.set(signInKey(url), null);
-          await this.closeSharing(url);
+          await this.closeSharing(url, 'close');
         }
 
         await this.manager.close(plan.key);
@@ -814,10 +814,19 @@ export class McpService {
           ...(conn.state === 'starting' && {ready: () => conn.ready}),
           problem: () => {
             const status = this.server(conn.server, project);
+            if (!status) return undefined;
 
-            return status && status.state !== 'connected'
-              ? stateLine(status)[0]?.slice(2)
-              : undefined;
+            switch (status.state) {
+              case 'connected':
+                return undefined;
+              case 'error':
+                return `The ${status.name} MCP server couldn't start: ${status.error?.split('\n')[0]}`;
+              case 'needs-auth':
+              case 'authorizing':
+                return `The ${status.name} MCP server needs a sign-in.`;
+              default:
+                return `The ${status.name} MCP server isn't connected.`;
+            }
           },
           refresh: async targeted => conn.refreshTools?.(targeted),
           displayName: tool => mcpToolName(conn.server, tool),
@@ -1045,9 +1054,9 @@ export class McpService {
       reservation?.release();
     }
 
-    await this.manager.close(plan.key);
+    await this.manager.replace(plan.key);
     // The other servers sharing this sign-in connect with it too.
-    await this.closeSharing(url);
+    await this.closeSharing(url, 'replace');
     await this.sync(project, true);
     await this.manager.get(plan.key)?.ready;
   }
@@ -1070,7 +1079,10 @@ export class McpService {
   }
 
   /** Closes the connections of every server signing in under the same key as `url`, so they pick up the change. */
-  private async closeSharing(url: string): Promise<void> {
+  private async closeSharing(
+    url: string,
+    how: 'close' | 'replace',
+  ): Promise<void> {
     const key = signInKey(url);
 
     // OAuth tokens are shared by URL, including across projects and worktrees. Close every old connection.
@@ -1079,7 +1091,7 @@ export class McpService {
         const other = this.manager.get(connectionKey)?.url;
 
         return other && signInKey(other) === key
-          ? [this.manager.close(connectionKey)]
+          ? [this.manager[how](connectionKey)]
           : [];
       }),
     );

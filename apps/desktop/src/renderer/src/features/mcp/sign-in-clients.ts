@@ -17,7 +17,8 @@ export function signInFileOf(
 ): SignInFile {
   return {
     available: view.clients,
-    imported: view.importedClients,
+    // Hosts from before this field don't say.
+    imported: view.importedClients ?? [],
     import: file => send({type: 'mcp.importClients', file}),
   };
 }
@@ -45,10 +46,10 @@ export const GITHUB_INSTALL_URL =
 export function signInNote(client: McpSignInClient, name: string): string {
   switch (client) {
     case 'google':
-      return "Once it's added, sign in with your n8n Google account. One sign-in covers Gmail, Drive, Calendar, Docs and Sheets.";
+      return "Once it's added, sign in with your Google account. One sign-in covers Gmail, Drive, Calendar, Docs and Sheets.";
     case 'github':
       return "Once it's added, sign in with your GitHub account, then choose the repositories it can use.";
     default:
-      return `Once it's added, sign in to ${name} with your n8n account.`;
+      return `Once it's added, sign in to ${name} with your account.`;
   }
 }
