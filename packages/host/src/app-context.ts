@@ -109,6 +109,7 @@ import {
 import type {SkillWatch} from './memory/skill-watch';
 import {modelPrice} from './model-price';
 import type {ModManager} from './mods/mod-manager';
+import {privatePaths} from './private-paths';
 import {resolveRuntime} from './runtime';
 import {threadEffort} from './runtime';
 import {ScriptRunner} from './scripts/script-runner';
@@ -1959,7 +1960,12 @@ export class AppContext {
       this.settings,
       this.store,
       this.catalog,
-      request => this.env.sandboxes({...request, toolOutputFiles}),
+      request =>
+        this.env.sandboxes({
+          ...request,
+          toolOutputFiles,
+          privatePaths: privatePaths(this.env.dataDir),
+        }),
       workspaceId,
       threadId,
       this.cloud,

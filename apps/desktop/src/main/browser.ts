@@ -238,7 +238,7 @@ export class AppBrowser {
         waitFor: (selector, timeoutMs) =>
           tab().control.waitFor(selector, timeoutMs),
         evaluate: (script, frame) => tab().control.evaluate(script, frame),
-        frames: () => tab().control.frames?.() ?? Promise.resolve([]),
+        frames: () => existing()?.control.frames?.() ?? Promise.resolve([]),
         screenshot: async () =>
           (await existing()?.control.screenshot()) ?? null,
       };
