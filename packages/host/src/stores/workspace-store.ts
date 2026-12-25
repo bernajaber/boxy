@@ -843,9 +843,9 @@ export class WorkspaceStore {
     await this.files.appendJournal(id, entry);
   }
 
-  /** Whether a turn's journal is kept: one is running, was cut off, or couldn't be saved when it ended. */
-  async hasJournal(id: string): Promise<boolean> {
-    return (await this.files.journal(id)).length > 0;
+  /** The steps kept of a turn that is running, was cut off, or couldn't be saved when it ended. */
+  async journal(id: string): Promise<JournalEntry[]> {
+    return this.files.journal(id);
   }
 
   /** This host's unique identifier, used for thread ownership and write leases. */

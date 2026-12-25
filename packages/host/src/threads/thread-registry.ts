@@ -115,8 +115,6 @@ interface LiveThread {
   writing: boolean;
   /** Just created empty on this host; avoids redundant DB reads before its first turn. */
   fresh?: boolean;
-  /** The journal in storage is of a turn this copy holds; one it doesn't know of was cut off, or is another host's. */
-  journaled?: boolean;
   /** Periodic lease-renewal timer while a turn is running. */
   leaseTimer?: ReturnType<typeof setInterval>;
   renewal?: Promise<void>;
@@ -254,12 +252,26 @@ export class ThreadRegistry {
     return (await this.get(id)).events;
   }
 
-  /** Whether storage has a turn that was cut off and the loaded copy lacks. Ask while holding the thread's lease. */
+  /**
+   * Whether storage has a turn that was cut off and the loaded copy lacks. Ask while holding the thread's lease. A
+   * journal can also be of a turn this copy has, whose save is under way or failed: this copy is then the newer one.
+   */
   async missesTurn(id: string): Promise<boolean> {
-    const t = this.live.get(id);
-    if (t?.fresh || t?.journaled) return false;
+    const kept = (await this.deps.store.journal(id)).flatMap(e => e.events);
+    const last =
+      kept.findLast(e => e.type === 'turn.started') ?? kept.at(-1) ?? null;
 
-    return this.deps.store.hasJournal(id);
+    if (!last) return false;
+    // Two hosts can both have a turn at the same place. Only threads saved long ago have turns without a time.
+    const when = (e: CoreEvent) =>
+      e.type === 'turn.started' ? (e.at ?? e.text) : undefined;
+
+    return !this.live
+      .get(id)
+      ?.events.some(
+        e =>
+          e.seq === last.seq && e.type === last.type && when(e) === when(last),
+      );
   }
 
   /** Loads a thread from storage again, which recovers a turn that was cut off if no host holds the thread's lease. */
@@ -278,8 +290,8 @@ export class ThreadRegistry {
   }
 
   /**
-   * Whether these events have a job another host may be running: it holds the thread, so the job isn't lost, and saving
-   * the thread here would delete the journal of its turn.
+   * Whether these events have a running job that isn't known to be lost: another host holds the thread, or the last run
+   * of this one does, with a turn still to recover. Saving the thread would delete that turn's journal.
    */
   private async jobsElsewhere(
     id: string,
@@ -287,9 +299,11 @@ export class ThreadRegistry {
   ): Promise<boolean> {
     if (!events.some(e => e.type === 'job.updated' && e.state === 'running'))
       return false;
-    const holder = await this.deps.store.threadLeaseOwner(id);
+    const {store} = this.deps;
+    const holder = await store.threadLeaseOwner(id);
+    if (holder === null) return false;
 
-    return holder !== null && holder !== this.deps.store.hostId;
+    return holder !== store.hostId || (await store.journal(id)).length > 0;
   }
 
   /**
@@ -1521,7 +1535,6 @@ export class ThreadRegistry {
         });
 
         await this.deps.store.clearJournal(threadId);
-        t.journaled = false;
         t.version = await this.deps.store.threadVersion(threadId);
         t.bytes = await this.deps.store.threadSize(threadId);
         t.saved = Math.max(t.saved, targetSaved);
@@ -1565,7 +1578,6 @@ export class ThreadRegistry {
     };
 
     t.writing = true;
-    t.journaled = true;
     const next = t.writeQueue
       .then(async () => {
         await this.deps.store.appendJournal(threadId, entry);

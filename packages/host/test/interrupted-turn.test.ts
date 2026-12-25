@@ -221,3 +221,36 @@ test("another host's running turn keeps its journal, and is recovered here once 
     for (const dir of dirs) rmSync(dir, {recursive: true, force: true});
   }
 });
+
+test('a turn this host still has in memory is not replaced by its journal', async () => {
+  const killed = await killedMidTurn(1);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const host = await killed.reopen();
+
+  try {
+    const {store, threads} = host.context;
+    const id = killed.threadId;
+    assert.equal(await threads.missesTurn(id), true, 'cut off, not loaded');
+    await threads.events(id);
+    assert.equal(await threads.missesTurn(id), false, 'recovered');
+
+    // Its save is still under way, or failed: the journal is there, and older than what's in memory.
+    const started = (await threads.events(id)).find(
+      e => e.type === 'turn.started',
+    )!;
+
+    await store.appendJournal(id, {events: [started]});
+    assert.equal(await threads.missesTurn(id), false);
+
+    // The same place in the thread, but another host's turn.
+    await store.clearJournal(id);
+    await store.appendJournal(id, {
+      events: [{...started, at: 1, text: 'from elsewhere'} as CoreEvent],
+    });
+
+    assert.equal(await threads.missesTurn(id), true);
+  } finally {
+    await host.dispose();
+    await killed.cleanUp();
+  }
+});
