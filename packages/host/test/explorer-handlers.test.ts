@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -234,6 +235,42 @@ test('gitless folders hide dotfiles in listDir, searchFiles, and searchCode by d
 
   await host.dispose(0);
 });
+
+test(
+  'searchCode finds what it can next to a folder that cannot be read, and still says when a search is wrong',
+  {
+    skip:
+      process.platform === 'win32' || process.getuid?.() === 0
+        ? 'needs file permissions that apply'
+        : false,
+  },
+  async t => {
+    const {host, app} = await setup();
+    const locked = join(app, 'locked');
+    mkdirSync(locked, {recursive: true});
+    writeFileSync(join(app, 'notes.txt'), 'needle\n');
+    chmodSync(locked, 0);
+    t.after(async () => {
+      chmodSync(locked, 0o700);
+      await host.dispose(0);
+    });
+
+    const search = async (query: string, regex = false) =>
+      (
+        await host.handlers.searchCode('', query, {
+          caseSensitive: false,
+          wholeWord: false,
+          regex,
+          include: '',
+          exclude: '',
+        })
+      ).map(m => m.path);
+
+    assert.deepEqual(await search('needle'), ['app/notes.txt']);
+    assert.deepEqual(await search('absent'), []);
+    await assert.rejects(search('needle(', true), /regex parse error/);
+  },
+);
 
 test('deletePath removes a file for good when there is no desktop shell to trash it', async () => {
   const {host, app} = await setup();
