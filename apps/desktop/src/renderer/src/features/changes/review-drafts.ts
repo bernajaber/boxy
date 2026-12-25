@@ -243,3 +243,16 @@ export function createCommentEdits(refresh: () => void) {
     },
   };
 }
+
+/**
+ * The ids of the comments open for editing, joined; empty when none is. The edits stay the same object as one opens or
+ * closes, so this is what tells a memoized card.
+ */
+export const openEdits = (
+  edits: Pick<CommentEdits, 'get'>,
+  comments: Pick<ReviewComment, 'id'>[],
+): string =>
+  comments
+    .filter(c => edits.get(c.id) !== undefined)
+    .map(c => c.id)
+    .join();

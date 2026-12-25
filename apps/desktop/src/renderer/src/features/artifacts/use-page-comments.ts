@@ -5,7 +5,7 @@ import {
   type CommentThread,
   isUnsent,
 } from '@n8n-werk/protocol/host-api/comments';
-import {useRef, useState} from 'react';
+import {useContext, useRef, useState} from 'react';
 
 import {notify} from '@/lib/notify';
 
@@ -14,7 +14,7 @@ import {
   editThreadComments,
   useThreadComments,
 } from './comment-store';
-import {useArtifacts} from './context';
+import {CommentsRevisionContext, useArtifacts} from './context';
 
 /**
  * Where a pin is in the page's viewport, as the page reports it; `found: false` when its element is gone, `hidden`
@@ -57,7 +57,8 @@ export function usePageComments({
   version: number;
   enabled: boolean;
 }) {
-  const {threadId, fix, commentsRevision} = useArtifacts();
+  const {threadId, fix} = useArtifacts();
+  const commentsRevision = useContext(CommentsRevisionContext);
   const threads = useThreadComments(threadId, commentsRevision).filter(
     t => t.group === group && t.page === page,
   );

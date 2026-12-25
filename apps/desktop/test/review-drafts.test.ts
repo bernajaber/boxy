@@ -202,3 +202,28 @@ test('inline edits are scoped per thread so switching threads preserves unsaved 
   threadAAgain.retain([{id: 'c1'}]);
   assert.equal(threadAAgain.get('c1'), 'unsaved revision');
 });
+
+test('opening, closing or removing an edit changes what a file card compares', async () => {
+  const {createCommentEdits, openEdits} = await load();
+  const edits = createCommentEdits(() => {}).forThread('thread-1');
+  const comments = [{id: 'a'}, {id: 'b'}];
+  assert.equal(openEdits(edits, comments), '');
+
+  edits.start({id: 'a', text: 'one'});
+  const first = openEdits(edits, comments);
+  // An edit cleared of its text is still open.
+  edits.change('a', '');
+  assert.equal(openEdits(edits, comments), first);
+  assert.notEqual(first, '');
+
+  // A second edit in the same file, and closing the first while the second stays.
+  edits.start({id: 'b', text: 'two'});
+  const both = openEdits(edits, comments);
+  assert.notEqual(both, first);
+  edits.cancel('a');
+  assert.notEqual(openEdits(edits, comments), both);
+  assert.notEqual(openEdits(edits, comments), first);
+
+  // Another file's edit is none of this card's.
+  assert.equal(openEdits(edits, [{id: 'a'}]), '');
+});

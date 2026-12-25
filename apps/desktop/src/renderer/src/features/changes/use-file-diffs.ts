@@ -200,11 +200,16 @@ export function useFileDiffs(
   return diffs;
 }
 
+export interface LineStats {
+  additions: number;
+  deletions: number;
+}
+
 /** Lines added and removed in a file: git's count once its diff has loaded, the agent's edits until then. */
 export function lineStats(
-  change: FileChange,
+  change: LineStats,
   diff: LoadedDiff | undefined,
-): {additions: number; deletions: number} {
+): LineStats {
   return diff && !('error' in diff) ? diff : change;
 }
 

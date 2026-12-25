@@ -4,7 +4,10 @@ import {FindingNote} from './review-view';
 import type {ReviewApi} from './use-review';
 
 /** The findings on a file, as notes under the lines they're about. */
-export function findingNotes(review: ReviewApi, path: string): DiffNote[] {
+export function findingNotes(
+  review: Pick<ReviewApi, 'findings' | 'decideFinding'>,
+  path: string,
+): DiffNote[] {
   return (review.findings?.findings ?? [])
     .filter(f => f.path === path)
     .map(f => ({

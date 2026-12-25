@@ -87,6 +87,19 @@ export function newComment(
   };
 }
 
+/** Things on lines of files, by the file they're on. */
+export function byPath<T extends {path: string}>(items: T[]): Map<string, T[]> {
+  const grouped = new Map<string, T[]>();
+
+  for (const item of items) {
+    const list = grouped.get(item.path);
+    if (list) list.push(item);
+    else grouped.set(item.path, [item]);
+  }
+
+  return grouped;
+}
+
 export function lineLabel(c: {
   side: 'new' | 'old';
   startLine: number;

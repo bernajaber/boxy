@@ -4,6 +4,7 @@ export {type CommandCall, CommandView} from './command-view';
 export {
   type ArtifactFix,
   ArtifactsContext,
+  CommentsRevisionContext,
   type ArtifactsContextValue,
 } from './context';
 export {

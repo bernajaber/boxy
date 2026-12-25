@@ -31,6 +31,7 @@ import {
   type FormEvent,
   type ReactNode,
   type RefObject,
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -49,6 +50,7 @@ import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
 import {useArtifacts} from '@/features/artifacts/context';
 import {CommentPin, QUOTE_TAG} from '@/features/comments/comment-pin';
 import {WithSplitMenu} from '@/features/panes';
+import {useStableCallback} from '@/lib/hooks';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {notify} from '@/lib/notify';
 import {isShortcut, shortcutHint} from '@/lib/shortcuts';
@@ -77,6 +79,7 @@ import {DiffViewer} from './lazy-viewers';
 import {
   askOnLines,
   askToComment,
+  byPath,
   commentGithubIssue,
   githubBlocked,
   lineLabel,
@@ -85,6 +88,7 @@ import {
 } from './review';
 import {
   getReviewSummary,
+  openEdits,
   type ReviewDraft,
   setReviewSummary,
 } from './review-drafts';
@@ -92,6 +96,7 @@ import {useCommitFlow} from './use-commit-flow';
 import {useDiffLayout} from './use-diff-layout';
 import {
   fileStatus,
+  type LineStats,
   type LoadedDiff,
   lineStats,
   totalStats,
@@ -213,8 +218,40 @@ export function ChangesPage({
 
   const earlierAsks = unrecordedAsks(review.asks);
 
-  const drafts = review.drafts.filter(d =>
-    isBranchScope ? !d.stage || d.stage === 'branch' : !d.stage,
+  const drafts = useMemo(
+    () =>
+      review.drafts.filter(d =>
+        isBranchScope ? !d.stage || d.stage === 'branch' : !d.stage,
+      ),
+    [review.drafts, isBranchScope],
+  );
+
+  // The app renders this page several times a second while an agent works, and there can be hundreds of cards, so a card
+  // is memoized: its lists are grouped here and its handlers keep their identity, and it renders when its own file does.
+  const commentsByPath = useMemo(
+    () =>
+      byPath(comments.filter(c => (c.stage === 'branch') === isBranchScope)),
+    [comments, isBranchScope],
+  );
+
+  const commentNumbers = useMemo(
+    () => new Map(comments.map((c, i) => [c.id, i + 1])),
+    [comments],
+  );
+
+  const draftsByPath = useMemo(() => byPath(drafts), [drafts]);
+
+  const {findings} = review;
+  const decideFinding = useStableCallback(review.decideFinding);
+  const findingsByPath = useMemo(
+    () =>
+      new Map(
+        findings?.findings.map(f => [
+          f.path,
+          findingNotes({findings, decideFinding}, f.path),
+        ]),
+      ),
+    [findings, decideFinding],
   );
 
   const tree = useMemo(() => buildTree(changes), [changes]);
@@ -242,11 +279,12 @@ export function ChangesPage({
   const viewedCount = changes.filter(c => viewed.has(c.path)).length;
   const allViewed = viewedCount === changes.length;
   const allCollapsed = changes.every(c => !isOpen(c.path));
-  const toggleOpen = (path: string) =>
-    setFolds(prev => new Map(prev).set(path, isOpen(path)));
+  const toggleOpen = useStableCallback((path: string) =>
+    setFolds(prev => new Map(prev).set(path, isOpen(path))),
+  );
 
   // Marking a file viewed folds it and unmarking opens it, whatever was chosen by hand before.
-  const toggleViewed = (path: string) => {
+  const toggleViewed = useStableCallback((path: string) => {
     setFolds(prev => {
       const next = new Map(prev);
       next.delete(path);
@@ -255,7 +293,23 @@ export function ChangesPage({
     });
 
     onToggleViewed(path);
-  };
+  });
+
+  const startDraft = useStableCallback(review.startDraft);
+  const changeDraft = useStableCallback(review.changeDraft);
+  const cancelDraft = useStableCallback(review.cancelDraft);
+  const addComment = useStableCallback(review.addComment);
+  const updateComment = useStableCallback(review.updateComment);
+  const removeComment = useStableCallback(review.removeComment);
+  const askAbout = useStableCallback(
+    (path: string, key: string, question: string) => {
+      const target = drafts.find(d => d.key === key);
+      if (!target) return;
+      const {key: _k, text: _t, path: _p, ...where} = target;
+      review.ask({question, path, ...where});
+      review.cancelDraft(key);
+    },
+  );
 
   const pageRef = useRef<HTMLDivElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
@@ -609,6 +663,8 @@ export function ChangesPage({
    */
   function fileCard(change: FileChange, asking: boolean) {
     const path = change.path;
+    const own = commentsByPath.get(path);
+    const found = findingsByPath.get(path);
     const asks = asking
       ? review.asks.filter(a => askOnLines(a, path, isBranchScope))
       : [];
@@ -617,48 +673,42 @@ export function ChangesPage({
       <FileCard
         key={path}
         diff={diffs.get(path)}
-        change={change}
+        path={path}
+        additions={change.additions}
+        deletions={change.deletions}
         sideBySide={splitDiffs}
         mounts={mounts}
         viewed={viewed.has(path)}
         open={isOpen(path)}
-        onToggleOpen={() => toggleOpen(path)}
-        onToggleViewed={canReview ? () => toggleViewed(path) : undefined}
-        comments={comments.filter(c =>
-          isBranchScope
-            ? c.path === path && c.stage === 'branch'
-            : c.path === path && c.stage !== 'branch',
-        )}
-        commentNumbers={new Map(comments.map((c, i) => [c.id, i + 1]))}
+        onToggleOpen={toggleOpen}
+        onToggleViewed={canReview ? toggleViewed : undefined}
+        comments={own}
+        commentNumbers={own && commentNumbers}
         reviewing={comments.length > 0}
-        drafts={drafts.filter(d => d.path === path)}
-        onStartDraft={canReview ? d => review.startDraft(path, d) : undefined}
-        onChangeDraft={review.changeDraft}
-        onCancelDraft={review.cancelDraft}
-        onAddComment={review.addComment}
-        onAsk={
-          asking
-            ? (key, question) => {
-                const target = drafts.find(d => d.key === key);
-                if (!target) return;
-                const {key: _k, text: _t, path: _p, ...where} = target;
-                review.ask({question, path, ...where});
-                review.cancelDraft(key);
-              }
-            : undefined
+        drafts={draftsByPath.get(path)}
+        onStartDraft={canReview ? startDraft : undefined}
+        onChangeDraft={changeDraft}
+        onCancelDraft={cancelDraft}
+        onAddComment={addComment}
+        onAsk={asking ? askAbout : undefined}
+        notes={
+          asks.length === 0
+            ? found
+            : [
+                ...(found ?? []),
+                ...asks.map(a => ({
+                  key: a.id,
+                  side: a.side ?? 'new',
+                  line:
+                    (a.side === 'old' ? a.endLine : a.anchor) ?? a.endLine ?? 1,
+                  node: askCard(a),
+                })),
+              ]
         }
-        notes={[
-          ...findingNotes(review, path),
-          ...asks.map(a => ({
-            key: a.id,
-            side: a.side ?? 'new',
-            line: (a.side === 'old' ? a.endLine : a.anchor) ?? a.endLine ?? 1,
-            node: askCard(a),
-          })),
-        ]}
         commentEdits={review.commentEdits}
-        onEditComment={review.updateComment}
-        onDeleteComment={review.removeComment}
+        editing={own && openEdits(review.commentEdits, own)}
+        onEditComment={updateComment}
+        onDeleteComment={removeComment}
       />
     );
   }
@@ -804,15 +854,16 @@ function useDiffMount(
 }
 
 /** Roughly the height a diff will take, from its changed lines and the context shown around them. */
-function placeholderHeight(change: FileChange, diff: LoadedDiff): number {
-  const {additions, deletions} = lineStats(change, diff);
-
+function placeholderHeight({additions, deletions}: LineStats): number {
   return Math.min(additions + deletions + 7, 400) * 19;
 }
 
-function FileCard({
+/** One file's card. Memoized, so everything it shows has to come in as a prop (or a store it subscribes to). */
+const FileCard = memo(function FileCard({
   diff,
-  change,
+  path,
+  additions,
+  deletions,
   sideBySide,
   viewed,
   open,
@@ -829,32 +880,38 @@ function FileCard({
   onAsk,
   notes,
   commentEdits,
+  editing,
   onEditComment,
   onDeleteComment,
   mounts,
 }: {
   mounts: DiffMounts;
-  onAsk?: (key: string, text: string) => void;
+  onAsk?: (path: string, key: string, text: string) => void;
   notes?: ComponentProps<typeof DiffViewer>['notes'];
   /** Undefined while it loads. */
   diff: LoadedDiff | undefined;
-  change: FileChange;
+  path: string;
+  /** The change's own line counts, until the diff loads with git's. */
+  additions: number;
+  deletions: number;
   sideBySide: boolean;
   viewed: boolean;
   open: boolean;
-  onToggleOpen: () => void;
+  onToggleOpen: (path: string) => void;
   /** Absent on a threadless checkout where viewed state can't be saved yet. */
-  onToggleViewed?: () => void;
-  comments: ReviewComment[];
+  onToggleViewed?: (path: string) => void;
+  comments?: ReviewComment[];
   commentNumbers?: Map<string, number>;
   reviewing: boolean;
-  drafts: ReviewDraft[];
+  drafts?: ReviewDraft[];
   /** Without it the diff is view-only: no "+" to comment. */
-  onStartDraft?: (draft: Draft) => void;
+  onStartDraft?: (path: string, draft: Draft) => void;
   onChangeDraft: (key: string, text: string) => void;
   onCancelDraft: (key: string) => void;
   onAddComment: (key: string, text: string) => void;
   commentEdits: ReviewApi['commentEdits'];
+  /** Its comments open for editing (see `openEdits`), which `commentEdits` alone wouldn't render the card for. */
+  editing?: string;
   onEditComment: ReviewApi['updateComment'];
   onDeleteComment: (id: string) => void;
 }) {
@@ -880,10 +937,10 @@ function FileCard({
 
   const near = useNearView(section, open);
   const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
+  const stats = lineStats({additions, deletions}, diff);
   const hasTextDiff = Boolean(diff && !('error' in diff) && !diff.binary);
   const expectedHeight =
-    measuredHeight ??
-    (hasTextDiff && diff ? placeholderHeight(change, diff) : undefined);
+    measuredHeight ?? (hasTextDiff ? placeholderHeight(stats) : undefined);
 
   // Monaco is built when the card is near the viewport (or has an unsaved draft or comment edit), or ahead of time while the
   // page is idle, and stays until DiffMounts drops it to keep memory in budget; read-only comments and review
@@ -896,9 +953,7 @@ function FileCard({
     height: expectedHeight,
     near,
     // A draft or a comment being edited holds unsaved text: keep its editor.
-    pinned:
-      drafts.length > 0 ||
-      comments.some(c => commentEdits.get(c.id) !== undefined),
+    pinned: Boolean(drafts || editing),
   });
 
   const showDiff = canBuild && built;
@@ -910,7 +965,7 @@ function FileCard({
   return (
     <section
       ref={section}
-      id={anchor(change.path)}
+      id={anchor(path)}
       className={cn(
         SCROLL_BELOW_TOOLBAR,
         'rounded-(--radius-card) border border-hairline bg-code-bg',
@@ -935,7 +990,7 @@ function FileCard({
           <button
             type="button"
             className="shrink-0 cursor-pointer rounded p-1 text-muted-ink hover:bg-floor-hover hover:text-ink"
-            onClick={() => keepInView(onToggleOpen)}
+            onClick={() => keepInView(() => onToggleOpen(path))}
             title={open ? 'Collapse file' : 'Expand file'}
             aria-expanded={open}
           >
@@ -952,17 +1007,17 @@ function FileCard({
             )}
           >
             {isDeleted ? (
-              <FilePath path={change.path} />
+              <FilePath path={path} />
             ) : (
-              <OpenablePath path={change.path} />
+              <OpenablePath path={path} />
             )}
           </span>
           <CopyButton
-            text={change.path}
+            text={path}
             label="Copy file path"
             className="group-hover/header:opacity-100"
           />
-          {!isDeleted && <OpenFileButton path={change.path} />}
+          {!isDeleted && <OpenFileButton path={path} />}
           {(isNew || isDeleted) && (
             <span
               className={cn(
@@ -981,13 +1036,15 @@ function FileCard({
               viewed && 'opacity-50',
             )}
           >
-            <DiffStat {...lineStats(change, diff)} />
+            <DiffStat {...stats} />
           </span>
           {onToggleViewed && (
             <ViewedToggle
               viewed={viewed}
               onToggle={() =>
-                viewed ? onToggleViewed() : keepInView(onToggleViewed)
+                viewed
+                  ? onToggleViewed(path)
+                  : keepInView(() => onToggleViewed(path))
               }
             />
           )}
@@ -1015,7 +1072,7 @@ function FileCard({
             <div style={{height: expectedHeight}} />
           ) : (
             <DiffViewer
-              path={change.path}
+              path={path}
               original={diff.original}
               modified={diff.modified}
               sideBySide={sideBySide}
@@ -1029,11 +1086,11 @@ function FileCard({
               commentNumbers={commentNumbers}
               drafts={drafts}
               reviewing={reviewing}
-              onStartDraft={onStartDraft}
+              onStartDraft={onStartDraft && (d => onStartDraft(path, d))}
               onChangeDraft={onChangeDraft}
               onCancelDraft={onCancelDraft}
               onAddComment={onAddComment}
-              onAsk={onAsk}
+              onAsk={onAsk && ((key, text) => onAsk(path, key, text))}
               notes={notes}
               commentEdits={commentEdits}
               onEditComment={onEditComment}
@@ -1044,7 +1101,7 @@ function FileCard({
       )}
     </section>
   );
-}
+});
 
 /** Under the last file once every one is viewed: a calm finish line, with the next step. */
 function AllReviewed({

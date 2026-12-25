@@ -36,6 +36,7 @@ import {
   ArtifactsContext,
   type ArtifactsContextValue,
   collectArtifacts,
+  CommentsRevisionContext,
   type FileTab,
   getDraft,
   isFileTabId,
@@ -1440,7 +1441,6 @@ export function App() {
       canSplit: !isMobile,
       onDraft: draft,
       fix: artifactFix,
-      commentsRevision,
       open: (at, split) => {
         const id = openArtifactTab(at);
         if (split) openInSplit(id, split);
@@ -1505,7 +1505,6 @@ export function App() {
       isMobile,
       draft,
       artifactFix,
-      commentsRevision,
       openArtifactTab,
       openFileTab,
       revealFileLine,
@@ -6928,7 +6927,9 @@ export function App() {
       <McpIconsContext.Provider value={mcpIcons}>
         <Navigation params={navigation} historyRef={navHistoryRef}>
           <PaneDragProvider enabled={stripsShown && !isMobile}>
-            {shell}
+            <CommentsRevisionContext.Provider value={commentsRevision}>
+              {shell}
+            </CommentsRevisionContext.Provider>
           </PaneDragProvider>
         </Navigation>
       </McpIconsContext.Provider>
