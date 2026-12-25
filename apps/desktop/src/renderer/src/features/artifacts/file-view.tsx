@@ -235,7 +235,8 @@ export function FileView({
               was.original === d.original &&
               was.modified === d.modified &&
               was.additions === d.additions &&
-              was.deletions === d.deletions
+              was.deletions === d.deletions &&
+              was.stamp === d.stamp
                 ? was
                 : d;
 

@@ -796,6 +796,7 @@ function useReviewStore(threadId: string | null) {
       else if (entry) {
         clearTimeout(entry.timer);
         entry.told = undefined;
+        if (!entry.syncing) unsaved.delete(threadId);
         dismissNotice(noticeId(threadId));
       }
     };
