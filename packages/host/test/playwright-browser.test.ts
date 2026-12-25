@@ -167,7 +167,11 @@ await page.type('input[name=q]', 'loop', {submit: true});
 await page.waitFor('#q');
 return await page.eval(() => document.getElementById('q').textContent);`,
     },
-    {callId: 'c1', signal: new AbortController().signal} as never,
+    {
+      sandbox: new LocalSandbox({root: dataDir}),
+      callId: 'c1',
+      signal: new AbortController().signal,
+    } as never,
   );
 
   const {ok, output} = result as {ok: boolean; output?: string};

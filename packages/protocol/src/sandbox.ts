@@ -72,6 +72,22 @@ export interface Location {
   abs: string;
 }
 
+/** A program started by `Sandbox.isolate`. It doesn't keep this process running unless told to with `ref`. */
+export interface IsolatedProgram {
+  /** Sends a value as one line of JSON on the program's standard input. */
+  send(message: unknown): void;
+  kill(): void;
+  ref(): void;
+  unref(): void;
+}
+
+export interface IsolatedProgramEvents {
+  /** A line of JSON the program printed. Don't trust it: code in the program may have been written to deceive. */
+  message(value: unknown): void;
+  /** The program ended, or couldn't start. */
+  exit(reason: string): void;
+}
+
 /**
  * The folders an agent may read and write. With one mount, workspace paths are relative to it.
  * With several, they start with a mount name ("api/src/index.ts"), as if the folders sat side by side.
@@ -111,6 +127,11 @@ export interface Sandbox {
   stat(abs: string): Promise<FileStat | undefined>;
   /** Reads an absolute path the harness itself wrote or chose, such as a saved tool output or AGENTS.md. */
   readAbsolute(abs: string): Promise<string>;
+  /**
+   * Starts a Node program, given as source text, on the host's own machine but with no use of it: no files, network or
+   * other programs. All it can do is compute and exchange lines of JSON. For code the model wrote.
+   */
+  isolate(source: string, on: IsolatedProgramEvents): IsolatedProgram;
   readonly platform: Platform;
   /**
    * For a path outside every mount and every folder allowed so far: the folder that would have to be allowed to reach

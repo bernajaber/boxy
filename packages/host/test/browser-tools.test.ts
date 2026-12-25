@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import {tmpdir} from 'node:os';
 import {test} from 'node:test';
+import {setTimeout as delay} from 'node:timers/promises';
 
 import type {Tool, ToolNamespace} from '@n8n-werk/core';
+import {LocalSandbox} from '@n8n-werk/sandbox';
 
 import {browserTools, diffPageText} from '../src/browser.ts';
 import type {BrowserControl, BrowserPage} from '../src/env.ts';
+
+const sandbox = new LocalSandbox({root: tmpdir()});
 
 const defaultPage: BrowserPage = {
   url: 'https://example.com/',
@@ -70,7 +74,7 @@ const runTool = async (t: Tool | undefined, input: unknown) => {
   const parsed = parse(t, input);
   assert.ok(parsed.ok, (parsed as {error?: string}).error);
 
-  return t.run(parsed.input, {} as never);
+  return t.run(parsed.input, {sandbox} as never);
 };
 
 const outputText = (res: Awaited<ReturnType<Tool['run']>>): string =>
@@ -244,7 +248,7 @@ test('browser_run stops promptly when aborted and blocks further page calls', as
         await page.click(1);
       `,
     },
-    {signal: ac.signal} as never,
+    {sandbox, signal: ac.signal} as never,
   );
 
   setTimeout(() => ac.abort(), 30);
@@ -477,4 +481,73 @@ test('browser_run supports page.frames() and page.evalInFrame()', async () => {
     ['eval', '((n) => n + 1)(...[41])', 1],
     ['eval', 'document.title', 'claudeusercontent'],
   ]);
+});
+
+test('a browser_run script that leaves its VM reaches nothing of the host', async () => {
+  const {browser} = fakeBrowser();
+  const res = await runTool(tool(browser, 'browser_run'), {
+    script: `
+      const attempt = f => { try { return f(); } catch { return 'refused'; } };
+      const proc = URL.constructor('return process')();
+      const viaPage = page.open.constructor('return process')();
+      return {
+        pids: [proc.pid, viaPage.pid],
+        read: attempt(() => proc.getBuiltinModule('node:fs').readdirSync('/')),
+        command: attempt(() => proc.getBuiltinModule('node:child_process').execFileSync('/bin/echo', ['ran'])),
+      };
+    `,
+  });
+
+  const {pids, ...reached} = JSON.parse(outputText(res));
+  assert.ok(!pids.includes(process.pid), outputText(res));
+  assert.deepEqual(reached, {read: 'refused', command: 'refused'});
+});
+
+test('browser_run can be cancelled while its script loops after an await', async () => {
+  const {browser} = fakeBrowser();
+  const ac = new AbortController();
+
+  browser.open = async () => {
+    setTimeout(() => ac.abort(), 30);
+
+    return defaultPage;
+  };
+
+  const res = await tool(browser, 'browser_run').run(
+    {
+      script: `
+        await page.open('https://example.com');
+        for (const end = Date.now() + 6000; Date.now() < end; );
+        return 'looped';
+      `,
+    },
+    {sandbox, signal: ac.signal} as never,
+  );
+
+  assert.match(outputText(res), /cancelled/);
+});
+
+test('a browser_run process ends with its call, whatever the script left in it', async () => {
+  const {browser} = fakeBrowser();
+  const res = await runTool(tool(browser, 'browser_run'), {
+    script: `state.kept = true; return URL.constructor('return process.pid')();`,
+  });
+
+  const pid = Number(outputText(res));
+  assert.ok(pid > 0, outputText(res));
+
+  let running = true;
+
+  // Left alone it would stay for its state.
+  for (const end = Date.now() + 10_000; running && Date.now() < end;) {
+    await delay(20);
+
+    try {
+      process.kill(pid, 0);
+    } catch {
+      running = false;
+    }
+  }
+
+  assert.equal(running, false);
 });

@@ -426,10 +426,11 @@ export class Session {
     await this.memory.observing;
   }
 
-  /** Stops listening to tool providers. The session can still run; it just won't hear about changes. */
+  /** Lets go of the tool providers. The session can still run; it just won't hear about changes. */
   dispose(): void {
     this.unwatch?.();
     this.unwatch = undefined;
+    this.extra.dispose?.();
     this.memory.dispose();
   }
 
@@ -1296,7 +1297,9 @@ export class Session {
     if (this.systemPrompt && !this.toolsStale) return this.systemPrompt;
     this.toolsStale = false;
     this.unwatch?.();
-    this.extra = await (this.opts.loadTools?.() ?? NO_PROVIDER);
+    const extra = await (this.opts.loadTools?.() ?? NO_PROVIDER);
+    this.extra.dispose?.();
+    this.extra = extra;
     this.unwatch = this.extra.onChange?.(() => this.reloadTools());
     this.tools = assembleTools(
       this.extra,

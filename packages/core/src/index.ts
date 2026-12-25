@@ -48,6 +48,10 @@ export {
 } from './control/capabilities/app/worktree-tool.ts';
 export {estimateContextBreakdown} from './control/loop/estimate.ts';
 export {Jobs} from './execution/jobs.ts';
+export {
+  type ScriptFunction,
+  ScriptProcess,
+} from './execution/script-process.ts';
 export {requestPreamble} from './control/request-context.ts';
 export {
   type AdapterId,

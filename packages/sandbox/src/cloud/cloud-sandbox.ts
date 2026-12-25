@@ -2,11 +2,14 @@ import {randomUUID} from 'node:crypto';
 import path from 'node:path';
 
 import {CappedBuffer} from '../capped-buffer.ts';
+import {isolate} from '../isolate.ts';
 import type {
   DirEntry,
   ExecOptions,
   ExecResult,
   FileStat,
+  IsolatedProgram,
+  IsolatedProgramEvents,
   Location,
   Mount,
   Platform,
@@ -538,6 +541,10 @@ export class CloudSandbox implements Sandbox {
 
   async readAbsolute(abs: string): Promise<string> {
     return this.withBox(id => this.opts.provider.readFile(id, abs));
+  }
+
+  isolate(source: string, on: IsolatedProgramEvents): IsolatedProgram {
+    return isolate(source, on);
   }
 
   async readAbsoluteBytes(abs: string): Promise<Uint8Array> {

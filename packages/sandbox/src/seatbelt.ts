@@ -31,6 +31,36 @@ export function seatbeltArgs(
   ];
 }
 
+/**
+ * A profile for running only the Node (or Electron) program at `node`. Unlike the profile for commands, it denies
+ * whatever it doesn't allow: the program may read itself, its libraries and what the system's own `system.sb` lists.
+ */
+export function isolatedProfile(node: string): string {
+  const app = /^.*?\.app(?=\/)/.exec(node)?.[0];
+  // Where package managers keep the libraries a Node of theirs loads.
+  const libraries = [
+    '/opt/homebrew/opt',
+    '/opt/homebrew/Cellar',
+    '/usr/local/opt',
+    '/usr/local/Cellar',
+    '/opt/local/lib',
+    '/nix/store',
+  ];
+
+  return [
+    '(version 1)',
+    '(deny default)',
+    '(import "system.sb")',
+    '(allow sysctl-read)',
+    `(allow process-exec (literal ${quote(node)}))`,
+    `(allow file-read-metadata (path-ancestors ${quote(node)}))`,
+    `(allow file-read* ${[app ?? node, ...libraries].map(p => `(subpath ${quote(p)})`).join(' ')})`,
+  ].join('\n');
+}
+
+const quote = (s: string) =>
+  `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+
 export type NetworkMode = 'off' | 'git' | 'full';
 
 /** Seatbelt can't filter by hostname, so "git" limits outbound connections by port instead. */
@@ -69,9 +99,6 @@ export function resolveRealPath(p: string): string {
     return abs;
   }
 }
-
-const quote = (s: string) =>
-  `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 
 /**
  * Keeps commands from choosing what git runs in a folder. The app and the user run git there without the sandbox, and

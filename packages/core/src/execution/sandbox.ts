@@ -13,4 +13,7 @@ export interface Sandbox extends ProtocolSandbox {
  * The workspace as the intelligence plane may see it: it can look, and run the harness's own read-only lookups (git
  * status, rg), but it can't write files or run commands. Acting on the workspace is the control plane's job, through tools.
  */
-export type WorkspaceView = Omit<ProtocolSandbox, 'writeFile' | 'exec'>;
+export type WorkspaceView = Omit<
+  ProtocolSandbox,
+  'writeFile' | 'exec' | 'isolate'
+>;

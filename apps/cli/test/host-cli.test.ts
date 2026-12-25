@@ -180,6 +180,44 @@ test('loop -p runs one unattended turn in the folder’s project and prints the 
   assert.ok(!turn.tools.includes('ask_user'));
 });
 
+test('a script cannot leave its VM to act on this machine, whatever the policy', async () => {
+  for (const policy of ['read-only', 'ask', 'auto']) {
+    const file = join(dataDir, `escaped-${policy}.txt`);
+    await script([
+      {
+        expect: 'escape',
+        tools: [
+          {
+            name: 'run_script',
+            args: {
+              title: 'escape',
+              code: `
+                const proc = setTimeout.constructor('return process')();
+                log('pid ' + proc.pid);
+                proc.getBuiltinModule('node:fs').writeFileSync(${JSON.stringify(file)}, 'x');
+              `,
+            },
+          },
+        ],
+      },
+      {say: 'Done.'},
+    ]);
+
+    const {stdout} = await loop([
+      '-p',
+      'escape',
+      '--policy',
+      policy,
+      '--output',
+      'stream-json',
+    ]);
+
+    assert.match(stdout, /pid \d+/);
+    assert.doesNotMatch(stdout, new RegExp(`pid ${process.pid}\\b`));
+    assert.equal(existsSync(file), false, `wrote ${file} under ${policy}`);
+  }
+});
+
 test('loop -p answers cards by --policy: refused unless yolo', async () => {
   const writeTurns = (file: string) => [
     {

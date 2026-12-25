@@ -1079,7 +1079,9 @@ export class ThreadRegistry {
     this.stopJobs(id);
     this.jobs.delete(id);
     this.outputFiles.delete(id);
-    this.live.get(id)?.session?.cancel();
+    const session = this.live.get(id)?.session;
+    session?.cancel();
+    session?.dispose();
     this.live.delete(id);
     this.edits.delete(id);
     this.lastStatus.delete(id);
@@ -1097,6 +1099,7 @@ export class ThreadRegistry {
     for (const [id] of running) this.journal(id);
     this.quitting = true;
     for (const [, t] of running) t.session?.cancel();
+    for (const t of this.live.values()) t.session?.dispose();
     for (const [id, t] of this.live) this.stopLease(id, t);
     // They can't outlive the app; the next launch marks them as ended when it closed.
     for (const jobs of this.jobs.values()) jobs.stopAll();
@@ -1265,6 +1268,7 @@ export class ThreadRegistry {
           !live.session?.running &&
           !live.writing
         ) {
+          live.session?.dispose();
           this.live.delete(id);
         }
 
@@ -1323,6 +1327,7 @@ export class ThreadRegistry {
   private async get(id: string): Promise<LiveThread> {
     await this.recovering.get(id)?.catch(() => {});
     const existing = this.live.get(id);
+    const staleVersion = existing?.version;
 
     if (existing) {
       const current =
@@ -1375,7 +1380,18 @@ export class ThreadRegistry {
         missesTurn: data.missesTurn,
       };
 
+      const current = this.live.get(id);
+      // What this host did with the thread while it was read is newer.
+      if (
+        current &&
+        (current.version !== staleVersion ||
+          current.session?.running ||
+          current.writing)
+      )
+        return current;
+
       this.tailCache.delete(id);
+      current?.session?.dispose();
       this.live.set(id, t);
 
       if (!t.missesTurn) {
