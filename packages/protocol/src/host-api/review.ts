@@ -5,7 +5,8 @@ const cut = (max: number, min = 0) =>
   z
     .string()
     .min(min)
-    .transform(s => s.slice(0, max));
+    // Never half of an emoji, which a model's API refuses.
+    .transform(s => s.slice(0, max).replace(/[\uD800-\uDBFF]$/, ''));
 
 /** A review comment waiting to be sent, as the review page keeps it. */
 export const SavedReviewComment = z.object({
@@ -53,7 +54,7 @@ export const SavedQuote = z.object({
   code: z
     .object({
       text: cut(50_000),
-      lang: z.string().max(40).optional(),
+      lang: cut(40).optional(),
       path: z.string().max(4096).optional(),
       startLine: z.number().int().min(1).optional(),
     })
@@ -231,8 +232,8 @@ export const ReviewQuestion = ReviewAsk.pick({
   earlier: z
     .array(
       z.object({
-        question: z.string().max(10_000),
-        answer: z.string().max(100_000),
+        question: cut(10_000),
+        answer: cut(100_000),
       }),
     )
     .max(100)

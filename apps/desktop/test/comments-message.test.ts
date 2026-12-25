@@ -118,14 +118,19 @@ describe('parseCommentsMessage', () => {
   });
 
   it('keeps a heading in the note', () => {
-    const message: CommentsMessage = {
-      note: 'Two things.\n\n### Naming\nRename foo.',
-      items: [
-        {kind: 'quote', heading: 'On my message', quote: 'hi', comment: 'x'},
-      ],
-    };
+    for (const note of [
+      'Two things.\n\n### Naming\nRename foo.',
+      '### Naming\nRename foo.',
+    ]) {
+      const message: CommentsMessage = {
+        note,
+        items: [
+          {kind: 'quote', heading: 'On my message', quote: 'hi', comment: 'x'},
+        ],
+      };
 
-    assert.deepEqual(roundTrip(message), message);
+      assert.deepEqual(roundTrip(message), message);
+    }
   });
 
   it('is null for ordinary messages and for code reviews', () => {

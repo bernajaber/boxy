@@ -171,23 +171,23 @@ export function useFileDiffs(
 
     if (!enabled) return;
 
+    const prev = loaded.current;
+    const fresh = prev.cacheKey !== cacheKey || prev.version !== version;
+    const stampOf = (path: string) =>
+      (prev.cacheKey === cacheKey && prev.edits.get(path)?.stamp) || '';
+
     const current = new Map(
       signature.split('\n').map(line => {
-        const [counts = '', stamp = '', ...path] = line.split('\t');
+        const [counts = '', stamp = '', ...rest] = line.split('\t');
+        const path = rest.join('\t');
 
-        return [path.join('\t'), {counts, stamp}] as const;
+        // Git may not have answered for a file yet, which doesn't say it changed.
+        return [path, {counts, stamp: stamp || stampOf(path)}] as const;
       }),
     );
 
-    const prev = loaded.current;
-    const fresh = prev.cacheKey !== cacheKey || prev.version !== version;
-
-    // Git may not have answered for a file yet, which doesn't say it changed.
-    const restamped = (path: string) => {
-      const {stamp} = current.get(path)!;
-
-      return stamp !== '' && stamp !== prev.edits.get(path)?.stamp;
-    };
+    const restamped = (path: string) =>
+      current.get(path)!.stamp !== stampOf(path);
 
     const stale = [...current].flatMap(([path, {counts}]) =>
       fresh || prev.edits.get(path)?.counts !== counts || restamped(path)

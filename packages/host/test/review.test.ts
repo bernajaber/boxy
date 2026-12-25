@@ -11,7 +11,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test, type TestContext} from 'node:test';
 
-import {EMPTY_REVIEW} from '@n8n-werk/protocol/host-api/review';
+import {EMPTY_REVIEW, ReviewQuestion} from '@n8n-werk/protocol/host-api/review';
 
 import type {AppContext} from '../src/app-context.ts';
 import {
@@ -343,6 +343,15 @@ test('text too long for a review is cut, and never costs the rest of it', async 
   );
 
   assert.equal(asks[0]!.question.length, 10_000);
+
+  // What a page still showing the whole texts sends with a follow-up.
+  const {earlier} = ReviewQuestion.parse({
+    question: 'And?',
+    earlier: [{question: long, answer: `${'x'.repeat(99_999)}\u{1F600}`}],
+  });
+
+  assert.equal(earlier![0]!.question.length, 10_000);
+  assert.equal(earlier![0]!.answer.length, 99_999, 'no half of an emoji');
 });
 
 test('a page saving with the guide it loaded does not undo one made since', async t => {

@@ -418,34 +418,59 @@ test('a file git has not answered for yet is not read again with the next one', 
   assert.deepEqual(reads, [['b.ts']]);
 });
 
-test("a branch's binary file committed again is not viewed", async () => {
-  await edited();
-  const threadId = newThread();
-  const from = git('rev-parse', 'HEAD').trim();
+for (const [kind, file, one, two] of [
+  ['binary', 'img.bin', [0, 1, 255], [0, 2, 255]],
+  ['not UTF-8', 'latin1.txt', [0x61, 0xe9, 0x0a], [0x61, 0xe8, 0x0a]],
+] as const)
+  test(`a branch's file that is ${kind} is not viewed once committed again`, async () => {
+    await edited();
+    const threadId = newThread();
+    const from = git('rev-parse', 'HEAD').trim();
 
-  const commit = (bytes: number[]) => {
-    writeFileSync(join(app, 'img.bin'), Uint8Array.from(bytes));
-    git('add', 'img.bin');
-    git('commit', '-qm', 'image');
+    const commit = (bytes: readonly number[]) => {
+      writeFileSync(join(app, file), Uint8Array.from(bytes));
+      git('add', file);
+      git('commit', '-qm', 'image');
 
-    return {
-      stage: 'branch' as const,
-      base: from,
-      head: git('rev-parse', 'HEAD').trim(),
+      return {
+        stage: 'branch' as const,
+        base: from,
+        head: git('rev-parse', 'HEAD').trim(),
+      };
     };
-  };
 
-  const files = {'img.bin': 0};
-  await show({threadId, files, scope: commit([0, 1, 255])});
-  await until(() => review.diffsLoaded, 'the image');
-  await act(async () => review.toggleViewed('img.bin'));
-  assert.deepEqual([...review.viewed], ['img.bin']);
+    const files = {[file]: 0};
+    await show({threadId, files, scope: commit(one)});
+    await until(() => review.diffsLoaded, 'the image');
+    await act(async () => review.toggleViewed(file));
+    assert.deepEqual([...review.viewed], [file]);
 
-  const was = diffs;
-  await quiet();
-  await show({threadId, files, scope: commit([0, 2, 255])});
-  await until(() => diffs !== was && review.diffsLoaded, 'the next one');
-  assert.deepEqual([...review.viewed], []);
+    const was = diffs;
+    await quiet();
+    await show({threadId, files, scope: commit(two)});
+    await until(() => diffs !== was && review.diffsLoaded, 'the next one');
+    assert.deepEqual([...review.viewed], []);
+  });
+
+test('a file leaving the list before git answers costs the others no second read', async () => {
+  await edited();
+
+  let answer = () => {};
+
+  const told = new Promise<void>(r => (answer = r));
+  holds.getGitState = () => told;
+  const threadId = newThread();
+  await show({threadId, files: {'a.ts': 1, 'b.ts': 1}});
+  await until(() => review.diffsLoaded, 'the diffs');
+  await show({threadId, files: {'a.ts': 1}});
+  await until(() => diffs.size === 1, 'the shorter list');
+  reads.length = 0;
+  await act(async () => answer());
+  await until(() => gitAnswered && review.diffsLoaded, 'the answer');
+
+  await show({threadId, files: {'a.ts': 2}});
+  await until(() => reads.length > 0 && review.diffsLoaded, 'the next load');
+  assert.equal(reads.length, 1);
 });
 
 test('a file changed after it was marked viewed is not viewed, until it is what was seen again', async () => {
@@ -591,6 +616,62 @@ test('a save that fails says so, keeps the change, and goes through once it can'
   await until(() => notices.length === 0, 'the notice to go');
 });
 
+test('a failed load is told of only on its own thread, and not tried again once left', async () => {
+  await edited();
+  const broken = newThread();
+
+  holds.getReview = async () => {
+    throw new Error('Not readable.');
+  };
+
+  await show({threadId: broken, files: {'a.ts': 1}});
+  await until(() => notices.length === 1, 'a notice');
+  assert.match(JSON.stringify(notices), /hasn't loaded yet/);
+
+  holds.getReview = async () => {};
+
+  calls.length = 0;
+  await show({threadId: newThread(), files: {'a.ts': 1}});
+  await until(() => notices.length === 0, 'the notice to go');
+  // Longer than a failed load waits for its next try.
+  await act(() => new Promise(r => setTimeout(r, 2200)));
+  // The one of the thread that's open now.
+  assert.equal(calls.filter(c => c === 'getReview').length, 1);
+});
+
+test('a change made while a load fails is what the notice is about', async () => {
+  await edited();
+  let fail: (() => void) | undefined;
+  holds.getReview = () =>
+    new Promise((_, reject) => (fail = () => reject(new Error('Gone.'))));
+
+  const threadId = newThread();
+  await show({threadId, files: {'a.ts': 1}});
+  await until(() => fail !== undefined, 'the load');
+  await act(async () => review.makeComment(comment('early')));
+  await act(async () => fail!());
+  await until(() => notices.length === 1, 'a notice');
+  assert.match(JSON.stringify(notices), /aren't saved yet/);
+
+  holds = {};
+  await until(() => savedComments(threadId).length === 1, 'the save');
+});
+
+test('what was saved before shows even when a change to it cannot be saved', async () => {
+  const {threadId, answer} = await slowReview();
+
+  holds.saveReview = async () => {
+    throw new Error('The disk is full.');
+  };
+
+  await show({threadId, files: {'a.ts': 1}});
+  await act(async () => review.makeComment(comment('early')));
+  await answer();
+  await until(() => review.comments.length === 2, 'both comments');
+  holds = {};
+  await until(() => savedComments(threadId).length === 2, 'the save');
+});
+
 test('a finding added as a comment is one comment, on the page and on disk', async () => {
   await edited();
   const threadId = newThread();
@@ -640,7 +721,7 @@ test('a quote longer than a review can keep is cut, so the review still saves', 
 
   await until(() => {
     try {
-      return saved(threadId).quotes.length === 1;
+      return saved(threadId).quotes[0]!.code!.text.length === 50_000;
     } catch {
       return false;
     }

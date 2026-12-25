@@ -232,5 +232,5 @@ export function parseCommentsMessage(text: string): CommentsMessage | null {
     }
   }
 
-  return {note, items};
+  return {note: note.trim(), items};
 }

@@ -493,7 +493,7 @@ export interface BranchFileDiffResult {
   additions: number;
   deletions: number;
   binary?: true;
-  /** For a binary file, which has no text to tell one version's diff from another's: the commits it's between. */
+  /** The commits it's between, to tell apart the diffs of a file whose bytes aren't text. */
   stamp?: string;
 }
 
@@ -572,6 +572,7 @@ export async function forkAndHeadBatch(
           }
         }
 
+        const stamp = `${fork}..${head}`;
         const textItems: {abs: string; rel: string}[] = [];
 
         for (const item of safeItems) {
@@ -582,7 +583,7 @@ export async function forkAndHeadBatch(
               original: '',
               modified: '',
               ...stat,
-              stamp: `${fork}..${head}`,
+              stamp,
             });
           } else {
             textItems.push(item);
@@ -603,7 +604,7 @@ export async function forkAndHeadBatch(
           const stat = statsByRel.get(rel);
 
           if (stat) {
-            out.set(abs, {original, modified, ...stat});
+            out.set(abs, {original, modified, ...stat, stamp});
           } else if (original === modified) {
             out.set(abs, {original, modified, additions: 0, deletions: 0});
           } else {
@@ -611,6 +612,7 @@ export async function forkAndHeadBatch(
               original,
               modified,
               ...(await textNumstat(original, modified)),
+              stamp,
             });
           }
         }

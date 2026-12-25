@@ -172,7 +172,7 @@ export function FileView({
 
   const [note, setNote] = useState<Note>(null);
   const [flash, setFlash] = useState<{start: number; end: number}[]>([]);
-  const [compareOpen, setComparing] = useState(false);
+  const [comparing, setComparing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reloadGen, setReloadGen] = useState(0);
   const root = useRef<HTMLDivElement>(null);
@@ -274,15 +274,19 @@ export function FileView({
           // to pick from. So is a new file's that's on disk before the user saved it: the agent made it too.
           if (d && f.type === 'text') {
             const next = draftAgainst(d, f.text);
-            if (!next || was?.type !== 'text') setFile(f);
+            setFile(f);
             if (next && next.theirs === d.theirs) return;
+            if (next?.theirs === undefined) setComparing(false);
             setDraft(scope, tab.path, next);
             if (next && d.theirs !== undefined) setNote('updated');
 
             return;
           }
 
-          if (d?.created) setDraft(scope, tab.path, null);
+          if (d?.created) {
+            setDraft(scope, tab.path, null);
+            setComparing(false);
+          }
 
           if (f.type !== 'text' || !quiet || was?.type !== 'text') {
             setFile(f);
@@ -310,8 +314,9 @@ export function FileView({
           // A new file not on disk (yet, or again: one the agent made and removed leaves nothing to pick).
           setError(null);
           setFile(blankFile(tab.path));
-          if (d.theirs !== undefined)
-            setDraft(scope, tab.path, {...d, theirs: undefined});
+          if (d.theirs === undefined) return;
+          setDraft(scope, tab.path, {...d, theirs: undefined});
+          setComparing(false);
         },
       );
 
@@ -374,7 +379,6 @@ export function FileView({
   const dirty = !!draft && (draft.text !== draft.base || !!draft.created);
   const created = !!draft?.created;
   const conflict = draft?.theirs !== undefined;
-  const comparing = conflict && compareOpen;
   const richMarkdown = file?.type === 'text' && isRichMarkdown(file.relative);
   const markdown = file?.type === 'text' && isMarkdown(file.relative);
   const fileFolder = file?.type === 'text' ? file.folder : undefined;
@@ -645,7 +649,7 @@ export function FileView({
         </article>
       </div>
     );
-  } else if (comparing && draft) {
+  } else if (conflict && comparing && draft) {
     body = (
       <div className="size-full overflow-hidden bg-surface">
         <CompareEditor
