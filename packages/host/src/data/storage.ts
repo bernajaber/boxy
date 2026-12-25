@@ -19,6 +19,15 @@ export interface DocumentStore {
   setAside(name: string, reason: string): Promise<void>;
 }
 
+/** What a stream holds past a cursor; see `EntryLog.readSince`. */
+export interface LogTail<T> {
+  /** The entries after the cursor when `resumed`, otherwise all of them. */
+  entries: T[];
+  resumed: boolean;
+  /** Covers everything read so far, for the next `readSince`; absent when the stream can't be resumed from here. */
+  cursor?: string;
+}
+
 /**
  * Append-only logs of JSON entries, such as the usage ledger and memory's history. A stream is named like a document
  * (`usage/2026-11.jsonl`).
@@ -30,6 +39,12 @@ export interface EntryLog {
   replace(stream: string, entries: readonly unknown[]): Promise<void>;
   /** The stream's entries in the order they were added; `[]` when there are none. */
   read<T>(stream: string): Promise<T[]>;
+  /**
+   * The entries added after `cursor`, read together with the cursor that covers them. When what `cursor` covers isn't
+   * exactly the stream's start any more (entries removed, replaced, or committed late among them, or it's another
+   * stream's cursor), it isn't resumed: every entry is given, so nothing is counted twice or missed.
+   */
+  readSince<T>(stream: string, cursor?: string): Promise<LogTail<T>>;
   /** The streams whose names start with `prefix`, sorted. */
   streams(prefix: string): Promise<string[]>;
 }

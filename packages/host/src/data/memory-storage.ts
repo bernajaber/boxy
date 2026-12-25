@@ -1,9 +1,10 @@
 import type {ThreadLog} from '../stores/workspace/thread-log';
 import type {ThreadData} from '../stores/workspace/types';
 import type {JournalEntry} from '../threads/thread-recovery';
+import {linesSince} from './file-documents';
 import {MemoryBackend} from './memory-backend';
 import {MemoryScratchpadStorage} from './scratchpad-storage';
-import type {DocumentStore, EntryLog, Storage} from './storage';
+import type {DocumentStore, EntryLog, LogTail, Storage} from './storage';
 
 /** Documents in memory only. */
 export class MemoryDocuments implements DocumentStore {
@@ -55,6 +56,12 @@ export class MemoryEntryLog implements EntryLog {
 
   async read<T>(stream: string): Promise<T[]> {
     return (this.logs.get(stream) ?? []).map(l => JSON.parse(l) as T);
+  }
+
+  async readSince<T>(stream: string, cursor?: string): Promise<LogTail<T>> {
+    const lines = this.logs.get(stream) ?? [];
+
+    return linesSince(Buffer.from(lines.map(l => `${l}\n`).join('')), cursor);
   }
 
   async streams(prefix: string): Promise<string[]> {

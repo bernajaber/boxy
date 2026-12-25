@@ -120,17 +120,22 @@ export function readLines<T>(path: string): T[] {
     return [];
   }
 
-  const out: T[] = [];
+  return parseLines<T>(text).entries;
+}
+
+/** The lines `readLines` can trust, and whether that's all of `text`, ending in a finished line. */
+export function parseLines<T>(text: string): {entries: T[]; whole: boolean} {
+  const entries: T[] = [];
 
   for (const line of text.split('\n')) {
     if (!line) continue;
 
     try {
-      out.push(JSON.parse(line) as T);
+      entries.push(JSON.parse(line) as T);
     } catch {
-      break;
+      return {entries, whole: false};
     }
   }
 
-  return out;
+  return {entries, whole: text === '' || text.endsWith('\n')};
 }

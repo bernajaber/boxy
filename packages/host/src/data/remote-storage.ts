@@ -37,7 +37,7 @@ import {
   ScratchpadConflictError,
   type ScratchpadStorage,
 } from './scratchpad-storage';
-import type {Storage} from './storage';
+import type {LogTail, Storage} from './storage';
 
 /**
  * Storage RPC read ops whose return values are pure JSON (sourced from JSONB/JSON) and never contain `Uint8Array`.
@@ -364,6 +364,11 @@ export async function dispatchStorageRpc(
       return null;
     case 'logs.read':
       return storage.logs.read(String(args[0]));
+    case 'logs.readSince':
+      return storage.logs.readSince(
+        String(args[0]),
+        typeof args[1] === 'string' ? args[1] : undefined,
+      );
     case 'logs.streams':
       return storage.logs.streams(String(args[0]));
 
@@ -508,6 +513,7 @@ export function createRemoteStorage(
 
   let supportsWritePatch = true;
   let supportsRecover = true;
+  let supportsReadSince = true;
 
   const setWrittenState = (
     id: string,
@@ -1104,6 +1110,27 @@ export function createRemoteStorage(
         await call('logs.replace', stream, entries);
       },
       read: stream => readCall('logs.read', true, stream),
+      readSince: async <T>(stream: string, cursor?: string) => {
+        if (supportsReadSince) {
+          try {
+            return await readCall<LogTail<T>>(
+              'logs.readSince',
+              false,
+              stream,
+              cursor,
+            );
+          } catch (err) {
+            if (!isUnknownRpcOp(err, 'logs.readSince')) throw err;
+            supportsReadSince = false;
+          }
+        }
+
+        // Older servers without `logs.readSince` can only give it all.
+        return {
+          entries: await readCall<T[]>('logs.read', true, stream),
+          resumed: false,
+        };
+      },
       streams: prefix => readCall<string[]>('logs.streams', true, prefix),
     },
     tombstones: kind => readCall('tombstones', true, kind),

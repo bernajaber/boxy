@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto';
+
 import {addCosts, type UsageMeter} from '@n8n-werk/core';
 import type {CallCost, ModelPrice, UsageRecord} from '@n8n-werk/protocol';
 import type {
@@ -38,21 +40,32 @@ function importMarker(text: string | undefined): {version?: number} | null {
 }
 
 /** Bump when the monthly usage cache format changes. */
-const CACHE_VERSION = 4;
+const CACHE_VERSION = 5;
+
+/** A month's calls summed as they were recorded, with no bot matched to those that don't say. */
+interface MonthTotals {
+  entries: Map<string, UsageEntry>;
+  hourlyEntries: Map<string, UsageHourlyEntry>;
+  spends: Map<string, ThreadSpend>;
+}
 
 interface MonthCache {
   v: number;
-  streamVersion: number;
+  /** Which of the stream's calls are summed here; those after it are read and added on load. */
+  cursor: string;
+  /** Days are the user's, so the sums only hold in the time zone they were made in. */
+  timeZone: string;
+  /** The oldest hour `hourlyEntries` has. */
+  hourlyCutoff: number;
   entries: UsageEntry[];
   hourlyEntries: UsageHourlyEntry[];
   spends: ThreadSpend[];
 }
 
-interface StreamBucket {
-  entries: Map<string, UsageEntry>;
-  hourlyEntries: Map<string, UsageHourlyEntry>;
-  spends: Map<string, ThreadSpend>;
-}
+const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+const checksum = (cache: MonthCache) =>
+  createHash('sha1').update(JSON.stringify(cache)).digest('base64');
 
 function cacheNameFor(stream: string): string {
   return stream
@@ -180,8 +193,9 @@ function mergeSpendInto(
  * a thread does later (switching model, being forked or deleted) changes what was spent.
  *
  * It's read in full once, on first use, and kept summed by day, thread, feature and model; a month's file holds about
- * one line per model call. Monthly aggregates (including recent hourly buckets) are cached alongside each stream keyed
- * by the stream's version so cold starts skip re-parsing unchanged JSONL files.
+ * one line per model call. Each month's sums are cached beside its stream with a cursor to the calls they cover, so a
+ * cold start reads only the calls made since. The cache is only ever made from what was read, never from calls this
+ * process recorded, so another host's calls and failed writes can't throw it off.
  */
 export class UsageLedger {
   private readonly docs: DocumentStore;
@@ -192,11 +206,6 @@ export class UsageLedger {
   private readonly entries = new Map<string, UsageEntry>();
   private readonly hourlyEntries = new Map<string, UsageHourlyEntry>();
   private readonly spends = new Map<string, ThreadSpend>();
-  private readonly byStream = new Map<string, StreamBucket>();
-  private readonly streamVersions = new Map<string, number>();
-  private readonly divergedStreams = new Set<string>();
-  private readonly dirtyStreams = new Set<string>();
-  private flushTimer: NodeJS.Timeout | undefined;
   private readonly listeners = new Set<
     (spend: ThreadSpend, call: UsageRecord) => void
   >();
@@ -234,8 +243,6 @@ export class UsageLedger {
     const r = this.withBot(normalized(record), this.bots?.());
     const stream = this.streamFor(r.at);
     this.addTo(r, cutoff, this.entries, this.hourlyEntries, this.spends);
-    const bucket = this.streamBucket(stream);
-    this.addTo(r, cutoff, bucket.entries, bucket.hourlyEntries, bucket.spends);
     this.pruneHourly(cutoff);
     if (r.threadId) this.emit(r.threadId, r);
 
@@ -243,27 +250,8 @@ export class UsageLedger {
       try {
         // Loaded first, so the import of threads' logs from before the ledger can't also count this call.
         await this.load();
-        const knownPrev = this.streamVersions.get(stream) ?? 0;
-        const currentBefore = await this.docs.version(stream);
-
-        if (currentBefore !== knownPrev) {
-          this.divergedStreams.add(stream);
-          this.streamVersions.delete(stream);
-        }
-
         await this.logs.append(stream, [r]);
-
-        if (!this.divergedStreams.has(stream)) {
-          const versionAfter = await this.docs.version(stream);
-
-          if (versionAfter > 0) {
-            this.streamVersions.set(stream, versionAfter);
-            this.scheduleFlush(stream);
-          }
-        }
       } catch (err) {
-        this.divergedStreams.add(stream);
-        this.streamVersions.delete(stream);
         console.warn(`Couldn't record a model call: ${(err as Error).message}`);
       }
     });
@@ -316,22 +304,6 @@ export class UsageLedger {
     return `usage/${dayKey(at).slice(0, 7)}.jsonl`;
   }
 
-  private streamBucket(stream: string): StreamBucket {
-    let bucket = this.byStream.get(stream);
-
-    if (!bucket) {
-      bucket = {
-        entries: new Map(),
-        hourlyEntries: new Map(),
-        spends: new Map(),
-      };
-
-      this.byStream.set(stream, bucket);
-    }
-
-    return bucket;
-  }
-
   private hourlyCutoff(): number {
     const currentHour = Math.floor(this.now() / HOUR_MS) * HOUR_MS;
 
@@ -342,89 +314,76 @@ export class UsageLedger {
     for (const [key, entry] of this.hourlyEntries) {
       if (entry.hourStartMs < cutoff) this.hourlyEntries.delete(key);
     }
-
-    for (const bucket of this.byStream.values()) {
-      for (const [key, entry] of bucket.hourlyEntries) {
-        if (entry.hourStartMs < cutoff) bucket.hourlyEntries.delete(key);
-      }
-    }
   }
 
+  /** The month's cached sums; null when there are none that hold now. */
   private async readMonthCache(
     stream: string,
-    streamVersion: number,
+    cutoff: number,
   ): Promise<MonthCache | null> {
-    if (streamVersion <= 0) return null;
-
     try {
       const raw = await this.docs.read(cacheNameFor(stream));
       if (!raw) return null;
-      const parsed = JSON.parse(raw) as Partial<MonthCache>;
-      if (
-        parsed.v !== CACHE_VERSION ||
-        parsed.streamVersion !== streamVersion ||
-        !Array.isArray(parsed.entries) ||
-        !Array.isArray(parsed.hourlyEntries) ||
-        !Array.isArray(parsed.spends)
-      )
-        return null;
+      const {sum, ...cache} = JSON.parse(raw) as MonthCache & {sum?: string};
 
-      return parsed as MonthCache;
+      return cache.v === CACHE_VERSION &&
+        cache.timeZone === timeZone() &&
+        cache.hourlyCutoff <= cutoff &&
+        sum === checksum(cache)
+        ? cache
+        : null;
     } catch {
       return null;
     }
   }
 
-  private async writeMonthCache(
+  /** A month's calls summed: the cached sums plus the calls since, or every call when they can't be added to. */
+  private async readMonth(
     stream: string,
-    expectedVersion?: number,
-  ): Promise<void> {
-    if (this.divergedStreams.has(stream)) return;
-    const knownVersion = expectedVersion ?? this.streamVersions.get(stream);
-    if (!knownVersion || knownVersion <= 0) return;
-    const streamVersion = await this.docs.version(stream);
+    cutoff: number,
+  ): Promise<MonthTotals> {
+    const cached = await this.readMonthCache(stream, cutoff);
+    const {entries, resumed, cursor} = await this.logs.readSince<UsageRecord>(
+      stream,
+      cached?.cursor,
+    );
 
-    if (streamVersion !== knownVersion) {
-      this.divergedStreams.add(stream);
-      this.streamVersions.delete(stream);
+    const from = resumed ? cached : null;
+    const month: MonthTotals = {
+      entries: new Map(from?.entries.map(e => [entryKey(e), e])),
+      hourlyEntries: new Map(from?.hourlyEntries.map(e => [hourlyKey(e), e])),
+      spends: new Map(from?.spends.map(s => [s.threadId, s])),
+    };
 
-      return;
+    for (const r of entries) {
+      if (r && r.v === 1)
+        this.addTo(r, cutoff, month.entries, month.hourlyEntries, month.spends);
     }
 
-    const bucket = this.byStream.get(stream);
-    if (!bucket) return;
-    const cutoff = this.hourlyCutoff();
-
-    for (const [key, entry] of bucket.hourlyEntries) {
-      if (entry.hourStartMs < cutoff) bucket.hourlyEntries.delete(key);
-    }
-
-    try {
-      const payload: MonthCache = {
+    if (cursor && cursor !== from?.cursor) {
+      const cache: MonthCache = {
         v: CACHE_VERSION,
-        streamVersion,
-        entries: [...bucket.entries.values()],
-        hourlyEntries: [...bucket.hourlyEntries.values()],
-        spends: [...bucket.spends.values()],
+        cursor,
+        timeZone: timeZone(),
+        hourlyCutoff: cutoff,
+        entries: [...month.entries.values()],
+        hourlyEntries: [...month.hourlyEntries.values()].filter(
+          e => e.hourStartMs >= cutoff,
+        ),
+        spends: [...month.spends.values()],
       };
 
-      await this.docs.write(cacheNameFor(stream), JSON.stringify(payload));
-    } catch {
-      // Cache persistence is best-effort.
+      try {
+        await this.docs.write(
+          cacheNameFor(stream),
+          JSON.stringify({...cache, sum: checksum(cache)}),
+        );
+      } catch {
+        // Cache persistence is best-effort.
+      }
     }
-  }
 
-  private scheduleFlush(stream: string): void {
-    this.dirtyStreams.add(stream);
-    if (this.flushTimer) return;
-    this.flushTimer = setTimeout(() => {
-      this.flushTimer = undefined;
-      const streams = [...this.dirtyStreams];
-      this.dirtyStreams.clear();
-      void Promise.all(streams.map(s => this.writeMonthCache(s)));
-    }, 5_000);
-
-    this.flushTimer.unref();
+    return month;
   }
 
   async load(): Promise<void> {
@@ -444,66 +403,23 @@ export class UsageLedger {
     const botOf = this.bots?.();
     const cutoff = this.hourlyCutoff();
 
+    const months: MonthTotals[] = [];
+
     for (const stream of await this.logs.streams('usage/')) {
-      if (!/^usage\/\d{4}-\d{2}\.jsonl$/.test(stream)) continue;
-      const bucket = this.streamBucket(stream);
-      const streamVersion = await this.docs.version(stream);
-      const cached = await this.readMonthCache(stream, streamVersion);
+      if (/^usage\/\d{4}-\d{2}\.jsonl$/.test(stream))
+        months.push(await this.readMonth(stream, cutoff));
+    }
 
-      if (cached) {
-        this.streamVersions.set(stream, streamVersion);
+    // Added up once every month is read, so a load that fails partway leaves nothing to be counted again.
+    for (const month of months) {
+      for (const entry of month.entries.values())
+        mergeEntryInto(this.entries, this.withEntryBot(entry, botOf));
 
-        for (const entry of cached.entries) {
-          const stamped = this.withEntryBot(entry, botOf);
-          mergeEntryInto(bucket.entries, stamped);
-          mergeEntryInto(this.entries, stamped);
-        }
+      for (const hourly of month.hourlyEntries.values())
+        mergeHourlyInto(this.hourlyEntries, this.withEntryBot(hourly, botOf));
 
-        for (const hourly of cached.hourlyEntries) {
-          if (hourly.hourStartMs < cutoff) continue;
-          const stamped = this.withEntryBot(hourly, botOf);
-          mergeHourlyInto(bucket.hourlyEntries, stamped);
-          mergeHourlyInto(this.hourlyEntries, stamped);
-        }
-
-        for (const spend of cached.spends) {
-          mergeSpendInto(bucket.spends, spend);
-          mergeSpendInto(this.spends, spend);
-        }
-
-        continue;
-      }
-
-      for (const r of await this.logs.read<UsageRecord>(stream)) {
-        if (r && r.v === 1) {
-          const stamped = this.withBot(r, botOf);
-          this.addTo(
-            stamped,
-            cutoff,
-            bucket.entries,
-            bucket.hourlyEntries,
-            bucket.spends,
-          );
-
-          this.addTo(
-            stamped,
-            cutoff,
-            this.entries,
-            this.hourlyEntries,
-            this.spends,
-          );
-        }
-      }
-
-      const versionAfter = await this.docs.version(stream);
-
-      if (versionAfter === streamVersion && !this.divergedStreams.has(stream)) {
-        this.streamVersions.set(stream, versionAfter);
-        await this.writeMonthCache(stream, versionAfter);
-      } else {
-        this.divergedStreams.add(stream);
-        this.streamVersions.delete(stream);
-      }
+      for (const spend of month.spends.values())
+        mergeSpendInto(this.spends, spend);
     }
 
     this.pruneHourly(cutoff);
@@ -561,7 +477,7 @@ export class UsageLedger {
     return botId ? {...r, botId} : r;
   }
 
-  /** Re-stamps cached entries written before a bot id was known. Never throws. */
+  /** Sums with the bot their calls were for, when the calls don't say and one is found. Never throws. */
   private withEntryBot<
     T extends {botId?: string; threadId?: string; projectId?: string},
   >(e: T, botOf: BotOf | undefined): T {

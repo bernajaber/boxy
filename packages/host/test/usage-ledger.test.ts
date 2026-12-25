@@ -8,6 +8,7 @@ import {priceCall} from '@n8n-werk/core';
 import type {UsageRecord} from '@n8n-werk/protocol';
 
 import {botOwner} from '../src/composition/usage.ts';
+import {memoryStorage} from '../src/data/memory-storage.ts';
 import {
   HOURLY_RETENTION_HOURS,
   importedRecord,
@@ -318,42 +319,19 @@ test('an import over several months keeps every call, each in its own month', as
 });
 
 test('monthly aggregate cache avoids re-reading unchanged JSONL streams and preserves hourly buckets across cold restarts', async () => {
-  const docs = new Map<string, string>();
-  const streams = new Map<string, unknown[]>();
-  let streamVersion = 1000;
-  let logReads = 0;
   const hourMs = 3_600_000;
   let clock = new Date(2026, 10, 29, 14, 25).getTime();
   const currentHour = Math.floor(clock / hourMs) * hourMs;
+  const storage = memoryStorage();
+  const {docs} = storage.documents;
+  const readSince = storage.logs.readSince.bind(storage.logs);
+  let callsRead = 0;
 
-  const storage = {
-    documents: {
-      read: async (name: string) => docs.get(name),
-      write: async (name: string, text: string) => {
-        docs.set(name, text);
-      },
-      version: async (name: string) => (streams.has(name) ? streamVersion : 0),
-      setAside: async () => {},
-    },
-    logs: {
-      append: async (stream: string, entries: readonly unknown[]) => {
-        const list = streams.get(stream) ?? [];
-        list.push(...entries);
-        streams.set(stream, list);
-        streamVersion += 1;
-      },
-      replace: async (stream: string, entries: readonly unknown[]) => {
-        streams.set(stream, [...entries]);
-        streamVersion += 1;
-      },
-      read: async <T>(stream: string): Promise<T[]> => {
-        logReads += 1;
+  storage.logs.readSince = async <T>(stream: string, cursor?: string) => {
+    const tail = await readSince<T>(stream, cursor);
+    callsRead += tail.entries.length;
 
-        return (streams.get(stream) ?? []) as T[];
-      },
-      streams: async (prefix: string) =>
-        [...streams.keys()].filter(k => k.startsWith(prefix)).sort(),
-    },
+    return tail;
   };
 
   // Seed recent records (plus one right on the 72h boundary) before first load.
@@ -381,11 +359,11 @@ test('monthly aggregate cache avoids re-reading unchanged JSONL streams and pres
 
   assert.equal((await first.spend('t1'))!.calls, 2);
   assert.equal((await first.reportHourly()).length, 3);
-  assert.equal(logReads, 1);
+  assert.equal(callsRead, 3);
   assert.equal(docs.has('usage-cache/2026-11.json'), true);
 
-  // Cold restart with unchanged streamVersion hits usage-cache with 0 log reads and preserves reportHourly().
-  logReads = 0;
+  // A cold restart with nothing new reads no calls and preserves reportHourly().
+  callsRead = 0;
   const second = new UsageLedger(
     '/unused',
     undefined,
@@ -411,7 +389,7 @@ test('monthly aggregate cache avoids re-reading unchanged JSONL streams and pres
     true,
   );
 
-  assert.equal(logReads, 0);
+  assert.equal(callsRead, 0);
 
   // Advancing the clock past 72h on another cold restart still hits the cache and prunes stale hourly buckets.
   clock += hourMs;
@@ -435,14 +413,14 @@ test('monthly aggregate cache avoids re-reading unchanged JSONL streams and pres
     2,
   );
 
-  assert.equal(logReads, 0);
+  assert.equal(callsRead, 0);
 
   // An older v1 cache lacking hourlyEntries falls back to re-reading the JSONL stream so hourly charts aren't blank.
-  docs.set(
+  await storage.documents.write(
     'usage-cache/2026-11.json',
     JSON.stringify({
       v: 1,
-      streamVersion,
+      streamVersion: 1000,
       entries: await second.report(),
       spends: [await second.spend('t1')],
     }),
@@ -463,10 +441,10 @@ test('monthly aggregate cache avoids re-reading unchanged JSONL streams and pres
     2,
   );
 
-  assert.equal(logReads, 1);
+  assert.equal(callsRead, 3);
 
-  // Appending to the stream bumps its version, invalidating the cache.
-  logReads = 0;
+  // After an append, only the new call is read.
+  callsRead = 0;
   await storage.logs.append('usage/2026-11.jsonl', [
     call({at: currentHour + hourMs + 1_000, threadId: 't1'}),
   ]);
@@ -487,7 +465,7 @@ test('monthly aggregate cache avoids re-reading unchanged JSONL streams and pres
     3,
   );
 
-  assert.equal(logReads, 1);
+  assert.equal(callsRead, 1);
 });
 
 test('hourly report buckets recent calls by hour without bloating daily entries and prunes past 72h', async () => {
@@ -587,53 +565,18 @@ test('hourly report buckets recent calls by hour without bloating daily entries 
 });
 
 test('month cache is not written after a failed append so phantom calls cannot persist across restarts', async () => {
-  const docs = new Map<string, string>();
-  const streams = new Map<string, unknown[]>();
-  const versions = new Map<string, number>();
+  const storage = memoryStorage();
+  const {docs} = storage.documents;
+  const append = storage.logs.append.bind(storage.logs);
   let failNextAppend = true;
 
-  const storage = {
-    documents: {
-      async read(name: string) {
-        return docs.get(name);
-      },
-      async write(name: string, body: string) {
-        docs.set(name, body);
-      },
-      async remove(name: string) {
-        docs.delete(name);
-      },
-      async setAside() {},
-      async list(prefix: string) {
-        return [...docs.keys()].filter(k => k.startsWith(prefix));
-      },
-      async version(name: string) {
-        return versions.get(name) ?? 0;
-      },
-    },
-    logs: {
-      async append(name: string, entries: readonly unknown[]) {
-        if (failNextAppend) {
-          failNextAppend = false;
-          throw new Error('disk full');
-        }
+  storage.logs.append = async (stream, entries) => {
+    if (failNextAppend) {
+      failNextAppend = false;
+      throw new Error('disk full');
+    }
 
-        const list = streams.get(name) ?? [];
-        list.push(...entries);
-        streams.set(name, list);
-        versions.set(name, (versions.get(name) ?? 0) + 1);
-      },
-      async read<T>(name: string) {
-        return (streams.get(name) ?? []) as T[];
-      },
-      async streams(prefix: string) {
-        return [...streams.keys()].filter(k => k.startsWith(prefix));
-      },
-      async replace(name: string, entries: readonly unknown[]) {
-        streams.set(name, [...entries]);
-        versions.set(name, (versions.get(name) ?? 0) + 1);
-      },
-    },
+    await append(stream, entries);
   };
 
   const at = new Date(2026, 10, 29, 14, 25).getTime();
@@ -650,7 +593,7 @@ test('month cache is not written after a failed append so phantom calls cannot p
   ledger.record(call({at: at + 1_000, threadId: 't1'}));
   await ledger.flush();
 
-  // Cache must not have been written for the diverged stream.
+  // The cache is only made from calls read back, so the lost one can't be in it.
   assert.equal(docs.has('usage-cache/2026-11.json'), false);
 
   // Cold restart reads the log directly and sees only the 1 persisted call.

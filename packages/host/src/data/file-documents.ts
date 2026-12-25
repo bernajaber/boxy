@@ -1,14 +1,22 @@
 import {createHash} from 'node:crypto';
 import {readdirSync, readFileSync, renameSync, statSync} from 'node:fs';
+import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import {crc32} from 'node:zlib';
 
 import {
   appendLinesDurableAsync,
+  parseLines,
   readLines,
   waitForPath,
   writeFileAtomicAsync,
 } from '../stores/durable-file';
-import type {DocumentStorage, DocumentStore, EntryLog} from './storage';
+import type {
+  DocumentStorage,
+  DocumentStore,
+  EntryLog,
+  LogTail,
+} from './storage';
 
 /** Documents as files in the data folder, each replaced whole and private to the user. */
 export class FileDocuments implements DocumentStore {
@@ -62,6 +70,24 @@ export class FileDocuments implements DocumentStore {
   }
 }
 
+/** `EntryLog.readSince` over a stream's JSON Lines: a cursor is the bytes it covers and their checksum. */
+export function linesSince<T>(bytes: Buffer, cursor?: string): LogTail<T> {
+  const covered = Number(cursor?.split(':')[0]);
+  const sum = crc32(bytes.subarray(0, covered));
+  const resumed = covered <= bytes.length && cursor === `${covered}:${sum}`;
+  const fresh = resumed ? bytes.subarray(covered) : bytes;
+  const {entries, whole} = parseLines<T>(fresh.toString('utf8'));
+
+  return {
+    entries,
+    resumed,
+    // A line cut short by a crash hides those after it, so only a stream of whole lines can be added to.
+    ...(whole && {
+      cursor: `${bytes.length}:${crc32(fresh, resumed ? sum : 0)}`,
+    }),
+  };
+}
+
 /** Logs as JSON Lines files, each append flushed to disk before it resolves. */
 export class FileEntryLog implements EntryLog {
   constructor(readonly dataDir: string) {}
@@ -86,6 +112,16 @@ export class FileEntryLog implements EntryLog {
     await waitForPath(path);
 
     return readLines<T>(path);
+  }
+
+  async readSince<T>(stream: string, cursor?: string): Promise<LogTail<T>> {
+    const path = join(this.dataDir, stream);
+    await waitForPath(path);
+
+    return linesSince(
+      await readFile(path).catch(() => Buffer.alloc(0)),
+      cursor,
+    );
   }
 
   async streams(prefix: string): Promise<string[]> {

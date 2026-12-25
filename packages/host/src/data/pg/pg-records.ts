@@ -1,6 +1,6 @@
 import type {Batch, DataBackend} from '../backend';
 import {RevConflict} from '../record';
-import type {DocumentStore, EntryLog} from '../storage';
+import type {DocumentStore, EntryLog, LogTail} from '../storage';
 import {
   bodyJson,
   insertRows,
@@ -285,6 +285,9 @@ export class PgDocuments implements DocumentStore {
   }
 }
 
+/** A `PgEntryLog` cursor: the newest `seq` covered, how many rows are, and the newest one's checksum. */
+const LOG_CURSOR = /^(\d{1,18}):(\d{1,18}):([0-9a-f]{32})$/;
+
 /** Logs as rows by stream, in the order they were added. */
 export class PgEntryLog implements EntryLog {
   constructor(
@@ -332,6 +335,54 @@ export class PgEntryLog implements EntryLog {
     );
 
     return JSON.parse(rows[0]!.body) as T[];
+  }
+
+  async readSince<T>(stream: string, cursor?: string): Promise<LogTail<T>> {
+    const [, seq, count, sum] = LOG_CURSOR.exec(cursor ?? '') ?? [];
+
+    // `seq` alone can't be trusted: another host's row can commit after a newer one, and `replace` gives every row a
+    // new one. Counting what the cursor covers finds both, and the checksum a cursor synced from another database.
+    // One statement, so the rows and the cursor covering them are of the same moment.
+    const rows = await this.sql.query<{
+      body: string;
+      resumed: boolean;
+      cursor: string | null;
+    }>(
+      `with covered as (
+         select count(*) as n,
+           coalesce(count(*) = $4::bigint and $5 = (
+             select md5(entry::text) from log_entries where account_id = $1 and stream = $2 and seq = $3::bigint
+           ), false) as resumed
+         from log_entries where account_id = $1 and stream = $2 and seq <= $3::bigint
+       ), fresh as (
+         select '[' || coalesce(string_agg(entry::text, ',' order by seq), '') || ']' as body,
+           count(*) as n, max(seq) as last
+         from log_entries where account_id = $1 and stream = $2
+           and seq > (select case when resumed then $3::bigint else 0 end from covered)
+       )
+       select body, resumed,
+         case when fresh.n = 0 then case when resumed then $6 end
+         else last || ':' || (fresh.n + case when resumed then covered.n else 0 end) || ':' || (
+           select md5(entry::text) from log_entries where account_id = $1 and stream = $2 and seq = last
+         ) end as cursor
+       from covered, fresh`,
+      [
+        this.accountId,
+        stream,
+        seq ?? '0',
+        count ?? '0',
+        sum ?? '',
+        cursor ?? '',
+      ],
+    );
+
+    const row = rows[0]!;
+
+    return {
+      entries: JSON.parse(row.body) as T[],
+      resumed: row.resumed,
+      ...(row.cursor && {cursor: row.cursor}),
+    };
   }
 
   async streams(prefix: string): Promise<string[]> {
