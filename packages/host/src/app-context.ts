@@ -485,7 +485,7 @@ export class AppContext {
       this.threadRoutines?.removeThread(id);
       this.follows?.removeThread(id);
       this.commitTrackers.delete(id);
-      this.stops.delete(id);
+      this.stopTurn(id);
     };
 
     store.onCreated = (thread, source) =>
@@ -1083,17 +1083,19 @@ export class AppContext {
         // session has finished winding down the turn.
         setImmediate(() => {
           const meta = store.thread(threadId);
-          if (!meta || this.threads.running(threadId)) return;
+          if (!meta) return;
           const wasActive = store.activeThreadId === threadId;
 
           // It's there for more than that message.
           if (
             meta.pinned ||
+            meta.archivedAt ||
             this.bots.ofThread(threadId) ||
             this.isStartingTurn(threadId) ||
+            this.threads.running(threadId) ||
             this.queue.list(threadId).length
           ) {
-            // The window puts the message back in the box once the empty thread is shown.
+            // The window puts the message back in the box once the thread is shown without it.
             if (wasActive) void this.broadcastSession();
 
             return;
@@ -1819,8 +1821,7 @@ export class AppContext {
 
     if (!this.cloud.enabled) {
       for (const t of store.threads.filter(x => x.placement === 'cloud')) {
-        if (this.threads.running(t.id))
-          void this.threads.liveSession(t.id)?.cancel();
+        this.stopTurn(t.id);
         this.threads.stopJobs(t.id);
       }
 

@@ -308,11 +308,14 @@ export class AgentReviews {
       `Changed files (report findings on these only, with the path exactly as written):\n${paths.join('\n')}`,
     ].join('\n\n');
 
-    if (stop.aborted) return {...run, status: 'stopped'};
+    const stopped = {...run, status: 'stopped' as const};
+    if (stop.aborted) return stopped;
 
     try {
       await this.ctx.startTurn(thread.id, {text, attachments: []});
     } catch (err) {
+      // Its thread went to make place for a newer review.
+      if (stop.aborted) return stopped;
       this.removeReviewers(parentId);
       await this.update(parentId, prev => ({
         ...prev,

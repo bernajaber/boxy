@@ -442,6 +442,7 @@ export function threadHandlers(
 
       const stop = ctx.stopSignal(id);
       await claim(id);
+      if (stop.aborted) return;
       btwRuns.get(id)?.abort();
       btwRuns.delete(id);
       ctx.queue.clear(id);
@@ -472,7 +473,7 @@ export function threadHandlers(
         typed: true as const,
       };
 
-      if (ctx.gitQueue.holds(id)) ctx.queue.add(id, message);
+      if (ctx.gitQueue.holds(id) && !stop.aborted) ctx.queue.add(id, message);
       else await ctx.startTurn(id, message, undefined, stop);
 
       if (turns > 0) void topicTracker.onMessageSent(id, trimmed);
@@ -608,6 +609,7 @@ export function threadHandlers(
       const draftParentId = store.draftParentId;
       const draftGroupId = store.draftGroupId;
       const prepared = await prepareAttachments(attachments);
+      if (stop.aborted) return false;
       const created = !threadId;
       // Written together with the branch name when a new worktree needed one, so there is no title to fetch later.
       let modelTitle: string | null = null;
@@ -913,6 +915,7 @@ export function threadHandlers(
     async messageThread(threadId, {text, attachments, intent, typed}) {
       const stop = ctx.stopSignal(threadId);
       const prepared = await prepareAttachments(attachments);
+      if (stop.aborted) return false;
       if (!store.thread(threadId)) throw new Error('Thread not found.');
       if (ctx.threads.running(threadId))
         throw new Error('The agent is still working.');

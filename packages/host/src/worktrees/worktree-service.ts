@@ -1317,21 +1317,11 @@ export function worktreeService(ctx: AppContext) {
               undefined,
               m.g,
               m.copy,
-              {preferRemoteDefault: true},
+              {preferRemoteDefault: true, stop},
             );
           } catch (err) {
+            if (stop?.aborted) return null;
             throw placement === 'cloud' ? classifyCloudGitError(err) : err;
-          }
-
-          // Nothing has worked in it yet.
-          if (stop?.aborted) {
-            await wt.removeWorktrees(
-              repos,
-              {deleteBranch: true, force: true},
-              m.g,
-            );
-
-            return null;
           }
 
           store.addWorktree(projectId, {

@@ -280,7 +280,35 @@ test('Stop on a first message with another behind it puts it back in the box, an
   );
 });
 
-test('Stop while the new worktree of a first message is made puts it back in the box, and nothing runs', async t => {
+test('a first message that a waiting one replaces goes back in the box of its own thread', async t => {
+  const w = await openWindow(t);
+  const other = w.ctx.store.createThread(w.projectId, 'Other');
+  await w.say('one');
+  const threadId = w.state.session!.threadId!;
+  await settle(() =>
+    w.client.invoke('queueMessage', {
+      text: 'two',
+      attachments: [],
+      mode: 'queue',
+    }),
+  );
+
+  const [waiting] = w.ctx.queue.list(threadId);
+  await settle(() =>
+    w.client.invoke('queuedMessage', threadId, waiting!.id, 'send'),
+  );
+
+  await until(() => w.asked() === 2 && w.state.transcript.running);
+  await w.answer();
+  await until(() => !w.state.transcript.running);
+  assert.deepEqual(w.box, ['one']);
+  assert.deepEqual(w.said(), ['two']);
+  await settle(() => w.client.invoke('openThread', other.id));
+  await until(() => w.state.session?.threadId === other.id);
+  assert.deepEqual(w.box, ['one']);
+});
+
+test('Stop before the thread of a first message is made puts it back in the box, and nothing runs', async t => {
   const w = await openWindow(t);
   pickFreshWorktree(w.projectId, 'local', true);
   t.after(() => pickFreshWorktree(w.projectId, 'local', false));

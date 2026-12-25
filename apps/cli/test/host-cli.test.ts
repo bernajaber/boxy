@@ -853,6 +853,75 @@ test('loop answers ask_user questions at its prompt', async () => {
   assert.match(shown, /Going with SQLite\./);
 });
 
+/** A chat where the user types `lines`, one at each prompt; what it showed. */
+async function chatWith(client: HostClient, lines: string[]) {
+  const input = new PassThrough();
+  let shown = '';
+  const output = new Writable({
+    write(chunk, _enc, done) {
+      shown += String(chunk);
+      if (String(chunk).endsWith('› ') && lines.length)
+        setImmediate(() => input.write(`${lines.shift()}\n`));
+      done();
+    },
+  });
+
+  assert.equal(
+    await chat(client, parseCliArgs([], env, work), {input, output}),
+    0,
+  );
+
+  return shown;
+}
+
+test('boxy goes on after the user stops the first message before the agent did anything', async () => {
+  await script([{expect: 'second try', say: 'Here it is.'}]);
+  let stopped = false;
+  const off = booted.client.on('event', e => {
+    if (e.type !== 'turn.started' || stopped) return;
+    stopped = true;
+    // What Ctrl-C sends.
+    void booted.client.invoke('sendToThread', e.sessionId, {
+      type: 'session.cancel',
+    });
+  });
+
+  const shown = await chatWith(booted.client, [
+    'first try',
+    'second try',
+    '/exit',
+  ]);
+
+  off();
+  assert.match(shown, /Here it is\./);
+  assert.doesNotMatch(shown, /Error:/);
+});
+
+test('boxy goes back to its prompt when the user stops a message before it has started', async () => {
+  await script([{say: 'One.'}, {expect: 'third', say: 'Three.'}]);
+  let stopped = false;
+  const client: HostClient = {
+    ...booted.client,
+    on: booted.client.on.bind(booted.client),
+    invoke: ((name: string, ...args: unknown[]) => {
+      const sent = booted.client.invoke(name as never, ...(args as []));
+
+      if (name === 'messageThread' && !stopped) {
+        stopped = true;
+        void booted.client.invoke('sendToThread', args[0] as string, {
+          type: 'session.cancel',
+        });
+      }
+
+      return sent;
+    }) as HostClient['invoke'],
+  };
+
+  const shown = await chatWith(client, ['first', 'second', 'third', '/exit']);
+  assert.match(shown, /One\./);
+  assert.match(shown, /Three\./);
+});
+
 test('local one-shot uses bundled Bifrost rates, keeps cached prices and looks up an unknown route once', async t => {
   const local = globalThis.fetch;
   let attempts = 0;
