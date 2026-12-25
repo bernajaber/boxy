@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync, writeFileSync} from 'node:fs';
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import type {AddressInfo} from 'node:net';
 import {tmpdir} from 'node:os';
@@ -70,6 +70,7 @@ async function lostConnection(t: TestContext) {
     http.closeAllConnections();
     http.close();
     await service.close();
+    rmSync(dir, {recursive: true, force: true});
   });
 
   const [conn] = await service.connections();
