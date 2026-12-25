@@ -694,7 +694,6 @@ export function reduce(state: Transcript, action: Action): Transcript {
     case 'error':
       return {
         ...state,
-        running: false,
         items: append(state.items, {
           kind: 'notice',
           id: localId(),

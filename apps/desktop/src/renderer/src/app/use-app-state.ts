@@ -3,6 +3,7 @@ import type {
   MessageIntent,
   MessageWhileRunning,
 } from '@n8n-werk/protocol';
+import type {NewThreadPage} from '@n8n-werk/protocol/host-api/inputs';
 import type {
   AppSettings,
   BotQueuePauseReason,
@@ -32,6 +33,7 @@ import {
 } from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {showNotice} from '@/lib/notify';
+import {newThreadKey} from '@/lib/places';
 import {telemetry} from '@/lib/telemetry';
 
 import {runningTurnPrompt} from './running-turn-prompt';
@@ -50,9 +52,27 @@ const OPEN_FALLBACK_MS = 3000;
 export interface Restored {
   text: string;
   files: PendingAttachment[];
-  /** The thread it was written in, whose composer takes it once open; absent, the composer that's open now does. */
-  threadId?: string | null;
+  /** The thread or new thread's page it was written in, whose composer takes it once open; absent, the open one does. */
+  draftKey?: string | null;
 }
+
+/** The new thread's page a workspace has open, when it has no thread open. */
+const pageOf = (
+  ws: Workspace | null,
+  projectId = ws?.activeProjectId,
+): NewThreadPage | null =>
+  ws && projectId
+    ? {
+        projectId,
+        worktreeId: ws.activeWorktreeId,
+        placement: ws.activePlacement,
+        parentId: ws.activeDraftParentId ?? null,
+        groupId: ws.activeDraftGroupId,
+      }
+    : null;
+
+const pageKey = (p: NewThreadPage) =>
+  newThreadKey(p.projectId, p.worktreeId, p.placement, p.parentId, p.groupId);
 
 interface Callbacks {
   /** First settings load, e.g. to open settings when no model can run yet. */
@@ -166,9 +186,11 @@ export function useAppState(callbacks: Callbacks) {
     [],
   );
 
+  // By the session's project, as the composer's own key is: the workspace moves on a moment before the session does.
+  const page = session?.threadId ? null : pageOf(workspace, session?.projectId);
+  const openKey = page ? pageKey(page) : session?.threadId;
   const restored =
-    givenBack.find(m => !m.threadId || m.threadId === session?.threadId) ??
-    null;
+    givenBack.find(m => !m.draftKey || m.draftKey === openKey) ?? null;
 
   // A thread opened here and shown at once, while main switches to it and sends its session.
   const opening = useRef<{
@@ -988,10 +1010,10 @@ export function useAppState(callbacks: Callbacks) {
 
   /**
    * Sends a message. If the user stops it before a turn starts, the message is given back through `restored`; messages
-   * the app wrote (with an intent) are just dropped. With `threadId` it goes to that thread even if another one was
-   * opened since it was asked for, e.g. an agent commit that waited for git to stage its files. Resolves whether a
-   * turn started with it. `typed` is passed only by the composer, for text the user wrote there: never for a prompt
-   * the app wrote.
+   * the app wrote (with an intent) are just dropped. With `threadId` it goes to that thread, or with null to the new
+   * thread's page that's shown, even if another one was opened since it was asked for, e.g. an agent commit that waited
+   * for git to stage its files. Without, it goes to what the host has open. Resolves whether a turn started with it.
+   * `typed` is passed only by the composer, for text the user wrote there: never for a prompt the app wrote.
    */
   const send = useCallback(
     async (
@@ -1005,10 +1027,25 @@ export function useAppState(callbacks: Callbacks) {
       attemptRef.current = attempt;
       setSending(true);
 
-      const from = threadId ?? openThread.current;
+      const sentAt = Date.now();
+      const ws = lastWorkspace.current;
+      const thread = threadId === undefined ? openThread.current : threadId;
+      const page = thread ? null : pageOf(ws);
 
       const giveBack = () => {
-        if (!intent) putBack({text, files: attachments, threadId: from});
+        if (intent) return false;
+        // Refused once its thread was made and shown: it belongs there now, and no longer on the page.
+        const made =
+          page &&
+          lastWorkspace.current?.threads.find(
+            t =>
+              t.id === openThread.current &&
+              t.projectId === page.projectId &&
+              t.createdAt >= sentAt,
+          );
+
+        const draftKey = made?.id ?? (page ? pageKey(page) : thread);
+        putBack({text, files: attachments, draftKey});
 
         return false;
       };
@@ -1020,7 +1057,6 @@ export function useAppState(callbacks: Callbacks) {
         if (attempt.stopped) return giveBack();
 
         // A blank thread in the main checkout set to start in a new worktree asks the host to create it atomically on send.
-        const ws = lastWorkspace.current;
         const projectId = ws?.activeProjectId;
         const placement = ws?.activePlacement ?? 'local';
         const wantFresh = Boolean(
@@ -1035,17 +1071,14 @@ export function useAppState(callbacks: Callbacks) {
           freshWorktree(projectId, placement),
         );
 
-        const input = {
+        const started = await host.sendMessage({
+          ...(threadId !== undefined && {to: threadId ?? page ?? undefined}),
           text,
           attachments: inputs,
           ...(intent ? {intent} : {}),
           ...(wantFresh ? {freshWorktree: true} : {}),
           ...(typed && !intent ? {typed: true as const} : {}),
-        };
-
-        const started = await (threadId
-          ? host.messageThread(threadId, input)
-          : host.sendMessage(input));
+        });
 
         if (started && wantFresh && projectId) {
           clearFreshWorktree(projectId, placement);
@@ -1117,7 +1150,7 @@ export function useAppState(callbacks: Callbacks) {
         return true;
       } catch (err) {
         dispatch({type: 'error', text: ipcErrorMessage(err)});
-        if (!intent) putBack({text, files: attachments, threadId: target});
+        if (!intent) putBack({text, files: attachments, draftKey: target});
 
         return false;
       }

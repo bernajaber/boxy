@@ -962,7 +962,7 @@ export function App() {
         if (!busy || !threadId) {
           fixTexts.current.set(key, text);
 
-          return send(text, []);
+          return send(text, [], undefined, threadId);
         }
 
         const old = waiting(key);
@@ -1262,8 +1262,6 @@ export function App() {
     const started = startedFrom.current;
     if (!started || !threadId) return;
     startedFrom.current = null;
-    // Its message went out: the page is no longer a draft.
-    keptDrafts.drop(started.key);
     const thread = workspace?.threads.find(t => t.id === threadId);
 
     if (
@@ -2964,6 +2962,14 @@ export function App() {
       ? (subscriptionLabel(threadCredential) ?? undefined)
       : undefined;
 
+  // To the thread whose key failed, though another may be open by the time the new one works.
+  const resendLast = () => {
+    const last = transcript.items.findLast(item => item.kind === 'user');
+
+    if (last?.kind === 'user')
+      void send(last.text, [], last.intent, last.threadId);
+  };
+
   const desktopApi = localApi();
   const keyFix = threadModel
     ? {
@@ -2979,11 +2985,7 @@ export function App() {
                   ),
                 );
 
-                const last = transcript.items.findLast(
-                  item => item.kind === 'user',
-                );
-
-                if (last?.kind === 'user') void send(last.text, []);
+                resendLast();
               }
             : undefined,
         cancelSubscriptionReconnect:
@@ -2997,9 +2999,7 @@ export function App() {
         openCloudSettings: () => openSettings('cloud'),
         save: async (apiKey: string) => {
           setSettings(await host.testModelKey(threadModel.id, apiKey));
-          const last = transcript.items.findLast(item => item.kind === 'user');
-
-          if (last?.kind === 'user') void send(last.text, []);
+          resendLast();
         },
       }
     : undefined;
@@ -3507,7 +3507,13 @@ export function App() {
         onComposingChange={openBotOf ? undefined : setThreadComposing}
         attachments={attachments}
         onSend={(text, files, typed) =>
-          void send(withComments(text), files, undefined, undefined, typed)
+          void send(
+            withComments(text),
+            files,
+            undefined,
+            session.threadId,
+            typed,
+          )
         }
         // A blank thread has no turn to wait for, so only a real one queues.
         onQueue={
@@ -4735,7 +4741,7 @@ export function App() {
           mode === 'steer' ? 'steer' : 'queue',
         );
       } else {
-        await send(outgoing, []);
+        await send(outgoing, [], undefined, session.threadId);
       }
     },
     stopTurn: threadId => {
