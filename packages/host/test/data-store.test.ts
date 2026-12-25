@@ -477,6 +477,21 @@ test('a failed edit does not undo an order or a deletion that another copy saved
   assert.deepEqual(names(items()), ['b', 'a2']);
 });
 
+test('a record that was deleted and is added again is saved, though its first write fails', async t => {
+  const {backend, store, items} = await failingStore(t, 'a');
+  store.replace('items', []);
+  store.commit();
+  await store.flush();
+
+  backend.refuses = () => true;
+  items().push({id: 'a', name: 'again'});
+  store.commit();
+  await store.flush();
+  backend.refuses = () => false;
+  await store.flush();
+  assert.deepEqual(names(await backend.items()), ['again']);
+});
+
 test('a record saved over another copy gets a later revision than theirs', async t => {
   const {backend, store, items, tick} = await failingStore(t, 'a');
   const other = await DataStore.open(backend, specs);
