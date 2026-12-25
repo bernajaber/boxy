@@ -24,7 +24,8 @@ function formatNames(clients: readonly McpSignInClient[]): string {
 
 /**
  * Asks for the n8n sign-in file, which holds the Google, Slack and GitHub clients n8n made for its colleagues, for a
- * server that signs in with one. Once imported it says so, with a way to replace it.
+ * server that signs in with one. Once imported it says so, with a way to replace it. When n8n's own client works without
+ * the file, it offers to use another client instead.
  */
 export function SignInFileField({
   client,
@@ -41,6 +42,7 @@ export function SignInFileField({
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const imported = file.imported.includes(client);
+  const optional = file.available.includes(client);
 
   const read = async (chosen: File | undefined) => {
     if (!chosen) return;
@@ -76,7 +78,7 @@ export function SignInFileField({
           <CheckIcon size={15} />
         </span>
         <div className="min-w-0 flex-1">
-          <p className="truncate type-small text-ink">n8n sign-in file</p>
+          <p className="truncate type-small text-ink">Your OAuth client</p>
           <p className="truncate type-caption text-muted-ink">
             {formatNames(file.imported)} · saved on this computer
           </p>
@@ -117,10 +119,15 @@ export function SignInFileField({
           <KeyIcon size={15} />
         </span>
         <div className="min-w-0 flex-1">
-          <p className="type-small text-ink">n8n sign-in file</p>
+          <p className="type-small text-ink">
+            {optional ? 'Use your own OAuth client' : 'n8n sign-in file'}
+          </p>
           <p className="type-caption text-muted-ink">
-            Signs you in to GitHub, Slack and Google (Gmail, Drive, Calendar,
-            Docs, Sheets). Choose it or drop it here.
+            {!optional
+              ? 'Signs you in to GitHub, Slack and Google (Gmail, Drive, Calendar, Docs, Sheets). Choose it or drop it here.'
+              : client === 'google'
+                ? 'Optional. The JSON file of a desktop client from Google Cloud.'
+                : `Optional. A JSON file like {"${client}": {"client_id": "…", "client_secret": "…"}}.`}
           </p>
         </div>
         <Button

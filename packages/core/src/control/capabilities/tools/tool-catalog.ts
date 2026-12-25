@@ -38,6 +38,8 @@ export interface ToolNamespace extends CatalogEntry {
    * complete. Lookups and calls on it wait for it.
    */
   ready?: () => Promise<void>;
+  /** Why its tools aren't there, e.g. an MCP server that failed to start; undefined when nothing is wrong. */
+  problem?: () => string | undefined;
   /** Recheck discovery on lookup. Don't force every server to re-list on a global search. */
   refresh?: (targeted: boolean) => Promise<void>;
 }
@@ -175,6 +177,12 @@ A lookup that lists ${FULL_UP_TO} tools or fewer gives their full schemas. The f
         return fail('Pass a namespace, tool names, a query or a pattern.');
       }
 
+      const problems = scope.flatMap(ns =>
+        Object.keys(ns.tools).length ? [] : (ns.problem?.() ?? []),
+      );
+
+      if (problems.length === scope.length) return fail(problems.join('\n'));
+
       const found: {ns: ToolNamespace; name: string; tool: Tool}[] = [];
       const notes: string[] = [];
 
@@ -222,6 +230,8 @@ A lookup that lists ${FULL_UP_TO} tools or fewer gives their full schemas. The f
             `No tools match ${asked.join(' and ')} in ${scope.map(ns => ns.name).join(', ')}.`,
           );
       }
+
+      if (found.length === 0) notes.push(...problems);
 
       const full = Boolean(tools?.length) || found.length <= FULL_UP_TO;
       const sections: string[] = [];
@@ -298,7 +308,8 @@ A lookup that lists ${FULL_UP_TO} tools or fewer gives their full schemas. The f
         error: `No namespace "${namespace}" in the catalog. Namespaces: ${namespaceList()}`,
       };
     const name = findName(ns, tool);
-    if (!name) return {ok: false, error: missingTool([ns], tool)};
+    if (!name)
+      return {ok: false, error: ns.problem?.() ?? missingTool([ns], tool)};
     const def = ns.tools[name]!;
     const raw = parseArgs(rawArgs);
 

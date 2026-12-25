@@ -164,6 +164,7 @@ export function WorkspaceMcpSection({
             if (!entries.some(e => e.name === editing.name))
               await send({type: 'mcp.remove', name: editing.name});
           }}
+          taken={view.servers.map(s => s.name)}
         />
       )}
 

@@ -339,7 +339,7 @@ export function ToolsStep({
   const discovery = useN8nDiscovery();
   const [expandedId, expand] = useState<string | null>(null);
 
-  const importedClients = useMemo(
+  const availableClients = useMemo(
     () => new Set(view?.clients ?? []),
     [view?.clients],
   );
@@ -443,10 +443,12 @@ export function ToolsStep({
     setError(null);
     const missingClient =
       !skipClientCheck &&
-      Boolean(entry.client && !importedClients.has(entry.client));
+      Boolean(entry.client && !availableClients.has(entry.client));
 
     const missingSecrets = missingSecretsFor(entry);
-    const needsNotice = !acknowledgedNotice && isN8nOnlyClient(entry.client);
+    const needsNotice =
+      !acknowledgedNotice &&
+      isN8nOnlyClient(entry.client, view?.importedClients);
 
     if (
       missingClient ||
@@ -492,12 +494,12 @@ export function ToolsStep({
     setError(null);
     const missingClient =
       !skipClientCheck &&
-      Boolean(entry.client && !importedClients.has(entry.client));
+      Boolean(entry.client && !availableClients.has(entry.client));
 
     if (
       missingClient ||
       (!acknowledgedNotice &&
-        isN8nOnlyClient(entry.client) &&
+        isN8nOnlyClient(entry.client, view?.importedClients) &&
         expandedId !== entry.id)
     ) {
       expand(entry.id);
@@ -518,7 +520,8 @@ export function ToolsStep({
   };
 
   const makeSignInFile = (entry: McpCatalogEntry): SignInFile => ({
-    imported: view?.clients ?? [],
+    available: view?.clients ?? [],
+    imported: view?.importedClients ?? [],
     import: async (raw: string) => {
       await onImportSignInFile(raw);
 
@@ -547,8 +550,12 @@ export function ToolsStep({
     const isConnected = status?.state === 'connected';
     const isExpanded = expandedId === entry.id;
     const missingClient = Boolean(
-      entry.client && !importedClients.has(entry.client),
+      entry.client && !availableClients.has(entry.client),
     );
+
+    const n8nOnly = isN8nOnlyClient(entry.client, view?.importedClients)
+      ? entry.client
+      : undefined;
 
     const missingSecrets = missingSecretsFor(entry);
     const needsForm = missingSecrets.length > 0 || Boolean(entry.tokenAuth);
@@ -566,9 +573,7 @@ export function ToolsStep({
                 <span className="truncate text-[13px] font-medium text-ink">
                   {entry.name}
                 </span>
-                {isN8nOnlyClient(entry.client) && (
-                  <N8nOnlyBadge client={entry.client} />
-                )}
+                {n8nOnly && <N8nOnlyBadge client={n8nOnly} />}
               </div>
               <div className="truncate text-[12px] text-muted-soft">
                 {entry.client === 'github' &&
@@ -619,29 +624,26 @@ export function ToolsStep({
           </p>
         )}
 
-        {isExpanded && missingClient && entry.client && (
-          <div className="mt-2.5 rounded-lg border border-hairline-soft bg-surface-card/60 p-3 sm:ml-10">
+        {isExpanded && entry.client && (missingClient || n8nOnly) && (
+          <div className="mt-2.5 flex flex-col gap-2 sm:ml-10">
+            {n8nOnly && !missingClient && (
+              <N8nOnlyNotice
+                client={n8nOnly}
+                actionLabel="Continue to sign in"
+                disabled={isPending || Boolean(pendingId)}
+                onAction={() => {
+                  if (status?.state === 'needs-auth') {
+                    void signInEntry(entry, {acknowledgedNotice: true});
+                  } else {
+                    void connectEntry(entry, {acknowledgedNotice: true});
+                  }
+                }}
+              />
+            )}
             <SignInFileField
               client={entry.client}
               file={makeSignInFile(entry)}
               disabled={Boolean(pendingId)}
-            />
-          </div>
-        )}
-
-        {isExpanded && !missingClient && isN8nOnlyClient(entry.client) && (
-          <div className="mt-2.5 sm:ml-10">
-            <N8nOnlyNotice
-              client={entry.client}
-              actionLabel="Continue to sign in"
-              disabled={isPending || Boolean(pendingId)}
-              onAction={() => {
-                if (status?.state === 'needs-auth') {
-                  void signInEntry(entry, {acknowledgedNotice: true});
-                } else {
-                  void connectEntry(entry, {acknowledgedNotice: true});
-                }
-              }}
             />
           </div>
         )}

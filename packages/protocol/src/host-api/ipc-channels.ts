@@ -387,6 +387,7 @@ export const pushChannels = {
   threadSpendChanged: 'usage:thread-spend-changed',
   reviewChanged: 'review:changed',
   gitJobFinished: 'worktree:git-job-finished',
+  worktreesKept: 'worktree:kept',
   settingsChanged: 'settings:changed',
   mcpChanged: 'mcp:changed',
   filesChanged: 'file:changed',

@@ -4,6 +4,7 @@ import {z} from 'zod';
 
 import {isToolOutput} from '../../../execution/tool-output.ts';
 import {toolFromDef, fail, ok} from './define-tool.ts';
+import {incompleteNote, ripgrep} from './ripgrep.ts';
 
 const MAX_CONTEXT = 20;
 
@@ -96,6 +97,7 @@ export const search = toolFromDef({
     if (glob) args.push('-g', glob);
     const multi = sandbox.mounts.length > 1;
     let stdout = '';
+    const skipped: string[] = [];
     // A saved tool output, outside the workspace, is searched where it is.
     const targets = (await isToolOutput(p, sandbox.toolOutputFiles))
       ? [{cwd: path.dirname(p), target: path.basename(p), name: ''}]
@@ -106,10 +108,10 @@ export const search = toolFromDef({
         }));
 
     for (const {cwd, target, name} of targets) {
-      let r: Awaited<ReturnType<typeof sandbox.run>>;
+      let r: Awaited<ReturnType<typeof ripgrep>>;
 
       try {
-        r = await sandbox.run('rg', [...args, '-e', pattern, target], {
+        r = await ripgrep(sandbox, [...args, '-e', pattern, target], {
           cwd,
           signal,
         });
@@ -120,17 +122,11 @@ export const search = toolFromDef({
         return fail(e.stderr?.trim() || String(err));
       }
 
-      // rg exits 1 when nothing matches.
-      if (r.exitCode === 1) continue;
-
       // ripgrep ran but reported a problem, such as a missing path: that's the search's result, not a failed call.
-      if (r.exitCode !== 0) {
-        const message =
-          r.stderr.trim() || `ripgrep exited with code ${r.exitCode}`;
+      if (r.error) return ok(`Error: ${r.error}`, r.error);
 
-        return ok(`Error: ${message}`, message);
-      }
-
+      const prefix = multi && name ? `${name}/` : '';
+      for (const s of r.skipped) skipped.push(prefix + s);
       stdout +=
         multi && name
           ? r.stdout.replace(/^(?!--$)(?:\.\/)?(?=.)/gm, `${name}/`)
@@ -138,7 +134,12 @@ export const search = toolFromDef({
     }
 
     const label = literal ? `"${pattern}"` : `/${pattern}/`;
-    if (!stdout) return ok('(no matches)', `No matches for ${label}`);
+    const headers = skipped.length ? [incompleteNote(skipped)] : [];
+    if (!stdout)
+      return ok(
+        [...headers, '(no matches)'].join('\n'),
+        `No matches for ${label}`,
+      );
 
     const {text, count, truncated} = limitResults(
       stdout,
@@ -150,7 +151,6 @@ export const search = toolFromDef({
       ? `Found ${count} matching file${count === 1 ? '' : 's'} for ${label}`
       : `Found ${count} match${count === 1 ? '' : 'es'} for ${label}`;
 
-    const headers: string[] = [];
     if (context !== undefined && context > MAX_CONTEXT)
       headers.push(`[Clamped context from ${context} to ${MAX_CONTEXT}.]`);
     if (truncated)
