@@ -51,6 +51,7 @@ import {
   forkAndHead,
   forkAndHeadBatch,
   headAndIndex,
+  headId,
   headTexts,
   indexedFiles,
   mergeBase,
@@ -127,20 +128,14 @@ export class LocalThreadGit implements ThreadGit {
     message: string,
     choice: SharedChoice,
   ): Promise<GitState> {
-    const byRoot = plan(
-      this.folders,
-      paths,
-      await this.sharedDetail(paths),
-      choice,
-    );
-
     let committed = false;
 
-    for (const [root, files] of byRoot) {
+    for (const [root, files] of plan(this.folders, paths, [], 'all')) {
       if (!(await isRepo(root))) continue;
+      const own = files.map(f => f.path);
       if (
         await this.thread.locks.repo(root, () =>
-          commitFiles(root, files, message),
+          this.commitIn(root, own, message, choice),
         )
       )
         committed = true;
@@ -187,9 +182,10 @@ export class LocalThreadGit implements ThreadGit {
     const staged: string[] = [];
 
     for (const [root, files] of repos) {
+      const own = files.map(f => f.path);
       staged.push(
         ...(await this.thread.locks.repo(root, () =>
-          stageFiles(root, files, others),
+          this.stageIn(root, own, choice, others),
         )),
       );
     }
@@ -532,6 +528,51 @@ export class LocalThreadGit implements ThreadGit {
     }
 
     return out;
+  }
+
+  /**
+   * Commits the thread's files in one repository. They are planned with its lock held, as part of a shared file is made
+   * from HEAD, and again when an agent or a terminal, which don't take the lock, moved HEAD meanwhile.
+   */
+  private async commitIn(
+    root: string,
+    paths: string[],
+    message: string,
+    choice: SharedChoice,
+  ): Promise<boolean> {
+    for (;;) {
+      const base = await headId(root);
+      const files = await this.planIn(root, paths, choice);
+      if (files.length === 0) return false;
+      const committed = await commitFiles(root, files, message, base);
+      if (committed !== null) return committed;
+    }
+  }
+
+  /** Stages the thread's files in one repository for the agent, planned as `commitIn` does. */
+  private async stageIn(
+    root: string,
+    paths: string[],
+    choice: SharedChoice,
+    others: 'include' | 'unstage' | undefined,
+  ): Promise<string[]> {
+    for (;;) {
+      const base = await headId(root);
+      const files = await this.planIn(root, paths, choice);
+      if (files.length === 0) return [];
+      const staged = await stageFiles(root, files, others);
+      if ((await headId(root)) === base) return staged;
+      await unstageFiles(
+        root,
+        files.map(f => f.rel),
+      );
+    }
+  }
+
+  private async planIn(root: string, paths: string[], choice: SharedChoice) {
+    const shared = await this.sharedDetail(paths);
+
+    return plan(this.folders, paths, shared, choice).get(root) ?? [];
   }
 
   /** The thread's files that other threads working in the same checkout changed too. */
