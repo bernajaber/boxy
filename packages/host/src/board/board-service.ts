@@ -277,9 +277,10 @@ async function createBoardWorktree(
   placement: 'local' | 'cloud',
 ): Promise<StoredWorktree | null> {
   const {machineFor, exclusive} = worktreePlaces(ctx);
+  const m = machineFor(project.id, placement);
+  await wt.fetchForNewWorktree(await m.roots(), m.g);
 
   return exclusive(project.id, placement, async () => {
-    const m = machineFor(project.id, placement);
     const roots = await m.roots();
     if (roots.length === 0) return null;
 
@@ -292,7 +293,6 @@ async function createBoardWorktree(
     );
 
     const id = randomUUID();
-    await wt.fetchDefaultBranches(roots, m.g);
     const repos = await wt.createWorktrees(
       roots,
       m.placeFor(id, branch),

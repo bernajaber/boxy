@@ -1,4 +1,5 @@
 import {basename, dirname, join} from 'node:path';
+import {setTimeout as wait} from 'node:timers/promises';
 
 import {GIT_FAILED, HostError} from '@n8n-werk/protocol/host-api/errors';
 import type {
@@ -103,6 +104,24 @@ export async function fetchDefaultBranches(
   );
 }
 
+/** After this, a new worktree waits no longer for `origin`, and nothing else waits for that fetch. */
+const FETCH_WAIT_MS = 10_000;
+
+/**
+ * `fetchDefaultBranches` for a worktree about to be made. Resolves with false when `origin` takes too long: the
+ * worktree then starts from what was last fetched. For before the project's lock is taken, so that a silent `origin`
+ * doesn't hold up other git work there.
+ */
+export function fetchForNewWorktree(
+  roots: string[],
+  g: Git = localRepos,
+): Promise<boolean> {
+  return Promise.race([
+    fetchDefaultBranches(roots, g).then(() => true),
+    wait(FETCH_WAIT_MS, false, {ref: false}),
+  ]);
+}
+
 /**
  * Quietly fetches specific remote branches (`origin/<branch>`) from `origin` so worktree syncs pick up new commits
  * on non-default base branches too. Never prompts and never throws when offline or when no `origin` exists.
@@ -125,7 +144,10 @@ export async function fetchRemoteBranches(
 }
 
 /** Fetches under way, per machine, by repository (its shared git folder) and branch. */
-const fetching = new WeakMap<Git, Map<string, Promise<void>>>();
+const fetching = new WeakMap<
+  Git,
+  Map<string, {since: number; done: Promise<void>}>
+>();
 
 /**
  * Fetches a branch from `origin`, or joins the fetch of it already running for the same repository. Every checkout of
@@ -147,20 +169,24 @@ async function sharedFetch(
   if (!inFlight) fetching.set(g, (inFlight = new Map()));
 
   const running = inFlight.get(key);
-  if (running) return running;
+  // One that takes long may be stuck on a connection that is gone, e.g. since the computer slept.
+  if (running && Date.now() - running.since < FETCH_WAIT_MS)
+    return running.done;
 
-  const fetch = g
+  const done = g
     .git(root, ['fetch', '-q', 'origin', branch], {GIT_TERMINAL_PROMPT: '0'})
     // Offline or no `origin`: nothing to do, as before.
     .then(
       () => {},
       () => {},
     )
-    .finally(() => inFlight.delete(key));
+    .finally(() => {
+      if (inFlight.get(key)?.done === done) inFlight.delete(key);
+    });
 
-  inFlight.set(key, fetch);
+  inFlight.set(key, {since: Date.now(), done});
 
-  return fetch;
+  return done;
 }
 
 /**
