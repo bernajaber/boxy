@@ -57,7 +57,15 @@ let activeGit = 0;
 const highGitWaiters: (() => void)[] = [];
 const normalGitWaiters: (() => void)[] = [];
 
+const inOneGitSlot = new AsyncLocalStorage<true>();
+
+/** Runs `work` in one slot, which the git commands it runs, one after the other, share without waiting in between. */
+export function withOneGitSlot<T>(work: () => Promise<T>): Promise<T> {
+  return withGitSlot(() => inOneGitSlot.run(true, work));
+}
+
 export async function withGitSlot<T>(work: () => Promise<T>): Promise<T> {
+  if (inOneGitSlot.getStore()) return work();
   const high = gitPriority.getStore() === 'high';
   const limit = high
     ? MAX_CONCURRENT_GIT + HIGH_PRIORITY_EXTRA
