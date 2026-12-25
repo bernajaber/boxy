@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import {chmodSync, mkdtempSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {test} from 'node:test';
 
 import type {Batch} from '../src/data/backend.ts';
 import {DataStore} from '../src/data/data-store.ts';
 import {MemoryBackend} from '../src/data/memory-backend.ts';
 import {RevConflict} from '../src/data/record.ts';
+import {WorkspaceFile} from '../src/stores/workspace/workspace-file.ts';
 
 interface Item {
   id: string;
@@ -409,4 +413,96 @@ test('a record the backend always refuses does not hold up the others', async t 
     ((await backend.load('items')) as Item[]).map(i => i.id).sort(),
     ['later', 'same-batch'],
   );
+});
+
+test('a retry stops early when the backend is down, and starts elsewhere the next time', async t => {
+  t.mock.method(console, 'error', () => {});
+  const tried: string[] = [];
+
+  class DownBackend extends MemoryBackend {
+    down = false;
+
+    override async write(batch: Batch): Promise<void> {
+      const ids = batch.items!.put.map(r => (r as Item).id);
+
+      if (this.down) {
+        tried.push(ids.join());
+        throw new Error('down');
+      }
+
+      await super.write(batch);
+    }
+  }
+
+  const backend = new DownBackend();
+  const store = await DataStore.open(backend, specs);
+  backend.down = true;
+  for (const id of ['a', 'b', 'c', 'd', 'e'])
+    store.records<Item>('items').push({id, name: id});
+  store.commit();
+  await store.flush();
+  await store.flush();
+  assert.deepEqual(tried, ['a,b,c,d,e', 'a', 'b', 'c', 'd']);
+
+  backend.down = false;
+  await store.flush();
+  assert.deepEqual(
+    ((await backend.load('items')) as Item[]).map(i => i.id),
+    ['a', 'b', 'c', 'd', 'e'],
+    'in their own order, not the order they were saved in',
+  );
+});
+
+test('a failed change to a record without a revision does not replace a newer one', async t => {
+  t.mock.method(console, 'error', () => {});
+  const backend = new FailingBackend({
+    items: [{id: 'old', name: 'O'} as Item, {id: 'gone', name: 'G'} as Item],
+  });
+
+  const store = await DataStore.open(backend, specs);
+  store.replace('items', [{id: 'old', name: 'mine'}]);
+  backend.failures = Infinity;
+  store.commit();
+  await store.flush();
+  await store.reload('items');
+  assert.deepEqual(
+    store.records<Item>('items').map(i => i.name),
+    ['mine'],
+    'the edit and the deletion both survive a reload',
+  );
+
+  await MemoryBackend.prototype.write.call(backend, {
+    items: {put: [{id: 'old', name: 'theirs', rev: 1}], delete: []},
+  });
+
+  backend.failures = 0;
+  await store.flush();
+  assert.deepEqual(
+    ((await backend.load('items')) as Item[]).map(i => i.name),
+    ['theirs'],
+  );
+});
+
+test('workspace.json is not read back as saved when its write failed', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'loop-workspace-file-'));
+
+  try {
+    const file = new WorkspaceFile(dir);
+    const put = (id: string) =>
+      file.write({
+        projects: {put: [{id, name: id, sources: [], rev: 1}], delete: []},
+      });
+
+    await put('saved');
+    chmodSync(dir, 0o500);
+    await assert.rejects(put('lost'));
+    chmodSync(dir, 0o700);
+    assert.deepEqual(
+      (await file.load('projects')).map(p => (p as Item).id),
+      ['saved'],
+    );
+  } finally {
+    chmodSync(dir, 0o700);
+    rmSync(dir, {recursive: true, force: true});
+  }
 });
