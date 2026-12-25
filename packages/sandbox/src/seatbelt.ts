@@ -116,19 +116,22 @@ function seatbeltProfile(
   const home = process.env.HOME;
 
   // Package managers and build tools write to these caches. Include them even when they don't exist yet on disk so a
-  // tool's first run can create its cache directory instead of failing inside Seatbelt.
+  // tool's first run can create its cache directory instead of failing inside Seatbelt. Only caches, so a first run
+  // that has to make the folder around one needs approval: the folders of Cargo, pnpm and Yarn also hold programs and
+  // settings that the user's own shell runs.
   if (home) {
     const dirs = [
       '.cache',
       '.npm',
       '.pnpm-store',
-      '.local/share/pnpm',
-      'Library/pnpm',
+      '.local/share/pnpm/store',
+      'Library/pnpm/store',
       'Library/Caches',
       'Library/Application Support/turborepo',
-      '.yarn',
+      '.yarn/berry',
       '.bun/install/cache',
-      '.cargo',
+      '.cargo/registry',
+      '.cargo/git',
       '.rustup/tmp',
       '.gradle/caches',
       '.m2/repository',
