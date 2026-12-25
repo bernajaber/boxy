@@ -36,6 +36,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import {Input} from '@/components/ui/input';
 import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
+import {followCatalog} from '@/lib/catalog';
 import {host, local} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {capitalize, formatTokens, matchesModelSearch} from '@/lib/model-format';
@@ -137,13 +138,16 @@ export function ProviderPage({
       };
     }
 
-    void host.getCatalog().then(all => {
-      if (!cancelled)
-        setCatalog(all.find(p => p.id === c.providerId)?.models ?? []);
+    const unfollow = followCatalog(() => {
+      void host.getCatalog().then(all => {
+        if (!cancelled)
+          setCatalog(all.find(p => p.id === c.providerId)?.models ?? []);
+      });
     });
 
     return () => {
       cancelled = true;
+      unfollow();
     };
   }, [
     c.id,

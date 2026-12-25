@@ -47,6 +47,7 @@ import {
 import {Input} from '@/components/ui/input';
 import {Popover, PopoverContent, PopoverTrigger} from '@/components/ui/popover';
 import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
+import {followCatalog} from '@/lib/catalog';
 import {host} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {
@@ -567,15 +568,18 @@ export function ModelsTab({
 
   useEffect(() => {
     let cancelled = false;
-    host
-      .getProviders()
-      .then(list => {
-        if (!cancelled) setProviders(list);
-      })
-      .catch(() => {});
+    const unfollow = followCatalog(() => {
+      host
+        .getProviders()
+        .then(list => {
+          if (!cancelled) setProviders(list);
+        })
+        .catch(() => {});
+    });
 
     return () => {
       cancelled = true;
+      unfollow();
     };
   }, []);
 

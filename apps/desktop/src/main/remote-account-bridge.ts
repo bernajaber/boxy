@@ -43,6 +43,7 @@ export class RemoteAccountBridge {
           .then(s => this.broadcast('settingsChanged', s))
           .catch(() => {});
 
+        this.broadcast('catalogChanged', undefined);
         this.broadcast('mcpChanged', undefined);
         this.broadcast('botsChanged', undefined);
       },

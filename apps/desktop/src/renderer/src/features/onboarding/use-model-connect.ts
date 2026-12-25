@@ -7,6 +7,7 @@ import type {
 } from '@n8n-werk/protocol/host-api/types';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 
+import {followCatalog} from '@/lib/catalog';
 import {host, local} from '@/lib/host';
 import {ipcError} from '@/lib/ipc-error';
 import {capitalize} from '@/lib/model-format';
@@ -91,6 +92,16 @@ interface Connection {
   connectedAccount: ClaudeSessionInfo | null;
 }
 
+/** A provider's models to pick a default from. The pick is saved, so a newer catalog on its way is waited for. */
+async function newestModels(
+  provider: ProviderId,
+): Promise<CatalogModelSummary[]> {
+  // An older host has no such call; its `getCatalog` waits by itself.
+  await host.waitForCatalog().catch(() => {});
+
+  return (await host.getCatalog()).find(p => p.id === provider)?.models ?? [];
+}
+
 const providerRow = (p: ProviderSummary): ProviderRow => ({
   id: p.id,
   name: p.name,
@@ -171,12 +182,14 @@ export function useModelConnect({
   useEffect(() => {
     let active = true;
 
-    void host
-      .getProviders()
-      .then(list => {
-        if (active) setCatalogProviders(list);
-      })
-      .catch(() => {});
+    const unfollow = followCatalog(() => {
+      void host
+        .getProviders()
+        .then(list => {
+          if (active) setCatalogProviders(list);
+        })
+        .catch(() => {});
+    });
 
     const desktopApi = local();
 
@@ -199,6 +212,7 @@ export function useModelConnect({
 
     return () => {
       active = false;
+      unfollow();
     };
   }, []);
 
@@ -536,9 +550,7 @@ export function useModelConnect({
         }
 
         if (models.length === 0) {
-          models =
-            (await host.getCatalog()).find(p => p.id === provider)?.models ??
-            [];
+          models = await newestModels(provider);
         }
 
         if (!mountedRef.current || attemptRef.current !== attempt) return;
@@ -654,8 +666,7 @@ export function useModelConnect({
       const models =
         provider === BIFROST
           ? await host.discoverCredentialModels(credential.id)
-          : ((await host.getCatalog()).find(p => p.id === provider)?.models ??
-            []);
+          : await newestModels(provider);
 
       if (!mountedRef.current || attemptRef.current !== attempt) return;
 

@@ -490,6 +490,10 @@ export interface LoadCatalogOptions {
   offline?: boolean;
   /** Ignore a fresh cache and fetch from models.dev now. */
   force?: boolean;
+  /** Called before going to models.dev, with the cached catalog if there is one, however old. */
+  onFetch?: (cached: Catalog | undefined) => void;
+  /** Called when models.dev gave a new catalog, before it's returned. */
+  onFetched?: () => void;
   timeoutMs?: number;
 }
 
@@ -550,6 +554,10 @@ export async function loadCatalog(
     return cached;
 
   if (!offline) {
+    opts.onFetch?.(
+      cached && Object.keys(cached).length > 0 ? cached : undefined,
+    );
+
     try {
       const res = await doFetch(CATALOG_URL, {
         signal: AbortSignal.timeout(timeoutMs),
@@ -568,6 +576,8 @@ export async function loadCatalog(
             JSON.stringify({[TRIMMED]: parsed, version: PARSE_VERSION}),
           );
         }
+
+        opts.onFetched?.();
 
         return parsed;
       }

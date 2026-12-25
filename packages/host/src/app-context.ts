@@ -168,6 +168,8 @@ export class AppContext {
   catalog: Catalog = snapshotCatalog();
   /** In-flight catalog refresh, shared by concurrent callers. */
   private catalogRefresh: Promise<Catalog> | null = null;
+  /** Settles once `catalog` holds what the cache file had, without waiting for models.dev. */
+  private catalogRead: Promise<void> | null = null;
   /** Whether this host refreshes models.dev in the background, on-demand for unpriced models, or never. */
   catalogPolicy: 'background' | 'on-demand' | 'offline' = 'background';
   /** Tracks whether an on-demand catalog lookup has already run in this host. */
@@ -1640,24 +1642,60 @@ export class AppContext {
       return Promise.resolve(this.catalog);
     if (this.catalogRefresh && !opts.force) return this.catalogRefresh;
 
+    let read!: () => void;
+    let fetched = false;
+
+    const reading = new Promise<void>(resolve => {
+      read = resolve;
+    });
+
+    this.catalogRead ??= reading;
+
+    const apply = (c: Catalog) => {
+      this.catalog = c;
+      this.settings.setCatalog(c);
+    };
+
     const run = loadCatalog({
       cacheFile: this.catalogFile,
       force: opts.force,
+      onFetch: cached => {
+        if (cached) apply(cached);
+        read();
+      },
+      onFetched: () => {
+        fetched = true;
+      },
     }).then(c => {
-      this.catalog = c;
-      this.settings.setCatalog(c);
+      apply(c);
+      if (fetched) this.events.push('catalogChanged', null);
       if (opts.force) this.broadcastSettings();
 
       return c;
     });
 
     const tracked = run.finally(() => {
+      read();
       if (this.catalogRefresh === tracked) this.catalogRefresh = null;
     });
 
     this.catalogRefresh = tracked;
 
     return tracked;
+  }
+
+  /**
+   * Readies `catalog` for a list on screen: the newest this device has, without waiting for models.dev. When it's due a
+   * refresh, that runs in the background and `catalogChanged` follows.
+   */
+  async catalogForView(): Promise<void> {
+    await this.catalogRead;
+    this.refreshModelsForView?.();
+  }
+
+  /** Waits for a refresh that's under way, for what saves catalog data rather than showing it. */
+  async catalogSettled(): Promise<void> {
+    await this.catalogRefresh;
   }
 
   workspace(): Workspace {
@@ -1839,6 +1877,8 @@ export class AppContext {
 
   /** Looks for new models if the last look was too long ago; set by a host that refreshes them in the background. */
   refreshModelsIfDue?: () => void;
+  /** The same for a list of providers or models that's on screen, which waits less after a failure. */
+  refreshModelsForView?: () => void;
 
   /** The computer woke up: timers stood still while it slept. */
   resume(): void {

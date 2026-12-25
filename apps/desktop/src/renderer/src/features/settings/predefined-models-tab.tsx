@@ -19,6 +19,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import {followCatalog} from '@/lib/catalog';
 import {host} from '@/lib/host';
 import {formatTokens, reasoningSummary} from '@/lib/model-format';
 import {cn} from '@/lib/utils';
@@ -46,32 +47,36 @@ export function PredefinedTab({
   /** "" connects to the provider's first matching credential, if it has one. */
   const [credentialId, setCredentialId] = useState(defaultCredentialId ?? '');
 
-  useEffect(() => {
-    void host.getCatalog().then(c => {
-      const endpoint = credentials.find(
-        cred => cred.id === defaultCredentialId,
-      );
+  useEffect(
+    () =>
+      followCatalog(() => {
+        void host.getCatalog().then(c => {
+          const endpoint = credentials.find(
+            cred => cred.id === defaultCredentialId,
+          );
 
-      if (endpoint?.providerId === 'custom')
-        c = c.filter(p => p.adapter === endpoint.adapter);
-      setCatalog(c);
-      setProviderId(current => {
-        if (current) return current;
-        const preferred = credentials.find(
-          cred => cred.id === defaultCredentialId,
-        );
+          if (endpoint?.providerId === 'custom')
+            c = c.filter(p => p.adapter === endpoint.adapter);
+          setCatalog(c);
+          setProviderId(current => {
+            if (current) return current;
+            const preferred = credentials.find(
+              cred => cred.id === defaultCredentialId,
+            );
 
-        if (preferred) {
-          const exact = c.find(p => p.id === preferred.providerId);
-          if (exact) return exact.id;
-          const byAdapter = c.find(p => p.adapter === preferred.adapter);
-          if (byAdapter) return byAdapter.id;
-        }
+            if (preferred) {
+              const exact = c.find(p => p.id === preferred.providerId);
+              if (exact) return exact.id;
+              const byAdapter = c.find(p => p.adapter === preferred.adapter);
+              if (byAdapter) return byAdapter.id;
+            }
 
-        return c[0]?.id || '';
-      });
-    });
-  }, [credentials, defaultCredentialId]);
+            return c[0]?.id || '';
+          });
+        });
+      }),
+    [credentials, defaultCredentialId],
+  );
 
   const provider = catalog?.find(p => p.id === providerId);
   const providerCredentials = useMemo(() => {

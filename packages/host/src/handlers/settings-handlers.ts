@@ -37,6 +37,7 @@ type SettingsHandlers = Pick<
   | 'updateSettings'
   | 'getCatalog'
   | 'refreshCatalog'
+  | 'waitForCatalog'
   | 'getProviders'
   | 'addCredential'
   | 'updateCredential'
@@ -63,6 +64,8 @@ export function settingsHandlers(
       | 'env'
       | 'syncFromDisk'
       | 'refreshCatalog'
+      | 'catalogForView'
+      | 'catalogSettled'
       | 'cloudChanged'
       | 'broadcastWorkspace'
     > &
@@ -257,7 +260,7 @@ export function settingsHandlers(
 
     // Preset providers, plus any provider the user has a credential for, can have models added from the catalog.
     async getCatalog() {
-      await ctx.refreshCatalog();
+      await ctx.catalogForView();
 
       return catalogList();
     },
@@ -268,8 +271,13 @@ export function settingsHandlers(
       return catalogList();
     },
 
+    async waitForCatalog() {
+      await ctx.catalogForView();
+      await ctx.catalogSettled();
+    },
+
     async getProviders() {
-      await ctx.refreshCatalog();
+      await ctx.catalogForView();
 
       return listProviders(ctx.catalog).map(
         ({id, name, adapter, baseURL, env}) => ({
@@ -681,7 +689,12 @@ export function settingsHandlers(
 
       return publicSettings();
     },
-    addModels: models => apply({type: 'settings.addModels', models}),
+    async addModels(models) {
+      // A catalog model's limits are saved with it, so they come from the newest catalog when one is on its way.
+      if (models.some(m => m.kind === 'catalog')) await ctx.catalogSettled();
+
+      return apply({type: 'settings.addModels', models});
+    },
     updateModel: (modelId, update) =>
       apply({type: 'settings.updateModel', modelId, update}),
     removeModel: modelId => apply({type: 'settings.removeModel', modelId}),

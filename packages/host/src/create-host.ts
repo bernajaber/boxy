@@ -242,6 +242,8 @@ export function isExpectedRpcError(err: unknown): boolean {
 }
 
 const CATALOG_RETRY_MS = 5 * 60 * 1000;
+/** The same when a list of providers or models is opened: soon, as someone is looking at it, but not on every open. */
+const CATALOG_VIEW_RETRY_MS = 30 * 1000;
 
 /**
  * Builds a host on `env`: stores, live threads, and handlers for every portable call of the host API. It needs nothing
@@ -309,6 +311,7 @@ export async function createHost({
   };
 
   let catalogTimer: ReturnType<typeof setInterval> | null = null;
+  let viewRetry: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
 
   if (catalogPolicy === 'background') {
@@ -316,14 +319,14 @@ export async function createHost({
     let triedAt = 0;
     let refreshing = false;
 
-    const runCatalogRefresh = (force: boolean) => {
+    const runCatalogRefresh = (force: boolean, forView = false) => {
       refreshing = true;
       triedAt = Date.now();
 
       return context
         .refreshCatalog({force})
         .then(() => {
-          if (disposed || force) return;
+          if (disposed || force || forView) return;
           context.broadcastSettings();
         })
         .catch(err => console.error('Catalog refresh failed:', err))
@@ -331,6 +334,13 @@ export async function createHost({
           const previous = downloadedAt;
           downloadedAt = await context.catalogDownloadedAt();
           if (disposed) return;
+
+          if (forView) {
+            // Opening a list again and again while offline changes nothing and asks no gateway.
+            if (downloadedAt === previous) return;
+            context.broadcastSettings();
+          }
+
           refreshGateways();
           // Nothing new was downloaded, e.g. offline: subscriptions are asked once it is.
           if (downloadedAt !== previous) await refreshSubscriptions();
@@ -359,6 +369,27 @@ export async function createHost({
         void runCatalogRefresh(true);
       };
     }
+
+    context.refreshModelsForView = () => {
+      if (disposed || refreshing || viewRetry) return;
+      const now = Date.now();
+      if (now - downloadedAt < CATALOG_REFRESH_INTERVAL_MS) return;
+      const wait = triedAt + CATALOG_VIEW_RETRY_MS - now;
+
+      if (wait <= 0) {
+        void runCatalogRefresh(false, true);
+
+        return;
+      }
+
+      // Opened too soon after a failure: it's tried once more when the wait is over, and the open list hears of it.
+      viewRetry = setTimeout(() => {
+        viewRetry = undefined;
+        context.refreshModelsForView?.();
+      }, wait);
+
+      viewRetry.unref?.();
+    };
   } else {
     refreshGateways();
   }
@@ -420,6 +451,8 @@ export async function createHost({
           clearInterval(catalogTimer);
           catalogTimer = null;
         }
+
+        clearTimeout(viewRetry);
 
         archivePurger.stop();
         // Threads in the middle of a turn haven't been snapshotted since their files last changed.

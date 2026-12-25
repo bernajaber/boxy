@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {chmodSync, mkdirSync, mkdtempSync, writeFileSync} from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {test} from 'node:test';
+import {test, type TestContext} from 'node:test';
 
 import {
   bootHost,
@@ -419,4 +425,198 @@ if (args.includes('--version')) {
   );
 
   assert.equal(downloads, before, 'the cached catalog was still fresh');
+});
+
+/** A models.dev file with these providers, each with one model of `context` tokens. */
+const modelsDev = (ids: string[], context = 100_000) =>
+  Object.fromEntries(
+    ids.map(id => [
+      id,
+      {
+        id,
+        name: id,
+        npm: '@ai-sdk/openai-compatible',
+        api: `https://${id}.invalid/v1`,
+        env: [`${id.toUpperCase()}_KEY`],
+        models: {
+          chat: {
+            id: 'chat',
+            name: 'Chat',
+            tool_call: true,
+            limit: {context, output: 8_192},
+          },
+        },
+      },
+    ]),
+  );
+
+/** Boots a host whose cached catalog is 7 hours old and whose models.dev answers as `answer` says. */
+async function staleHost(
+  t: TestContext,
+  answer: () => Promise<Response>,
+  cached: string[] | null = ['oldlab'],
+) {
+  const dataDir = mkdtempSync(join(tmpdir(), 'loop-catalog-view-'));
+
+  if (cached) {
+    const file = join(dataDir, 'models-catalog.json');
+    writeFileSync(file, JSON.stringify(modelsDev(cached)));
+    const old = Date.now() / 1000 - 7 * 60 * 60;
+    utimesSync(file, old, old);
+  }
+
+  const requests = {count: 0};
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+    if (String(input) !== 'https://models.dev/api.json')
+      return new Response('not found', {status: 404});
+    requests.count++;
+
+    return answer();
+  });
+
+  const host = await createHost({
+    env: testEnv(dataDir),
+    loadCatalog: 'background',
+  });
+
+  t.after(async () => host.dispose(100));
+
+  const providers = async () => {
+    const list = await Promise.race([
+      host.handlers.getProviders(),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('waited for models.dev')), 2_000),
+      ),
+    ]);
+
+    return list.map(p => p.id);
+  };
+
+  return {host, requests, providers};
+}
+
+const settle = () => new Promise(resolve => setTimeout(resolve, 50));
+
+test('provider and model lists show what the device has while models.dev hangs, and clients hear when it answers', async t => {
+  let answer!: (res: Response) => void;
+  const hanging = new Promise<Response>(resolve => {
+    answer = resolve;
+  });
+
+  const {host, providers} = await staleHost(t, () => hanging);
+  let changes = 0;
+  t.after(
+    host.events.subscribe(name => {
+      if (name === 'catalogChanged') changes++;
+    }),
+  );
+
+  // The old cache, not the few bundled providers, though models.dev was asked at launch and hasn't answered.
+  assert.ok((await providers()).includes('oldlab'));
+  await host.handlers.getCatalog();
+  assert.equal(changes, 0);
+
+  // What's saved from the catalog waits for the new one: a model's limits are kept as they were when it was added.
+  let ready = false;
+  const waited = Promise.resolve(host.handlers.waitForCatalog()).then(() => {
+    ready = true;
+  });
+
+  const adding = host.handlers.addModels([
+    {kind: 'catalog', providerId: 'oldlab', modelId: 'chat'},
+  ]);
+
+  await settle();
+  assert.equal(ready, false);
+  answer(Response.json(modelsDev(['oldlab', 'newlab'], 900_000)));
+  await waited;
+  const added = (await adding).models.find(m => m.providerId === 'oldlab');
+  assert.equal(added?.contextWindow, 900_000);
+  assert.equal(changes, 1);
+  assert.ok((await providers()).includes('newlab'));
+});
+
+test('with no cached catalog, the bundled providers show while models.dev hangs', async t => {
+  let answer!: (res: Response) => void;
+  const hanging = new Promise<Response>(resolve => {
+    answer = resolve;
+  });
+
+  const {providers} = await staleHost(t, () => hanging, null);
+  assert.ok((await providers()).includes('anthropic'));
+  answer(new Response(null, {status: 503}));
+});
+
+test('opening a provider list after a failed refresh asks models.dev again soon, not on every open', async t => {
+  let online = false;
+  const {host, requests, providers} = await staleHost(t, async () => {
+    if (!online) throw new Error('offline');
+
+    return Response.json(modelsDev(['newlab']));
+  });
+
+  await host.handlers.waitForCatalog();
+  await settle();
+  assert.equal(requests.count, 1);
+
+  const realTimeout = globalThis.setTimeout;
+  const retries: (() => void)[] = [];
+  t.mock.method(globalThis, 'setTimeout', ((
+    run: () => void,
+    ms?: number,
+    ...args: unknown[]
+  ) => {
+    if (!ms || ms < 20_000 || ms > 30_000)
+      return realTimeout(run, ms, ...(args as []));
+    retries.push(run);
+
+    return realTimeout(() => {}, 0);
+  }) as typeof setTimeout);
+
+  for (let i = 0; i < 5; i++) assert.ok((await providers()).includes('oldlab'));
+  await settle();
+  assert.equal(requests.count, 1);
+  assert.equal(retries.length, 1, 'one retry waits, however often it opens');
+
+  // One that fails again changes nothing on screen, or an open list that reloads with the settings would keep asking.
+  const realNow = Date.now;
+  let ahead = 31_000;
+  t.mock.method(Date, 'now', () => realNow() + ahead);
+  let settingsPushes = 0;
+  t.after(
+    host.events.subscribe(name => {
+      if (name === 'settingsChanged') settingsPushes++;
+    }),
+  );
+
+  retries.shift()!();
+  await settle();
+  assert.equal(requests.count, 2);
+  assert.equal(settingsPushes, 0);
+  await providers();
+  assert.equal(retries.length, 1);
+
+  // Back online: the waiting retry gets the new catalog and tells the open list, with nothing opened again.
+  online = true;
+  const landed = new Promise<void>(resolve => {
+    t.after(
+      host.events.subscribe(name => {
+        if (name === 'catalogChanged') resolve();
+      }),
+    );
+  });
+
+  ahead += 31_000;
+  retries.shift()!();
+  await landed;
+  await settle();
+  assert.ok(settingsPushes > 0);
+  assert.deepEqual(
+    (await providers()).filter(id => id.endsWith('lab')),
+    ['newlab'],
+  );
+
+  await settle();
+  await providers();
+  assert.equal(requests.count, 3);
 });

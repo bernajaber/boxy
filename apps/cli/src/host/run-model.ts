@@ -41,6 +41,9 @@ export async function modelForRun(
   if ((known && !baseUrl && !enableModels) || cut < 1) return wanted;
 
   const providerId = wanted.slice(0, cut);
+  // A fresh data folder knows only the bundled providers until models.dev answers. An older host has no such call: its
+  // `getProviders` waits by itself.
+  await client.invoke('waitForCatalog').catch(() => {});
   const provider = (await client.invoke('getProviders')).find(
     p => p.id === providerId,
   );

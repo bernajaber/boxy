@@ -297,7 +297,7 @@ test('getCatalog exposes each provider adapter', async () => {
   const ctx = {
     settings,
     catalog,
-    refreshCatalog: async () => {},
+    catalogForView: async () => {},
   } as unknown as AppContext;
 
   const list = await settingsHandlers(ctx).getCatalog();

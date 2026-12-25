@@ -71,6 +71,7 @@ export function remoteHost({
         .then(s => emit('settingsChanged', s))
         .catch(() => {});
 
+      emit('catalogChanged', undefined);
       emit('mcpChanged', undefined);
       emit('botsChanged', undefined);
       emit('todosChanged', undefined);

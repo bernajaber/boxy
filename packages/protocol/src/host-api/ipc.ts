@@ -403,6 +403,11 @@ export const invokes = {
   getCatalog: returns<CatalogProviderSummary[]>()(none),
   /** Re-fetches the models.dev catalog now, bypassing the on-disk cache, and returns the updated list. */
   refreshCatalog: returns<CatalogProviderSummary[]>()(none),
+  /**
+   * Waits for a models.dev refresh that's due or under way, so the lists read next are the newest. For saving a choice
+   * made from them; a screen shows what `getProviders` and `getCatalog` give at once and follows `catalogChanged`.
+   */
+  waitForCatalog: returns()(none),
   getProviders: returns<ProviderSummary[]>()(none),
   addCredential: returns<AppSettings>()(z.tuple([CredentialInput])),
   updateCredential: returns<AppSettings>()(z.tuple([Id, CredentialUpdate])),
@@ -1793,6 +1798,8 @@ export interface Pushes {
   gitJobFinished: GitJobOutcome;
   /** Settings changed, from any client or the agent. */
   settingsChanged: AppSettings;
+  /** A new models.dev catalog arrived; provider and model lists should be fetched again. */
+  catalogChanged: null;
   /** A server's state changed, or catalog results arrived; MCP views and catalogs should be fetched again. */
   mcpChanged: null;
   /** Folders (as for listDir) whose entries changed under the watch `watchFiles` started, or that it can't go on. */

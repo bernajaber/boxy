@@ -1013,3 +1013,49 @@ test('boxy -p on a fresh --data-dir runs --model <provider>/<model> at --base-ur
     await again.close();
   }
 });
+
+test('a fresh data folder finds a --model whose provider only models.dev has, however slowly it answers', async t => {
+  const local = globalThis.fetch;
+  t.mock.method(
+    globalThis,
+    'fetch',
+    async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      if (String(input) !== 'https://models.dev/api.json')
+        return local(input, init);
+      await new Promise(resolve => setTimeout(resolve, 300));
+
+      return Response.json({
+        newlab: {
+          id: 'newlab',
+          name: 'New Lab',
+          npm: '@ai-sdk/openai-compatible',
+          api: 'https://newlab.invalid/v1',
+          env: ['NEWLAB_API_KEY'],
+          models: {
+            chat: {
+              id: 'chat',
+              name: 'Chat',
+              tool_call: true,
+              limit: {context: 100_000, output: 8_192},
+            },
+          },
+        },
+      });
+    },
+  );
+
+  const fresh = realpathSync(mkdtempSync(join(tmpdir(), 'loop-cli-newlab-')));
+  const host = await connectHost({dataDir: fresh, env});
+
+  try {
+    assert.equal(
+      await modelForRun(host.client, {model: 'newlab/chat', env}),
+      'newlab/chat',
+    );
+
+    const {models} = await host.client.invoke('getSettings');
+    assert.ok(models.some(m => m.id === 'newlab/chat'));
+  } finally {
+    await host.close();
+  }
+});

@@ -4,6 +4,7 @@ import type {
 } from '@n8n-werk/protocol/host-api/types';
 import {useEffect, useState} from 'react';
 
+import {followCatalog} from '@/lib/catalog';
 import {host} from '@/lib/host';
 
 // Kept across mounts so pages using these hooks render their rows on the first frame instead of jumping once IPC returns.
@@ -32,12 +33,16 @@ export function useProviders(): ProviderSummary[] {
   const [providers, setProviders] =
     useState<ProviderSummary[]>(cachedProviders);
 
-  useEffect(() => {
-    void host.getProviders().then(next => {
-      cachedProviders = next;
-      setProviders(next);
-    });
-  }, []);
+  useEffect(
+    () =>
+      followCatalog(() => {
+        void host.getProviders().then(next => {
+          cachedProviders = next;
+          setProviders(next);
+        });
+      }),
+    [],
+  );
 
   return providers;
 }

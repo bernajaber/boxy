@@ -36,6 +36,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
+import {followCatalog} from '@/lib/catalog';
 import {host, local} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {capitalize} from '@/lib/model-format';
@@ -114,8 +115,10 @@ export function AddCredentialDialog({
   useEffect(() => {
     let active = true;
 
-    void host.getProviders().then(list => {
-      if (active) setProviders(list);
+    const unfollow = followCatalog(() => {
+      void host.getProviders().then(list => {
+        if (active) setProviders(list);
+      });
     });
 
     const desktopApi = local();
@@ -139,6 +142,7 @@ export function AddCredentialDialog({
 
     return () => {
       active = false;
+      unfollow();
     };
   }, []);
 
