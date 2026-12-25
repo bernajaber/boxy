@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {existsSync, mkdirSync, utimesSync, writeFileSync} from 'node:fs';
 import {mkdtemp, rm} from 'node:fs/promises';
@@ -440,22 +439,10 @@ describe('archived thread auto-purge', () => {
     }
   });
 
-  it('keeps orphaned worktrees that hold unsaved work or are still in use', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'loop-orphan-unsaved-'));
+  it('sweeps orphaned worktree folders only when there is nothing in them', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'loop-orphan-files-'));
     const dataDir = join(root, 'data');
-    const repo = join(root, 'app');
     mkdirSync(dataDir, {recursive: true});
-    const git = (cwd: string, ...args: string[]) =>
-      execFileSync(
-        'git',
-        ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args],
-        {cwd, encoding: 'utf8'},
-      );
-
-    execFileSync('git', ['init', '-q', '-b', 'main', repo]);
-    writeFileSync(join(repo, 'a.txt'), 'one');
-    git(repo, 'add', '.');
-    git(repo, 'commit', '-qm', 'init');
 
     const host = await createHost({
       env: testEnv(dataDir),
@@ -464,60 +451,26 @@ describe('archived thread auto-purge', () => {
     });
 
     try {
-      const {store} = host.context;
-      const project = store.createProject({name: 'Sweep', sources: []});
       const now = Date.now();
       const twoHoursAgo = new Date(now - 2 * 60 * 60 * 1000);
-      const folder = (id: string) => join(dataDir, 'worktrees', project.id, id);
+      const folder = (id: string) => join(dataDir, 'worktrees', 'project', id);
 
-      const add = (id: string) => {
-        const checkout = join(folder(id), 'app');
-        git(repo, 'worktree', 'add', '-q', '-b', id, checkout);
-
-        return checkout;
-      };
-
-      add('clean');
-      writeFileSync(join(add('dirty'), 'new.txt'), 'only copy');
-      const detached = add('detached');
-      git(detached, 'checkout', '-q', '--detach');
-      git(detached, 'commit', '-q', '--allow-empty', '-m', 'on no branch');
-      writeFileSync(join(add('broken'), '.git'), 'gitdir: /nowhere');
-      add('threaded');
-      store.createThread(project.id, 'Works there', undefined, 'threaded');
-      const adopted = add('adopted');
-      store.addWorktree(project.id, {
-        id: 'another-id',
-        createdAt: 1,
-        repos: [
-          {
-            repoRoot: repo,
-            path: adopted,
-            branch: 'adopted',
-            baseBranch: 'main',
-          },
-        ],
-      });
-
-      const ids = [
-        'clean',
-        'dirty',
-        'detached',
-        'broken',
-        'threaded',
-        'adopted',
-      ];
-
-      for (const id of ids) utimesSync(folder(id), twoHoursAgo, twoHoursAgo);
+      for (const id of ['empty', 'checkout', 'ignored', 'fresh'])
+        mkdirSync(join(folder(id), 'app', 'src'), {recursive: true});
+      mkdirSync(join(folder('ignored'), 'app', 'empty'));
+      writeFileSync(join(folder('checkout'), 'app', '.git'), 'gitdir: /gone');
+      writeFileSync(join(folder('ignored'), 'app', 'src', '.env'), 'KEY=1');
+      for (const id of ['empty', 'checkout', 'ignored'])
+        utimesSync(folder(id), twoHoursAgo, twoHoursAgo);
 
       const sweep = await sweepOrphanedStorage(host.context, {now});
 
-      assert.deepEqual(
-        ids.filter(id => existsSync(folder(id))),
-        ['dirty', 'detached', 'broken', 'threaded', 'adopted'],
-      );
-
       assert.equal(sweep.removedWorktreeDirs, 1);
+      assert.equal(existsSync(folder('empty')), false);
+      assert.ok(existsSync(join(folder('checkout'), 'app', '.git')));
+      assert.ok(existsSync(join(folder('ignored'), 'app', 'src', '.env')));
+      assert.ok(existsSync(join(folder('ignored'), 'app', 'empty')));
+      assert.ok(existsSync(folder('fresh')), 'still in its first hour');
     } finally {
       await host.dispose();
       await rm(root, {recursive: true, force: true});
