@@ -13,6 +13,10 @@ import {
   showNotice,
 } from '@/lib/notify';
 
+/** What is said when `fetchBranches` answers that it failed. */
+export const FETCH_FAILED =
+  "Couldn't fetch: offline, or the remote wants a sign-in.";
+
 /** A git action's outcome, as its notice shows it. */
 export interface Notice {
   result?: WorktreeResult;
