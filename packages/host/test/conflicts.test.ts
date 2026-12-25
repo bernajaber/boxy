@@ -6,11 +6,12 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
-import {test} from 'node:test';
+import {test, type TestContext} from 'node:test';
 
 import {
   checkoutId,
@@ -31,8 +32,9 @@ const CONFLICTED = 'app/i/page.tsx';
 const UNTOUCHED = 'app/d/page.tsx';
 
 /** A checkout stopped in a merge that conflicts in FILE and CONFLICTED, with the user's own edit in UNTOUCHED. */
-function conflicted(theirs: 'change' | 'delete') {
+function conflicted(t: TestContext, theirs: 'change' | 'delete') {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'loop-conflicts-')));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
 
   const put = (file: string, text: string) => {
     mkdirSync(dirname(join(root, file)), {recursive: true});
@@ -46,6 +48,8 @@ function conflicted(theirs: 'change' | 'delete') {
   };
 
   git(root, 'init', '-q', '-b', 'main');
+  git(root, 'config', 'user.email', 't@t');
+  git(root, 'config', 'user.name', 't');
   put(FILE, 'base\n');
   put(UNTOUCHED, 'base\n');
   commit('base\n');
@@ -68,8 +72,8 @@ for (const [name, theirs, resolution, expected] of [
   ['a text', 'change', {kind: 'text', text: 'both\n'}, 'both\n'],
   ['their deletion', 'delete', {kind: 'theirs'}, null],
 ] as const)
-  test(`resolving a file with brackets in its path to ${name} leaves the paths they match alone`, async () => {
-    const root = conflicted(theirs);
+  test(`resolving a file with brackets in its path to ${name} leaves the paths they match alone`, async t => {
+    const root = conflicted(t, theirs);
     const markers = readFileSync(join(root, CONFLICTED), 'utf8');
     await resolveConflict([root], {
       checkout: checkoutId(root),

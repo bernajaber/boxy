@@ -25,6 +25,12 @@ import {testEnv} from './host-env.ts';
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', args, {cwd, encoding: 'utf8'}).trim();
 
+/** Who commits in a repository of the test. */
+const identify = (cwd: string) => {
+  git(cwd, 'config', 'user.email', 't@t');
+  git(cwd, 'config', 'user.name', 't');
+};
+
 const commit = (cwd: string, file: string) => {
   writeFileSync(join(cwd, file), `${file}\n`);
   git(cwd, 'add', '.');
@@ -40,10 +46,12 @@ async function setup(t: TestContext) {
   mkdirSync(work);
   git(dir, 'init', '-q', '--bare', '-b', 'main', origin);
   git(work, 'init', '-q', '-b', 'main');
+  identify(work);
   commit(work, 'init');
   git(work, 'remote', 'add', 'origin', origin);
   git(work, 'push', '-q', '-u', 'origin', 'main');
   git(dir, 'clone', '-q', origin, mate);
+  identify(mate);
   commit(mate, 'newer');
   git(mate, 'push', '-q');
   git(mate, 'push', '-q', 'origin', 'HEAD:refs/pull/5/head');

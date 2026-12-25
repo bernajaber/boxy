@@ -59,7 +59,7 @@ const untrackedCacheOk = new WeakMap<GitHost, Promise<boolean>>();
  * the lock, so trying the same fetch again once the other process is done is safe.
  */
 export function isRefLockError(message: string): boolean {
-  return /cannot lock ref 'refs\/remotes\/|unable to update local ref|packed-refs\.lock/i.test(
+  return /cannot lock ref 'refs\/(remotes|werk)\/|unable to update local ref|packed-refs\.lock/i.test(
     message,
   );
 }

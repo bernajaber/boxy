@@ -495,6 +495,25 @@ test('a first commit with every file skipped says there is nothing to commit', a
   );
 });
 
+test('a new file whose name reads as a git pattern does not cost the others their line counts', async t => {
+  const s = await setup(t);
+  writeFileSync(join(s.app, 'b.txt'), 'changed\n');
+  writeFileSync(join(s.app, ':(x).txt'), 'new\n');
+
+  const diffs = await s.host.handlers.getFileDiffs(s.first, [
+    'b.txt',
+    ':(x).txt',
+  ]);
+
+  assert.deepEqual(
+    diffs.map(d => 'additions' in d && [d.additions, d.deletions]),
+    [
+      [1, 1],
+      [1, 0],
+    ],
+  );
+});
+
 /** Has another git process take the index lock right after the app's commit, until `release` in the shell. */
 function lockAfterCommit(s: Setup, release: string) {
   const lock = join(s.repo, '.git', 'index.lock');

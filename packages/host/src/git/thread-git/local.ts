@@ -32,6 +32,7 @@ import {
   isRepo as rawIsRepo,
   localRepos,
   unfinishedMessage,
+  LITERAL,
 } from '../git';
 import {GitLocks} from '../git-locks';
 import {
@@ -1020,6 +1021,7 @@ async function numstat(
 ): Promise<Map<string, LineCounts>> {
   // Named when few: a reload of two files stays quick in a folder with thousands of other changes.
   const out = await git(root, [
+    LITERAL,
     'diff',
     '--numstat',
     '--no-renames',

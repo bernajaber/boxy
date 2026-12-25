@@ -332,6 +332,8 @@ export class AgentReviews {
     const review = await readReview(this.dir(parentId));
     const run = review.agentReview;
     if (!run || run.status !== 'running') return;
+    // It may still wait for a git change.
+    this.ctx.queue.clear(run.reviewThreadId);
     if (this.ctx.threads.running(run.reviewThreadId))
       await this.ctx.threads.liveSession(run.reviewThreadId)?.cancel();
     else
