@@ -36,6 +36,7 @@ import {
 import {subscriptionCostNote} from '@/lib/cost';
 import {host} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
+import {parseWslUncDisplay} from '@/lib/paths';
 import {shortcutHint} from '@/lib/shortcuts';
 
 import {pickFreshWorktree, useFreshWorktree} from './fresh-worktree';
@@ -415,8 +416,29 @@ export function WorkspaceLine({
               <span className="min-w-0 max-w-[96px] truncate">{base}</span>
             </span>
           )
-        : // The machine says itself beside the branch on Cloud.
-          !cloud && <span className="shrink-0 text-muted-soft">(Local)</span>}
+        : null}
+      {!cloud &&
+        (() => {
+          const wslDistro = project.sources
+            .map(s =>
+              s.kind === 'folder'
+                ? parseWslUncDisplay(s.path)?.distro
+                : undefined,
+            )
+            .find(Boolean);
+
+          if (wslDistro) {
+            return (
+              <span className="shrink-0 text-muted-soft">
+                (WSL · {wslDistro})
+              </span>
+            );
+          }
+
+          return !worktree ? (
+            <span className="shrink-0 text-muted-soft">(Local)</span>
+          ) : null;
+        })()}
     </>
   );
 

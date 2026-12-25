@@ -172,26 +172,36 @@ export function QuoteCapture() {
     let frame = 0;
 
     const schedule = () => {
-      cancelAnimationFrame(frame);
+      if (frame !== 0) return;
       frame = requestAnimationFrame(() => {
+        frame = 0;
+
+        if (layoutDirty) {
+          layoutDirty = false;
+          watchLayout();
+        }
+
         refresh();
-        setMarkers(visibleQuoteMarkers());
+        const next = visibleQuoteMarkers();
+        setMarkers(prev =>
+          prev.length === next.length &&
+          prev.every(
+            (m, i) =>
+              m.id === next[i]?.id &&
+              m.top === next[i]?.top &&
+              m.left === next[i]?.left,
+          )
+            ? prev
+            : next,
+        );
       });
     };
-
-    schedule();
-
-    const observer = new MutationObserver(schedule);
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-    });
 
     // Track layout shifts (e.g. expanding/collapsing disclosures or tool groups above a quoted message)
     // that change element positions without scrolling or mutating the quoted node itself.
     const resizeObserver = new ResizeObserver(schedule);
-    const observed = new Set<Element>();
+    const observed = new WeakSet<Element>();
+    let layoutDirty = true;
 
     const watchLayout = () => {
       for (const item of document.querySelectorAll('[data-quote-item]')) {
@@ -204,14 +214,13 @@ export function QuoteCapture() {
       }
     };
 
-    watchLayout();
+    schedule();
 
     const onMutate = () => {
-      watchLayout();
+      layoutDirty = true;
       schedule();
     };
 
-    observer.disconnect();
     const layoutObserver = new MutationObserver(onMutate);
     layoutObserver.observe(document.body, {
       childList: true,
@@ -227,9 +236,27 @@ export function QuoteCapture() {
       ],
     });
 
+    let moveFrame = 0;
+    let moveX = 0;
+    let moveY = 0;
+
     const onMove = (e: MouseEvent) => {
-      if (isOurs(e.target)) return;
-      trayUi.setHover(quoteAt(e.clientX, e.clientY));
+      if (isOurs(e.target)) {
+        if (moveFrame !== 0) {
+          cancelAnimationFrame(moveFrame);
+          moveFrame = 0;
+        }
+
+        return;
+      }
+
+      moveX = e.clientX;
+      moveY = e.clientY;
+      if (moveFrame !== 0) return;
+      moveFrame = requestAnimationFrame(() => {
+        moveFrame = 0;
+        trayUi.setHover(quoteAt(moveX, moveY));
+      });
     };
 
     document.addEventListener('scroll', schedule, true);
@@ -241,6 +268,7 @@ export function QuoteCapture() {
       layoutObserver.disconnect();
       resizeObserver.disconnect();
       cancelAnimationFrame(frame);
+      cancelAnimationFrame(moveFrame);
       document.removeEventListener('scroll', schedule, true);
       document.removeEventListener('transitionend', schedule, true);
       window.removeEventListener('resize', schedule);

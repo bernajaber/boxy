@@ -361,7 +361,10 @@ export function ProjectThreads({
     const branch = (
       input.branch ??
       input.existing ??
-      input.adopt?.split('/').pop() ??
+      input.adopt
+        ?.split(/[\\/]+/)
+        .filter(Boolean)
+        .pop() ??
       ''
     ).replace(/^origin\//, '');
 

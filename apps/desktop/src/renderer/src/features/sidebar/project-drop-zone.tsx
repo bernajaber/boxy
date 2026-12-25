@@ -13,6 +13,7 @@ import {assignWorktree, defaultGroup} from '@/features/workspace-groups/state';
 import {host} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {dismissNotice, showNotice} from '@/lib/notify';
+import {cn} from '@/lib/utils';
 
 import {ProjectDrag, ProjectDropTarget, ThreadMoves} from './project-drag';
 
@@ -164,9 +165,11 @@ export function ProjectDropZone({
           role="group"
           ref={root}
           tabIndex={-1}
-          className={
-            drag ? 'cursor-grabbing select-none outline-none' : 'outline-none'
-          }
+          // 4px into the list's padding each side, so a row's fill starts 4px from the sidebar's edges.
+          className={cn(
+            '-mx-1 outline-none',
+            drag && 'cursor-grabbing select-none',
+          )}
           onPointerMove={move}
           onPointerUp={e => {
             const initial = start.current;

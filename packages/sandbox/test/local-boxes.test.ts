@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync, rmSync} from 'node:fs';
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {after, test} from 'node:test';
@@ -44,6 +44,23 @@ test("commands on a local box don't see the server's secrets", async () => {
   } finally {
     delete process.env.N8N_LOOP_SECRET_KEY;
   }
+});
+
+test('characters split between two reads of a local box arrive whole', async () => {
+  const boxes = localBoxes(root);
+  const id = await boxes.create({labels: {}});
+  // Three bytes each, so no power-of-two read ends between two of them.
+  const text = '€'.repeat(100_000);
+  writeFileSync(join(root, 'euro.txt'), text);
+  let streamed = '';
+  const r = await boxes.exec(id, 'cat euro.txt; cat euro.txt >&2', {
+    cwd: root,
+    onChunk: chunk => (streamed += chunk),
+  });
+
+  assert.ok(r.stdout === text, 'stdout is damaged');
+  assert.ok(r.stderr === text, 'stderr is damaged');
+  assert.equal(streamed.length, 2 * text.length);
 });
 
 test('a local box opens a terminal that runs what is typed and ends', async () => {

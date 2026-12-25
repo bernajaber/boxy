@@ -259,7 +259,7 @@ export function pageTools({
     : isInside;
 
   const folder = projectDir
-    ? `${workspacePath(mounts, remote ? posix.join(PAGES_DIR, threadId) : join(projectPagesDir(projectDir), threadId))}/`
+    ? `${workspacePath(mounts, posix.join(remote ? PAGES_DIR : projectPagesDir(projectDir), threadId)).replace(/\\/g, '/')}/`
     : undefined;
 
   const check = (

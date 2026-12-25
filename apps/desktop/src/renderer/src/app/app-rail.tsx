@@ -69,6 +69,7 @@ import {host, local} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {KEEP_AWAKE_MODES, setKeepAwake, useKeepAwake} from '@/lib/keep-awake';
 import {notify} from '@/lib/notify';
+import {platformUi} from '@/lib/platform';
 import {useRailBots} from '@/lib/rail-bots';
 import {setRailNames, useRailNames} from '@/lib/rail-names';
 import {useRailScratchpad} from '@/lib/rail-scratchpad';
@@ -245,7 +246,7 @@ const Rail = memo(function Rail({
   );
 
   const byId = new Map(projects.map(p => [p.id, p]));
-  const fileManager = host.platform === 'darwin' ? 'Finder' : 'file manager';
+  const {fileManager} = platformUi(host.platform);
   const virtualize = sort.order.length > VIRTUALIZE_RAIL_OVER;
   const virtualRows = virtualize
     ? sort.order.map((id, index) => ({id, index}))

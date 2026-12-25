@@ -135,6 +135,17 @@ jobs:
         with:
           upload: 'false'
 
+  windows-installer:
+    runs-on: windows-2025
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup
+        with:
+          workspace: '@n8n-werk/desktop'
+      - uses: ./.github/actions/windows
+        with:
+          upload: 'false'
+
   linux-sandbox:
     runs-on: ubuntu-24.04
     steps:

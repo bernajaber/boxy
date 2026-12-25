@@ -338,9 +338,15 @@ export class Updater {
         // The shutdown and the bundle swap take several seconds; hide the windows so the click visibly does something.
         for (const win of BrowserWindow.getAllWindows()) win.hide();
         // A hung MCP server or shell mustn't keep the update from installing.
+        let shutdownTimedOut = false;
         await Promise.race([
           this.beforeInstall().catch(() => undefined),
-          new Promise(resolve => setTimeout(resolve, INSTALL_SHUTDOWN_MS)),
+          new Promise<void>(resolve =>
+            setTimeout(() => {
+              shutdownTimedOut = true;
+              resolve();
+            }, INSTALL_SHUTDOWN_MS),
+          ),
         ]);
 
         // With autoInstallOnAppQuit = false on macOS, Squirrel.Mac only fetches and unpacks the staged zip after
@@ -366,6 +372,11 @@ export class Updater {
         }
 
         if (appImageUpdate) app.quit();
+        else if (process.platform === 'win32')
+          // Per-user NSIS install: upgrade silently when shutdown finished cleanly; if shutdown
+          // timed out (child processes may still hold file locks), run non-silently so NSIS can
+          // surface retry/close prompts instead of failing silently.
+          this.updater.quitAndInstall(!shutdownTimedOut, true);
         else this.updater.quitAndInstall();
       },
     };

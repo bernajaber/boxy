@@ -23,10 +23,14 @@ import {isShortcut} from '@/lib/shortcuts';
 
 import {BlockGutter} from './block-gutter';
 import {BubbleBar} from './bubble-bar';
+import {CodeBlockHighlight} from './code-highlight';
 import {
+  AlignedTableCell,
+  AlignedTableHeader,
   DocEditorContext,
   FrontmatterNode,
   HtmlCommentNode,
+  InlineImageNode,
   KbdMark,
   MarkdownKeymap,
   RawHtmlNode,
@@ -34,7 +38,12 @@ import {
   SuperscriptMark,
   WorkspaceImageNode,
 } from './extensions';
-import {parseMarkdownToDoc, serializeDocToMarkdown} from './markdown-codec';
+import {
+  blockStructuralKey,
+  type MarkdownDocumentSource,
+  parseMarkdownWithSource,
+  serializeDocToMarkdown,
+} from './markdown-codec';
 import {OutlineMinimap} from './outline-minimap';
 import {SlashMenu, type SlashState} from './slash-menu';
 
@@ -112,7 +121,22 @@ export function DocEditor({
   const [imageError, setImageError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
 
-  const [initialContent] = useState(() => parseMarkdownToDoc(value));
+  const [initial] = useState(() => parseMarkdownWithSource(value));
+  const sourceRef = useRef<MarkdownDocumentSource>(initial.source);
+
+  const syncSourceCanonicals = useCallback(
+    (
+      docContent: ReturnType<typeof parseMarkdownWithSource>['doc']['content'],
+    ) => {
+      const blocks = sourceRef.current.blocks;
+      if (!docContent || docContent.length !== blocks.length) return;
+
+      for (let i = 0; i < blocks.length; i++) {
+        blocks[i]!.canonical = blockStructuralKey(docContent[i]!);
+      }
+    },
+    [],
+  );
 
   const uploadAndInsertImage = useCallback(
     async (file: File, insertPos?: number) => {
@@ -152,7 +176,7 @@ export function DocEditor({
   const editor = useEditor({
     extensions: [
       StarterKit.configure({
-        heading: {levels: [1, 2, 3, 4]},
+        heading: {levels: [1, 2, 3, 4, 5, 6]},
         link: {
           openOnClick: false,
           autolink: true,
@@ -162,11 +186,16 @@ export function DocEditor({
       TaskItem.configure({nested: true}),
       TableKit.configure({
         table: {resizable: false},
+        tableHeader: false,
+        tableCell: false,
       }),
+      AlignedTableHeader,
+      AlignedTableCell,
       SubscriptMark,
       SuperscriptMark,
       KbdMark,
       WorkspaceImageNode,
+      InlineImageNode,
       FrontmatterNode,
       HtmlCommentNode,
       RawHtmlNode,
@@ -178,9 +207,13 @@ export function DocEditor({
         showOnlyCurrent: true,
       }),
       MarkdownKeymap,
+      CodeBlockHighlight,
     ],
-    content: initialContent,
+    content: initial.doc,
     autofocus: autoFocus ? 'end' : false,
+    onCreate: ({editor: ed}) => {
+      syncSourceCanonicals(ed.getJSON().content);
+    },
     editorProps: {
       handleKeyDown: (_view, event) => {
         if (isShortcut('save-file', event)) {
@@ -250,7 +283,7 @@ export function DocEditor({
     },
     onUpdate: ({editor: ed}) => {
       if (suppressUpdate.current) return;
-      const md = serializeDocToMarkdown(ed.getJSON());
+      const md = serializeDocToMarkdown(ed.getJSON(), sourceRef.current);
 
       if (md !== lastEmitted.current) {
         lastEmitted.current = md;
@@ -264,10 +297,13 @@ export function DocEditor({
     if (!editor) return;
     if (value === lastEmitted.current) return;
     lastEmitted.current = value;
+    const parsed = parseMarkdownWithSource(value);
+    sourceRef.current = parsed.source;
     suppressUpdate.current = true;
-    editor.commands.setContent(parseMarkdownToDoc(value), {emitUpdate: false});
+    editor.commands.setContent(parsed.doc, {emitUpdate: false});
+    syncSourceCanonicals(editor.getJSON().content);
     suppressUpdate.current = false;
-  }, [editor, value]);
+  }, [editor, syncSourceCanonicals, value]);
 
   // Detect "/" slash trigger in the current text block
   useEffect(() => {

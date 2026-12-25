@@ -30,6 +30,8 @@ export const BundleRepo = z.object({
   folder: z.string(),
   branch: z.string().nullable(),
   commit: z.string().nullable(),
+  /** Canonical `origin` remote (no credentials, no `.git`), e.g. `github.com/n8n-io/n8n`. Absent in older exports. */
+  remote: z.string().nullable().optional(),
 });
 export type BundleRepo = z.infer<typeof BundleRepo>;
 
@@ -190,4 +192,6 @@ export interface ThreadImportPreview {
   ourModel: {id: string; name: string} | null;
   /** Their settings at export, to compare with ours; null when the bundle doesn't have them. */
   runtime: BundleRuntime | null;
+  /** Local non-bot workspaces whose folder sources match the bundle's repositories. */
+  matchedProjectIds: string[];
 }

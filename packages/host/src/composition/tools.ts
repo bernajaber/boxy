@@ -397,7 +397,10 @@ export function sessionTools(ctx: AppContext): ExtraTools {
             ...(!isBot && {project: threadProjectHost(ctx, threadId)}),
             threads: threadStarterHost(ctx, threadId),
             ...(settings.featureFlag('mods') && {
-              mods: modAppTool(ctx.mods, {bot: isBot}),
+              mods: modAppTool(ctx.mods, {
+                bot: isBot,
+                inspect: env.desktop?.inspectPage,
+              }),
             }),
             ...(!isBot && {
               bots: botSettings.tools.werk_bots,
@@ -415,6 +418,15 @@ export function sessionTools(ctx: AppContext): ExtraTools {
                 settings.autoThreads || Boolean(ctx.bots.ofThread(threadId)),
             },
           });
+
+    const modsEnabled = !headless && settings.featureFlag('mods');
+    const modToolCtx = {threadId, projectId: project.id, isBot};
+    const modNamespaces = modsEnabled
+      ? ctx.mods.toolNamespaces(modToolCtx)
+      : [];
+
+    const liveModNamespaces = () =>
+      modsEnabled ? ctx.mods.toolNamespaces(modToolCtx) : [];
 
     // The same subagents, skills, services and script mode the CLI gets (see core's harnessTools).
     const harness = await harnessTools({
@@ -443,10 +455,12 @@ export function sessionTools(ctx: AppContext): ExtraTools {
         namespaces: [
           ...(mcp.deferred ?? []),
           ...(memNamespace ? [memNamespace] : []),
+          ...modNamespaces,
         ],
         live: () => [
           ...(mcp.liveDeferred?.() ?? mcp.deferred ?? []),
           ...(memNamespace ? [memNamespace] : []),
+          ...liveModNamespaces(),
         ],
       },
       ...(appProvider.deferred?.length
@@ -480,9 +494,44 @@ export function sessionTools(ctx: AppContext): ExtraTools {
       );
     }
 
+    const readModThreadContext = () =>
+      modsEnabled
+        ? ctx.mods
+            .threadPromptAdditions({
+              threadId,
+              projectId: project.id,
+              branch: store.worktreeOf(project.id, threadId)?.name,
+              workspaceDirs: store.mounts(project.id, threadId),
+              isBot,
+            })
+            .join('\n\n')
+        : '';
+
+    const initialModContext = readModThreadContext();
+
+    const modThreadProvider: ToolProvider = {
+      tools: {},
+      ...(modsEnabled
+        ? {
+            ...(modNamespaces.length ? {deferred: modNamespaces} : {}),
+            liveDeferred: liveModNamespaces,
+            sections: [
+              {
+                slot: 'app' as const,
+                title: 'Mod context',
+                context: initialModContext,
+                refreshContext: async () => readModThreadContext(),
+              },
+            ],
+            onChange: changed => ctx.mods.onToolsChanged(changed),
+          }
+        : {}),
+    };
+
     const tools = mergeProviders(
       harness,
       pullRequests,
+      modThreadProvider,
       ...(attribution
         ? [{tools: {}, notes: attributionNotes} as ToolProvider]
         : []),
