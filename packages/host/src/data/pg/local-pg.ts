@@ -48,6 +48,12 @@ export function localPgUrl(
 }
 
 const PG_USER = 'postgres';
+/**
+ * The fixed password Windows still uses. macOS and Linux replace it with a per-start random one through single-user
+ * mode, which Windows cannot run under an elevated token without a restricted-token launcher (not in place yet), so
+ * on Windows the local database is not yet protected against a same-user process. See docs/windows-plan.md.
+ */
+const WINDOWS_PG_PASSWORD = 'loop-local-pg';
 
 /** Stable Postgres schema name for a directory, so profiles stay isolated on a shared local Postgres cluster. */
 export function localPgSchema(dir: string): string {
@@ -458,7 +464,7 @@ export async function clearStalePid(
   try {
     const lines = readFileSync(pidFile, 'utf8').split(/\r?\n/);
     // Single-user mode (`postgres --single`) records a negative pid; take the magnitude so a live single-user
-    // backend counts as alive and its lock is left alone instead of being unlinked out from under it.
+    // backend counts as alive and is handled like any live owner below, rather than having its lock unlinked.
     const pid = Math.abs(Number(lines[0]?.trim()));
     const recordedDir = lines[1]?.trim();
 
@@ -548,10 +554,10 @@ export async function clearStalePid(
 /**
  * Resets the bundled superuser's password on an already-initialised cluster, using single-user mode: it opens the
  * data directory directly, with no listener and no password, so it replaces whatever password is on disk (including
- * the fixed `loop-local-pg` that builds before 0.1.97 baked in). Called at every start with a fresh random password
- * kept only in memory, so nothing a same-user process can read - the source, the data folder, the environment, the
- * process arguments, the logs - lets it log in to the local database. The password is hex, so the SQL literal needs
- * no escaping.
+ * the fixed `loop-local-pg` that builds before 0.1.97 baked in). macOS and Linux call it at every start with a fresh
+ * random password kept only in memory, so nothing a same-user process can read - the source, the data folder, the
+ * environment, the process arguments, the logs - lets it log in to the local database. The password is hex, so the
+ * SQL literal needs no escaping.
  *
  * It also parks `loop_memory_reader` at `nologin` with no password: an older cluster may have left it able to log in
  * with a password derived from the former superuser password, and `openReaders()` re-enables it with a fresh one the
@@ -727,12 +733,19 @@ export async function startEmbeddedPostgres(options: {
 
   const freshCluster = !existsSync(join(databaseDir, 'PG_VERSION'));
 
-  // A fresh random password, held only in memory, for this start. On POSIX the real password never lands on disk: a
-  // new cluster is initialised with a throwaway password and an existing one is opened as it is, then single-user
-  // mode (below) sets the real password before any listener starts. Windows cannot run single-user mode under an
-  // elevated token, so a new Windows cluster takes the real password through initdb's short-lived private pwfile.
-  const password = randomBytes(24).toString('hex');
-  const initPassword = isWin ? password : randomBytes(24).toString('hex');
+  // On macOS and Linux the cluster's password is random and lives only in memory, so nothing a same-user process can
+  // read lets it log in: a new cluster is initialised with a throwaway password and an existing one is opened as it
+  // is, then single-user mode (below) sets the real password before any listener starts, so the real password never
+  // lands on disk. Windows keeps the former fixed password for now: `postgres --single` refuses to run under the
+  // elevated token CI and some installs use, and dropping that token needs a restricted-token launcher that is not in
+  // place yet. See docs/windows-plan.md.
+  const password = isWin
+    ? WINDOWS_PG_PASSWORD
+    : randomBytes(24).toString('hex');
+
+  const initPassword = isWin
+    ? WINDOWS_PG_PASSWORD
+    : randomBytes(24).toString('hex');
 
   if (freshCluster) {
     await runPg('initialise', async () => {
@@ -805,10 +818,10 @@ export async function startEmbeddedPostgres(options: {
     });
   }
 
-  // Set the real in-memory password through single-user mode: always for an existing cluster (whatever it had on
-  // disk, including the former fixed password), and for a freshly initialised one on POSIX (where initdb only ever
-  // saw the throwaway). A fresh Windows cluster already holds the real password from initdb.
-  if (!freshCluster || !isWin) {
+  // On macOS and Linux, set the real in-memory password through single-user mode: for a fresh cluster initdb only
+  // ever saw the throwaway, and for an existing one this replaces whatever is on disk (including the former fixed
+  // password). Windows keeps what initdb wrote (see above).
+  if (!isWin) {
     await runPg('secure', () =>
       resetSuperuserPassword(
         bins.postgres,
