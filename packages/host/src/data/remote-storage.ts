@@ -1049,13 +1049,13 @@ export function createRemoteStorage(
           version: number;
           size: number;
         }>('threadLog.readEventsWithMeta', false, id),
-      acquireLease: async (id, owner, ttlMs, now) => {
+      // Without `now`: leases go by the server's clock, and a missing one would arrive as null, which it reads as 1970.
+      acquireLease: async (id, owner, ttlMs) => {
         const acquired = await call<boolean>(
           'threadLog.acquireLease',
           id,
           owner,
           ttlMs,
-          now,
         );
 
         // The last holder may have saved the thread since it was read.
@@ -1067,8 +1067,7 @@ export function createRemoteStorage(
       releaseLease: async (id, owner) => {
         await call('threadLog.releaseLease', id, owner);
       },
-      leaseOwner: (id, now) =>
-        call<string | null>('threadLog.leaseOwner', id, now),
+      leaseOwner: id => call<string | null>('threadLog.leaseOwner', id),
       search: options =>
         readCall<ThreadSearchHit[]>('threadLog.search', false, options),
       backfillSearchText: batchSize =>
