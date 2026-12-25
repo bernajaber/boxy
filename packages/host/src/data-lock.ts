@@ -23,7 +23,7 @@ interface Holder {
 
 const bootMinute = () => Math.round((Date.now() / 1000 - uptime()) / 60);
 
-const WINDOWS_HOLDER_IMAGE = /^"(?:n8n werk|electron|node)\.exe",/i;
+const WINDOWS_HOLDER_IMAGE = /^"(?:boxy|electron|node)\.exe",/i;
 
 /** Whether a Windows `tasklist /FO CSV /NH` line names a process that could hold `host.lock`. */
 export function isWindowsHolderImage(csvLine: string): boolean {

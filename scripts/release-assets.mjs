@@ -60,9 +60,9 @@ export function filenames(version) {
     linux: `Boxy-${version}-linux-x86_64.AppImage`,
     appImage: 'Boxy-linux-x86_64.AppImage',
     linuxFeed: 'latest-linux.yml',
-    win: `n8n-Werk-${version}-setup.exe`,
-    winInstaller: 'n8n-Werk-setup.exe',
-    winMap: `n8n-Werk-${version}-setup.exe.blockmap`,
+    win: `Boxy-${version}-setup.exe`,
+    winInstaller: 'Boxy-setup.exe',
+    winMap: `Boxy-${version}-setup.exe.blockmap`,
     winFeed: 'latest.yml',
   };
 }
