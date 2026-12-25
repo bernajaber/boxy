@@ -599,6 +599,42 @@ for (const [how, end] of [
     ]);
   });
 
+test('a message of the app that is stopped while its turn starts stays, and the thread can still be forked and edited', async t => {
+  const s = await setup(t, [{text: 'One'}, {text: 'Two'}]);
+  const id = await s.talk('one');
+  const {reached, go} = hold(t, s.ctx.store, 'acquireThreadLease');
+  const sent = s.client.invoke('sendMessage', {
+    text: 'go on',
+    attachments: [],
+    intent: {kind: 'resume'},
+  });
+
+  await reached();
+  await s.stop();
+  go();
+  await sent;
+  await s.idle(id);
+  assert.equal(s.model.doStreamCalls.length, 1);
+  assert.deepEqual(turns(await s.ctx.threads.events(id)), [
+    'one',
+    'completed',
+    'go on',
+    'cancelled',
+  ]);
+
+  await s.client.invoke('forkThread', id, 2);
+  await s.ctx.threads.flush();
+  await s.client.invoke('rewindThread', id, 1, 'two');
+  await s.asked(2);
+  await s.idle(id);
+  assert.deepEqual(turns(await s.ctx.threads.events(id)), [
+    'one',
+    'completed',
+    'two',
+    'completed',
+  ]);
+});
+
 test('Stop while a message from the queue starts takes it back, and the queue does not keep it too', async t => {
   const s = await setup(t, [{text: 'One'}, {text: 'Two'}]);
   const id = await s.talk('one');
