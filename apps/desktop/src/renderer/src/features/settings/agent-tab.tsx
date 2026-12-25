@@ -426,7 +426,7 @@ export function AgentTab({
           </SettingsRow>
           <SettingsRow
             title="Archive window"
-            description="Archived threads, along with their blobs and unused worktrees, are permanently deleted after this window. Bot threads are never deleted."
+            description="Archived threads, along with their blobs and unused worktrees, are permanently deleted after this window. A worktree with unsaved work is kept, and so are its threads. Bot threads are never deleted."
           >
             <SettingsSelect
               title="Archive window"

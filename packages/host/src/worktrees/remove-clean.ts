@@ -64,7 +64,7 @@ async function isCleanCheckout(path: string, g: Git): Promise<boolean> {
  * Whether the app may delete a worktree on this computer by itself: every checkout in it is clean, and no other
  * worktree (of its project's, `own`, or another project's) and no project's own folder is in there.
  */
-async function canDelete(
+export async function canDelete(
   ctx: AppContext,
   projectId: string,
   own: readonly StoredWorktree[],
