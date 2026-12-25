@@ -1,13 +1,20 @@
 import assert from 'node:assert/strict';
+import {mkdtempSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
+import {pathToFileURL} from 'node:url';
 
 import type {Tool, ToolNamespace} from '@n8n-werk/core';
 import {LocalSandbox} from '@n8n-werk/sandbox';
 
-import {browserTools, diffPageText} from '../src/browser.ts';
+import {browserTools, diffPageText, withoutFiles} from '../src/browser.ts';
+import {sessionTools} from '../src/composition/tools.ts';
 import type {BrowserControl, BrowserPage} from '../src/env.ts';
+import {createHost} from '../src/index.ts';
+import {nodeShell} from '../src/node/index.ts';
+import {testEnv} from './host-env.ts';
 
 const sandbox = new LocalSandbox({root: tmpdir()});
 
@@ -550,4 +557,98 @@ test('a browser_run process ends with its call, whatever the script left in it',
   }
 
   assert.equal(running, false);
+});
+
+test("the browser does not show the agent a file that is Boxy's own", async () => {
+  const {browser, calls} = fakeBrowser();
+  const frames = [{index: 0, url: 'https://example.com', name: ''}];
+  browser.frames = async () => frames;
+  const guarded = withoutFiles(browser, path => path.startsWith('/own/'));
+
+  await assert.rejects(guarded.open('file:///own/auth.json'), /keys and data/);
+  await assert.rejects(guarded.open(' FILE:///own/%61uth.json'), /keys and/);
+  assert.deepEqual(calls, []);
+  await guarded.open('file:///work/page.html');
+  assert.equal((await guarded.read()).text, 'Hello\n[1] button "Go"');
+  assert.equal(await guarded.evaluate('1'), '"eval-ok"');
+
+  // The page got there by itself, or has it in a frame: then nothing runs in it, or comes out as an error.
+  calls.length = 0;
+  frames.push({index: 1, url: 'file:///own/auth.json', name: ''});
+  await assert.rejects(guarded.read(), /keys and data/);
+  await assert.rejects(guarded.evaluate('1', 1), /keys and data/);
+  await assert.rejects(guarded.screenshot(), /keys and data/);
+  assert.deepEqual(calls, []);
+
+  frames.pop();
+
+  browser.evaluate = async () => {
+    frames.push({index: 1, url: 'view-source:file:///own/auth.json', name: ''});
+    throw new Error('what is in the file');
+  };
+
+  await assert.rejects(guarded.evaluate('1'), /keys and data/);
+});
+
+test("a thread's browser tools do not open the host's keys", async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'loop-browser-'));
+  const key = join(dataDir, 'auth.json');
+  const page = join(dataDir, 'page.html');
+  writeFileSync(key, '{}');
+  writeFileSync(page, '');
+  const {browser, calls} = fakeBrowser();
+
+  const host = await createHost({
+    env: {
+      ...testEnv(dataDir),
+      desktop: {...nodeShell({dataDir}), browser: {forThread: () => browser}},
+    },
+    loadCatalog: false,
+  });
+
+  t.after(() => host.dispose());
+  const {settings, store} = host.context;
+  const credentialId = settings.addCredential(
+    {
+      name: 'Fake',
+      providerId: 'custom',
+      adapter: 'anthropic',
+      baseURL: 'https://provider.test/v1',
+      apiKey: 'fake',
+    },
+    [],
+  );
+
+  settings.addModels(
+    [
+      {
+        kind: 'custom',
+        name: 'Fake',
+        modelId: 'fake',
+        credentialId,
+        contextWindow: 8000,
+        reasoning: [],
+      },
+    ],
+    {},
+  );
+
+  const project = store.createProject({
+    name: 'p',
+    sources: [{kind: 'folder', path: dataDir}],
+  });
+
+  const {id} = store.createThread(project.id, 't');
+  const {deferred} = await sessionTools(host.context)(project.id, id);
+  const open = deferred?.find(n => n.name === 'browser')?.tools.browser_open;
+  await runTool(open, {url: pathToFileURL(page).href});
+  assert.deepEqual(calls.shift(), ['open', pathToFileURL(page).href]);
+  calls.length = 0;
+  const refused = await runTool(open, {url: pathToFileURL(key).href}).then(
+    outputText,
+    String,
+  );
+
+  assert.match(refused, /keys and data/);
+  assert.deepEqual(calls, []);
 });

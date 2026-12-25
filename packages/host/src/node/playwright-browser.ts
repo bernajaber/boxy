@@ -7,6 +7,7 @@ import {
 import type {
   Browser,
   BrowserContext,
+  Frame,
   LaunchOptions,
   Page,
 } from 'playwright-core';
@@ -164,7 +165,10 @@ export class PlaywrightBrowser {
     };
 
     /** Runs a page script; a navigation it starts isn't an error. */
-    const run = async (page: Page, script: string): Promise<unknown> => {
+    const run = async (
+      page: Page | Frame,
+      script: string,
+    ): Promise<unknown> => {
       try {
         return await page.evaluate(script);
       } catch (err) {
@@ -172,7 +176,7 @@ export class PlaywrightBrowser {
           return undefined;
         throw new Error(
           String((err as Error).message ?? err).replace(
-            /^page\.evaluate: (Error: )?/,
+            /^(?:page|frame)\.evaluate: (Error: )?/,
             '',
           ),
         );
@@ -295,13 +299,34 @@ export class PlaywrightBrowser {
 
         return info(page);
       },
-      evaluate: async script => {
+      evaluate: async (script, frame) => {
         const {page} = await this.tab(threadId);
-        const value = await run(page, evaluateExpression(script));
+        const target =
+          frame === undefined
+            ? page.mainFrame()
+            : page
+                .frames()
+                .find((f, i) =>
+                  typeof frame === 'number'
+                    ? i === frame
+                    : f.url().includes(frame) || f.name().includes(frame),
+                );
+
+        if (!target) throw new Error(`No frame matches ${frame}.`);
+        const value = await run(target, evaluateExpression(script));
 
         return value === undefined
           ? 'undefined'
           : JSON.stringify(value, null, 2);
+      },
+      frames: async () => {
+        const tab = await this.tabs.get(threadId);
+
+        return (tab?.page.frames() ?? []).map((frame, index) => ({
+          index,
+          url: frame.url(),
+          name: frame.name(),
+        }));
       },
       screenshot: async () => {
         const tab = this.tabs.get(threadId);

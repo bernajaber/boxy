@@ -13,9 +13,9 @@ import {pathToFileURL} from 'node:url';
 
 import type {Tool} from '@n8n-werk/core';
 import {previewKey, previewUrl} from '@n8n-werk/protocol/host-api/preview';
-import {LocalSandbox} from '@n8n-werk/sandbox';
+import {isPrivate, LocalSandbox} from '@n8n-werk/sandbox';
 
-import {browserTools} from '../src/browser.ts';
+import {browserTools, withoutFiles} from '../src/browser.ts';
 import {previewHandler, stagedDir} from '../src/canvas/preview.ts';
 import {sandboxBrowser} from '../src/cloud/sandbox-browser.ts';
 import {PlaywrightBrowser} from '../src/node/index.ts';
@@ -177,6 +177,46 @@ return await page.eval(() => document.getElementById('q').textContent);`,
   const {ok, output} = result as {ok: boolean; output?: string};
   assert.equal(ok, true, output);
   assert.equal(output, 'loop');
+});
+
+test("a page that leads to a file of Boxy's own shows the agent nothing of it", async t => {
+  const own = join(dataDir, 'auth.json');
+  writeFileSync(own, 'the-key');
+  const redirect = join(site, 'redirect.html');
+  const frame = join(site, 'frame.html');
+  writeFileSync(redirect, `<script>location = '../auth.json'</script>`);
+  writeFileSync(
+    frame,
+    `<title>Framed</title><iframe name="f" src="../auth.json"></iframe>`,
+  );
+
+  const plain = browser.forThread('t5');
+  const page = withoutFiles(plain, path => isPrivate(path, [own]));
+
+  try {
+    await page.open(pathToFileURL(frame).href);
+  } catch (err) {
+    if (/No Chromium binary/.test(String(err))) return t.skip(String(err));
+    throw err;
+  }
+
+  // The unguarded browser shows that it is really there.
+  assert.match(await plain.evaluate('document.body.innerText', 'auth'), /key/);
+  assert.equal(await plain.evaluate('document.title', 0), '"Framed"');
+  await assert.rejects(plain.evaluate('1', 9), /No frame matches 9/);
+  await assert.rejects(plain.evaluate(`(() => { throw new Error('no') })()`), {
+    message: /^no\b/,
+  });
+
+  await assert.rejects(page.evaluate('document.body.innerText', 1), /keys and/);
+  await assert.rejects(page.read(), /keys and data/);
+  await assert.rejects(page.screenshot(), /keys and data/);
+
+  await page.open(pathToFileURL(redirect).href);
+  assert.match((await plain.read()).text, /the-key/);
+  await assert.rejects(page.read(), /keys and data/);
+  await page.open(home);
+  assert.match((await page.read()).text, /Welcome/);
 });
 
 test('inspectPage draws a saved page from its preview files, offline, and captures it', async t => {

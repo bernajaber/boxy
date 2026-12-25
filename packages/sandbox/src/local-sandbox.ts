@@ -17,6 +17,7 @@ import {isolate} from './isolate.ts';
 import {killTree} from './kill-tree.ts';
 import {
   type NetworkMode,
+  privateRules,
   SEATBELT_BIN,
   seatbeltArgs,
   seatbeltAvailable,
@@ -51,6 +52,9 @@ import {prepareWindowsShellCommand} from './windows-shell.ts';
 const ZSH_START =
   'setopt no_nomatch; (( ${#${(s.:.)WERK_APP_PATH}:|path} )) && PATH="$WERK_APP_PATH:$PATH"; unset WERK_APP_PATH; ';
 
+/** What `sandbox-exec` says in place of the error that starting a program that isn't there gives without it. */
+const NOT_INSTALLED = /^sandbox-exec: execvp\(\) of .* failed: No such file/;
+
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_OUTPUT = 64 * 1024;
 
@@ -77,6 +81,7 @@ export class LocalSandbox implements Sandbox {
   private readonly allowed = new Set<string>();
   /** Extra folders mounted read-only inside the Linux sandbox. */
   private readonly readOnly: readonly string[];
+  private readonly privatePaths: readonly string[];
   /** Host-created outputs for this sandbox only, never the shared temp directory. */
   readonly toolOutputFiles?: Set<string>;
   /** Folders a retarget moved away from, each with the folder that took its place. */
@@ -121,6 +126,7 @@ export class LocalSandbox implements Sandbox {
     else this.backend = 'none';
     this.canEscalate = this.backend !== 'none';
     this.readOnly = (opts.readOnly ?? []).map(resolveRealPath);
+    this.privatePaths = opts.privatePaths ?? [];
 
     this.platform = {
       os: isWslMount ? 'linux' : process.platform,
@@ -226,6 +232,16 @@ export class LocalSandbox implements Sandbox {
     const signal = opts.signal;
     if (signal?.aborted) return Promise.reject(abortError(signal));
 
+    // A search gives back what is in the files, also of a link when the user's ripgrep settings say to follow it.
+    const wrapped = this.backend === 'seatbelt' && this.privatePaths.length > 0;
+
+    if (wrapped) {
+      const rules = ['(version 1)', '(allow default)'];
+      rules.push(...privateRules(this.privatePaths));
+      args = ['-p', rules.join('\n'), file, ...args];
+      file = SEATBELT_BIN;
+    }
+
     return new Promise((resolve, reject) => {
       // Abort is handled here rather than via execFile's `signal` option: when the binary is missing (ENOENT),
       // Node's abort path kills pid 0 and sends SIGTERM to this process's whole group, ending the turn.
@@ -247,6 +263,8 @@ export class LocalSandbox implements Sandbox {
             return reject(Object.assign(abortError(signal), {stderr}));
           if (!err) return resolve({exitCode: 0, stdout, stderr});
           const code = (err as {code?: unknown}).code;
+          if (wrapped && NOT_INSTALLED.test(stderr))
+            return reject(Object.assign(err, {code: 'ENOENT', stderr}));
           if (typeof code === 'number')
             return resolve({exitCode: code, stdout, stderr});
           reject(Object.assign(err, {stderr}));
@@ -278,8 +296,17 @@ export class LocalSandbox implements Sandbox {
     );
   }
 
-  readAbsolute(abs: string): Promise<string> {
+  async readAbsolute(abs: string): Promise<string> {
+    this.refusePrivate(abs);
+
     return readFile(abs, 'utf8');
+  }
+
+  private refusePrivate(abs: string): void {
+    if (isPrivate(abs, this.privatePaths))
+      throw new Error(
+        `Boxy keeps its own keys and data in ${abs}, so tools can't open it.`,
+      );
   }
 
   outsideFolder(workspacePath: string): string | undefined {
@@ -354,6 +381,7 @@ export class LocalSandbox implements Sandbox {
     }
 
     const real = followLinks(abs);
+    this.refusePrivate(real);
 
     const left = this.moved.find(
       m => inside(m.from, real) && !this.mounts.some(n => inside(n.path, real)),
@@ -549,6 +577,7 @@ export class LocalSandbox implements Sandbox {
         [...this.mounts, ...[...this.allowed].map(d => ({name: d, path: d}))],
         this.network,
         readOnly,
+        this.privatePaths,
       ),
       env,
     ];
@@ -690,6 +719,35 @@ function followLinks(abs: string): string {
   }
 
   return at;
+}
+
+/**
+ * A path as the disk has it. On macOS a file goes by many names: in any case, with letters that count as others (`ſ` as
+ * `s`), and in the folder where the data volume is. What isn't there yet stays as given.
+ */
+function trueName(abs: string): string {
+  for (let there = abs; ; there = path.dirname(there)) {
+    try {
+      return path
+        .join(realpathSync.native(there), path.relative(there, abs))
+        .replace(/^\/System\/Volumes\/Data(?=\/)/, '')
+        .toLowerCase();
+    } catch {
+      if (there === path.dirname(there)) return abs.toLowerCase();
+    }
+  }
+}
+
+/** Whether a path leads to, or into, what starts with one of `starts`, whatever name it uses. */
+export function isPrivate(abs: string, starts: readonly string[]): boolean {
+  if (!starts.length) return false;
+  const name = trueName(abs);
+
+  // Folders such as `/.vol` give any file on the disk another name, by its number.
+  return (
+    name.startsWith('/.') ||
+    starts.some(start => name.startsWith(trueName(start)))
+  );
 }
 
 /** Validated, symlink-resolved folders; throws on an empty list, a bad or repeated name, or a missing folder. */

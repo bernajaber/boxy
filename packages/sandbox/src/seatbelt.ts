@@ -21,10 +21,14 @@ export function seatbeltArgs(
   mounts: readonly Mount[],
   network: NetworkMode,
   readOnly = false,
+  privatePaths: readonly string[] = [],
 ): string[] {
   return [
     '-p',
-    seatbeltProfile(mounts, network, readOnly),
+    [
+      seatbeltProfile(mounts, network, readOnly),
+      ...privateRules(privatePaths),
+    ].join('\n'),
     shell,
     '-c',
     command,
@@ -133,20 +137,36 @@ function gitRules(folder: string): string[] {
     ].map(name => path.join(dir, name)),
   ];
 
-  // Moving a folder above these away would let a command put its own in that place.
-  const above = new Set<string>();
-  for (const p of fixed)
-    for (let d = path.dirname(p); d !== path.dirname(d); d = path.dirname(d))
-      above.add(d);
-
-  const literals = (paths: Iterable<string>) =>
-    [...paths].map(p => `(literal ${quote(p)})`).join(' ');
-
   return [
     `(deny file-write* ${literals(fixed)})`,
     `(deny file-write* (subpath ${quote(path.join(dir, 'hooks'))}))`,
     `(deny file-write* (regex ${quote(`${worktrees}(/[^/]+(/(commondir|gitdir|config\\.worktree(\\.lock)?))?)?$`)}))`,
-    `(deny file-write-unlink ${literals(above)})`,
+    `(deny file-write-unlink ${literals(above(fixed))})`,
+  ];
+}
+
+/** The folders above these paths: moving one away would take what is in it out of reach of a rule about its path. */
+function above(paths: readonly string[]): string[] {
+  const dirs = new Set<string>();
+  for (const p of paths)
+    for (let d = path.dirname(p); d !== path.dirname(d); d = path.dirname(d))
+      dirs.add(d);
+
+  return [...dirs];
+}
+
+const literals = (paths: readonly string[]) =>
+  paths.map(p => `(literal ${quote(p)})`).join(' ');
+
+/** Closes what starts with one of these paths, to be read, changed, or connected to when it's a socket. */
+export function privateRules(privatePaths: readonly string[]): string[] {
+  if (!privatePaths.length) return [];
+  const real = privatePaths.map(resolveRealPath);
+  const starts = real.map(p => `(prefix ${quote(p)})`).join(' ');
+
+  return [
+    `(deny file-read-data file-write* network-outbound ${starts})`,
+    `(deny file-write-unlink ${literals(above(real))})`,
   ];
 }
 

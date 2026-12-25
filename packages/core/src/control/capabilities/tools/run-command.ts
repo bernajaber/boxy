@@ -47,8 +47,9 @@ const DETACHES = /\bnohup\b|&\s*(?:$|;|disown)|\bsetsid\b/m;
 /** Told to the model when a sandboxed command failed and its output looks like the sandbox refused it. */
 const DENIED_HINT =
   '[The sandbox may have blocked this: commands can only write inside the workspace and temp folders, and never to ' +
-  "git's config, hooks and worktree list (make a branch from a remote one with --no-track). If the command needs to " +
-  'write elsewhere (a CLI writing its logs, config or sign-in under your home folder) or to change those, run it ' +
+  "git's config, hooks and worktree list (make a branch from a remote one with --no-track). They can't reach Boxy's " +
+  'own keys, database and running app (as the boxy command does) either. If the command needs to write elsewhere ' +
+  '(a CLI writing its logs, config or sign-in under your home folder) or to change those, run it ' +
   'again with outside_sandbox: true and a justification.]';
 
 /** For every tool that runs commands: a change made in the shell skips the diff the user reviews. */
