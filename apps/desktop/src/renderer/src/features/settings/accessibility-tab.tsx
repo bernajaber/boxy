@@ -144,7 +144,7 @@ function PhraseList(): ReactElement {
               <span
                 className={
                   atLimit
-                    ? 'rounded-full bg-hover px-1.5 py-0.5 type-caption font-medium text-ink tabular-nums'
+                    ? 'rounded-full bg-floor-hover px-1.5 py-0.5 type-caption font-medium text-ink tabular-nums'
                     : 'type-caption text-muted-ink tabular-nums'
                 }
               >
@@ -191,7 +191,7 @@ function PhraseList(): ReactElement {
                   type="button"
                   aria-label={`Remove ${phrase}`}
                   onClick={() => remove(idx)}
-                  className="flex size-4 shrink-0 items-center justify-center rounded-full text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+                  className="flex size-4 shrink-0 items-center justify-center rounded-full text-muted-ink transition-colors hover:bg-floor-hover hover:text-ink"
                 >
                   <XIcon size={11} />
                 </button>

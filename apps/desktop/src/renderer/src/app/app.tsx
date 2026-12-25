@@ -6164,7 +6164,7 @@ export function App() {
                     <p className="type-caption font-medium text-ink">
                       Local thread · Read-only on web
                     </p>
-                    <p className="type-micro text-muted-soft">
+                    <p className="type-caption text-muted-soft">
                       Open Boxy on your Mac to continue this conversation.
                     </p>
                   </div>
