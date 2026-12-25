@@ -101,8 +101,8 @@ function age(time: number): string {
 }
 
 /**
- * The branch's commits in a vertical timeline: unpushed commits above with HEAD badge,
- * older commits already on the base collapsed below by default.
+ * The branch's commits in a vertical timeline: its own above, HEAD and those not pushed yet badged, and the ones already
+ * on the base collapsed below by default.
  */
 export function CommitTimeline({
   log,
@@ -144,28 +144,16 @@ export function CommitTimeline({
 
   const {base} = log;
   const tracked = base !== null && base !== log.branch;
-  let split = 0;
-
-  if (tracked) {
-    const atBase = shownCommits.findIndex(c => c.refs.includes(base));
-    split =
-      atBase >= 0
-        ? atBase
-        : query
-          ? shownCommits.length
-          : Math.min(log.ahead, shownCommits.length);
-  }
-
-  const unpushed = shownCommits.slice(0, split);
-  const onBase = shownCommits.slice(split);
+  const own = shownCommits.filter(c => tracked && !c.onBase);
+  const rest = shownCommits.filter(c => !tracked || c.onBase);
 
   return (
     <div className="divide-y divide-hairline-soft">
-      {unpushed.length > 0 && (
+      {own.length > 0 && (
         <section className="px-3 py-3">
           <SectionHeading
-            title="Not pushed"
-            count={unpushed.length}
+            title="On this branch"
+            count={own.length}
             collapsible
             open={showUnpushed || !!query}
             onToggle={onToggleUnpushed}
@@ -188,24 +176,28 @@ export function CommitTimeline({
           />
           {(showUnpushed || !!query) && (
             <ol className="relative ml-2.5 border-l border-hairline pl-3.5">
-              {unpushed.map((c, idx) => (
-                <TimelineCommitRow key={c.hash} commit={c} isHead={idx === 0} />
+              {own.map(c => (
+                <TimelineCommitRow
+                  key={c.hash}
+                  commit={c}
+                  isHead={c.hash === log.head}
+                />
               ))}
             </ol>
           )}
         </section>
       )}
 
-      {onBase.length > 0 && (
+      {rest.length > 0 && (
         <section className="px-3 py-3">
           <SectionHeading
             title={tracked ? `Already on ${base}` : 'Commits'}
-            count={onBase.length}
+            count={rest.length}
             collapsible
             open={tracked ? showOrigin || !!query : showUnpushed || !!query}
             onToggle={tracked ? onToggleOrigin : onToggleUnpushed}
             right={
-              unpushed.length === 0 ? (
+              own.length === 0 ? (
                 <Tooltip>
                   <TooltipTrigger
                     render={
@@ -225,7 +217,7 @@ export function CommitTimeline({
           />
           {(tracked ? showOrigin || !!query : showUnpushed || !!query) && (
             <ol className="mt-1.5 space-y-0.5">
-              {onBase.map(c => (
+              {rest.map(c => (
                 <li
                   key={c.hash}
                   title={`${c.subject}\n${c.author}, ${new Date(c.time * 1000).toLocaleString()}\n${c.hash.slice(0, 7)}`}
@@ -279,11 +271,23 @@ function TimelineCommitRow({
           <span className="truncate font-sans">{c.author}</span>
           <span>·</span>
           <span>{age(c.time)}</span>
-          {isHead && (
-            <span className="ml-auto rounded-full bg-surface px-1.5 py-[1px] font-sans text-[10px] text-ink">
-              HEAD
-            </span>
-          )}
+          <span className="ml-auto flex shrink-0 gap-1 font-sans text-[10px]">
+            {!c.pushed && (
+              <span
+                role="img"
+                aria-label="Not pushed"
+                title="Not pushed"
+                className="rounded-full bg-surface px-1.5 py-[1px] text-muted-ink"
+              >
+                ↑
+              </span>
+            )}
+            {isHead && (
+              <span className="rounded-full bg-surface px-1.5 py-[1px] text-ink">
+                HEAD
+              </span>
+            )}
+          </span>
         </div>
       </div>
     </li>

@@ -112,7 +112,7 @@ function hostHandlers(ctx: AppContext) {
         );
 
         const branchCommits =
-          log.ahead > 0 ? log.commits.slice(0, log.ahead) : log.commits;
+          log.ahead > 0 ? log.commits.filter(c => !c.onBase) : log.commits;
 
         if (branchCommits.length > 0) {
           lines.push(

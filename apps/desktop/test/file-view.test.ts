@@ -1,3 +1,4 @@
+/// <reference lib="dom" />
 import assert from 'node:assert/strict';
 import {
   chmodSync,
@@ -9,234 +10,217 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import {before, mock, test, type TestContext} from 'node:test';
-import {setImmediate as tick} from 'node:timers/promises';
 import {pathToFileURL} from 'node:url';
 
 import {LocalWorkspaceFS} from '@n8n-werk/host';
+import {type ComponentType, createElement} from 'react';
 
-/**
- * The real FileView and draft store, run by React, over the host's real file reads and writes in a temp folder.
- * There is no DOM here: a probe calls FileView, so its state and effects run, and the tests read the elements it returns
- * and call the handlers it gave them.
- */
-const RENDERER = join(import.meta.dirname, '../src/renderer/src');
-const url = (path: string) => pathToFileURL(join(RENDERER, path)).href;
+import {answerHost, load, render, settle} from './page.ts';
 
-interface El {
-  props: Record<string, unknown>;
+interface Editor {
+  value?: string;
+  theirs?: string;
+  onChange: (text: string) => void;
 }
 
-const isEl = (v: unknown): v is El =>
-  typeof v === 'object' && v !== null && '$$typeof' in v && 'props' in v;
+/** The editor in the tab, as it was last drawn. */
+let editor: Editor;
 
-function elements(node: unknown): El[] {
-  if (Array.isArray(node)) return node.flatMap(elements);
-  if (!isEl(node)) return [];
+const stub = (props: Editor) => {
+  editor = props;
 
-  return [node, ...Object.values(node.props).flatMap(elements)];
-}
+  return createElement('div', {'data-editor': ''});
+};
 
-function textOf(node: unknown): string {
-  if (Array.isArray(node)) return node.map(textOf).join('');
-  if (isEl(node)) return textOf(node.props.children);
+const feature = (path: string) =>
+  pathToFileURL(join(import.meta.dirname, '../src/renderer/src/features', path))
+    .href;
 
-  return typeof node === 'string' ? node : '';
-}
+// Monaco needs a real browser: what the editors are given and what the user types into them are all the tab is about.
+mock.module(feature('changes/lazy-viewers.tsx'), {
+  exports: {
+    FileEditor: stub,
+    CompareEditor: stub,
+    DiffViewer: () => null,
+    CodeViewer: () => null,
+  },
+});
 
-const PATH = 'proj/notes.md';
+mock.module(feature('artifacts/doc-editor/doc-editor.tsx'), {
+  exports: {DocEditor: stub},
+});
+
+for (const css of ['sidebar/project-tree.css', 'artifacts/code-guide.css'])
+  mock.module(feature(css), {exports: {}});
+
+type Drafts =
+  typeof import('../src/renderer/src/features/artifacts/file-drafts');
+
+let FileView: ComponentType<Record<string, unknown>>;
+let drafts: Drafts;
+
+before(async () => {
+  answerHost({});
+  ({FileView} = await load<{FileView: typeof FileView}>(
+    'features/artifacts/file-view.tsx',
+  ));
+
+  drafts = await load<Drafts>('features/artifacts/file-drafts.ts');
+});
+
 const SAVED = '# Notes\n';
 const EDITED = '# Notes\n\nAn hour of work.\n';
 
-let files: LocalWorkspaceFS;
-
-const bridge: Record<string, unknown> = {
-  readFile: (path: string, mode?: 'source') => files.readFile(path, mode),
-  saveFile: (path: string, text: string, expected: string | null) =>
-    files.saveFile(path, text, expected),
-  findFile: (path: string) => files.findFile(path),
-};
-
-Object.assign(globalThis, {
-  window: Object.assign(new EventTarget(), {
-    n8nWerk: bridge,
-    HTMLIFrameElement: class {},
-  }),
-  IS_REACT_ACT_ENVIRONMENT: true,
-});
-
-for (const css of [
-  'features/sidebar/project-tree.css',
-  'features/artifacts/code-guide.css',
-  'features/artifacts/doc-editor/doc-editor.css',
-  'features/changes/file-editor.css',
-  'features/changes/diff-viewer.css',
-  'features/changes/monaco.css',
-])
-  mock.module(url(css), {exports: {}});
-
-// These read what only Vite provides.
-mock.module(url('features/settings/provider-avatar.tsx'), {
-  namedExports: {ProviderAvatar: () => null},
-});
-
-mock.module(url('features/onboarding/import-step.tsx'), {
-  namedExports: {ImportPicker: () => null, ImportStep: () => null},
-});
-
-mock.module(url('lib/telemetry.ts'), {
-  namedExports: {telemetry: {}, TelemetrySync: () => null},
-});
-
-const require = createRequire(import.meta.url);
-const React = require('react');
-const {createRoot} = require('react-dom/client');
-
-let FileView: (props: object) => unknown;
-let drafts: typeof import('../src/renderer/src/features/artifacts/file-drafts');
-
-before(async () => {
-  ({FileView} = await import(url('features/artifacts/file-view.tsx')));
-  drafts = await import(url('features/artifacts/file-drafts.ts'));
-});
-
+/** A file's tab, over the host's real reads and writes of a project folder named "repo". */
 async function openTab(
   t: TestContext,
-  {created = false, path = PATH}: {created?: boolean; path?: string} = {},
+  {
+    path = 'repo/notes.md',
+    created = false,
+    text = created ? undefined : SAVED,
+  }: {
+    path?: string;
+    /** The user is creating it: it isn't on disk until it's saved. */
+    created?: boolean;
+    /** What's on disk as the tab opens. */
+    text?: string;
+  } = {},
 ) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'file-view-')));
-  const disk = join(dir, path.slice('proj/'.length));
-  if (!created) writeFileSync(disk, SAVED);
-  files = new LocalWorkspaceFS([{name: 'proj', path: dir}], {
+  const disk = join(dir, path.replace(/^repo\//, ''));
+  mkdirSync(dirname(disk), {recursive: true});
+  if (text !== undefined) writeFileSync(disk, text);
+
+  const files = new LocalWorkspaceFS([{name: 'repo', path: dir}], {
     localFile: async () => null,
     file: async () => null,
   } as never);
 
-  const scope = t.name;
-  if (created) drafts.startNewFile(scope, path);
-
-  const calls: string[] = [];
-  let tree: unknown;
-  let props: Record<string, unknown> = {
-    tab: {kind: 'file', id: `file:${path}`, path, title: 'notes.md'},
-    jump: null,
-    at: null,
-    version: 0,
-    scope,
-    active: true,
-    pulse: 0,
-    onClose: () => calls.push('close'),
-    onCancelClose: () => calls.push('stay'),
-    onCreated: () => calls.push('created'),
-  };
-
-  const Probe = (p: object) => {
-    tree = FileView(p);
-
-    return null;
-  };
-
-  const mount = () =>
-    createRoot(
-      Object.assign(new EventTarget(), {
-        nodeType: 1,
-        nodeName: 'DIV',
-        tagName: 'DIV',
-        ownerDocument: Object.assign(new EventTarget(), {nodeType: 9}),
-        textContent: '',
-      }),
-    );
-
-  let root = mount();
-
-  // The host's file calls are real, so wait until none is left running.
   let running = 0;
 
-  for (const name of ['readFile', 'saveFile', 'findFile'] as const) {
-    bridge[name] = async (...args: never[]) => {
+  const counted =
+    <A extends unknown[], R>(call: (...args: A) => Promise<R>) =>
+    async (...args: A) => {
       running++;
 
       try {
-        return await (files[name] as (...a: never[]) => Promise<unknown>)(
-          ...args,
-        );
+        return await call(...args);
       } finally {
         running--;
       }
     };
-  }
 
-  const act = async (fn: () => void) => {
-    await React.act(async () => fn());
-    // Effects start the reads once that act is over.
-    do await React.act(async () => tick());
-    while (running > 0);
+  const host = {
+    capabilities: {},
+    readFile: counted((p: string, mode?: 'source') => files.readFile(p, mode)),
+    saveFile: counted((p: string, body: string, expected: string | null) =>
+      files.saveFile(p, body, expected),
+    ),
+    findFile: counted((p: string) => files.findFile(p)),
   };
 
-  const render = (next: Record<string, unknown> = {}) => {
-    props = {...props, ...next};
+  answerHost(host);
 
-    return act(() => root.render(React.createElement(Probe, props)));
+  /** Does it, then waits for the reads and writes it led to. */
+  const act = async (action: () => unknown) => {
+    await settle(action);
+    while (running > 0) await settle();
+    await settle();
   };
 
-  await render();
+  const scope = t.name;
+  if (created) drafts.startNewFile(scope, path);
 
-  t.after(async () => {
-    await act(() => root.unmount());
-    drafts.setDraft(scope, path, null);
-    chmodSync(dir, 0o755);
-    rmSync(dir, {recursive: true, force: true});
-  });
+  const props = {
+    tab: {id: path, path, title: path},
+    jump: null,
+    at: 'thread',
+    version: 0,
+    scope,
+    active: true,
+    focused: false,
+    pulse: 0,
+    askClose: false,
+  };
 
-  const editor = () =>
-    elements(tree).find(
-      e =>
-        typeof e.props.value === 'string' &&
-        typeof e.props.onSave === 'function',
+  const mount = async () => {
+    const mounted = await render(createElement(FileView, props));
+    await act(() => {});
+
+    return mounted;
+  };
+
+  let page = await mount();
+
+  const redraw = (next: Partial<typeof props>) =>
+    act(() =>
+      page.rerender(createElement(FileView, Object.assign(props, next))),
     );
 
-  const edit = (text: string) =>
-    (editor()!.props.onChange as (s: string) => void)(text);
+  // The dialog is outside the tab. A label is the start of a button's: "Save" has its shortcut after it.
+  const button = (label: string) => {
+    const found = [...document.querySelectorAll('button')].find(b =>
+      (b.getAttribute('aria-label') ?? b.textContent ?? '').startsWith(label),
+    );
 
-  const alert = () => elements(tree).find(e => e.props.role === 'alert');
+    assert.ok(found, `${label} is offered`);
+
+    return found;
+  };
+
+  const drawn = () => (page.find('[data-editor]') ? editor : null);
+
+  t.after(async () => {
+    await page.unmount();
+    rmSync(dir, {recursive: true, force: true});
+  });
 
   return {
     dir,
     disk,
-    calls,
-    alert: () => (alert() ? textOf(alert()) : null),
-    text: () => textOf(tree),
+    text: () => page.text(),
+    find: (selector: string) => page.find(selector),
+    alert: () => page.find('[role=alert]')?.textContent ?? null,
     /** The text in the editor; null when no editor is shown. */
-    shown: () => editor()?.props.value ?? null,
+    shown: () => drawn()?.value ?? null,
+    /** The agent's version, beside the user's in Compare. */
+    theirs: () => drawn()?.theirs,
     draft: () => drafts.getDraft(scope, path),
-    edit,
-    type: (text: string) => act(() => edit(text)),
-    click: (label: string) => {
-      const button = elements(tree).find(
-        e =>
-          typeof e.props.onClick === 'function' &&
-          (e.props.label === label || textOf(e).startsWith(label)),
-      );
-
-      assert.ok(button, `${label} is offered`);
-
-      return act(button.props.onClick as () => void);
-    },
-    disabled: (label: string) =>
-      !!elements(tree).find(
-        e =>
-          typeof e.props.onClick === 'function' && textOf(e).startsWith(label),
-      )?.props.disabled,
+    type: (next: string) => act(() => drawn()!.onChange(next)),
+    press: (label: string) => act(() => button(label).click()),
+    disabled: (label: string) => button(label).disabled,
     /** The agent touched a file, so the tab checks its own. */
-    pulse: () => render({pulse: (props.pulse as number) + 1}),
+    pulse: () => redraw({pulse: props.pulse + 1}),
+    /** The file changes on disk, by whatever means the checkout's watch noticed. */
+    write: (next: string) => {
+      writeFileSync(disk, next);
+
+      return redraw({version: props.version + 1});
+    },
+    askClose: () => redraw({askClose: true}),
     /** Another thread and back: the tab starts over, with only the draft kept. */
     remount: async () => {
-      await act(() => root.unmount());
-      root = mount();
-      await render();
+      await page.unmount();
+      page = await mount();
+    },
+    /** Keeps the tab from hearing of the next save, though it's on disk, until what this gives is called. */
+    holdSave: () => {
+      const save = host.saveFile;
+
+      let hear = () => {};
+
+      host.saveFile = async (...args) => {
+        host.saveFile = save;
+        const result = await save(...args);
+        await new Promise<void>(resolve => (hear = resolve));
+
+        return result;
+      };
+
+      return () => act(() => hear());
     },
   };
 }
@@ -254,7 +238,7 @@ test('edits stay on screen when the file is moved away, and Save puts it back', 
   assert.equal(tab.shown(), EDITED);
 
   await tab.type(`${EDITED}More.\n`);
-  await tab.click('Save');
+  await tab.press('Save');
   assert.equal(readFileSync(tab.disk, 'utf8'), `${EDITED}More.\n`);
   assert.equal(tab.shown(), `${EDITED}More.\n`);
   assert.equal(tab.alert(), null);
@@ -266,11 +250,11 @@ test('a save that finds the file gone says so first; the next one puts it back',
   await tab.type(EDITED);
   rmSync(tab.disk);
 
-  await tab.click('Save');
+  await tab.press('Save');
   assert.equal(tab.shown(), EDITED);
   assert.match(tab.alert() ?? '', /isn't in this project/);
 
-  await tab.click('Save');
+  await tab.press('Save');
   assert.equal(readFileSync(tab.disk, 'utf8'), EDITED);
   assert.equal(tab.alert(), null);
 });
@@ -282,13 +266,13 @@ test('Save never writes over a file that came back at the path with other text',
   await tab.pulse();
   writeFileSync(tab.disk, 'from the agent\n');
 
-  await tab.click('Save');
+  await tab.press('Save');
   assert.equal(readFileSync(tab.disk, 'utf8'), 'from the agent\n');
   assert.equal(tab.shown(), EDITED);
   assert.match(tab.text(), /The agent changed this file/);
   assert.equal(tab.alert(), null);
 
-  await tab.click("Use the agent's");
+  await tab.press("Use the agent's");
   assert.equal(tab.shown(), 'from the agent\n');
 });
 
@@ -297,12 +281,12 @@ test('a failed save keeps the edits on screen, and a good one clears the error',
   await tab.type(EDITED);
   chmodSync(tab.disk, 0o444);
 
-  await tab.click('Save');
+  await tab.press('Save');
   assert.equal(tab.shown(), EDITED);
   assert.match(tab.alert() ?? '', /permission denied/);
 
   chmodSync(tab.disk, 0o644);
-  await tab.click('Save');
+  await tab.press('Save');
   assert.equal(readFileSync(tab.disk, 'utf8'), EDITED);
   assert.equal(tab.shown(), EDITED);
   assert.doesNotMatch(tab.text(), /permission denied/);
@@ -317,12 +301,12 @@ test('without unsaved edits, a file that is gone shows only the error', async t 
   rmSync(tab.disk);
   await tab.pulse();
 
-  await tab.click('Revert');
+  await tab.press('Revert');
   assert.equal(tab.shown(), null);
   assert.match(tab.text(), /isn't in this project/);
 
   writeFileSync(tab.disk, SAVED);
-  await tab.click('Reload');
+  await tab.press('Reload');
   assert.equal(tab.shown(), SAVED);
   assert.doesNotMatch(tab.text(), /isn't in this project/);
 });
@@ -346,7 +330,7 @@ test('edits stay on screen when a folder takes the place of the file', async t =
   rmSync(tab.disk);
   mkdirSync(tab.disk);
   await tab.pulse();
-  await tab.click('Revert');
+  await tab.press('Revert');
   assert.match(tab.text(), /notes\.md is a folder/);
 });
 
@@ -360,14 +344,22 @@ test("a new file's text stays when the agent makes a folder with its name", asyn
   assert.ok(tab.alert());
 });
 
+test('an empty new file makes way for a folder with its name', async t => {
+  const tab = await openTab(t, {created: true});
+  mkdirSync(tab.disk);
+  await tab.pulse();
+  assert.equal(tab.draft(), undefined);
+  assert.match(tab.text(), /notes\.md is a folder/);
+});
+
 test('Keep mine saves a new file over the one the agent made with its name', async t => {
   const tab = await openTab(t, {created: true});
   await tab.type(EDITED);
   writeFileSync(tab.disk, 'from the agent\n');
-  await tab.click('Save');
+  await tab.press('Save');
   assert.equal(readFileSync(tab.disk, 'utf8'), 'from the agent\n');
 
-  await tab.click('Keep mine');
+  await tab.press('Keep mine');
   assert.equal(readFileSync(tab.disk, 'utf8'), EDITED);
   assert.equal(tab.draft(), undefined);
 });
@@ -376,18 +368,18 @@ test('a save error goes away with the edits it was about', async t => {
   const tab = await openTab(t);
   await tab.type(EDITED);
   chmodSync(tab.disk, 0o444);
-  await tab.click('Save');
+  await tab.press('Save');
   assert.ok(tab.alert());
 
-  await tab.click('Revert');
+  await tab.press('Revert');
   await tab.type(EDITED);
   assert.equal(tab.alert(), null);
 
-  await tab.click('Save');
+  await tab.press('Save');
   assert.ok(tab.alert());
   chmodSync(tab.disk, 0o644);
   writeFileSync(tab.disk, 'from the agent\n');
-  await tab.click('Save');
+  await tab.press('Save');
   assert.match(tab.text(), /The agent changed this file/);
   assert.equal(tab.alert(), null);
 });
@@ -426,7 +418,7 @@ test('a save error makes way for the question which version to keep', async t =>
   const tab = await openTab(t);
   await tab.type(EDITED);
   chmodSync(tab.disk, 0o444);
-  await tab.click('Save');
+  await tab.press('Save');
   assert.ok(tab.alert());
 
   rmSync(tab.disk);
@@ -436,19 +428,6 @@ test('a save error makes way for the question which version to keep', async t =>
   assert.equal(tab.alert(), null);
 });
 
-/** Has the user change the text once the next save has reached the disk, before the tab hears of it. */
-function typeDuringSave(change: () => void) {
-  const save = bridge.saveFile as (...args: unknown[]) => Promise<unknown>;
-
-  bridge.saveFile = async (...args: unknown[]) => {
-    const result = await save(...args);
-    bridge.saveFile = save;
-    change();
-
-    return result;
-  };
-}
-
 for (const [name, text] of [
   ['what is typed', `${EDITED}More.\n`],
   ['going back to the old text', SAVED],
@@ -456,13 +435,14 @@ for (const [name, text] of [
   test(`${name} while a save runs is kept as unsaved`, async t => {
     const tab = await openTab(t);
     await tab.type(EDITED);
-    typeDuringSave(() => tab.edit(text));
-
-    await tab.click('Save');
+    const finish = tab.holdSave();
+    await tab.press('Save');
+    await tab.type(text);
+    await finish();
     assert.equal(readFileSync(tab.disk, 'utf8'), EDITED);
     assert.equal(tab.shown(), text);
 
-    await tab.click('Save');
+    await tab.press('Save');
     assert.equal(readFileSync(tab.disk, 'utf8'), text);
   });
 }
@@ -471,9 +451,10 @@ test('a save that finds other text brings no edits back that were undone meanwhi
   const tab = await openTab(t);
   await tab.type(EDITED);
   writeFileSync(tab.disk, 'from the agent\n');
-  typeDuringSave(() => tab.edit(SAVED));
-
-  await tab.click('Save');
+  const finish = tab.holdSave();
+  await tab.press('Save');
+  await tab.type(SAVED);
+  await finish();
   assert.equal(tab.draft(), undefined);
   assert.equal(tab.shown(), 'from the agent\n');
 });
@@ -481,36 +462,25 @@ test('a save that finds other text brings no edits back that were undone meanwhi
 test('edits cannot be dropped while they are being saved', async t => {
   const tab = await openTab(t);
   await tab.type(EDITED);
-  const offered: string[] = [];
+  await tab.askClose();
+  const labels = ['Revert', "Don't save"];
+  assert.deepEqual(labels.map(tab.disabled), [false, false]);
 
-  typeDuringSave(() => {
-    for (const label of ['Revert', "Don't save"])
-      if (!tab.disabled(label)) offered.push(label);
-  });
-
-  await tab.click('Save');
-  assert.deepEqual(offered, []);
+  const finish = tab.holdSave();
+  await tab.press('Save');
+  assert.deepEqual(labels.map(tab.disabled), [true, true]);
+  await finish();
 });
 
 for (const created of [false, true]) {
   test(`a read during the save of ${created ? 'a new' : 'an edited'} file keeps the saved text`, async t => {
     const tab = await openTab(t, {created});
     await tab.type(EDITED);
-    const save = bridge.saveFile as (...args: unknown[]) => Promise<unknown>;
-
-    let finish = () => {};
-
-    bridge.saveFile = async (...args: unknown[]) => {
-      const result = await save(...args);
-      await new Promise<void>(resolve => (finish = resolve));
-
-      return result;
-    };
-
-    await tab.click('Save');
+    const finish = tab.holdSave();
+    await tab.press('Save');
     assert.equal(readFileSync(tab.disk, 'utf8'), EDITED);
     await tab.pulse();
-    finish();
+    await finish();
     await tab.pulse();
     assert.equal(tab.shown(), EDITED);
     assert.equal(tab.draft(), undefined);
@@ -522,9 +492,160 @@ test("the agent's version cannot be taken while the user's is being saved", asyn
   await tab.type(EDITED);
   writeFileSync(tab.disk, 'from the agent\n');
   await tab.pulse();
-  let disabled: unknown;
-  typeDuringSave(() => (disabled = tab.disabled("Use the agent's")));
-  await tab.click('Keep mine');
-  assert.equal(disabled, true);
+  assert.equal(tab.disabled("Use the agent's"), false);
+
+  const finish = tab.holdSave();
+  await tab.press('Keep mine');
+  assert.equal(tab.disabled("Use the agent's"), true);
+  await finish();
   assert.equal(readFileSync(tab.disk, 'utf8'), EDITED);
+});
+
+test('Compare closes when Keep mine finds the file back as it was', async t => {
+  const tab = await openTab(t, {path: 'repo/a.ts', text: 'v0'});
+  await tab.type('mine');
+  await tab.write('agent 1');
+  await tab.press('Compare');
+  writeFileSync(tab.disk, 'v0');
+  await tab.press('Keep mine');
+  assert.equal(tab.shown(), 'mine');
+
+  await tab.press('Save');
+  assert.equal(readFileSync(tab.disk, 'utf8'), 'mine');
+  await tab.type('mine 2');
+  await tab.write('agent 2');
+  assert.equal(tab.theirs(), undefined);
+});
+
+test('Compare closes when a save finds the file holds what the user typed meanwhile', async t => {
+  const tab = await openTab(t, {path: 'repo/a.ts', text: 'v0'});
+  await tab.type('mine');
+  await tab.write('agent 1');
+  await tab.press('Compare');
+  writeFileSync(tab.disk, 'agent 2');
+  const finish = tab.holdSave();
+  await tab.press('Keep mine');
+  await tab.type('agent 2');
+  await finish();
+  assert.equal(tab.draft(), undefined);
+  assert.equal(tab.theirs(), undefined);
+  assert.equal(tab.shown(), 'agent 2');
+
+  await tab.type('mine');
+  await tab.write('agent 3');
+  assert.equal(tab.theirs(), undefined);
+});
+
+test("Compare shows the file's newest version, however it was written", async t => {
+  const tab = await openTab(t, {path: 'a.ts', text: 'v0'});
+  await tab.type('mine');
+  await tab.write('agent 1');
+  await tab.press('Compare');
+  assert.equal(tab.theirs(), 'agent 1');
+
+  await tab.write('agent 2');
+  assert.equal(tab.theirs(), 'agent 2');
+  assert.match(tab.text(), /Updated by the agent/);
+});
+
+test('Revert goes back to what the file holds, also after a conflict came and went', async t => {
+  const tab = await openTab(t, {path: 'a.ts', text: 'v0'});
+  await tab.type('mine');
+  await tab.write('agent 1');
+  await tab.remount();
+
+  await tab.write('v0');
+  await tab.press('Revert');
+  assert.equal(tab.shown(), 'v0');
+});
+
+test('a conflict that went away does not open Compare for the next one', async t => {
+  const tab = await openTab(t, {path: 'a.ts', text: 'v0'});
+  await tab.type('mine');
+  await tab.write('agent 1');
+  await tab.press('Compare');
+  await tab.write('v0');
+  await tab.write('agent 2');
+  assert.equal(tab.theirs(), undefined);
+  assert.equal(tab.shown(), 'mine');
+});
+
+test('nor does one that went with the file, or with a folder in its place', async t => {
+  const tab = await openTab(t, {path: 'a.ts', text: 'v0'});
+  await tab.type('mine');
+
+  for (const replace of [() => {}, () => mkdirSync(tab.disk)]) {
+    await tab.write('agent 1');
+    await tab.press('Compare');
+    assert.equal(tab.theirs(), 'agent 1');
+    rmSync(tab.disk);
+    replace();
+    await tab.pulse();
+    assert.equal(tab.shown(), 'mine');
+    assert.ok(tab.alert());
+
+    rmSync(tab.disk, {recursive: true, force: true});
+    await tab.write('agent 2');
+    assert.equal(tab.theirs(), undefined);
+    assert.equal(tab.shown(), 'mine');
+    assert.equal(tab.alert(), null);
+  }
+});
+
+test('a new file the agent made first is where the agent put it', async t => {
+  const tab = await openTab(t, {
+    path: 'src/new.ts',
+    created: true,
+    text: 'agent',
+  });
+
+  await tab.press("Use the agent's");
+  assert.equal(tab.shown(), 'agent');
+  assert.ok(tab.find('[title="repo/src/new.ts"]'));
+});
+
+test('a diff tab is asked about anew when only the bytes behind its text changed', async () => {
+  let stamp = 'one';
+  answerHost({
+    capabilities: {},
+    getFileDiff: async () => ({
+      original: '',
+      modified: 'a\uFFFD',
+      additions: 1,
+      deletions: 0,
+      stamp,
+    }),
+  });
+
+  const view = (version: number) =>
+    createElement(FileView, {
+      tab: {id: 'd', path: 'a.ts', title: 'a.ts', diff: 'unstaged'},
+      jump: null,
+      at: 'thread',
+      version,
+      scope: 'thread',
+      active: true,
+      focused: false,
+      pulse: 0,
+      askClose: false,
+      reviewMenu: {
+        review: {
+          threadId: 'thread',
+          comments: [],
+          quotes: [],
+          drafts: [],
+          isViewed: (_: string, d: {stamp: string}) => d.stamp === 'one',
+        },
+      },
+    });
+
+  const page = await render(view(0));
+  const viewed = () =>
+    page.find<HTMLInputElement>('input[type=checkbox]')!.checked;
+
+  assert.equal(viewed(), true);
+  stamp = 'two';
+  await page.rerender(view(1));
+  assert.equal(viewed(), false);
+  await page.unmount();
 });
