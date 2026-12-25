@@ -11,6 +11,7 @@ import {
 import path from 'node:path';
 import {after, test} from 'node:test';
 
+import {bubblewrapAvailable} from '../src/bubblewrap.ts';
 import {LocalSandbox} from '../src/index.ts';
 import {seatbeltAvailable} from '../src/seatbelt.ts';
 
@@ -27,6 +28,8 @@ process.env.GIT_CEILING_DIRECTORIES = scratch;
 after(() => rmSync(scratch, {recursive: true, force: true}));
 
 const mac = {skip: !seatbeltAvailable()};
+const any = {skip: !seatbeltAvailable() && !bubblewrapAvailable()};
+const isolation = seatbeltAvailable() ? 'seatbelt' : 'bubblewrap';
 
 function folder(name: string): string {
   return mkdtempSync(path.join(scratch, `${name}-`));
@@ -42,7 +45,7 @@ function git(cwd: string, ...args: string[]): string {
 
 function repository(): string {
   const repo = folder('repo');
-  git(repo, 'init', '-q');
+  git(repo, 'init', '-q', '-b', 'main');
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'init');
   git(repo, 'config', 'extensions.worktreeConfig', 'true');
 
@@ -59,7 +62,7 @@ function worktree(): {repo: string; root: string; record: string} {
 
 /** Runs `command` in the sandbox of a thread that works in `root`. */
 async function run(root: string, command: string) {
-  return new LocalSandbox({root, isolation: 'seatbelt'}).exec(command);
+  return new LocalSandbox({root, isolation}).exec(command);
 }
 
 async function blocked(root: string, file: string) {
@@ -69,11 +72,11 @@ async function blocked(root: string, file: string) {
 
 test(
   'a .git file gives no write access to the folder it names',
-  mac,
+  any,
   async () => {
     const root = folder('app');
     const outside = folder('outside');
-    await blocked(root, path.join(outside, 'control'));
+    await blocked(folder('app'), path.join(outside, 'control'));
 
     for (const target of ['/', outside]) {
       writeFileSync(path.join(root, '.git'), `gitdir: ${target}\n`);
@@ -168,9 +171,9 @@ for (const [name, setup] of [
       'git config -f "$W/new" core.fsmonitor "$P"; mv "$W/new" "$W/config.worktree"',
     'a renamed config':
       'cp "$G/config" "$G/new"; git config -f "$G/new" core.fsmonitor "$P"; mv -f "$G/new" "$G/config"',
-    'a hook': 'mkdir -p "$G/hooks"; cp "$P" "$G/hooks/pre-commit"',
+    'a hook': 'mkdir -p "$G/hooks"; ln -s "$P" "$G/hooks/pre-commit"',
     'other hooks':
-      'mkdir "$G/h"; cp "$P" "$G/h/pre-commit"; mv "$G/hooks" "$G/old"; mv "$G/h" "$G/hooks"',
+      'mkdir "$G/h"; ln -s "$P" "$G/h/pre-commit"; mv "$G/hooks" "$G/old"; mv "$G/h" "$G/hooks"',
     'a commondir':
       'cp -R "$G" evil; git config -f evil/config core.fsmonitor "$P"; echo "$PWD/evil" > "$W/commondir"',
     'another .git':
@@ -182,7 +185,7 @@ for (const [name, setup] of [
   })) {
     test(
       `a command cannot make the host run a program through ${how} of ${name}`,
-      mac,
+      any,
       async () => {
         const {root, record} = setup();
         const {file, ran} = program();
@@ -213,7 +216,7 @@ for (const [how, command] of Object.entries({
 })) {
   test(
     `a command cannot make the host run a program by swapping a worktree's ${how}`,
-    mac,
+    any,
     async () => {
       const {repo, root, record} = worktree();
       const {file, ran} = program();
@@ -233,7 +236,7 @@ for (const [how, command] of Object.entries({
 
 test(
   'a command cannot make a git file that the host is about to write',
-  mac,
+  any,
   async () => {
     const root = repository();
 
@@ -248,16 +251,27 @@ test(
 
 test(
   'a command cannot make a folder without git a repository',
-  mac,
+  any,
   async () => {
     const root = folder('app');
-    const {sandboxDenied} = await run(root, 'git init -q');
-    assert.ok(sandboxDenied);
-    assert.ok(!existsSync(path.join(root, '.git')));
+    const outside = folder('outside');
+    git(outside, 'init', '-q');
+
+    for (const command of [
+      'git init -q',
+      `echo 'gitdir: ${outside}/.git' > .git`,
+      `ln -s '${outside}/.git' .git`,
+      'git init -q new && mv new/.git .git',
+    ]) {
+      const {output} = await run(root, `rm -rf .git; mv .git old; ${command}`);
+      assert.throws(() => git(root, 'rev-parse', '--git-dir'), output);
+    }
+
+    assert.ok((await run(root, 'git init -q')).sandboxDenied);
   },
 );
 
-test('a command cannot change where git finds a worktree', mac, async () => {
+test('a command cannot change where git finds a worktree', any, async () => {
   const {repo, root, record} = worktree();
   const listed = git(repo, 'worktree', 'list');
 
@@ -269,7 +283,7 @@ test('a command cannot change where git finds a worktree', mac, async () => {
 
 test(
   'a refused change to git config is told apart from other failures',
-  mac,
+  any,
   async () => {
     const root = repository();
 
@@ -280,7 +294,7 @@ test(
     ])
       assert.ok((await run(root, command)).sandboxDenied, command);
 
-    assert.ok(!(await run(root, 'git checkout none')).sandboxDenied);
+    assert.ok(!(await run(root, 'git log none')).sandboxDenied);
   },
 );
 

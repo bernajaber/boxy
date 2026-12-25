@@ -3,11 +3,15 @@ import {
   closeSync,
   constants,
   existsSync,
+  lstatSync,
+  mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
   fstatSync,
+  rmdirSync,
 } from 'node:fs';
 import {homedir} from 'node:os';
 import path from 'node:path';
@@ -60,7 +64,7 @@ function marker(file: string): string {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.size === 0 || stat.size > 8192) return '';
 
-    return readFileSync(fd, 'utf8').trim();
+    return readFileSync(fd, 'utf8').replace(/[\r\n]+$/, '');
   } finally {
     closeSync(fd);
   }
@@ -90,6 +94,85 @@ export function worktreeMetadata(root: string): string | undefined {
   return;
 }
 
+type IsWritable = (dir: string) => boolean;
+
+/**
+ * Where `ref` leads from the folder `from`, one part at a time as the system goes. Throws where a command could lead it
+ * elsewhere: at a link or a missing folder in a writable one, or at a `..` after the name of one.
+ */
+function follow(
+  from: string,
+  ref: string,
+  isWritable: IsWritable,
+): string | undefined {
+  const parts = ref.split('/');
+  let at = ref.startsWith('/') ? '/' : from;
+  let named = false;
+  let links = 0;
+
+  while (parts.length > 0) {
+    const part = parts.shift();
+    if (!part || part === '.') continue;
+
+    if (part === '..') {
+      if (named && isWritable(at)) throw new Error(`Not a fixed path: ${ref}`);
+      at = path.dirname(at);
+      continue;
+    }
+
+    named = true;
+    at = path.join(at, part);
+    const stat = lstatSync(at, {throwIfNoEntry: false});
+
+    if (stat?.isSymbolicLink() && !isWritable(at) && ++links < 40) {
+      const link = readlinkSync(at);
+      parts.unshift(...link.split('/'));
+      at = link.startsWith('/') ? '/' : path.dirname(at);
+    } else if (!stat?.isDirectory()) {
+      if (isWritable(at)) throw new Error(`Not a fixed path: ${ref}`);
+
+      return;
+    }
+  }
+
+  return at;
+}
+
+/** Whether `dir` holds a repository's own files, as a bare one and a `.git` do. */
+const isRepository = (dir: string) =>
+  ['HEAD', 'objects', 'refs'].every(name => existsSync(path.join(dir, name)));
+
+/** The writable folders that git goes on to from `.git` to read the repository of `root`. Throws as `follow` does. */
+function gitFolders(root: string, isWritable: IsWritable): string[] {
+  const found: string[] = [];
+  let at = root;
+
+  for (const [name, form] of [
+    ['.git', /^gitdir: (.+)$/],
+    ['commondir', /^(.+)$/],
+  ] as const) {
+    const file = path.join(at, name);
+    let ref: string | undefined;
+
+    try {
+      ref = form.exec(marker(file))?.[1];
+    } catch (err) {
+      if (!isMissingDirError(err)) throw err;
+      // A bare repository is its own `.git`.
+      if (name === '.git' && isRepository(root)) continue;
+
+      return found;
+    }
+
+    const dir = ref ? follow(at, ref, isWritable) : file;
+    if (!dir) return found;
+    if (ref && isWritable(dir)) found.push(dir);
+    at = dir;
+  }
+
+  return found;
+}
+
 export interface BubblewrapFolders {
   readonly mounts: readonly string[];
   readonly allowed?: readonly string[];
@@ -103,13 +186,63 @@ function isMissingDirError(err: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
+/** How many commands need each empty `.git` that stands in for a missing one. */
+const standIns = new Map<string, number>();
+
+function releaseStandIns(dirs: readonly string[]) {
+  for (const dir of dirs) {
+    const left = (standIns.get(dir) ?? 1) - 1;
+
+    if (left > 0) {
+      standIns.set(dir, left);
+      continue;
+    }
+
+    standIns.delete(dir);
+
+    try {
+      rmdirSync(dir);
+    } catch {
+      // Not empty: the user made it a repository.
+    }
+  }
+}
+
+/**
+ * Opens the `.git` of an opened folder, to bind it read-only: git on the host, run by the app and the user without the
+ * sandbox, starts programs that it names. All of it, because a bind on its config alone is gone once git on the host
+ * replaces that file, and a missing name can't be bound. So a missing `.git` is made, empty, which git takes for none.
+ */
+function openGit(folder: number): number | undefined {
+  const dotGit = `/proc/self/fd/${folder}/.git`;
+
+  try {
+    mkdirSync(dotGit);
+  } catch {
+    // Most often it exists.
+  }
+
+  try {
+    return openSync(
+      dotGit,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+  } catch {
+    // The user can't make one there.
+    return;
+  }
+}
+
 // Bind the opened directory rather than resolving a potentially swapped symlink
 // a second time in the child. Bubblewrap consumes these descriptors at setup.
+// A writable one is bound with its `.git` read-only, or else is read-only itself.
 function bindDir(
   args: string[],
   fds: number[],
+  madeUp: string[],
   dir: string,
   readOnly: boolean,
+  optional: boolean,
 ) {
   let fd: number;
 
@@ -120,7 +253,7 @@ function bindDir(
     );
   } catch (err) {
     if (!isMissingDirError(err)) throw err;
-    if (readOnly) return;
+    if (optional) return;
     // A skipped writable bind could make mkdir -p succeed in private tmpfs
     // instead of persisting the command's output on the host.
     throw new Error(
@@ -134,11 +267,25 @@ function bindDir(
   fds.push(fd);
   if (readlinkSync('/proc/self/fd/' + fd) !== dir)
     throw new Error('Sandbox folder changed: ' + dir);
+  const git = readOnly ? undefined : openGit(fd);
   args.push(
-    readOnly ? '--ro-bind-fd' : '--bind-fd',
+    git === undefined ? '--ro-bind-fd' : '--bind-fd',
     String(2 + fds.length),
     dir,
   );
+
+  if (git === undefined) return;
+  const dotGit = path.join(dir, '.git');
+  fds.push(git);
+  args.push('--ro-bind-fd', String(2 + fds.length), dotGit);
+
+  if (
+    fstatSync(git).isDirectory() &&
+    readdirSync(`/proc/self/fd/${git}`).length === 0
+  ) {
+    madeUp.push(dotGit);
+    standIns.set(dotGit, (standIns.get(dotGit) ?? 0) + 1);
+  }
 }
 
 // Mount only host-selected regular files. Deleted logs and linked settings are
@@ -170,26 +317,62 @@ function bindFile(args: string[], fds: number[], file: string) {
   args.push('--ro-bind-fd', String(2 + fds.length), file);
 }
 
+/** What to bind besides the writable folders, so that commands in them can't change what git on the host reads. */
+function gitBinds(
+  writable: ReadonlySet<string>,
+  readOnly: ReadonlySet<string>,
+) {
+  const gitDirs = new Set<string>();
+  const between = new Set<string>();
+  let traced = true;
+
+  const isWritable = (dir: string) =>
+    [...writable].some(root => dir === root || dir.startsWith(root + path.sep));
+
+  for (const root of writable) {
+    const git = worktreeMetadata(root);
+    if (git && !isWritable(git)) gitDirs.add(git);
+
+    // One of a repository's own folders, such as its hooks, and not in a worktree that is kept in there.
+    for (let dir = root; dir !== '/'; dir = path.dirname(dir)) {
+      if (isRepository(dir)) gitDirs.add(root);
+      if (isRepository(dir) || existsSync(path.join(dir, '.git'))) break;
+    }
+
+    try {
+      for (const dir of gitFolders(root, isWritable)) gitDirs.add(dir);
+    } catch {
+      traced = false;
+    }
+  }
+
+  // A mount point can't be renamed, but a folder above it in a writable one can, and another put in its place.
+  for (const p of [...writable, ...gitDirs]) {
+    let above: string[] = [];
+
+    for (let dir = path.dirname(p); isWritable(dir); dir = path.dirname(dir)) {
+      if (gitDirs.has(dir) || readOnly.has(dir)) above = [];
+      if (writable.has(dir)) break;
+      if (path.basename(dir) === '.git') above = [];
+      else above.push(dir);
+    }
+
+    for (const dir of above) between.add(dir);
+  }
+
+  return {gitDirs, between, traced};
+}
+
 function mountFolders(
   args: string[],
   fds: number[],
+  madeUp: string[],
   folders: BubblewrapFolders,
 ) {
   const writable = new Set([...folders.mounts, ...(folders.allowed ?? [])]);
+  if (writable.has('/'))
+    throw new Error('Cannot expose the filesystem root as a sandbox workspace');
   const readOnly = new Set<string>();
-
-  for (const root of writable) {
-    if (root === '/')
-      throw new Error(
-        'Cannot expose the filesystem root as a sandbox workspace',
-      );
-    const git = worktreeMetadata(root);
-    if (
-      git &&
-      ![...writable].some(dir => git === dir || git.startsWith(dir + path.sep))
-    )
-      readOnly.add(git);
-  }
 
   for (const dir of folders.readOnly ?? []) {
     if (dir === '/')
@@ -221,10 +404,13 @@ function mountFolders(
     if (!writable.has(real)) readOnly.add(real);
   }
 
-  for (const dir of [...readOnly, ...writable].sort(
-    (a, b) => a.length - b.length,
-  )) {
-    bindDir(args, fds, dir, !writable.has(dir));
+  const {gitDirs, between, traced} = gitBinds(writable, readOnly);
+  const dirs = new Set([...readOnly, ...gitDirs, ...writable, ...between]);
+
+  for (const dir of [...dirs].sort((a, b) => a.length - b.length)) {
+    const extra = readOnly.has(dir);
+    const locked = extra || gitDirs.has(dir) || !traced;
+    bindDir(args, fds, madeUp, dir, locked, extra);
   }
 
   bindFile(args, fds, path.join(homedir(), '.rustup/settings.toml'));
@@ -301,9 +487,10 @@ export function spawnBubblewrap(
   }
 
   const fds: number[] = [];
+  const madeUp: string[] = [];
 
   try {
-    mountFolders(args, fds, folders);
+    mountFolders(args, fds, madeUp, folders);
     args.push(
       '--chdir',
       cwd,
@@ -317,7 +504,7 @@ export function spawnBubblewrap(
       ...(typeof command === 'string' ? ['/bin/bash', '-c', command] : command),
     );
 
-    return spawn(binary, args, {
+    const child = spawn(binary, args, {
       cwd: '/',
       detached: true,
       env: machineEnv(process.env, {
@@ -333,6 +520,16 @@ export function spawnBubblewrap(
       }),
       stdio: [stdin, 'pipe', 'pipe', ...fds],
     });
+
+    // The last processes in a sandbox can outlive Bubblewrap itself for a moment.
+    child.once('close', () =>
+      setTimeout(releaseStandIns, 1000, madeUp).unref(),
+    );
+
+    return child;
+  } catch (err) {
+    releaseStandIns(madeUp);
+    throw err;
   } finally {
     for (const fd of fds) closeSync(fd);
   }
