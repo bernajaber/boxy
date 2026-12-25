@@ -205,7 +205,7 @@ export interface BotsDeps {
   busy(threadId: string): boolean;
   /** Whether the conversation's last turn ended in context-full: scheduled routines wait until it's condensed. */
   contextFull?(threadId: string): boolean;
-  /** Starts a turn in the conversation. Throws, saying why, when it can't. */
+  /** Starts a turn in the conversation, and resolves once it runs. Throws, saying why, when it can't. */
   send(threadId: string, message: OutgoingMessage): void | Promise<void>;
   /** Sends the message as the conversation's next turn: at once when it's idle, after the current turn when not. */
   post(
@@ -352,9 +352,9 @@ export class Bots {
   }
 
   start(): void {
-    this.timer = setInterval(() => this.tick(), TICK_MS);
+    this.timer = setInterval(() => void this.tick(), TICK_MS);
     this.timer.unref();
-    this.first = setTimeout(() => this.tick(), 5_000);
+    this.first = setTimeout(() => void this.tick(), 5_000);
     this.first.unref();
   }
 
@@ -913,20 +913,31 @@ export class Bots {
     this.deps.changed();
   }
 
-  /** Sends a routine now, whatever its schedule. */
-  runRoutine(botId: string, routineId: string): void {
+  /** Sends a routine now, whatever its schedule; a one-off is then done. Throws, saying why, when it can't start. */
+  async runRoutine(botId: string, routineId: string): Promise<void> {
     const bot = this.read().bots.find(b => b.id === botId);
     const routine = bot?.routines.find(r => r.id === routineId);
     if (!bot || !routine) throw new Error('Routine not found.');
     if (this.deps.busy(bot.threadId))
       throw new Error(`${bot.name} is busy. Try again when it's done.`);
-    this.deps.send(bot.threadId, routineMessage(routine));
-    this.update(data => {
-      const r = data.bots
-        .find(b => b.id === botId)
-        ?.routines.find(x => x.id === routineId);
+    await this.startRoutine(bot, routine);
+  }
 
-      if (r) r.lastRunAt = this.now();
+  /** Starts the routine's turn, and only then counts it as run: one that can't start stays due. */
+  private async startRoutine(
+    bot: StoredBot,
+    routine: BotRoutine,
+  ): Promise<void> {
+    const now = this.now();
+    await this.deps.send(bot.threadId, routineMessage(routine));
+
+    this.update(data => {
+      const b = data.bots.find(x => x.id === bot.id);
+      const r = b?.routines.find(x => x.id === routine.id);
+      // Moved to another time while its turn was starting: that run is still to come.
+      if (!b || r?.nextRunAt !== routine.nextRunAt) return;
+      if (advanceAfterRun(r, now) === 'remove')
+        b.routines = b.routines.filter(x => x !== r);
     });
 
     this.deps.changed();
@@ -1042,7 +1053,7 @@ export class Bots {
 
   /**
    * Sends what each gathering trigger gathered once its window has closed, as one message. Claimed in the file before
-   * it's sent, like a routine, so another copy of the app doesn't send it too.
+   * it's sent, so another copy of the app doesn't send it too.
    */
   private sendGathered(now: number): boolean {
     let sent = false;
@@ -1119,15 +1130,16 @@ export class Bots {
 
   /**
    * Sends every routine that's due. One whose bot is busy waits for a later tick rather than being skipped, so a long
-   * conversation doesn't lose the morning brief; one due while the app was closed runs once when it opens.
+   * conversation doesn't lose the morning brief; one due while the app was closed runs once when it opens. Resolves
+   * once the turns it started are under way.
    */
-  tick(): void {
+  async tick(): Promise<void> {
     if (this.ticking) return;
     this.ticking = true;
+    const starts: Promise<void>[] = [];
 
     try {
       const now = this.now();
-      let sent = false;
 
       for (const bot of this.read().bots) {
         const ordered = [...bot.routines].sort(
@@ -1144,39 +1156,26 @@ export class Bots {
           )
             continue;
 
-          // Claimed before it's sent, so another copy of the app reading the file next sees it isn't due any more.
-          const claimed = this.update(data => {
-            const b = data.bots.find(x => x.id === bot.id);
-            const r = b?.routines.find(x => x.id === routine.id);
+          starts.push(
+            this.startRoutine(bot, routine).catch(err =>
+              console.error(
+                `[bots] ${bot.name}'s routine couldn't start:`,
+                err,
+              ),
+            ),
+          );
 
-            if (!b || !r || !isDue(r, now)) return false;
-
-            // One-off routines are removed once claimed so they don't linger or re-fire.
-            if (advanceAfterRun(r, now) === 'remove')
-              b.routines = b.routines.filter(x => x.id !== routine.id);
-
-            return true;
-          });
-
-          if (!claimed) continue;
-          sent = true;
-
-          try {
-            this.deps.send(bot.threadId, routineMessage(routine));
-          } catch (err) {
-            console.error(`[bots] ${bot.name}'s routine failed to run:`, err);
-          }
-
-          // One routine per bot per tick; any other due routine stays unclaimed until the bot is idle again.
+          // One routine per bot per tick; any other due routine waits until the bot is idle again.
           break;
         }
       }
 
-      if (this.sendGathered(now)) sent = true;
-      if (sent) this.deps.changed();
+      if (this.sendGathered(now)) this.deps.changed();
     } finally {
       this.ticking = false;
     }
+
+    await Promise.all(starts);
   }
 }
 

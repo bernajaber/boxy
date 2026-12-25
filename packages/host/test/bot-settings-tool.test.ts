@@ -847,3 +847,26 @@ test('delayed approval recomputes inMinutes from approval time and fails expired
   assert.match(absResult.output ?? '', /in the past/);
   assert.equal(w.saved.length, 1);
 });
+
+test('a one-off the bot only repeats may run while the card for another change waits', async () => {
+  let clock = new Date(2026, 11, 10, 10, 0, 0).getTime();
+  const schedule = {kind: 'once', date: '2026-12-10', time: '10:05'} as const;
+  const pending = {id: 'r1', prompt: 'Check build', schedule, enabled: true};
+  const me = bot('a', 'Helper', {
+    routines: [{...pending, nextRunAt: clock + 5 * 60_000, lastRunAt: null}],
+  });
+
+  const w = world(me, undefined, () => clock);
+  const request = {action: 'update', job: 'New job.', routines: [pending]};
+  const gate = await w.approval(request);
+  assert.ok(
+    gate?.action.kind === 'app' && gate.action.proposal.domain === 'bot',
+  );
+
+  clock += 6 * 60_000;
+  me.routines = [];
+  const done = await w.run(request, gate.action.proposal);
+  assert.ok(done.ok, done.output);
+  assert.equal(w.saved[0]?.input.job, 'New job.');
+  assert.deepEqual(w.saved[0]?.input.routines, []);
+});

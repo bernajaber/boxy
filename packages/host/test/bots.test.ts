@@ -176,11 +176,11 @@ test('a saved bot gets a place, and its routine runs into its conversation once 
 
   assert.equal(bot.threadId, 't1');
   assert.equal(bots.ofProject('p1')?.id, bot.id);
-  bots.tick();
+  await bots.tick();
   assert.equal(sent.length, 0, 'next run is tomorrow at 08:00');
 
   now.t = NINE + 24 * 60 * 60_000;
-  bots.tick();
+  await bots.tick();
   assert.equal(sent.length, 1);
   assert.equal(sent[0]!.threadId, 't1');
   assert.deepEqual(sent[0]!.message.intent, {
@@ -188,7 +188,7 @@ test('a saved bot gets a place, and its routine runs into its conversation once 
     routineId: bot.routines[0]!.id,
   });
 
-  bots.tick();
+  await bots.tick();
   assert.equal(sent.length, 1, 'claimed: not sent twice');
 });
 
@@ -227,11 +227,11 @@ test('a busy bot keeps its due routine for a later tick; a switched-off routine 
   });
 
   now.t = NINE + 24 * 60 * 60_000;
-  bots.tick();
+  await bots.tick();
   assert.equal(sent.length, 0, 'busy: waits');
   busy = false;
   now.t += 5 * 60_000;
-  bots.tick();
+  await bots.tick();
   assert.equal(sent.length, 1, 'runs once free, and only the one switched on');
   assert.equal((await bots.view()).bots[0]!.routines[1]!.nextRunAt, null);
   assert.equal(bot.routines[1]!.enabled, false);
@@ -282,12 +282,12 @@ test('a one-off routine fires once, deletes itself, and never re-fires across re
   assert.equal(bot.routines[0]!.nextRunAt, expected);
 
   // Before due: nothing sent.
-  bots.tick();
+  await bots.tick();
   assert.equal(sent.length, 0);
 
   // At due time: fires once and deletes itself, leaving other routines intact.
   now.t = expected;
-  bots.tick();
+  await bots.tick();
   assert.equal(sent.length, 1);
   assert.equal(sent[0]!.message.intent?.kind, 'routine');
 
@@ -297,10 +297,10 @@ test('a one-off routine fires once, deletes itself, and never re-fires across re
 
   // Subsequent ticks and a fresh Bots.open (restart) do not re-fire it.
   now.t = expected + 60_000;
-  bots.tick();
+  await bots.tick();
   await bots.flush();
   const reopened = await open();
-  reopened.tick();
+  await reopened.tick();
   assert.equal(sent.length, 1);
   assert.equal((await reopened.view()).bots[0]!.routines.length, 1);
 });
@@ -353,10 +353,10 @@ test('a missed one-off routine fires once and deletes itself when the app reopen
   await bots.flush();
   now.t = new Date(2026, 2, 10, 11, 0).getTime();
   const reopened = await open();
-  reopened.tick();
+  await reopened.tick();
   assert.equal(sent.length, 1, 'missed one-off fires once');
 
-  reopened.tick();
+  await reopened.tick();
   assert.equal(sent.length, 1, 'does not fire again');
   const remaining = (await reopened.view()).bots[0]!.routines;
   assert.equal(remaining.length, 1);
@@ -1054,7 +1054,7 @@ test('two due routines for the same bot run across separate ticks instead of dro
   });
 
   now = new Date(2026, 2, 10, 9, 31).getTime();
-  bots.tick();
+  await bots.tick();
   assert.deepEqual(sent, ['Run first']);
   // The second one-off routine was NOT deleted on the first tick.
   assert.equal(bots.all()[0]!.routines.length, 1);
@@ -1062,12 +1062,75 @@ test('two due routines for the same bot run across separate ticks instead of dro
 
   // While the first turn is running, the second routine waits.
   busy = true;
-  bots.tick();
+  await bots.tick();
   assert.deepEqual(sent, ['Run first']);
 
   // Once idle, the second routine runs on the next tick.
   busy = false;
-  bots.tick();
+  await bots.tick();
   assert.deepEqual(sent, ['Run first', 'Run second']);
   assert.equal(bots.all()[0]!.routines.length, 0);
+});
+
+test('"Run now" on an overdue routine is its run, and a paused one stays paused', async () => {
+  const now = {t: NINE};
+  const {bots, sent} = await makeBots(now);
+  const bot = bots.save(null, {
+    ...input,
+    routines: [...input.routines, {...input.routines[0]!, enabled: false}],
+  });
+
+  const [due, paused] = bot.routines;
+  // It waited for two hours, as the bot was busy.
+  now.t = due!.nextRunAt! + 2 * 60 * 60_000;
+  await bots.runRoutine(bot.id, due!.id);
+  await bots.runRoutine(bot.id, paused!.id);
+  await bots.tick();
+  assert.equal(sent.length, 2);
+  assert.deepEqual(bots.all()[0]!.routines, [
+    {
+      ...due,
+      lastRunAt: now.t,
+      nextRunAt: due!.nextRunAt! + 24 * 60 * 60_000,
+    },
+    {...paused, lastRunAt: now.t},
+  ]);
+});
+
+test('a routine moved while its turn starts still runs at its new time', async () => {
+  let now = NINE;
+  let started!: () => void;
+  const bots = await Bots.open({
+    documents: new MemoryDocuments(),
+    makePlace: () => ({projectId: 'p1', threadId: 't1'}),
+    syncPlace: () => {},
+    removePlace: () => {},
+    busy: () => false,
+    send: () => new Promise<void>(resolve => (started = resolve)),
+    post: () => {},
+    events: () => [],
+    thread: () => undefined,
+    changed: () => {},
+    now: () => now,
+  });
+
+  const at = (time: string, id?: string): BotInput => ({
+    ...input,
+    routines: [
+      {
+        ...(id && {id}),
+        prompt: 'Brief me',
+        schedule: {kind: 'once', date: '2026-03-10', time},
+        enabled: true,
+      },
+    ],
+  });
+
+  const bot = bots.save(null, at('09:30'));
+  now = bot.routines[0]!.nextRunAt!;
+  const tick = bots.tick();
+  const {routines} = bots.save(bot.id, at('11:00', bot.routines[0]!.id));
+  started();
+  await tick;
+  assert.deepEqual(bots.all()[0]!.routines, routines);
 });
