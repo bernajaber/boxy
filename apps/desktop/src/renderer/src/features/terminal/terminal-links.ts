@@ -7,7 +7,6 @@ export interface FileLinkMatch {
   text: string;
   path: string;
   line?: number;
-  column?: number;
 }
 
 /**
@@ -44,21 +43,18 @@ export function findFileLinks(line: string): FileLinkMatch[] {
 
     let path = cleaned;
     let lineNum: number | undefined;
-    let colNum: number | undefined;
 
-    const colonMatch = /^(.*?):(\d+)(?::(\d+))?$/.exec(cleaned);
+    const colonMatch = /^(.*?):(\d+)(?::\d+)?$/.exec(cleaned);
 
     if (colonMatch) {
       path = colonMatch[1]!;
       lineNum = Number(colonMatch[2]);
-      if (colonMatch[3]) colNum = Number(colonMatch[3]);
     } else {
-      const parenMatch = /^(.*)\((\d+)(?:,\s*(\d+))?\)$/.exec(cleaned);
+      const parenMatch = /^(.*)\((\d+)(?:,\s*\d+)?\)$/.exec(cleaned);
 
       if (parenMatch) {
         path = parenMatch[1]!;
         lineNum = Number(parenMatch[2]);
-        if (parenMatch[3]) colNum = Number(parenMatch[3]);
       }
     }
 
@@ -72,7 +68,6 @@ export function findFileLinks(line: string): FileLinkMatch[] {
       text: cleaned,
       path,
       ...(lineNum !== undefined ? {line: lineNum} : {}),
-      ...(colNum !== undefined ? {column: colNum} : {}),
     });
   }
 
@@ -101,7 +96,7 @@ export function openTerminalUrl(
 export function createFileLinkProvider(
   terminal: Terminal,
   mac: boolean,
-  onOpenFile: (path: string) => void,
+  onOpenFile: (path: string, line?: number) => void,
 ): ILinkProvider {
   return {
     provideLinks(bufferLineNumber, callback) {
@@ -130,7 +125,7 @@ export function createFileLinkProvider(
         text: m.text,
         activate(event) {
           if (!isLinkModifierPressed(event, mac)) return;
-          onOpenFile(m.path);
+          onOpenFile(m.path, m.line);
         },
       }));
 
