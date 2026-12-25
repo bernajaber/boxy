@@ -5964,6 +5964,7 @@ export function App() {
             key={thread.id}
             archivedAt={archivedAt}
             retentionDays={settings.archiveRetentionDays}
+            inWorktree={thread.worktreeId !== null}
             onRestore={restoreArchivedThread}
             onFork={forkArchivedThread}
             onDelete={deleteArchivedThread}

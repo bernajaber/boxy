@@ -15,16 +15,21 @@ export function formatArchiveAge(archivedAt: number, now = Date.now()): string {
 
 /**
  * Human-readable countdown until auto-purge permanently deletes an archived thread, matching `ArchivePurger`'s
- * retention window. Returns `null` when auto-purge is disabled (`retentionDays <= 0`).
+ * retention window. One in a worktree can outlive it, as long as there's unsaved work there. Returns `null` when
+ * auto-purge is disabled (`retentionDays <= 0`).
  */
 export function formatArchiveDeletion(
   archivedAt: number,
   retentionDays: number,
   now = Date.now(),
+  inWorktree = false,
 ): string | null {
   if (retentionDays <= 0) return null;
   const remaining = archivedAt + retentionDays * DAY_MS - now;
-  if (remaining <= 0) return 'Scheduled for permanent deletion';
+  if (remaining <= 0)
+    return inWorktree
+      ? 'Scheduled for permanent deletion, unless its worktree has unsaved work'
+      : 'Scheduled for permanent deletion';
   if (remaining < HOUR_MS) return 'Permanently deletes in <1h';
   if (remaining < DAY_MS)
     return `Permanently deletes in ${Math.ceil(remaining / HOUR_MS)}h`;
