@@ -175,9 +175,10 @@ test("a file that isn't UTF-8 can only be resolved to one side, which keeps its 
   };
 
   sh(root, 'checkout', '-q', 'main');
-  write('café\ntheirs\n');
+  // Windows-1252 for ñ“”: three bytes that decode to one replacement character, which takes three bytes too.
+  write('\xf1\x93\x94\ntheirs\n');
   sh(root, 'checkout', '-q', 'feat');
-  write('café\nmine\n');
+  write('\xf1\x93\x94\nmine\n');
   assert.throws(() => sh(root, 'merge', 'main'));
 
   const files = (await conflictState([root])).checkouts[0]!.files;
@@ -192,7 +193,7 @@ test("a file that isn't UTF-8 can only be resolved to one side, which keeps its 
 
   assert.equal(
     readFileSync(path.join(root, 'old.txt'), 'latin1'),
-    'café\ntheirs\n',
+    '\xf1\x93\x94\ntheirs\n',
   );
 });
 

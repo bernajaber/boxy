@@ -3,12 +3,13 @@ import {getEventListeners} from 'node:events';
 import {mkdtempSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {test} from 'node:test';
+import {after, test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 
 import {LocalSandbox} from '../src/index.ts';
 
 const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'loop-exec-')));
+after(() => rmSync(root, {recursive: true, force: true}));
 const posix = {skip: process.platform === 'win32'};
 
 /** Resolves once `pid` has ended and its parent has seen it. */

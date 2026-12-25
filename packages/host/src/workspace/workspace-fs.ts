@@ -439,7 +439,10 @@ export class LocalWorkspaceFS implements WorkspaceFS {
         if ((await stat(file.absolute)).isDirectory())
           throw new Error(`${path} is a folder.`);
 
-        return {saved: false, text: await readFile(file.absolute, 'utf8')};
+        return {
+          saved: false,
+          text: textToReplace(path, await readFile(file.absolute)),
+        };
       }
     } else {
       const now = textToReplace(path, await readFile(file.absolute));
