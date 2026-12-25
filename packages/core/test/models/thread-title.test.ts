@@ -108,6 +108,8 @@ test('cleans up what the model replies', () => {
 
   assert.equal(cleanTitle('  \n'), null);
   assert.equal(cleanTitle('x'.repeat(80))?.length, 60);
+  // Cut between the halves of the emoji.
+  assert.equal(cleanTitle(`${'x'.repeat(58)}🚀 launch`), `${'x'.repeat(58)}…`);
 });
 
 test('generates a title from the first message', async () => {

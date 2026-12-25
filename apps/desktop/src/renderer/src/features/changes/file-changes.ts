@@ -1,4 +1,4 @@
-import type {LineCount} from '@n8n-werk/protocol/host-api/types';
+import type {GitState, LineCount} from '@n8n-werk/protocol/host-api/types';
 
 import {multiEditStrings} from '../transcript/edit-input';
 import type {Item} from '../transcript/transcript-reducer';
@@ -162,6 +162,17 @@ export function isDotfilePath(path: string): boolean {
   return path
     .split(/[\\/]/)
     .some(part => part.startsWith('.') && part !== '.' && part !== '..');
+}
+
+/** What tells a listed file's diff changed, however the file was edited: git's answer for the thread's, then the others'. */
+export function diffStamps(
+  state: GitState | null,
+  files: {path: string; stamp: string}[],
+): Map<string, string> {
+  return new Map([
+    ...files.map(f => [f.path, f.stamp] as const),
+    ...Object.entries(state?.stamps ?? {}),
+  ]);
 }
 
 /** The thread's changes, then the checkout's other uncommitted files, each listed once, as "View all" shows them. */

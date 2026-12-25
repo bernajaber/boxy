@@ -98,7 +98,7 @@ export function threadStarterHost(
   }
 
   /** Makes the approved new worktree, under the project's git lock so handoffs side by side take turns. */
-  function makeWorktree(
+  async function makeWorktree(
     projectId: string,
     {
       branch,
@@ -108,15 +108,14 @@ export function threadStarterHost(
     placement: 'local' | 'cloud',
     source: 'agent' | 'bot',
   ) {
+    const m = machineFor(projectId, placement);
+
+    if (!existing && (!base || base.startsWith('origin/')))
+      await wt.fetchForNewWorktree(await requireRoots(m), m.g);
+
     return exclusive(projectId, placement, async () => {
-      const m = machineFor(projectId, placement);
       const roots = await requireRoots(m);
       const id = randomUUID();
-
-      if (!existing && (!base || base.startsWith('origin/'))) {
-        await wt.fetchDefaultBranches(roots, m.g);
-      }
-
       const repos = existing
         ? await wt.existingBranchWorktrees(
             roots,
@@ -963,11 +962,7 @@ export function threadStarterHost(
           }
 
           if (p.archived && id !== parentId) {
-            if (ctx.threads.status?.(id) !== 'idle') {
-              const live = ctx.threads.liveSession?.(id);
-              if (live) void live.handle({type: 'session.cancel'});
-            }
-
+            ctx.stopTurn(id);
             ctx.threads.stopJobs?.(id);
           }
 

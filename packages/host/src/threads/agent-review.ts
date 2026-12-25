@@ -308,7 +308,10 @@ export class AgentReviews {
     ].join('\n\n');
 
     try {
-      await this.ctx.startTurn(thread.id, {text, attachments: []});
+      const message = {text, attachments: []};
+      if (this.ctx.gitQueue.holds(thread.id))
+        this.ctx.queue.add(thread.id, message);
+      else await this.ctx.startTurn(thread.id, message);
     } catch (err) {
       this.removeReviewers(parentId);
       await this.update(parentId, prev => ({
@@ -329,6 +332,8 @@ export class AgentReviews {
     const review = await readReview(this.dir(parentId));
     const run = review.agentReview;
     if (!run || run.status !== 'running') return;
+    // It may still wait for a git change.
+    this.ctx.queue.clear(run.reviewThreadId);
     if (this.ctx.threads.running(run.reviewThreadId))
       await this.ctx.threads.liveSession(run.reviewThreadId)?.cancel();
     else

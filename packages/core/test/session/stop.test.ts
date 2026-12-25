@@ -100,6 +100,30 @@ function resultsOf(session: Session): Record<string, string> {
   );
 }
 
+test('a turn stopped as it starts is taken back without loading tools or asking the model', async () => {
+  let loads = 0;
+  const {model, events, session} = setup(
+    [textStep('hi')],
+    {
+      loadTools: async () => {
+        loads++;
+
+        return {tools: {}};
+      },
+    },
+    (event, s) => {
+      if (event.type === 'turn.started') s.cancel();
+    },
+  );
+
+  await session.handle({type: 'session.message', text: 'go'});
+
+  assertCancelled(events);
+  assert.equal(loads, 0);
+  assert.equal(model.doStreamCalls.length, 0);
+  assert.deepEqual(session.history, []);
+});
+
 for (const concurrent of [false, true])
   test(`after Stop, the calls lined up behind a ${concurrent ? 'parallel batch' : 'running call'} never start`, async () => {
     const {dir, model, events, session} = setup(

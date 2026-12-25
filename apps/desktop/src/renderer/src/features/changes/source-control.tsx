@@ -70,6 +70,7 @@ import {
 } from '@/features/panes';
 import {
   BranchPicker,
+  FETCH_FAILED,
   GitNotice,
   hasConflicts,
   mainActions,
@@ -255,7 +256,7 @@ export const SourceControl = memo(function SourceControl({
   statuses: Map<string, FileStatus>;
   /** The review's comments and the files marked viewed, shown on each file's row. */
   comments: ReviewComment[];
-  viewed: Set<string>;
+  viewed: ReadonlySet<string>;
   git: GitActions;
   /** Whether the agent is currently running a turn in this thread. */
   running?: boolean;
@@ -429,9 +430,7 @@ export const SourceControl = memo(function SourceControl({
 
     try {
       const ok = await host.fetchBranches(place.projectId, place.placement);
-      setNote(
-        ok ? null : "Couldn't fetch: offline, or the remote wants a sign-in.",
-      );
+      setNote(ok ? null : FETCH_FAILED);
 
       if (ok) log?.reload();
     } finally {
@@ -851,6 +850,7 @@ export const SourceControl = memo(function SourceControl({
   }, [
     project,
     local,
+    git,
     currentBranch,
     panelWorktree,
     defaultBranch,

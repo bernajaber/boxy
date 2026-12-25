@@ -170,8 +170,11 @@ test('a system label needs a usable name, else it is elsewhere', () => {
 
 // Tidying: what a run is told about each entry, and which of its changes wait for the user
 
-/** A model that answers with `lines`, and a store that records what was applied and what was proposed. */
-function tidy(entries: MemoryEntry[], lines: string[]) {
+/**
+ * A model that answers with `lines`, and a store that records what was applied and what was proposed. Each entry in
+ * `waiting` has a suggestion the user hasn't answered.
+ */
+function tidy(entries: MemoryEntry[], lines: string[], waiting: string[] = []) {
   const applied: MemoryChange[] = [];
   const proposed: MemoryChange[] = [];
   const model = new MockLanguageModelV4({
@@ -189,7 +192,8 @@ function tidy(entries: MemoryEntry[], lines: string[]) {
   const store = {
     find: async () => entries,
     reads: async () => ({}),
-    proposals: async () => [],
+    proposals: async () =>
+      waiting.map(entryId => ({change: {kind: 'remove', entryId}})),
     apply: async (_scope: MemoryScope, change: MemoryChange) => {
       applied.push(change);
 
@@ -266,6 +270,44 @@ test('in a project, a rewording is made directly; a merge, or a rewrite that say
       ['update', 'b'],
       ['remove', 'd'],
     ],
+  );
+});
+
+test('a merge or a move naming an entry with an unanswered suggestion is left out whole; the rest of the run is not', async () => {
+  const [a, b, c, d, e] = ['a', 'b', 'c', 'd', 'e'].map(id => entry(id));
+  const t = tidy(
+    [a!, b!, c!, d!, e!],
+    [
+      // The kept entry waits, then a dropped one.
+      'MERGE a, b | testing | What a and b say',
+      'MERGE c, a | testing | What c and a say',
+      'MOVE a | system:hex',
+      'CUES a | hex, cells',
+      'LINK a, d',
+      'MERGE b, c | testing | What b and c say',
+      'MOVE e | system:hex',
+    ],
+    ['a'],
+  );
+
+  await dream({
+    store: t.store,
+    scope: a!.scope,
+    model: {model: t.model},
+    runId: 'x',
+  });
+
+  assert.deepEqual(
+    t.proposed.map(ch => [ch.kind, ch.kind !== 'add' && ch.entryId]),
+    [
+      ['update', 'b'],
+      ['remove', 'c'],
+    ],
+  );
+
+  assert.deepEqual(
+    t.applied.map(ch => (ch.kind === 'add' ? ch.fields.text : ch.entryId)),
+    ['d', e!.text, 'e'],
   );
 });
 

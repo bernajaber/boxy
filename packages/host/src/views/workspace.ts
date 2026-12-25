@@ -468,6 +468,8 @@ export function botsQueued(
 }
 
 const warmingUsage = new WeakSet<AppContext['usage']>();
+/** The ids of the threads that couldn't be loaded when last shown. */
+const failedLoads = new Set<string>();
 
 /** The open session; `withEvents: false` leaves out the thread's events (see `SessionInfo.eventsOmitted`). */
 export async function sessionView(
@@ -490,6 +492,8 @@ export async function sessionView(
   let totalEventCount: number | undefined;
   let omittedFinishedTurns: number | undefined;
   let loadError: string | null = null;
+  // Without its events it would lose the error and look like an empty thread, so it's tried again.
+  if (threadId && failedLoads.has(threadId)) withEvents = true;
 
   if (threadId && withEvents) {
     try {
@@ -533,8 +537,11 @@ export async function sessionView(
           events = allEvents;
         }
       }
+
+      failedLoads.delete(threadId);
     } catch (err) {
       console.error(`Couldn't load thread ${threadId}:`, err);
+      failedLoads.add(threadId);
       loadError =
         err instanceof Error ? err.message : "Couldn't load this thread.";
     }

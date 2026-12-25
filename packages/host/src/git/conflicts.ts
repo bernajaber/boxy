@@ -7,7 +7,7 @@ import type {
   ConflictState,
 } from '@n8n-werk/protocol/host-api/types';
 
-import {type Git, localRepos} from './git';
+import {type Git, LITERAL, localRepos} from './git';
 
 /**
  * Resolving conflicts by hand: what conflicts in a place's checkouts, saving a file's resolution, and finishing or
@@ -89,7 +89,7 @@ export async function resolveConflict(
 
   if (input.resolution.kind === 'text') {
     await g.host.writeFile(full, input.resolution.text);
-    await g.git(checkout, ['add', '--', file.path]);
+    await g.git(checkout, [LITERAL, 'add', '--', file.path]);
 
     return;
   }

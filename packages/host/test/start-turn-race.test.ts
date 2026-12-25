@@ -28,6 +28,8 @@ test('concurrent startTurn calls reject the second without releasing the active 
   const fakeCtx = {
     __proto__: AppContext.prototype,
     startingTurns: new Set<string>(),
+    stops: new Map<string, AbortController>(),
+    gitQueue: {check: () => {}},
     turnLeases: new Map<string, ReturnType<typeof setInterval>>(),
     pendingTurnTokens: new Map<string, number>(),
     activeTurns: new Map<string, unknown>(),
@@ -54,6 +56,7 @@ test('concurrent startTurn calls reject the second without releasing the active 
     },
     telemetry: {captureError: () => {}},
     ensureCatalogForModel: async () => {},
+    usage: {ensureImported: async () => {}},
     broadcastWorkspace: () => {},
     cleanupTurnToolCalls: () => {},
     releaseTurnLease: async () => {
@@ -93,4 +96,34 @@ test('concurrent startTurn calls reject the second without releasing the active 
 
   const timer = fakeCtx.turnLeases.get('t1');
   if (timer) clearInterval(timer);
+});
+
+test('a refused turn is still starting until its lease is back', async () => {
+  let released!: () => void;
+  const fakeCtx = {
+    __proto__: AppContext.prototype,
+    startingTurns: new Set<string>(),
+    stops: new Map<string, AbortController>(),
+    gitQueue: {check: () => {}},
+    threads: {
+      running: () => false,
+      recoverTurn: async () => {},
+      session: () => Promise.reject(new Error('No models are enabled.')),
+    },
+    store: {
+      acquireThreadLease: async () => true,
+      releaseThreadLease: () =>
+        new Promise<void>(resolve => (released = resolve)),
+      thread: () => ({id: 't1'}),
+    },
+    ensureCatalogForModel: async () => {},
+    usage: {ensureImported: async () => {}},
+  } as unknown as AppContext;
+
+  const refused = fakeCtx.startTurn('t1', {text: 'one', attachments: []});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(fakeCtx.isStartingTurn('t1'), true);
+  released();
+  await assert.rejects(refused, /No models are enabled/);
+  assert.equal(fakeCtx.isStartingTurn('t1'), false);
 });
