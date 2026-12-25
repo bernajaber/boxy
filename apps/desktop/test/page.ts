@@ -5,6 +5,7 @@
  * `window.n8nWerk` answered by the test.
  */
 import {mkdtempSync, realpathSync} from 'node:fs';
+import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {after, mock} from 'node:test';
@@ -44,6 +45,9 @@ mock.module(rendererUrl('features/settings/provider-avatar.tsx'), {
 mock.module(rendererUrl('features/onboarding/import-step.tsx'), {
   exports: {ImportPicker: () => null, ImportStep: () => null},
 });
+
+// Stylesheets are the build's to read.
+createRequire(import.meta.url).extensions['.css'] = () => {};
 
 /** A renderer module by its path under `src`, since the tests are type-checked without JSX. */
 export const load = <T>(path: string) =>
