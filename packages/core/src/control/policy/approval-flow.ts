@@ -211,6 +211,7 @@ export class ApprovalFlow {
       ? await def.policy.approval(input, policyCtx)
       : null;
 
+    info.signal.throwIfAborted();
     const rules = opts.permissions?.rules() ?? [];
     const ownRuled = own && rules.length ? checkRules(rules, own.action) : null;
     const ownEscalated =

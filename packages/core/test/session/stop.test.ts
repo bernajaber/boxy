@@ -144,6 +144,37 @@ test('Stop during the last step a turn may take ends it as cancelled, not at the
   assertCancelled(events);
 });
 
+test('Stop while notes for the next step are collected ends the last step as cancelled, and none are collected after Stop', async () => {
+  for (const stopIn of ['notes', 'call'] as const) {
+    let checks = 0;
+    const {events, session} = setup([callsStep(['act', {}, 'c1'])], {
+      maxSteps: 1,
+      ...extraTools({
+        act: toolThat(() => {
+          if (stopIn === 'call') session.cancel();
+        }),
+      }),
+      notes: [
+        {
+          id: 'n',
+          at: ['step'],
+          check: async () => {
+            checks++;
+            session.cancel();
+
+            return undefined;
+          },
+        },
+      ],
+    });
+
+    await session.handle({type: 'session.message', text: 'go'});
+    assertCancelled(events);
+    assert.equal(checks, stopIn === 'notes' ? 1 : 0);
+    assert.match(resultsOf(session).c1!, /done/);
+  }
+});
+
 test('a call that is allowed only after Stop never runs, and nothing says it was approved', async () => {
   let ran = false;
   const action = {
@@ -182,6 +213,44 @@ test('a call that is allowed only after Stop never runs, and nothing says it was
   assertCancelled(events);
   assert.equal(ran, false);
   assert.ok(!events.some(e => e.type === 'approval.granted'));
+});
+
+test('an approval check that answers after Stop sets off no further checks', async () => {
+  let answer!: () => void;
+  let gated = false;
+  const answered = new Promise<void>(r => (answer = r));
+  const act = toolFromDef(
+    defineTool({
+      description: 'acts',
+      schema: z.object({}),
+      async approval() {
+        setImmediate(() => session.cancel());
+        await answered;
+
+        return null;
+      },
+      run: async () => ok('done', 'acted'),
+    }),
+  );
+
+  const {events, session} = setup([callsStep(['act', {}, 'c1'])], {
+    ...extraTools({act}),
+    middleware: [
+      {
+        gate: (_call, gate) => {
+          gated = true;
+
+          return gate;
+        },
+      },
+    ],
+  });
+
+  await session.handle({type: 'session.message', text: 'go'});
+  assertCancelled(events);
+  answer();
+  for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r));
+  assert.equal(gated, false);
 });
 
 test('Stop ends a call whose approval check never answers', async () => {
@@ -691,6 +760,32 @@ for (const [
     observer.release();
     await session.settled();
   });
+
+test('a message taken back at Stop does not cost the observation of the turns before it', async () => {
+  const observer = heldObserver();
+  const {events, session} = setup([answer(11_000)], {
+    contextWindow: 10_000,
+    memory: {
+      model: {model: observer.model},
+      observeAtShare: 0,
+      observeNewShare: 0,
+    },
+  });
+
+  await session.handle({type: 'session.message', text: 'before'});
+  await observer.held;
+  const turn = session.handle({type: 'session.message', text: 'go'});
+  for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r));
+  session.cancel();
+  await turn;
+  assert.ok(events.some(e => e.type === 'turn.finished' && e.withdrawn));
+  observer.release();
+  await session.settled();
+  assert.deepEqual(
+    events.flatMap(e => (e.type === 'memory.updated' ? [e.phase] : [])),
+    ['observing', 'observed'],
+  );
+});
 
 test('what was being condensed at Stop is still written, and the next message continues from it', async () => {
   const observer = heldObserver();
