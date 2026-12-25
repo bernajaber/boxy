@@ -468,6 +468,9 @@ export class CloudSandbox implements Sandbox {
     let streamed = false;
     let output = new CappedBuffer(this.maxOutputBytes);
 
+    // Agents write commands for bash; zsh, where the machine has it, drops one whose glob matches nothing.
+    const script = `[ -z "$ZSH_VERSION" ] || setopt no_nomatch; ${command}`;
+
     const res = await this.withBox(id => {
       streamed = false;
       output = new CappedBuffer(this.maxOutputBytes);
@@ -478,7 +481,7 @@ export class CloudSandbox implements Sandbox {
         opts.onChunk?.(chunk);
       };
 
-      return this.opts.provider.exec(id, command, {
+      return this.opts.provider.exec(id, script, {
         cwd,
         timeoutMs,
         shell: 'zsh',
