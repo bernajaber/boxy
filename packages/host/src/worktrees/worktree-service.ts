@@ -26,7 +26,13 @@ import {
 } from '../git/branch-pr';
 import {gitRoots, refreshWorktreeBranches} from '../git/branch-sync';
 import * as conflicts from '../git/conflicts';
-import {type Git, isRefLockError, localRepos, splitRemoteRef} from '../git/git';
+import {
+  type Git,
+  isRefLockError,
+  localRepos,
+  splitRemoteRef,
+  unfinishedMessage,
+} from '../git/git';
 import {withGitPriority} from '../git/git-host';
 import {GitLocks} from '../git/git-locks';
 import type {GitPlace} from '../git/git-queue';
@@ -1586,9 +1592,7 @@ export function worktreeService(ctx: AppContext) {
               const inProgress = await m.g.operationInProgress(root);
 
               if (inProgress) {
-                warnings.push(
-                  `${name} is in the middle of a ${inProgress}. Finish or abort it, then pull.`,
-                );
+                warnings.push(unfinishedMessage(name, inProgress));
 
                 continue;
               }
@@ -1624,6 +1628,16 @@ export function worktreeService(ctx: AppContext) {
               }
 
               if ((await m.g.headCommit(root)) !== before) pulled++;
+
+              // Git calls the pull a success even when the uncommitted changes don't fit back on top of it.
+              const clashing = await m.g.unmergedFiles(root);
+
+              if (clashing.length) {
+                conflicts.push(...clashing.map(f => `${name}/${f}`));
+                warnings.push(
+                  `Your uncommitted changes in ${name} clash with what was pulled. A copy from before the pull is in the stash list (git stash list).`,
+                );
+              }
             }
           } finally {
             changed(threadsIn(projectId, null, effective).map(t => t.id));
@@ -1711,7 +1725,7 @@ export function worktreeService(ctx: AppContext) {
               m.g.currentBranch(root),
               m.g.defaultBranch(root),
               m.g.statusSummary(root),
-              m.g.operationInProgress(root),
+              m.g.integrationInProgress(root),
             ]);
 
             if (!branch || !def || branch !== def) continue;
