@@ -193,10 +193,22 @@ test('a form that a slow page sends late still leads to its page', async t => {
     res.end(
       req.url === '/'
         ? `<!doctype html><title>Home</title><form action="/done"></form>
-<button onclick="setTimeout(() => {
-  for (const end = Date.now() + 120; Date.now() < end; );
-  document.forms[0].requestSubmit();
-})">Send</button>`
+<button id="busy" onclick="afterWork(send)">Busy</button>
+<button id="later" onclick="afterWork(() => {
+  const {port1, port2} = new MessageChannel();
+  port1.onmessage = send;
+  port2.postMessage(0);
+})">Busy, then later</button>
+<button id="clock" onclick="window.setTimeout = () => 1">Stop the clock</button>
+<script>
+const send = () => document.forms[0].requestSubmit();
+function afterWork(next) {
+  setTimeout(() => {
+    for (const end = Date.now() + 120; Date.now() < end; );
+    next();
+  });
+}
+</script>`
         : '<!doctype html><title>Done</title>',
     );
   });
@@ -220,11 +232,19 @@ test('a form that a slow page sends late still leads to its page', async t => {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Emulation.setCPUThrottlingRate', {rate: 10});
 
-  // Without the wait for what the page still had to do, about every second click answers too early.
-  for (let i = 0; i < 12; i++) {
-    await tab.open(start);
-    assert.equal((await tab.click('button')).title, 'Done', `click ${i}`);
+  // Asked again without another wait, the page answers too early to most of these.
+  for (const target of ['#busy', '#later']) {
+    for (let i = 0; i < 6; i++) {
+      await tab.open(start);
+      assert.equal((await tab.click(target)).title, 'Done', `${target} ${i}`);
+    }
   }
+
+  // Nor does it take a page's word for the time.
+  await tab.open(start);
+  const before = Date.now();
+  assert.equal((await tab.click('#clock')).title, 'Home');
+  assert.ok(Date.now() - before < 15_000);
 });
 
 test('browser_run drives the page through the same script API', async t => {
