@@ -500,6 +500,28 @@ describe('remote-storage (Cloud SQL single source of truth RPC)', () => {
     assert.equal((await backing.threadLog.journal('t-rec')).length, 0);
   });
 
+  it('takes a lease by the clock of the storage, so other hosts see it until it expires', async () => {
+    const sql = await openLocalPostgres();
+    openDbs.push(sql);
+    await migrate(sql);
+    const {threadLog} = pgStorage(sql);
+    const remote = createRemoteStorage({
+      serverUrl: 'https://cloud.example.com',
+      token: 'good-token',
+      fetch: mockFetchFor(pgStorage(sql), []),
+    }).threadLog;
+
+    assert.equal(await remote.acquireLease!('t', 'laptop', 60_000), true);
+    assert.equal(await threadLog.leaseOwner!('t'), 'laptop');
+    assert.equal(await remote.leaseOwner!('t'), 'laptop');
+    assert.equal(await remote.acquireLease!('t', 'phone', 60_000), false);
+
+    // The laptop is killed, and its lease expires.
+    await remote.acquireLease!('t', 'laptop', 0);
+    assert.equal(await remote.leaseOwner!('t'), null);
+    assert.equal(await remote.acquireLease!('t', 'phone', 60_000), true);
+  });
+
   it('reads a thread again once it holds the lease, as the last holder may have saved it', async () => {
     const backing = memoryStorage();
     const remote = createRemoteStorage({
