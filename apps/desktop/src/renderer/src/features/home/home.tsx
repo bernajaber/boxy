@@ -61,6 +61,7 @@ export function StartError({
   card?: ReactNode;
   /** The card says it all and has the only way out, e.g. deleting a broken worktree: no heading, no settings or project button. */
   standalone?: boolean;
+  /** Null when the thread couldn't be loaded, which no setting fixes. */
   source: 'project' | 'settings' | 'cloud' | null;
   onOpenSettings: () => void;
   onEditProject: () => void;
@@ -76,14 +77,14 @@ export function StartError({
         <>
           <div className="flex max-w-[440px] flex-col gap-1.5">
             <h1 className="text-[20px] leading-tight font-normal text-ink">
-              Almost ready to build
+              {source ? 'Almost ready to build' : "Couldn't load this thread"}
             </h1>
             {!card && <p className="type-small text-muted-ink">{error}</p>}
           </div>
           {card && <div className="w-full max-w-[560px] text-left">{card}</div>}
         </>
       )}
-      {standalone ? null : source === 'project' ? (
+      {standalone || !source ? null : source === 'project' ? (
         <Button
           onClick={onEditProject}
           className="bg-ink font-medium text-surface hover:bg-ink/85 hover:text-surface"
