@@ -24,6 +24,8 @@ import {tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
+import {machineEnv} from '@n8n-werk/sandbox';
+
 import {osPlatform} from '../../platform';
 import {ServerSql} from './server-sql';
 import type {ReaderScope, Sql, SqlValue} from './sql';
@@ -46,6 +48,9 @@ export function localPgUrl(
     undefined
   );
 }
+
+/** Postgres runs as long as the app, and any process of the user can read its environment, so no keys go in there. */
+const postgresEnv = () => machineEnv(process.env, {LC_MESSAGES: 'C'});
 
 const PG_USER = 'postgres';
 /**
@@ -579,7 +584,7 @@ async function resetSuperuserPassword(
         ...permissionIds,
         windowsHide: true,
         stdio: ['pipe', 'ignore', 'pipe'],
-        env: {...process.env, LC_MESSAGES: 'C'},
+        env: postgresEnv(),
       },
     );
 
@@ -640,7 +645,7 @@ export async function startEmbeddedPostgres(options: {
       const child = spawn(bins.pg_ctl, args, {
         windowsHide: true,
         stdio: 'ignore',
-        env: {...process.env, LC_MESSAGES: 'C'},
+        env: postgresEnv(),
       });
 
       child.once('error', rejectCtl);
@@ -782,7 +787,7 @@ export async function startEmbeddedPostgres(options: {
             {
               ...permissionIds,
               windowsHide: true,
-              env: {...process.env, LC_MESSAGES: 'C'},
+              env: postgresEnv(),
             },
           );
 
@@ -913,7 +918,7 @@ export async function startEmbeddedPostgres(options: {
         ['-D', databaseDir, '-p', String(port), ...postgresFlags],
         {
           ...permissionIds,
-          env: {...process.env, LC_MESSAGES: 'C'},
+          env: postgresEnv(),
         },
       );
 

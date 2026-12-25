@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync, rmSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -169,6 +170,37 @@ test(
         await second.stop();
       }
     } finally {
+      rmSync(dir, {recursive: true, force: true});
+    }
+  },
+);
+
+test(
+  'Postgres does not hold the keys the app was started with',
+  posixOnly,
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'loop-pg-env-'));
+    process.env.PGENVTEST_API_KEY = 'not-a-real-key';
+    const cluster = await startEmbeddedPostgres({databaseDir: dir});
+
+    try {
+      const [pid] = readFileSync(join(dir, 'postmaster.pid'), 'utf8').split(
+        '\n',
+      );
+
+      // As any other process of the user can read it, a sandboxed command included.
+      const held =
+        process.platform === 'darwin'
+          ? execFileSync('ps', ['-Eww', '-o', 'command=', '-p', pid!], {
+              encoding: 'utf8',
+            })
+          : readFileSync(`/proc/${pid}/environ`, 'utf8');
+
+      assert.match(held, /LC_MESSAGES=C/);
+      assert.doesNotMatch(held, /not-a-real-key/);
+    } finally {
+      delete process.env.PGENVTEST_API_KEY;
+      await cluster.stop();
       rmSync(dir, {recursive: true, force: true});
     }
   },
