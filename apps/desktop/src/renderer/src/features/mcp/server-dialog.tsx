@@ -29,6 +29,7 @@ import {ipcErrorMessage} from '@/lib/ipc-error';
 import {CatalogPicker} from './catalog-picker';
 import {SecretFields} from './secret-fields';
 import {saveSecrets} from './secrets';
+import {clashingName, joinCommand, splitCommand} from './server-form';
 import {ServerTile} from './server-row';
 import {type SignInFile, signInNote} from './sign-in-clients';
 import {SignInFileField} from './sign-in-file';
@@ -56,7 +57,7 @@ export function ServerDialog({
   onSave,
   secrets,
   signInFile,
-  taken = [],
+  taken,
 }: {
   server?: ServerEntry;
   /** Prefilled name and remote URL from a `werk://mcp/install` deep link; stays in Add mode. */
@@ -71,8 +72,8 @@ export function ServerDialog({
   secrets?: {saved: string[]; canSave: boolean};
   /** The n8n sign-in file, for catalog servers that sign in with a client from it. */
   signInFile?: SignInFile;
-  /** Names of the servers already where new ones are added. */
-  taken?: string[];
+  /** Names that other servers use; saving under one would replace that server. */
+  taken: string[];
 }) {
   const allowCommand = Boolean(local());
   const config = server?.config;
@@ -112,7 +113,7 @@ export function ServerDialog({
   const needsFile =
     !!fromEntry?.client &&
     !!signInFile &&
-    !signInFile.imported.includes(fromEntry.client);
+    !signInFile.available.includes(fromEntry.client);
 
   // Servers from the sign-in file keep their usual name unless it's taken, so the name waits in the configuration.
   const nameUpFront = !fromEntry?.client || taken.includes(fromEntry.server);
@@ -154,10 +155,15 @@ export function ServerDialog({
   };
 
   const unique = (list: ServerEntry[]): ServerEntry[] => {
-    const clash = server ? undefined : list.find(e => taken.includes(e.name));
+    const clash = clashingName(
+      list.map(e => e.name),
+      taken,
+      server?.name,
+    );
+
     if (clash)
       throw new Error(
-        `There's already a server named "${clash.name}" here. Pick another name.`,
+        `There's already a server named "${clash}" here. Pick another name.`,
       );
 
     return list;
@@ -572,24 +578,6 @@ function parseJson(text: string, name: string): ServerEntry[] {
   if (entries.length === 0) throw new Error('No servers found in the JSON.');
 
   return entries;
-}
-
-/** Splits a command line on spaces, keeping quoted parts together. */
-function splitCommand(line: string): string[] {
-  const parts = [...line.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map(
-    m => m[1] ?? m[2] ?? m[3]!,
-  );
-
-  if (parts.length === 0)
-    throw new Error('Enter the command that starts the server.');
-
-  return parts;
-}
-
-function joinCommand(command: string, args: string[] = []): string {
-  return [command, ...args]
-    .map(p => (/[\s"']/.test(p) || p === '' ? JSON.stringify(p) : p))
-    .join(' ');
 }
 
 interface Row {

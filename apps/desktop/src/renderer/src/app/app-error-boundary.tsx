@@ -35,13 +35,13 @@ export class AppErrorBoundary extends Component<{children: ReactNode}, State> {
         <DesktopDragBar />
         <main className="flex min-h-0 flex-1 items-center justify-center p-6">
           <div className="flex w-full max-w-md flex-col gap-3">
-            <h1 className="type-title text-ink">Something went wrong</h1>
+            <h1 className="text-ink">Something went wrong</h1>
             <p className="type-small text-muted-ink">
               The view crashed while rendering. Reload to pick up where you left
               off.
             </p>
             {this.state.error.message && (
-              <p className="type-mono rounded-md bg-surface px-3 py-2 text-xs text-muted-ink break-words">
+              <p className="rounded-md bg-surface px-3 py-2 font-mono text-xs text-muted-ink break-words">
                 {this.state.error.message}
               </p>
             )}
@@ -61,13 +61,13 @@ export function StartupError({error}: {error: Error}): ReactNode {
       <DesktopDragBar />
       <main className="flex min-h-0 flex-1 items-center justify-center p-6">
         <div className="flex w-full max-w-md flex-col gap-3">
-          <h1 className="type-title text-ink">Couldn&apos;t start Boxy</h1>
+          <h1 className="text-ink">Couldn&apos;t start Boxy</h1>
           <p className="type-small text-muted-ink">
             The local server didn&apos;t start in time. Retry to try starting it
             again.
           </p>
           {error.message && (
-            <p className="type-mono rounded-md bg-surface px-3 py-2 text-xs text-muted-ink break-words">
+            <p className="rounded-md bg-surface px-3 py-2 font-mono text-xs text-muted-ink break-words">
               {error.message}
             </p>
           )}

@@ -44,6 +44,7 @@ import {
   AgentSessionScope,
   type AgentSessionMatch,
   type AgentSessionTranscript,
+  MAX_SESSION_QUERY_CHARS,
 } from './agent-sessions.ts';
 import type {
   CodeMatch,
@@ -1633,7 +1634,11 @@ export const invokes = {
   ),
   /** Sessions in scope whose title or body text matches the query; a snippet for the ones matched by body. */
   searchAgentSessions: returns<AgentSessionMatch[]>()(
-    z.tuple([Place, AgentSessionScope, z.string().max(500)]),
+    z.tuple([
+      Place,
+      AgentSessionScope,
+      z.string().max(MAX_SESSION_QUERY_CHARS),
+    ]),
   ),
   /** Shows a session's JSONL file in the file manager. */
   revealAgentSessionFile: returns()(z.tuple([z.string().min(1).max(4096)])),

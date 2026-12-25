@@ -472,7 +472,7 @@ export function renderCodingLedger(ledger: CodingLedger): string | undefined {
             : c.status === 'stopped'
               ? 'STOPPED'
               : c.status === 'running'
-                ? 'RUNNING'
+                ? 'STARTED IN THE BACKGROUND'
                 : `FAIL${c.exitCode !== undefined ? ` (exit ${c.exitCode})` : ''}`;
 
       const detail =
