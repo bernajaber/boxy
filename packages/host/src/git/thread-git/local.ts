@@ -350,12 +350,11 @@ export class LocalThreadGit implements ThreadGit {
 
     for (const f of this.folders) {
       if (!(await isRepo(f.path))) continue;
-      if ((await indexedFiles(f.path)).length === 0) continue;
-      await this.thread.locks.repo(f.path, () =>
-        commitStagedIn(f.path, message),
-      );
-
-      committed = true;
+      await this.thread.locks.repo(f.path, async () => {
+        if ((await indexedFiles(f.path)).length === 0) return;
+        await commitStagedIn(f.path, message);
+        committed = true;
+      });
     }
 
     if (!committed) throw new Error('Nothing is staged to commit.');
