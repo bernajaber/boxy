@@ -529,7 +529,7 @@ export class BotEvents {
       threads.lastTurnStatus(l.threadId) !== 'context-full' &&
       // What the user left waiting there doesn't hold up events, as it doesn't in the queue.
       !queue.list(l.threadId).some(isUnattended) &&
-      !gitQueue.holds(l.threadId)
+      !gitQueue.covers(l.threadId)
     );
   }
 

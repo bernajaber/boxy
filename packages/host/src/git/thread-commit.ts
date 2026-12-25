@@ -9,7 +9,10 @@ import {
 import {lstat, readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, relative} from 'node:path';
-import {setImmediate as nextTurn} from 'node:timers/promises';
+import {
+  setImmediate as nextTurn,
+  setTimeout as wait,
+} from 'node:timers/promises';
 
 import type {CoreEvent} from '@n8n-werk/protocol';
 import type {SharedChoice} from '@n8n-werk/protocol/host-api/inputs';
@@ -17,11 +20,8 @@ import type {LineCount, SharedFile} from '@n8n-werk/protocol/host-api/types';
 
 import {locateFile} from '../locate-file';
 import {mapLimit} from '../map-limit';
-import {git} from './git';
+import {git, LITERAL} from './git';
 import {localGit, localGitWithInput, withOneGitSlot} from './git-host';
-
-/** Takes the paths given to git as names, not patterns: `[id].tsx` must not also match `i.tsx`. */
-const LITERAL = '--literal-pathspecs';
 
 interface Folder {
   name: string;
@@ -839,6 +839,33 @@ function commitOn(
   });
 }
 
+/** How long another git process may hold the index before the app gives up on it. */
+const INDEX_LOCK_WAIT_MS = 2_000;
+
+/**
+ * Brings the index up to a commit that was made from a copy of it. Left as it was, it has the files from before the
+ * commit, and the next `git commit` would put them back.
+ */
+async function catchUpIndex(root: string, rels: string[]): Promise<void> {
+  const deadline = Date.now() + INDEX_LOCK_WAIT_MS;
+
+  for (;;) {
+    try {
+      await git(root, [LITERAL, 'reset', '-q', '--', ...rels]);
+
+      return;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+
+      if (!message.includes('index.lock') || Date.now() > deadline)
+        throw new Error(
+          `The commit was made, but git still has the version from before it staged, which the next git commit would put back. Run "git reset" to clear that. Git said: ${message}`,
+        );
+      await wait(100);
+    }
+  }
+}
+
 /**
  * Commits the files in a scratch index that starts from HEAD, so whatever else is staged stays out and partial files
  * commit just their own part. Hooks run as usual. Afterwards the real index catches up for those files, leaving
@@ -882,13 +909,10 @@ export async function commitFiles(
     await localGit.remove(index);
   }
 
-  await git(root, [
-    LITERAL,
-    'reset',
-    '-q',
-    '--',
-    ...files.map(f => f.rel),
-  ]).catch(() => undefined);
+  await catchUpIndex(
+    root,
+    files.map(f => f.rel),
+  );
 
   return true;
 }
@@ -1081,7 +1105,7 @@ async function takeHookChanges(root: string, planned: string): Promise<void> {
   );
 
   const take = changed.filter(p => !otherwise.has(p));
-  if (take.length) await git(top, [LITERAL, 'reset', '-q', '--', ...take]);
+  if (take.length) await catchUpIndex(top, take);
 }
 
 /** The files' names relative to the top of the repository, mapped to their paths as the agent wrote them. */

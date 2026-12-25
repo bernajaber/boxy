@@ -1112,8 +1112,7 @@ export class AppContext {
     });
 
     this.gitQueue = new GitQueue({
-      busy: place =>
-        this.threadsIn(place).filter(id => this.threads.status(id) !== 'idle'),
+      busy: place => this.busyIn(place),
       placeOf: threadId => {
         const t = store.thread(threadId);
         if (!t) return undefined;
@@ -1132,9 +1131,7 @@ export class AppContext {
         push('gitJobFinished', outcome);
         this.loopEvents.gitFinished(outcome);
       },
-      onReleased: place => {
-        for (const id of this.threadsIn(place)) this.queue.resume(id);
-      },
+      onFree: threadId => this.queue.resume(threadId),
     });
 
     const waitingFrom = new Map<string, string>();
@@ -1282,6 +1279,13 @@ export class AppContext {
       .map(t => t.id);
   }
 
+  /** Those of them with a turn running, or about to: preparing one takes a moment before its status says so. */
+  busyIn(place: GitPlace): string[] {
+    return this.threadsIn(place).filter(
+      id => this.threads.status(id) !== 'idle' || this.isStartingTurn(id),
+    );
+  }
+
   /** Where a thread or place runs on this host: a cloud-only host runs every thread in the cloud. */
   effectivePlacement(placement: Placement): Placement {
     return this.env.cloudOnly ? 'cloud' : placement;
@@ -1307,6 +1311,12 @@ export class AppContext {
   /** Whether `startTurn` is currently in async pre-flight for `threadId`. */
   isStartingTurn(threadId: string): boolean {
     return this.startingTurns.has(threadId);
+  }
+
+  /** The turn runs now, or couldn't start: then no end of it sets off a git change that waited for it. */
+  private doneStarting(threadId: string): void {
+    this.startingTurns.delete(threadId);
+    this.gitQueue.check();
   }
 
   /** Starts a turn in the thread with a message whose attachments are already saved with it. */
@@ -1376,7 +1386,7 @@ export class AppContext {
       }
 
       // Not before: this would release the lease of a turn started meanwhile.
-      this.startingTurns.delete(threadId);
+      this.doneStarting(threadId);
       throw err;
     }
 
@@ -1452,7 +1462,7 @@ export class AppContext {
           return this.releaseTurnLease(threadId, renewal);
         });
     } finally {
-      this.startingTurns.delete(threadId);
+      this.doneStarting(threadId);
     }
   }
 
