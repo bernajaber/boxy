@@ -361,7 +361,8 @@ for (const [title, trap] of [
 
       try {
         assert.equal(s.runner.stop(s.place, script.id), true);
-        await waitFor(() => !alive(server!));
+        // SIGKILL follows SIGTERM after three seconds.
+        await waitFor(() => !alive(server!), 15_000);
       } finally {
         if (alive(server!)) process.kill(server!, 'SIGKILL');
       }
