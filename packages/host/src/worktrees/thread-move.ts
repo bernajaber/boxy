@@ -388,6 +388,17 @@ export function threadWorktreeHost(
         let target: StoredWorktree | undefined;
         let inProject: string | undefined;
 
+        // Checked before anything is made: the stash that carries the changes would drop an unfinished merge.
+        if (proposal.carry) {
+          for (const c of await placeCheckouts(m, fromW)) {
+            const unfinished = await m.g.operationInProgress(c.path);
+            if (unfinished)
+              throw new Error(
+                `${basename(c.repoRoot)} is in the middle of a ${unfinished}, which can't be brought along. Finish or abort it first.`,
+              );
+          }
+        }
+
         if (proposal.action === 'create') {
           const roots = await requireRoots(m);
           const id = randomUUID();

@@ -789,7 +789,7 @@ function resolvedMerge(root: string, branch: string) {
   };
 }
 
-test('mergeCurrent and swapWorktrees leave an unfinished merge in the main checkout alone', async () => {
+test('mergeCurrent, swapWorktrees and checkoutLocal leave an unfinished merge in the main checkout alone', async () => {
   const {root, dir} = repo();
   const wt = await createWorktrees([root], dir('one'), 'feat');
   const assertKept = resolvedMerge(root, 'topic');
@@ -803,9 +803,16 @@ test('mergeCurrent and swapWorktrees leave an unfinished merge in the main check
 
   await assert.rejects(swapWorktrees(wt), /in the middle of a merge/);
   assertKept();
+
+  for (const create of [false, true])
+    await assert.rejects(
+      checkoutLocal([root], create ? 'new' : 'incoming', localRepos, create),
+      /in the middle of a merge/,
+    );
+  assertKept();
 });
 
-test('mergeWorktrees refuses over an unfinished cherry-pick, revert or bisect in the main checkout', async () => {
+test('mergeWorktrees refuses over an unfinished cherry-pick or revert in the main checkout, not a bisect', async () => {
   const {root, dir} = repo();
   commit(root, 'a.txt', 'two\n');
   const wt = await createWorktrees([root], dir('one'), 'feat');
@@ -823,11 +830,10 @@ test('mergeWorktrees refuses over an unfinished cherry-pick, revert or bisect in
   await assert.rejects(land(), /in the middle of a cherry-pick/);
   sh(root, 'cherry-pick', '--quit');
 
-  sh(root, 'bisect', 'start');
-  await assert.rejects(land(), /in the middle of a bisect/);
-  sh(root, 'bisect', 'reset');
-
   assert.equal(sh(root, 'rev-parse', 'HEAD'), head);
+
+  // Its log survives a merge, and one forgotten long ago would block every merge.
+  sh(root, 'bisect', 'start');
   assert.equal((await land()).merged, 1);
 });
 
