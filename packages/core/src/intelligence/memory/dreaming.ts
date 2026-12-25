@@ -360,7 +360,7 @@ export async function dream(input: DreamInput): Promise<DreamResult> {
     entries,
     scope,
     `dream:${input.runId}`,
-    {checking, now, recent: new Set([...recent, ...shown]), topics},
+    {checking, now, recent: new Set([...recent, ...shown]), topics, busy},
   )
     // One pending change per entry at a time, so approving one never makes another meaningless.
     .filter(p => !('entryId' in p.change) || !busy.has(p.change.entryId));
@@ -493,6 +493,8 @@ export function parseDream(
     recent?: ReadonlySet<string>;
     /** Topics it may file under (see `allowedTopics`); others need 3 entries this run. Any when absent. */
     topics?: ReadonlySet<string>;
+    /** Entries with a pending proposal: a line that changes one is dropped whole, not just its part for that entry. */
+    busy?: ReadonlySet<string>;
   } = {},
 ): MemoryProposalInput[] {
   const p = newDreamParse(entries, scope, source, opts);
