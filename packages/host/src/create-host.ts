@@ -191,6 +191,8 @@ export interface HostOptions {
   catalogRefreshIntervalMs?: number;
   /** Where the host keeps what it saves; files in the data folder for whatever's absent. */
   storage?: Partial<Storage>;
+  /** The caller holds the data folder's lock (`lockDataDir`), so no other host runs on it. */
+  ownsDataDir?: boolean;
 }
 
 export interface Host {
@@ -253,6 +255,7 @@ export async function createHost({
   loadCatalog: fetchCatalog = true,
   catalogRefreshIntervalMs = CATALOG_REFRESH_INTERVAL_MS,
   storage,
+  ownsDataDir,
 }: HostOptions): Promise<Host> {
   const kept: Storage = {...fileStorage(env.dataDir), ...storage};
   const settings = await SettingsStore.open(env, kept.documents);
@@ -268,6 +271,7 @@ export async function createHost({
       records,
       threadLog: kept.threadLog,
       defaultPlacement: env.cloudOnly ? 'cloud' : 'local',
+      ownsDataDir,
     },
   );
 

@@ -304,6 +304,8 @@ async function boot(
   try {
     const edge = cliEdge(dataDir, desktop, {local, env, loadCatalog});
 
+    edge.ownsDataDir = Boolean(lock);
+
     // A private scratch folder has no other clients, lock or listening socket.
     if (!lock) {
       edge.storage = memoryStorage();

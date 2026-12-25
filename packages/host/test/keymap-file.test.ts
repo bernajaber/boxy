@@ -13,6 +13,7 @@ import {
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
+import {setTimeout as sleep} from 'node:timers/promises';
 
 import {
   keymapDir,
@@ -200,6 +201,17 @@ function ownHome(t: {after(fn: () => void): void}): string {
   return home;
 }
 
+/** Saves a file again until the save is seen: a watch just made can miss the first one on macOS. */
+async function saveUntil(seen: Promise<void>, file: string, text: string) {
+  for (let tries = 0; tries < 50; tries++) {
+    writeFileSync(file, text);
+    const told = await Promise.race([seen.then(() => true), sleep(200)]);
+    if (told) return;
+  }
+
+  assert.fail('The save was never seen.');
+}
+
 test('asking for the keys only reads: no file is no keys, and none is made', async t => {
   const home = join(ownHome(t), 'not-yet');
   process.env.N8N_LOOP_CONFIG_HOME = home;
@@ -262,11 +274,7 @@ test('opening the keymap makes a starter and its schema, never writes over it, a
   assert.deepEqual(shown, [file]);
 
   const change = new Promise<void>(resolve => (saved = resolve));
-  // Saved again until it's seen: a watch just made can miss the first save on macOS.
-  const save = () => writeFileSync(file, '{"unmap": ["H"]}');
-  save();
-  const again = setInterval(save, 200);
-  await change.finally(() => clearInterval(again));
+  await saveUntil(change, file, '{"unmap": ["H"]}');
   assert.deepEqual((await handlers.keymap()).ops, [{op: 'unmap', keys: 'H'}]);
 
   // Thrown away, it's no keys again, and stays gone until it's opened.
@@ -327,13 +335,7 @@ test('a keymap made by hand in a folder that was not there, or was thrown away, 
     assert.deepEqual((await handlers.keymap()).ops, []);
 
     const change = new Promise<void>(resolve => (saved = resolve));
-    // Saved again until it's seen: a watch just made can miss the first save on macOS.
-    const save = () =>
-      writeFileSync(join(home, 'keymap.json'), '{"unmap": ["H"]}');
-
-    save();
-    const again = setInterval(save, 200);
-    await change.finally(() => clearInterval(again));
+    await saveUntil(change, join(home, 'keymap.json'), '{"unmap": ["H"]}');
     assert.deepEqual((await handlers.keymap()).ops, [{op: 'unmap', keys: 'H'}]);
     rmSync(home, {recursive: true});
   }

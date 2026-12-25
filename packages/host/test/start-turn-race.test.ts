@@ -35,6 +35,7 @@ test('concurrent startTurn calls reject the second without releasing the active 
     nextTurnToken: 0,
     threads: {
       running: () => running,
+      recoverTurn: async () => {},
       session: async () => session,
       liveSession: () => session,
     },
