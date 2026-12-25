@@ -21,12 +21,6 @@ async function open(t: TestContext) {
     loadCatalog: false,
   });
 
-  // One that is left running keeps the test process from ending.
-  t.after(async () => {
-    await host.dispose();
-    rmSync(dir, {recursive: true, force: true, maxRetries: 10});
-  });
-
   const {context: ctx} = host;
   const turns: [string, string][] = [];
   t.mock.method(ctx, 'startTurn', async (id: string, m: {text: string}) => {
@@ -42,7 +36,12 @@ async function open(t: TestContext) {
   // Asked for titles only, which it refuses.
   const provider = createServer((_, res) => res.writeHead(400).end());
   await new Promise<void>(up => provider.listen(0, '127.0.0.1', up));
-  t.after(() => provider.close());
+  // In this order: one that is left running keeps the test process from ending.
+  t.after(async () => {
+    provider.close();
+    await host.dispose();
+    rmSync(dir, {recursive: true, force: true, maxRetries: 10});
+  });
 
   const {credentials} = await client.invoke('addCredential', {
     name: 'Fake',

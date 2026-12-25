@@ -89,7 +89,11 @@ async function killedMidTurn(t: TestContext) {
   await once(child, 'exit');
 
   const {storage} = await openStorage(dir, true);
-  t.after(() => storage.close());
+  const hosts: Awaited<ReturnType<typeof openHost>>[] = [];
+  t.after(async () => {
+    for (const host of hosts) await host.dispose();
+    await storage.close();
+  });
 
   return {
     id,
@@ -102,7 +106,7 @@ async function killedMidTurn(t: TestContext) {
         ...options,
       });
 
-      t.after(() => host.dispose());
+      hosts.push(host);
 
       return {host, model};
     },
