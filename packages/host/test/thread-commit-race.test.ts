@@ -195,9 +195,13 @@ async function duringFirstCommit<T>(
   });
 
   const working = work();
-  await Promise.race([waiting, working]);
-  writeFileSync(at('go'), '');
-  await committing;
+
+  try {
+    await Promise.race([waiting, working]);
+  } finally {
+    writeFileSync(at('go'), '');
+    await committing;
+  }
 
   return working;
 }
@@ -276,6 +280,24 @@ test('staging for the agent asks about a file that was staged while it waited', 
 
   assert.deepEqual(staging, {staged: [], otherStaged: ['b.txt']});
   assert.equal(git(s.repo, 'diff', '--cached', '--name-only'), 'b.txt\n');
+});
+
+test('committing what is staged waits for the staging asked before it', async t => {
+  const s = await setup(t);
+  writeFileSync(join(s.app, 'b.txt'), 'changed\n');
+
+  await duringFirstCommit(
+    s,
+    async () =>
+      Promise.all([
+        s.host.handlers.stagePaths(s.second, ['b.txt']),
+        s.host.handlers.commitStaged(s.second, 'staged'),
+      ]),
+    2,
+  );
+
+  assert.equal(git(s.repo, 'log', '--format=%s'), 'staged\nfirst\ninit\n');
+  assert.equal(s.show('HEAD:b.txt'), 'changed\n');
 });
 
 test('a commit keeps what a terminal committed between any two of its git commands', async t => {
