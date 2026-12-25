@@ -519,8 +519,8 @@ export function NewWorkspacePage({onClose}: {onClose: () => void}) {
         <header className="mb-1 flex items-center gap-1.5">
           <h1 className="type-body-strong text-ink">New workspace</h1>
           <InfoHint label="About workspaces" contentClassName="max-w-64">
-            Keeps threads, memory, and files together. n8n Werk only reads and
-            edits files you add here.
+            Keeps threads, memory, and files together. Boxy only reads and edits
+            files you add here.
           </InfoHint>
         </header>
 
@@ -706,7 +706,7 @@ export function NewWorkspacePage({onClose}: {onClose: () => void}) {
                       label="How cloning works"
                       contentClassName="max-w-64"
                     >
-                      Clones a local copy so n8n Werk can branch, diff, and open
+                      Clones a local copy so Boxy can branch, diff, and open
                       pull requests.
                     </InfoHint>
                   </div>

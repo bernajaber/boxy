@@ -15,7 +15,7 @@ const {version} = JSON.parse(
   readFileSync(join(desktop, 'package.json'), 'utf8'),
 );
 
-const filename = `n8n-Werk-${version}-setup.exe`;
+const filename = `Boxy-${version}-setup.exe`;
 const installer = join(desktop, 'dist', filename);
 const blockmap = join(desktop, 'dist', `${filename}.blockmap`);
 const info = parse(readFileSync(join(desktop, 'dist/latest.yml'), 'utf8'));

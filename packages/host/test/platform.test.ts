@@ -63,13 +63,9 @@ test('ipc endpoint uses host.sock on POSIX and a deterministic Named Pipe on win
   );
 
   const win = platformFor('win32');
-  const pipeA = win.ipc.endpoint(
-    'C:\\Users\\Alice\\AppData\\Roaming\\n8n Werk',
-  );
+  const pipeA = win.ipc.endpoint('C:\\Users\\Alice\\AppData\\Roaming\\Boxy');
 
-  const pipeB = win.ipc.endpoint(
-    'c:\\users\\alice\\appdata\\roaming\\n8n werk\\',
-  );
+  const pipeB = win.ipc.endpoint('c:\\users\\alice\\appdata\\roaming\\boxy\\');
 
   assert.match(pipeA, /^\\\\\.\\pipe\\n8n-werk-[0-9a-f]{16}$/);
   assert.equal(pipeA, pipeB);
@@ -109,7 +105,7 @@ test('openExternalCommand uses rundll32 on win32 so OAuth URLs with & are not tr
 
 test('isWindowsHolderImage recognizes Werk/Electron/Node processes and ignores recycled system PIDs', () => {
   assert.equal(
-    isWindowsHolderImage('"n8n Werk.exe","4812","Console","1","120,000 K"'),
+    isWindowsHolderImage('"Boxy.exe","4812","Console","1","120,000 K"'),
     true,
   );
 
