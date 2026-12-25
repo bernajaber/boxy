@@ -388,6 +388,22 @@ export function threadWorktreeHost(
         let target: StoredWorktree | undefined;
         let inProject: string | undefined;
 
+        // Checked before anything is made: the stash that carries the changes would drop an unfinished merge on one side,
+        // and write over what was resolved by hand on the other.
+        if (proposal.carry) {
+          const places = [fromW];
+          if (proposal.action === 'switch')
+            places.push(
+              proposal.worktreeId
+                ? worktree(proj, proposal.worktreeId)
+                : undefined,
+            );
+
+          for (const w of places)
+            for (const c of await placeCheckouts(m, w))
+              await wt.assertNoIntegrationInProgress(c, m.g);
+        }
+
         if (proposal.action === 'create') {
           const roots = await requireRoots(m);
           const id = randomUUID();
