@@ -96,9 +96,10 @@ export function importSignInFile(
     McpSignInClient,
     ImportedClient,
   ][]) {
-    const before = importedClient(store, name);
+    // Without an imported client, sign-ins used n8n's own.
+    const before = importedClient(store, name) ?? BUILTIN_CLIENTS[name];
     store.set(clientKey(name), JSON.stringify(client));
-    if (before && before.client_id !== client.client_id)
+    if (before.client_id !== client.client_id)
       store.set(clientAuthKey(name), null);
   }
 
@@ -148,7 +149,8 @@ export function oauthBrokerUrl(
   return DEFAULT_OAUTH_BROKER_URL;
 }
 
-function importedClients(store: AuthStore): McpSignInClient[] {
+/** Clients the user imported from a sign-in file. */
+export function importedClients(store: AuthStore): McpSignInClient[] {
   return ALL_CLIENTS.filter(c => importedClient(store, c));
 }
 

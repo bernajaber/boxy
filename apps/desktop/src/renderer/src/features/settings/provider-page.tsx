@@ -359,27 +359,21 @@ export function ProviderPage({
                 }
                 action="Edit"
                 initial={c.project ?? ''}
-                onSave={project =>
-                  run(() => onCredentials.update(c.id, {project}))
-                }
+                onSave={project => onCredentials.update(c.id, {project})}
               />
               <EditableRow
                 title="Location"
                 description={c.location ?? 'e.g. global or us-central1'}
                 action="Edit"
                 initial={c.location ?? ''}
-                onSave={location =>
-                  run(() => onCredentials.update(c.id, {location}))
-                }
+                onSave={location => onCredentials.update(c.id, {location})}
               />
               <EditableRow
                 title="Express Mode API key"
                 description="Optional. Using Application Default Credentials; add a key to switch to Express Mode."
                 action="Add key"
                 secret
-                onSave={apiKey =>
-                  run(() => onCredentials.update(c.id, {apiKey}))
-                }
+                onSave={apiKey => onCredentials.update(c.id, {apiKey})}
               />
             </>
           ) : (
@@ -420,7 +414,7 @@ export function ProviderPage({
               }
               action={c.hasKey ? 'Replace' : 'Add key'}
               secret
-              onSave={apiKey => run(() => onCredentials.update(c.id, {apiKey}))}
+              onSave={apiKey => onCredentials.update(c.id, {apiKey})}
             />
           )}
           {hasCredentialAuth(c) && (
@@ -468,8 +462,15 @@ export function ProviderPage({
               description={c.baseURL ?? 'The provider’s default endpoint.'}
               action="Edit"
               initial={c.baseURL ?? ''}
-              onSave={baseURL =>
-                run(() => onCredentials.update(c.id, {baseURL}))
+              // The saved key was given for the old address, so the host asks for it again with a new one.
+              keyLabel={
+                c.hasKey ? (isBifrost ? 'Virtual key' : 'API key') : undefined
+              }
+              onSave={(baseURL, apiKey) =>
+                onCredentials.update(c.id, {
+                  baseURL,
+                  ...(apiKey ? {apiKey} : {}),
+                })
               }
             />
           )}
@@ -480,7 +481,7 @@ export function ProviderPage({
               description={`${c.name} · shown in each model’s key picker`}
               action="Rename"
               initial={c.name}
-              onSave={name => run(() => onCredentials.update(c.id, {name}))}
+              onSave={name => onCredentials.update(c.id, {name})}
             />
           )}
           <SettingsRow
@@ -765,13 +766,14 @@ export function ProviderPage({
   );
 }
 
-/** A setting with an inline field that opens when you click its button. */
+/** A setting with an inline field that opens when you click its button, and stays open when what it saves is refused. */
 function EditableRow({
   title,
   description,
   action,
   initial = '',
   secret,
+  keyLabel,
   onSave,
 }: {
   title: string;
@@ -779,18 +781,29 @@ function EditableRow({
   action: string;
   initial?: string;
   secret?: boolean;
-  onSave: (value: string) => Promise<void>;
+  /** Asks for the connection's key as well, under this name. */
+  keyLabel?: string;
+  onSave: (value: string, key: string) => Promise<void>;
 }) {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(initial);
+  const [key, setKey] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const incomplete = !value.trim() || (keyLabel !== undefined && !key.trim());
+
+  const close = () => {
+    setEditing(false);
+    setKey('');
+    setError(null);
+    if (secret) setValue('');
+  };
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!value.trim()) return;
-    void onSave(value.trim()).then(() => {
-      setEditing(false);
-      if (secret) setValue('');
-    });
+    if (incomplete) return;
+    void onSave(value.trim(), key.trim()).then(close, (err: unknown) =>
+      setError(ipcErrorMessage(err)),
+    );
   };
 
   if (!editing) {
@@ -801,6 +814,7 @@ function EditableRow({
           variant="outline"
           onClick={() => {
             setValue(initial);
+            setError(null);
             setEditing(true);
           }}
         >
@@ -815,32 +829,45 @@ function EditableRow({
       <form
         className="flex items-center gap-2 max-md:w-full max-md:flex-wrap"
         onSubmit={submit}
+        onKeyDown={e => {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            close();
+          }
+        }}
       >
-        <Input
-          autoFocus
-          type={secret ? 'password' : 'text'}
-          value={value}
-          onChange={e => setValue(e.target.value)}
-          onKeyDown={e => {
-            if (e.key === 'Escape') {
-              e.stopPropagation();
-              setEditing(false);
-            }
-          }}
-          aria-label={title}
-          autoComplete="off"
-          spellCheck={false}
-          className="h-8 w-60 max-md:min-w-0 max-md:flex-1"
-        />
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          onClick={() => setEditing(false)}
-        >
+        <div className="flex w-60 flex-col gap-2 max-md:min-w-0 max-md:flex-1">
+          <Input
+            autoFocus
+            type={secret ? 'password' : 'text'}
+            value={value}
+            onChange={e => setValue(e.target.value)}
+            aria-label={title}
+            autoComplete="off"
+            spellCheck={false}
+            className="h-8"
+          />
+          {keyLabel && (
+            <Input
+              type="password"
+              value={key}
+              onChange={e => setKey(e.target.value)}
+              aria-label={keyLabel}
+              placeholder={`${keyLabel}, again`}
+              autoComplete="off"
+              className="h-8"
+            />
+          )}
+          {error && (
+            <p role="alert" className="type-caption text-error-ink">
+              {error}
+            </p>
+          )}
+        </div>
+        <Button type="button" size="sm" variant="ghost" onClick={close}>
           Cancel
         </Button>
-        <Button type="submit" size="sm" disabled={!value.trim()}>
+        <Button type="submit" size="sm" disabled={incomplete}>
           Save
         </Button>
       </form>

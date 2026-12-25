@@ -5,7 +5,7 @@ import {
   type ViewSpec,
   checkView,
 } from '@n8n-werk/protocol/host-api/views';
-import {Fragment, useMemo, useRef, useState} from 'react';
+import {Fragment, useLayoutEffect, useMemo, useRef, useState} from 'react';
 
 import {useArtifacts} from '@/features/artifacts/context';
 import {kindOf, targetId} from '@/features/mentions/mention';
@@ -129,6 +129,12 @@ export function ViewCard({
     [],
   );
 
+  // The provider keeps the first handlers it gets, so they read what they act on when a button is pressed.
+  const latest = useRef({fix, onDraft, onRpc});
+  useLayoutEffect(() => {
+    latest.current = {fix, onDraft, onRpc};
+  });
+
   const handlers = useMemo(
     () => ({
       reply: (params: Record<string, unknown>) => {
@@ -137,6 +143,7 @@ export function ViewCard({
           .slice(0, 2000);
 
         if (!text) return;
+        const {fix, onDraft} = latest.current;
         if (fix) fix.send(text, `view:${callId}:${text}`);
         else onDraft?.(text);
       },
@@ -149,13 +156,13 @@ export function ViewCard({
       },
       rpc: (params: Record<string, unknown>) => {
         const method = String(params.method ?? '').trim();
-        if (!method || !onRpc) return;
+        if (!method) return;
         const formValues: Record<string, string | string[]> = {};
         for (const [k, v] of store.current) formValues[k] = v;
-        void onRpc(method, params.payload, formValues);
+        void latest.current.onRpc?.(method, params.payload, formValues);
       },
     }),
-    [fix, onDraft, callId, onRpc],
+    [callId],
   );
 
   const rootTabs =

@@ -277,8 +277,8 @@ function FeedbackForm({
                 className={cn(
                   'mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-[4px] border transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-ring/50',
                   includeReport
-                    ? 'border-cta bg-cta text-cta-ink'
-                    : 'border-line bg-surface text-transparent',
+                    ? 'border-cta bg-cta text-on-cta'
+                    : 'border-hairline bg-surface text-transparent',
                 )}
               >
                 <CheckIcon size={11} strokeWidth={3} />
@@ -385,7 +385,7 @@ function FeedbackForm({
           )}
         </div>
 
-        <div className="rounded-lg border border-hairline-soft bg-attention-soft/45 px-3 py-2 type-caption text-muted-ink">
+        <div className="rounded-lg border border-hairline-soft bg-warning-soft px-3 py-2 type-caption text-muted-ink">
           {includeReport
             ? 'Sends your feedback and the diagnostic report as written to n8n. Check them for private details.'
             : 'Sends your feedback along with app version and platform to n8n. Check it for private details.'}
@@ -408,7 +408,7 @@ function FeedbackForm({
             type="submit"
             size="sm"
             disabled={!trimmed || submitting}
-            className="rounded-full bg-cta px-4 text-cta-ink hover:bg-cta/90 hover:text-cta-ink"
+            className="rounded-full bg-cta px-4 text-on-cta hover:bg-cta/90 hover:text-on-cta"
           >
             {submitting ? <SpinnerIcon size={13} /> : <SendIcon size={13} />}
             Send feedback

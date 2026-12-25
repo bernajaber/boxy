@@ -12,6 +12,7 @@ import {
   ok,
   toolFromDef,
 } from '../../src/control/capabilities/tools/define-tool.ts';
+import {runScriptTool} from '../../src/control/capabilities/tools/run-script.ts';
 import {catalogTools} from '../../src/control/capabilities/tools/tool-catalog.ts';
 import type {Tool} from '../../src/index.ts';
 
@@ -78,4 +79,61 @@ test('find_tools returns full schemas for up to 8 tools in a namespace or query,
   const fullHeadings = ((queried as string).match(/^## /gm) ?? []).length;
   assert.equal(fullHeadings, 8);
   assert.match(queried as string, /"target"/);
+});
+
+test('a namespace with a problem says so instead of "No tool", and only while its tools are missing', async () => {
+  const sandbox = new LocalSandbox({
+    root: mkdtempSync(path.join(tmpdir(), 'loop-catalog-')),
+    isolation: 'none',
+  });
+
+  const ctx = {
+    sandbox,
+    signal: new AbortController().signal,
+    onOutput: () => {},
+    callId: 't1',
+  };
+
+  const linear = {
+    name: 'linear',
+    summary: 'Issues',
+    tools: {} as Record<string, Tool>,
+    problem: () => "linear: couldn't start (no key)",
+  };
+
+  const namespaces = [
+    linear,
+    {name: 'ops', summary: 'Ops', tools: makeTools(2)},
+  ];
+
+  const tools = catalogTools(namespaces);
+  const find = async (input: object) =>
+    (await tools.find_tools!.run(input, ctx)).output;
+
+  const down = /^(Error: )?linear: couldn't start \(no key\)$/;
+  assert.match(await find({namespace: 'linear'}), down);
+  assert.match(await find({namespace: 'linear', tools: ['save']}), down);
+  assert.match(
+    (await tools.call_tool!.run({namespace: 'linear', tool: 'save'}, ctx))
+      .output,
+    down,
+  );
+
+  assert.match(
+    await find({query: 'issues'}),
+    /No tools match "issues".*\n\nlinear: couldn't start/,
+  );
+
+  assert.doesNotMatch(await find({query: 'operation'}), /linear/);
+
+  const script = runScriptTool({namespaces});
+  const ran = await script.run(
+    {title: 'Save', code: 'return await call("linear", "save", {})'},
+    ctx,
+  );
+
+  assert.match(ran.output, /linear: couldn't start \(no key\)/);
+
+  linear.tools = makeTools(1);
+  assert.match(await find({namespace: 'linear'}), /## op_1/);
 });

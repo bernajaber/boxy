@@ -308,7 +308,7 @@ export function TopicRail({
           <div className="relative mb-1.5">
             <SearchIcon
               size={11}
-              className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-faint-ink"
+              className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-soft"
             />
             <input
               ref={inputRef}
@@ -316,14 +316,14 @@ export function TopicRail({
               value={query}
               onChange={e => setQuery(e.target.value)}
               placeholder="Jump to topic..."
-              className="w-full rounded-[6px] bg-canvas/70 py-1 pr-6 pl-6 text-[11.5px] text-ink placeholder:text-faint-ink focus:outline-none"
+              className="w-full rounded-[6px] bg-canvas/70 py-1 pr-6 pl-6 text-[11.5px] text-ink placeholder:text-muted-soft focus:outline-none"
             />
             {query && (
               <button
                 type="button"
                 aria-label="Clear"
                 onClick={() => setQuery('')}
-                className="absolute top-1/2 right-1.5 -translate-y-1/2 cursor-pointer text-faint-ink hover:text-ink"
+                className="absolute top-1/2 right-1.5 -translate-y-1/2 cursor-pointer text-muted-soft hover:text-ink"
               >
                 <XIcon size={10} />
               </button>
@@ -338,7 +338,7 @@ export function TopicRail({
             className="space-y-0.5 overflow-y-auto"
           >
             {filtered.length === 0 ? (
-              <div className="py-3 text-center text-[11px] text-faint-ink">
+              <div className="py-3 text-center text-[11px] text-muted-soft">
                 No matching topics
               </div>
             ) : (
@@ -358,7 +358,7 @@ export function TopicRail({
                     )}
                   >
                     <span className="min-w-0 flex-1 truncate">{cp.label}</span>
-                    <span className="shrink-0 text-[10px] text-faint-ink tabular-nums">
+                    <span className="shrink-0 text-[10px] text-muted-soft tabular-nums">
                       {relativeTime(cp.createdAt)}
                     </span>
                   </button>
@@ -391,7 +391,7 @@ export function TopicRail({
             <span className="max-w-[240px] truncate text-[11.5px] font-medium text-ink">
               {shownCp.label}
             </span>
-            <span className="text-[10px] text-faint-ink tabular-nums">
+            <span className="text-[10px] text-muted-soft tabular-nums">
               {relativeTime(shownCp.createdAt)}
             </span>
           </div>
@@ -451,7 +451,7 @@ export function TopicRail({
           title="Filter topics"
           onClick={() => setSearchOpen(v => !v)}
           className={cn(
-            'mt-1 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full text-faint-ink transition-all duration-200 hover:bg-floor-hover hover:text-ink',
+            'mt-1 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full text-muted-soft transition-all duration-200 hover:bg-floor-hover hover:text-ink',
             railHovered || searchOpen
               ? 'translate-y-0 opacity-100'
               : 'pointer-events-none translate-y-1 opacity-0',

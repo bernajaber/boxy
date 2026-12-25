@@ -4,11 +4,38 @@ import {
   type CacheableRequestOptions,
   Client,
   type ClientOptions,
+  isJSONRPCRequest,
   type ListToolsRequest,
   type ListToolsResult,
+  ProtocolErrorCode,
+  StreamableHTTPClientTransport,
   type Tool,
 } from '@modelcontextprotocol/client';
 import {AjvJsonSchemaValidator} from '@modelcontextprotocol/client/validators/ajv';
+
+export const UNANSWERED =
+  'The connection dropped before the answer arrived. The call may have run, so check before trying it again.';
+
+/** Fails a tool call whose answer stream ended for good without an answer; the SDK leaves it waiting for its timeout. */
+export class HttpTransport extends StreamableHTTPClientTransport {
+  override send(
+    ...[message, options]: Parameters<StreamableHTTPClientTransport['send']>
+  ): Promise<void> {
+    if (!isJSONRPCRequest(message) || message.method !== 'tools/call')
+      return super.send(message, options);
+
+    return super.send(message, {
+      ...options,
+      // The stream ends after an answer too; the SDK then has no use for this one.
+      onRequestStreamEnd: () =>
+        this.onmessage?.({
+          jsonrpc: '2.0',
+          id: message.id,
+          error: {code: ProtocolErrorCode.InternalError, message: UNANSWERED},
+        }),
+    });
+  }
+}
 
 /**
  * Keeps tool list reference identity across unchanged refreshes and resets AJV's
