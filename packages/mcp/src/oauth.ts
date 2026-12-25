@@ -727,6 +727,52 @@ export function singleFlightRefreshFetch(
   };
 }
 
+/** OAuth errors that end a sign-in, whatever HTTP status they come with. */
+const ENDED = new Set<unknown>([
+  'invalid_grant',
+  'invalid_client',
+  'unauthorized_client',
+]);
+
+/**
+ * Gives a token refresh that failed for now (offline, HTTP 408, 429 or 5xx) an OAuth error of its own. The SDK takes a
+ * refresh without one for a sign-in that ended, while the saved one works again as soon as the token server does.
+ */
+export function reportFailedRefresh(baseFetch: typeof fetch): typeof fetch {
+  return async (input, init) => {
+    if (!extractRefreshToken(input, init)) return baseFetch(input, init);
+    let reason: string;
+
+    try {
+      const res = await baseFetch(input, init);
+      const body = (await res
+        .clone()
+        .json()
+        .catch(() => null)) as {error?: unknown} | null;
+
+      const forNow =
+        res.status === 408 ||
+        res.status === 429 ||
+        res.status >= 500 ||
+        body?.error === 'server_error';
+
+      if (!forNow || ENDED.has(body?.error)) return res;
+      reason = `HTTP ${res.status}`;
+    } catch (err) {
+      if (init?.signal?.aborted) throw err;
+      reason = err instanceof Error ? err.message : String(err);
+    }
+
+    return Response.json(
+      {
+        error: 'temporarily_unavailable',
+        error_description: `The saved sign-in couldn't be refreshed (${reason}). Try again in a moment.`,
+      },
+      {status: 503},
+    );
+  };
+}
+
 const cancelledError = () => new Error('Sign-in cancelled.');
 
 /** Makes every request of `baseFetch` fail once `signal` aborts. */

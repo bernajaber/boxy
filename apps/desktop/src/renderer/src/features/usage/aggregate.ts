@@ -478,8 +478,6 @@ export interface Breakdown {
   planTotal: number;
   /** Models whose calls all ran on a subscription plan. */
   planModels: Set<string>;
-  /** Models with calls on both a plan and an API key, e.g. Claude Sonnet signed in both ways. */
-  mixedModels: Set<string>;
   tokens: number;
   inputTokens: number;
   outputTokens: number;
@@ -534,7 +532,6 @@ function breakdownEntries<E extends UsageSample>(
     total: 0,
     planTotal: 0,
     planModels: new Set(),
-    mixedModels: new Set(),
     tokens: 0,
     inputTokens: 0,
     outputTokens: 0,
@@ -669,8 +666,7 @@ function breakdownEntries<E extends UsageSample>(
     );
   }
 
-  for (const m of planSeen)
-    (apiSeen.has(m) ? result.mixedModels : result.planModels).add(m);
+  for (const m of planSeen) if (!apiSeen.has(m)) result.planModels.add(m);
   const byCost = (a: Slice, b: Slice) => b.cost - a.cost;
   result.models = [...models.values()].sort(byCost);
   result.bots = [...bots.values()].sort(byCost);

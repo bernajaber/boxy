@@ -1,7 +1,8 @@
-import type {
-  AgentSession,
-  AgentSessionAgent,
-  AgentSessionScope,
+import {
+  type AgentSession,
+  type AgentSessionAgent,
+  type AgentSessionScope,
+  MAX_SESSION_QUERY_CHARS,
 } from '@n8n-werk/protocol/host-api/agent-sessions';
 import type {Place} from '@n8n-werk/protocol/host-api/inputs';
 import {
@@ -36,6 +37,7 @@ import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
 import {useArtifacts} from '@/features/artifacts/context';
 import {type Edge, SplitContextSubmenu} from '@/features/panes';
 import {local as localApi} from '@/lib/host';
+import {ipcErrorMessage} from '@/lib/ipc-error';
 import {relativeTime} from '@/lib/relative-time';
 import {cn} from '@/lib/utils';
 
@@ -50,6 +52,15 @@ type AgentFilter = 'all' | AgentSessionAgent;
 function matchKey(agent: AgentSession['agent'], id: string): string {
   return `${agent}:${id}`;
 }
+
+/** What the last finished search of session bodies found, or why it failed. */
+interface BodySearch {
+  key: string;
+  map: Map<string, string>;
+  error: string | null;
+}
+
+const NOT_SEARCHED: BodySearch = {key: '', map: new Map(), error: null};
 
 /** How long to wait after typing stops before searching session bodies on the host. */
 const SEARCH_DEBOUNCE_MS = 250;
@@ -292,10 +303,7 @@ export function AgentSessionsPanel(props: {
   const [scope, setScope] = useState<AgentSessionScope>('checkout');
   const [agentFilter, setAgentFilter] = useState<AgentFilter>('all');
   const [query, setQuery] = useState('');
-  const [matchState, setMatchState] = useState<{
-    key: string;
-    map: Map<string, string>;
-  }>({key: '', map: new Map()});
+  const [matchState, setMatchState] = useState<BodySearch>(NOT_SEARCHED);
 
   const [open, setOpen] = useState<AgentSession | null>(null);
   const [importingId, setImportingId] = useState<string | null>(null);
@@ -333,6 +341,10 @@ export function AgentSessionsPanel(props: {
       ? `${place.projectId}:${place.worktreeId ?? ''}:${scope}:${trimmedQuery}`
       : '';
 
+  const searching = matchSearchKey !== '' && matchState.key !== matchSearchKey;
+  const searchError =
+    matchState.key === matchSearchKey ? matchState.error : null;
+
   const matches = useMemo(
     () =>
       matchSearchKey && matchState.key === matchSearchKey
@@ -362,16 +374,24 @@ export function AgentSessionsPanel(props: {
               map: new Map(
                 results.map(r => [matchKey(r.agent, r.id), r.snippet]),
               ),
+              error: null,
             });
         })
-        .catch(() => {
-          if (!stale) setMatchState({key: matchSearchKey, map: new Map()});
+        .catch((err: unknown) => {
+          if (!stale)
+            setMatchState({
+              key: matchSearchKey,
+              map: new Map(),
+              error: ipcErrorMessage(err),
+            });
         });
     }, SEARCH_DEBOUNCE_MS);
 
     return () => {
       stale = true;
       clearTimeout(timer);
+      // The same query typed again is a new try.
+      setMatchState(state => (state.error ? NOT_SEARCHED : state));
     };
   }, [place, scope, trimmedQuery, matchSearchKey]);
 
@@ -424,7 +444,11 @@ export function AgentSessionsPanel(props: {
 
   let emptyTitle = 'No sessions yet';
 
-  if (query.trim()) {
+  if (searching) {
+    emptyTitle = 'Searching…';
+  } else if (searchError) {
+    emptyTitle = "Couldn't search the sessions";
+  } else if (query.trim()) {
     emptyTitle = `No sessions matching "${query.trim()}"`;
   } else if (agentFilter !== 'all') {
     emptyTitle = `No ${AGENT_LABEL[agentFilter]} sessions`;
@@ -460,9 +484,9 @@ export function AgentSessionsPanel(props: {
           </Tooltip>
         }
       >
-        {(error || importError) && (
+        {(importError || error || searchError) && (
           <p aria-live="polite" className="mb-2 type-caption text-destructive">
-            {importError ?? error}
+            {importError ?? error ?? searchError}
           </p>
         )}
         <PanelSubTabs
@@ -493,6 +517,7 @@ export function AgentSessionsPanel(props: {
               value={query}
               onChange={e => setQuery(e.target.value)}
               placeholder="Search sessions…"
+              maxLength={MAX_SESSION_QUERY_CHARS}
               className="h-7 w-full rounded-(--radius-sm) bg-surface pr-7 pl-7 text-[12px] text-ink placeholder:text-muted-soft focus:ring-1 focus:ring-hairline focus:outline-none"
             />
             {query && (

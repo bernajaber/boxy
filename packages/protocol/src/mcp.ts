@@ -230,7 +230,7 @@ export const McpServerStatus = z.object({
   error: z.string().optional(),
   /** `${NAME}` values the config needs that no saved secret or environment variable provides. */
   missingSecrets: z.array(z.string()).optional(),
-  /** Signs in with this client from the n8n sign-in file; see `McpView.clients` for whether it was imported. */
+  /** Signs in with this client from the n8n sign-in file; see `McpView.importedClients` for whether it was imported. */
   client: McpSignInClient.optional(),
   tools: z.array(
     z.object({name: z.string(), description: z.string().optional()}),
@@ -272,8 +272,10 @@ export const McpView = z.object({
   globalFile: z.string(),
   /** Whether secrets can be saved on this host; otherwise they come from environment variables. */
   canSaveSecrets: z.boolean(),
-  /** The clients imported from the n8n sign-in file; their secrets stay on the host. */
+  /** The clients the user can sign in with: imported ones, and n8n's own when its sign-in service is on. */
   clients: z.array(McpSignInClient).default([]),
+  /** The clients the user imported from a sign-in file; their secrets stay on the host. */
+  importedClients: z.array(McpSignInClient).default([]),
 });
 export type McpView = z.infer<typeof McpView>;
 

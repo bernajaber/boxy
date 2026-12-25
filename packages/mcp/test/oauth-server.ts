@@ -35,12 +35,19 @@ export interface OAuthTestServer {
   tokenRequests: URLSearchParams[];
   refreshTokensSeen: string[];
   authenticatedRequests: number;
+  /** Tool calls that ran. */
+  calls: number;
   revoked: boolean;
+  /** Fails token refreshes with this status, or drops their connection. */
+  failRefresh?: number | 'drop';
+  /** The body of a refresh failed with a status. */
+  refreshError?: string;
   /** Invalidates the current access token so the next MCP request receives HTTP 401. */
   expireAccessToken(): void;
   /** Revokes the current refresh token so the next refresh receives `invalid_grant`. */
   revokeRefreshToken(): void;
-  hold(pathname: string): {reached: Promise<void>; release: () => void};
+  /** Pauses the next request to a path, or with `tools/call` the next call once it's accepted. */
+  hold(name: string): {reached: Promise<void>; release: () => void};
   close(): Promise<void>;
 }
 
@@ -61,6 +68,7 @@ export async function startOAuthServer(
     tokenRequests: [],
     refreshTokensSeen: [],
     authenticatedRequests: 0,
+    calls: 0,
     revoked: false,
     expireAccessToken() {
       activeAccessToken = null;
@@ -68,9 +76,9 @@ export async function startOAuthServer(
     revokeRefreshToken() {
       activeRefreshToken = null;
     },
-    hold(pathname) {
+    hold(name) {
       const g = gate();
-      gates.set(pathname, g);
+      gates.set(name, g);
 
       return {reached: g.reached, release: g.release};
     },
@@ -79,6 +87,14 @@ export async function startOAuthServer(
         http.closeAllConnections();
         http.close(() => resolve());
       }),
+  };
+
+  const pause = async (name: string) => {
+    const g = gates.get(name);
+    if (!g) return;
+    gates.delete(name);
+    g.markReached();
+    await g.released;
   };
 
   const json = (
@@ -96,13 +112,7 @@ export async function startOAuthServer(
 
     req.on('end', async () => {
       const pathname = new URL(req.url ?? '/', base).pathname;
-      const g = gates.get(pathname);
-
-      if (g) {
-        gates.delete(pathname);
-        g.markReached();
-        await g.released;
-      }
+      await pause(pathname);
 
       if (pathname.startsWith('/.well-known/oauth-protected-resource'))
         return json(res, 200, {
@@ -142,6 +152,11 @@ export async function startOAuthServer(
         if (grantType === 'refresh_token') {
           const presented = params.get('refresh_token') ?? '';
           state.refreshTokensSeen.push(presented);
+          if (state.failRefresh === 'drop') return req.socket.destroy();
+          if (state.failRefresh)
+            return res
+              .writeHead(state.failRefresh)
+              .end(state.refreshError ?? 'try later');
 
           if (opts.rotateRefreshTokens) {
             if (usedRefreshTokens.has(presented)) {
@@ -224,6 +239,11 @@ export async function startOAuthServer(
         };
 
         if (msg.id === undefined) return res.writeHead(202).end();
+
+        if (msg.method === 'tools/call') {
+          state.calls++;
+          await pause('tools/call');
+        }
 
         const result =
           msg.method === 'initialize'
