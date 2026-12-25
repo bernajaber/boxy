@@ -73,8 +73,8 @@ const jobTouches = (job: GitJob, place: GitPlace) =>
  */
 export class GitQueue {
   private entries: Entry[] = [];
-  /** The places of each change that runs without having waited in line. */
-  private readonly direct = new Set<GitPlace[]>();
+  /** The places of each change that runs without having waited in line, with the threads told to wait for it. */
+  private readonly direct = new Map<GitPlace[], Set<string>>();
 
   constructor(private readonly deps: GitQueueDeps) {}
 
@@ -85,25 +85,35 @@ export class GitQueue {
   /** Whether a git change waits or runs in the thread's place, so its messages wait. */
   holds(threadId: string): boolean {
     const place = this.deps.placeOf(threadId);
+    if (!place) return false;
 
-    return !!place && this.pending(place);
+    for (const [places, told] of this.direct)
+      if (places.some(p => samePlace(p, place))) told.add(threadId);
+
+    return this.pending(place);
   }
 
   /** Whether a git change waits or runs in the place, so another one there joins the line rather than running now. */
   pending(place: GitPlace): boolean {
     return (
       this.entries.some(e => jobTouches(e.job, place)) ||
-      [...this.direct].some(places => places.some(p => samePlace(p, place)))
+      [...this.direct.keys()].flat().some(p => samePlace(p, place))
     );
   }
 
-  /** Holds quiet places for a git change that runs at once, until the returned function is called. */
-  hold(places: GitPlace[]): () => void {
-    this.direct.add(places);
+  /**
+   * Holds quiet places for a git change that runs at once, until the returned function is called. That gives the threads
+   * `holds` told to wait for it, wherever they are by then.
+   */
+  hold(places: GitPlace[]): () => string[] {
+    const told = new Set<string>();
+    this.direct.set(places, told);
 
     return () => {
       this.direct.delete(places);
       this.check();
+
+      return [...told];
     };
   }
 
@@ -167,7 +177,7 @@ export class GitQueue {
 
   /** Starts the first job whose places have no earlier job ahead of it and whose threads have all gone quiet. */
   check(): void {
-    const blocked: GitPlace[] = [...this.direct].flat();
+    const blocked: GitPlace[] = [...this.direct.keys()].flat();
 
     for (const entry of this.entries) {
       const places = jobPlaces(entry.job);

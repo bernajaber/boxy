@@ -202,26 +202,18 @@ export function worktreePlaces(ctx: AppContext) {
       placement,
     }));
 
-    const threads = new Set(places.flatMap(p => ctx.threadsIn(p)));
     const since = Date.now();
     const release = ctx.gitQueue.hold(places);
 
     try {
       return await change();
     } finally {
-      release();
-
-      for (const {id, projectId: at, createdAt} of store.threads) {
-        // One made there meanwhile counts too, and may have moved like the others.
-        if (!threads.has(id) && (at !== projectId || createdAt < since))
-          continue;
+      for (const id of release()) {
         const last = ctx.queue.list(id).findLast(m => !m.botQueue);
-        // What a stopped or full turn left waiting before the change goes on waiting.
-        if (
-          last
-            ? (last.queuedAt ?? 0) >= since
-            : ctx.threads.lastTurnStatus(id) !== 'context-full'
-        )
+        // What a stopped turn left waiting before the change is still the user's to send, and a thread out of room takes
+        // only what the user writes.
+        if (last && (last.queuedAt ?? 0) < since) continue;
+        if (ctx.threads.lastTurnStatus(id) !== 'context-full' || last?.typed)
           ctx.queue.resume(id);
       }
     }
@@ -243,7 +235,10 @@ export function worktreePlaces(ctx: AppContext) {
       label: () => Promise<string>;
       /** Where it runs; worked out only when it queues when it takes git to name. */
       place: string | (() => Promise<string>);
-      /** Asks the remote for what it needs. No file changes yet, so messages still go out, however long it takes. */
+      /**
+       * Asks the remote for what it needs, before a change that runs at once: no file changes yet, so messages still go
+       * out, however long it takes. `run` asks again, with little left to wait for.
+       */
       fetch?: () => Promise<unknown>;
     },
     run: () => Promise<WorktreeResult>,
@@ -308,11 +303,7 @@ export function worktreePlaces(ctx: AppContext) {
         label,
         place: placeName,
       },
-      async () => {
-        await job.fetch?.();
-
-        return run();
-      },
+      run,
     );
 
     return result(
@@ -1558,24 +1549,27 @@ export function worktreeService(ctx: AppContext) {
     const w = worktree(project(projectId), worktreeId);
     const placement = placementOf(w);
     const base = w.repos.find(r => r.baseBranch)?.baseBranch;
+    const fetch = () =>
+      wt.fetchRemoteBranches(
+        w.repos.flatMap(({repoRoot: root, baseBranch: branch}) =>
+          branch?.startsWith('origin/') ? [{root, branch}] : [],
+        ),
+        machineFor(projectId, placement).g,
+      );
+
     const job = {
       kind: 'update' as const,
       label: async () =>
         base ? `Git update from ${base}` : 'Git update from the base branch',
       place: nameOf(w),
-      fetch: () =>
-        wt.fetchRemoteBranches(
-          w.repos.flatMap(({repoRoot: root, baseBranch: branch}) =>
-            branch?.startsWith('origin/') ? [{root, branch}] : [],
-          ),
-          machineFor(projectId, placement).g,
-        ),
+      fetch,
     };
 
     return nowOrQueued({projectId, worktreeId, placement}, job, () =>
       exclusive(projectId, placement, async () => {
         const m = machineFor(projectId, placement);
         assertIdle(projectId, [worktreeId]);
+        await fetch();
         const repos = w.repos.map(r => ({...r}));
         const report = await wt.syncWorktrees(
           repos,
@@ -1636,7 +1630,6 @@ export function worktreeService(ctx: AppContext) {
       dedupe: true,
       label: async () => 'Git pull',
       place: () => mainPlace(projectId, effective),
-      // The pull asks again, but has little left to wait for, and says what went wrong if this did.
       fetch: async () => {
         const m = machineFor(projectId, effective);
         await Promise.all(
