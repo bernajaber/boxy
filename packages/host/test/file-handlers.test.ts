@@ -206,6 +206,11 @@ test("saving over a file that isn't UTF-8 is refused and leaves it as it was", a
     /app\/old\.txt isn't UTF-8/,
   );
 
+  await assert.rejects(
+    handlers.saveFile('app/old.txt', 'new\n', null),
+    /app\/old\.txt isn't UTF-8/,
+  );
+
   assert.deepEqual(readFileSync(join(root, 'old.txt')), latin1);
 });
 

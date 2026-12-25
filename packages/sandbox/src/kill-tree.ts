@@ -2,7 +2,8 @@ import {type ChildProcess, spawn} from 'node:child_process';
 
 /**
  * Signals `child`, spawned as the leader of its own process group, and everything it started. It may have ended
- * already: what it left running is still in its group, and no new process gets the id of a group that has members.
+ * already: what it left running is still in its group, unless it moved to its own. No new process gets the id of a
+ * group that has members.
  */
 export function killTree(
   child: ChildProcess,
