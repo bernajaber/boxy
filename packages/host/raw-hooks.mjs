@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {mkdirSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -39,7 +39,13 @@ function requireShim(url) {
   );
 
   mkdirSync(dir, {recursive: true});
-  writeFileSync(file, `module.exports = ${JSON.stringify(text(url))};\n`);
+  // Whole or not at all: test files running side by side write and load the same one.
+  writeFileSync(
+    `${file}.${process.pid}`,
+    `module.exports = ${JSON.stringify(text(url))};\n`,
+  );
+
+  renameSync(`${file}.${process.pid}`, file);
 
   return pathToFileURL(file).href;
 }
