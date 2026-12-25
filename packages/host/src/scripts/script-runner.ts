@@ -5,6 +5,7 @@ import type {
   HookTrigger,
   ScriptRunState,
 } from '@n8n-werk/protocol/host-api/scripts';
+import {killTree} from '@n8n-werk/sandbox';
 
 import {osPlatform} from '../platform';
 import type {WorkspaceStore} from '../stores/workspace-store';
@@ -466,10 +467,10 @@ export class ScriptRunner {
       }
     };
 
-    const appendChunk = (chunk: Buffer) => {
+    const appendChunk = (chunk: string) => {
       // Ignore chunks if a newer run replaced this entry.
       if (this.runs.get(key) !== entry) return;
-      const text = stripAnsi(chunk.toString('utf8')).replace(/\r\n/g, '\n');
+      const text = stripAnsi(chunk).replace(/\r\n/g, '\n');
       const parts = text.split('\n');
 
       appendToPartial(parts[0] ?? '');
@@ -494,8 +495,8 @@ export class ScriptRunner {
       this.notifyThrottled(place.projectId);
     };
 
-    child.stdout?.on('data', appendChunk);
-    child.stderr?.on('data', appendChunk);
+    child.stdout?.setEncoding('utf8').on('data', appendChunk);
+    child.stderr?.setEncoding('utf8').on('data', appendChunk);
 
     const finish = (code: number | null, err?: Error) => {
       if (this.runs.get(key) !== entry) {
@@ -540,25 +541,10 @@ export class ScriptRunner {
   }
 
   private killChild(child: ChildProcess): void {
-    const pid = child.pid;
-    if (!pid || child.exitCode !== null || child.signalCode !== null) return;
-
-    const send = (signal: NodeJS.Signals) => {
-      osPlatform.killProcessTree(pid, signal);
-    };
-
-    send('SIGTERM');
-
-    const timer = setTimeout(() => {
-      if (child.exitCode !== null || child.signalCode !== null) return;
-      send('SIGKILL');
-    }, 3000);
-
+    killTree(child, 'SIGTERM');
+    const timer = setTimeout(() => killTree(child), 3000);
     timer.unref();
-
-    const clear = () => clearTimeout(timer);
-    child.once('exit', clear);
-    child.once('close', clear);
+    child.once('close', () => clearTimeout(timer));
   }
 
   private notifyThrottled(projectId: string): void {

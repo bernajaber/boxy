@@ -698,6 +698,7 @@ describe('archived thread auto-purge', () => {
       mkdirSync(join(outside, 'kept'), {recursive: true});
       utimesSync(outside, twoHoursAgo, twoHoursAgo);
       symlinkSync(outside, folder('link'));
+      symlinkSync(root, join(dataDir, 'worktrees', 'linked-project'));
 
       const sweep = await sweepOrphanedStorage(host.context, {now});
 

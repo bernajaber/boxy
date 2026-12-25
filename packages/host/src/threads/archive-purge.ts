@@ -373,7 +373,8 @@ async function holdsFiles(dir: string): Promise<boolean> {
 
 /** Deletes a tree of empty folders. `rmdir` refuses one that got a file in the meantime, which `rm` would delete. */
 async function removeEmptyTree(dir: string): Promise<void> {
-  for (const name of await readdir(dir)) await removeEmptyTree(join(dir, name));
+  for (const e of await readdir(dir, {withFileTypes: true}))
+    if (e.isDirectory()) await removeEmptyTree(join(dir, e.name));
   await rmdir(dir);
 }
 
@@ -391,7 +392,9 @@ async function sweepOrphanWorktreeDirs(
   let removed = 0;
 
   try {
-    for (const projectId of await readdir(worktreesRoot)) {
+    for (const project of await readdir(worktreesRoot, {withFileTypes: true})) {
+      if (!project.isDirectory()) continue;
+      const projectId = project.name;
       const projectDir = join(worktreesRoot, projectId);
       let entries: string[];
 
@@ -418,11 +421,9 @@ async function sweepOrphanWorktreeDirs(
 
       if (!liveProjects.has(projectId)) {
         try {
-          if ((await readdir(projectDir)).length === 0) {
-            await rmdir(projectDir);
-          }
+          await rmdir(projectDir);
         } catch {
-          // Ignore if already removed.
+          // Still holds a worktree, or already removed.
         }
       }
     }

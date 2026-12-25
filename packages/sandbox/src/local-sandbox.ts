@@ -7,6 +7,7 @@ import path from 'node:path';
 import {LINUX_HELP, spawnBubblewrap} from './bubblewrap.ts';
 import {CappedBuffer} from './capped-buffer.ts';
 import {commandEnv} from './env.ts';
+import {killTree} from './kill-tree.ts';
 import {
   type NetworkMode,
   SEATBELT_BIN,
@@ -426,33 +427,7 @@ export class LocalSandbox implements Sandbox {
     const output = new CappedBuffer(this.maxOutputBytes);
     let timedOut = false;
 
-    const kill = () => {
-      if (child.exitCode !== null) return;
-
-      if (child.pid) {
-        if (process.platform === 'win32') {
-          try {
-            spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
-              stdio: 'ignore',
-              windowsHide: true,
-            })
-              .on('error', () => {})
-              .unref();
-
-            return;
-          } catch {}
-        } else {
-          try {
-            process.kill(-child.pid, 'SIGKILL');
-
-            return;
-          } catch {}
-        }
-      }
-
-      child.kill('SIGKILL');
-    };
-
+    const kill = () => killTree(child);
     const limit = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const timer =
       limit > 0
@@ -464,18 +439,18 @@ export class LocalSandbox implements Sandbox {
 
     opts.signal?.addEventListener('abort', kill, {once: true});
 
-    const onData = (buf: Buffer) => {
-      const text = buf.toString('utf8');
+    const onData = (text: string) => {
       output.append(text);
       opts.onChunk?.(text);
     };
 
-    child.stdout?.on('data', onData);
-    child.stderr?.on('data', onData);
+    child.stdout?.setEncoding('utf8').on('data', onData);
+    child.stderr?.setEncoding('utf8').on('data', onData);
 
     return new Promise((resolve, reject) => {
       child.on('error', err => {
         clearTimeout(timer);
+        opts.signal?.removeEventListener('abort', kill);
         reject(err);
       });
 
