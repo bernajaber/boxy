@@ -15,6 +15,8 @@ import {tmpdir} from 'node:os';
 import {dirname, join, posix} from 'node:path';
 import {promisify} from 'node:util';
 
+import {commandEnv} from '@n8n-werk/sandbox';
+
 import {osPlatform} from '../platform';
 import {parseWslUncPath, toWslUncPath} from '../wsl/wsl';
 import {getWslGitHost} from '../wsl/wsl-git-host';
@@ -35,9 +37,15 @@ const gitEnv = (
   args: readonly string[],
   env?: Record<string, string>,
 ): NodeJS.ProcessEnv =>
+  // Scrub model keys and Boxy's database URLs from the base: a repo's own git config can run programs
+  // (core.fsmonitor, diff.external), and these commands run in the user's checkout. Explicit `env` overrides
+  // (e.g. a token for a push) are applied on top and kept.
   args.includes('core.untrackedCache=true')
-    ? osPlatform.mergeEnv(process.env, env)
-    : osPlatform.mergeEnv(process.env, {GIT_OPTIONAL_LOCKS: '0', ...env});
+    ? osPlatform.mergeEnv(commandEnv(process.env), env)
+    : osPlatform.mergeEnv(commandEnv(process.env), {
+        GIT_OPTIONAL_LOCKS: '0',
+        ...env,
+      });
 
 /** Caps concurrent local `git` child processes so a multi-hook refresh burst cannot saturate CPU/I/O on large repos. */
 export const MAX_CONCURRENT_GIT = 8;

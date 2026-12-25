@@ -209,6 +209,9 @@ export class LocalSandbox implements Sandbox {
           timeout: opts.timeoutMs,
           maxBuffer: opts.maxBuffer ?? 16 * 1024 * 1024,
           encoding: 'utf8',
+          // Same scrubbed env as `exec`: a repo's git config can run programs (fsmonitor, diff.external), so keep
+          // model keys and Boxy's database URLs out of their environment too.
+          env: commandEnv(process.env),
         },
         (err, stdout, stderr) => {
           signal?.removeEventListener('abort', onAbort);

@@ -254,7 +254,7 @@ describe('org memory v2: giant threads, ACL visibility, recency, and org_events'
         ],
       });
 
-      // Live Postgres isolation checks under `loop_memory_reader` + `search_path = memory_api`:
+      // Live Postgres isolation checks for the `loop_memory_reader` login:
       // Every bypass attempt (comma-joins, TABLE, parenthesized joins, schema qualification,
       // set_config, XML/pg_* system functions, CTE shadowing, DML) must be rejected either by
       // validateMemorySql or by PostgreSQL itself when executed.
@@ -545,12 +545,10 @@ describe('org memory v2: giant threads, ACL visibility, recency, and org_events'
     let appPool: SharedPgPool | undefined;
 
     try {
-      // Create a Cloud-SQL-like non-superuser, NOBYPASSRLS role that owns the schema,
-      // with loop_memory_reader pre-provisioned and granted with SET privilege.
+      // Create a Cloud-SQL-like non-superuser, NOBYPASSRLS role that owns the schema and, with CREATEROLE,
+      // makes loop_memory_reader itself.
       await superPool.forSchema().exec(`
         create role cloud_loop login password 'cloudpw' nosuperuser nobypassrls createrole;
-        create role loop_memory_reader nologin nobypassrls nosuperuser nocreatedb nocreaterole;
-        grant loop_memory_reader to cloud_loop;
         create schema cloud_app authorization cloud_loop;
         grant all on schema cloud_app to cloud_loop;
         grant create on database postgres to cloud_loop;
@@ -666,6 +664,15 @@ describe('org memory v2: giant threads, ACL visibility, recency, and org_events'
 
       assert.equal(broadHits.rows.length, 20);
       assert.ok(broadHits.rows.every(r => r.container_id === 't-old-broad'));
+
+      // Row-level security goes by app.account_id, which a query can change; the views don't.
+      const forged = await runMemorySql(
+        {sql: appPool.forAccount('acct-b', 'cloud_app'), accountId: 'acct-b'},
+        `WITH x AS MATERIALIZED (SELECT 1 AS é$a$, set_config('app.account_id', 'acct-a', true) AS é$a$)
+         SELECT e.id FROM x, LATERAL (SELECT * FROM events OFFSET 0) e`,
+      );
+
+      assert.deepEqual(forged.rows, []);
     } finally {
       await appPool?.close().catch(() => {});
       await superPool.close().catch(() => {});
