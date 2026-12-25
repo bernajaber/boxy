@@ -160,7 +160,8 @@ export class PlaywrightBrowser {
       const deadline = Date.now() + LOAD_TIMEOUT_MS;
 
       // Chromium holds a question back while the page is leaving for another one, and drops it when that one comes. A
-      // busy page answers first and leaves a moment later, so it's asked again after another wait.
+      // busy page answers first and leaves a moment later, so it's asked again after another wait. One still at work after
+      // that isn't waited for: some pages always are.
       const stays = async () => {
         let answers = 0;
 
