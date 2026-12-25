@@ -1,145 +1,486 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync, rmSync} from 'node:fs';
+import {fork} from 'node:child_process';
+import {once} from 'node:events';
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {test} from 'node:test';
+import {test, type TestContext} from 'node:test';
+import {setTimeout as wait} from 'node:timers/promises';
 
 import type {CoreEvent} from '@n8n-werk/protocol';
 
 import {memoryStorage} from '../src/data/memory-storage.ts';
 import {openStorage} from '../src/data/pg/open-storage.ts';
-import {BindingBackend, createHost, hostId} from '../src/index.ts';
-import {testEnv} from './host-env.ts';
+import type {Storage} from '../src/data/storage.ts';
+import {
+  BindingBackend,
+  type Host,
+  hostId,
+  type HostOptions,
+} from '../src/index.ts';
+import {WorkspaceStore} from '../src/stores/workspace-store.ts';
+import type {ThreadLog} from '../src/stores/workspace/thread-log.ts';
+import {fakeModel, openHost, type Reply} from './interrupted-turn-host.ts';
 import {sharePostgresForFile} from './shared-postgres.ts';
 
 sharePostgresForFile();
 
 const REQUEST = 'deploy the site';
+const next = {text: 'next', attachments: []};
 
-/** A data folder as a killed host leaves it: a thread with a running turn's journal and this host's own lease. */
-async function killedMidTurn(leaseMs: number) {
+async function until(check: () => boolean | Promise<boolean>) {
+  const deadline = Date.now() + 10_000;
+
+  while (!(await check())) {
+    assert.ok(Date.now() < deadline, `Timed out: ${check}`);
+    await wait(10);
+  }
+}
+
+function folder(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'loop-interrupted-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+
+  return dir;
+}
+
+/** Each turn as its request and how it ended. */
+function turns(events: readonly CoreEvent[]) {
+  return events.flatMap(e =>
+    e.type === 'turn.started'
+      ? [e.text]
+      : e.type === 'turn.finished'
+        ? [e.status]
+        : [],
+  );
+}
+
+async function finished(host: Host, id: string) {
+  await until(() => !host.context.threads.running(id));
+  await host.context.threads.flush(id);
+}
+
+/** A thread whose host was killed, for real, after the first step of a turn: it read a file and waits for the model. */
+async function killedMidTurn(t: TestContext) {
+  const dir = folder(t);
+  writeFileSync(join(dir, 'notes.txt'), 'the server is blue\n');
+  const child = fork(
+    join(import.meta.dirname, 'interrupted-turn-host.ts'),
+    [dir],
+    {execArgv: ['--import', 'tsx', '--import', './raw-loader.mjs']},
+  );
+
+  const [id] = (await Promise.race([
+    once(child, 'message'),
+    once(child, 'exit').then(([code]) => {
+      throw new Error(`The host to be killed stopped by itself: ${code}`);
+    }),
+  ])) as [string];
+
+  child.kill('SIGKILL');
+  await once(child, 'exit');
+
   const {storage} = await openStorage(dir, true);
-  // The next host opens on the same connection: a kill never closes storage in order.
-  const shared = {...storage, close: async () => {}};
-  const options = {env: testEnv(dir), storage: shared, loadCatalog: false};
-  const before = await createHost(options);
-  const {store} = before.context;
-  const project = store.createProject({name: 'Site', sources: []});
-  const thread = store.createThread(project.id, 'Deploy');
+  t.after(() => storage.close());
+
+  return {
+    id,
+    log: storage.threadLog,
+    async reopen(replies: Reply[] = [], options: Partial<HostOptions> = {}) {
+      const model = fakeModel(replies);
+      const host = await openHost(dir, model, {
+        storage: {...storage, close: async () => {}},
+        ownsDataDir: true,
+        ...options,
+      });
+
+      t.after(() => host.dispose());
+
+      return {host, model};
+    },
+  };
+}
+
+test('a host opened right after a kill shows the turn that was cut off, and the next one goes on from it', async t => {
+  const {id, log, reopen} = await killedMidTurn(t);
+  assert.notEqual(await log.leaseOwner!(id), null);
+  const {host, model} = await reopen([{text: 'It is live'}]);
+  const {store, threads} = host.context;
+  assert.equal(store.thread(id)?.interrupted, true);
+  assert.deepEqual(turns(await threads.events(id)), [REQUEST, 'interrupted']);
+
+  await host.context.startTurn(id, next);
+  await finished(host, id);
+  const prompt = JSON.stringify(model.doStreamCalls[0]!.prompt);
+  assert.match(prompt, /deploy the site/);
+  assert.match(prompt, /the server is blue/);
+  const saved = await log.read(id);
+  assert.deepEqual(turns(saved.events), [
+    REQUEST,
+    'interrupted',
+    'next',
+    'completed',
+  ]);
+
+  assert.match(JSON.stringify(saved.history), /the server is blue.*It is live/);
+});
+
+test('a turn started in an interrupted thread nobody opened keeps the old one', async t => {
+  const {id, log, reopen} = await killedMidTurn(t);
+  const {host, model} = await reopen();
+  await host.context.startTurn(id, next);
+  await finished(host, id);
+  assert.match(
+    JSON.stringify(model.doStreamCalls[0]!.prompt),
+    /the server is blue/,
+  );
+
+  assert.deepEqual(turns((await log.read(id)).events), [
+    REQUEST,
+    'interrupted',
+    'next',
+    'completed',
+  ]);
+});
+
+test('a host that may share its id recovers the turn once the next one starts, and tells the open window', async t => {
+  const {id, log, reopen} = await killedMidTurn(t);
+  const {host} = await reopen(['hang'], {ownsDataDir: false});
+  const {context} = host;
+  const shown: string[][] = [];
+  host.events.subscribe((name, info) => {
+    if (name === 'sessionChanged')
+      shown.push(turns((info as {events: CoreEvent[]}).events));
+  });
+
+  context.activate(context.store.thread(id)!.projectId, id);
+  await until(() => shown.length > 0);
+  assert.deepEqual(shown, [[]], 'its old lease may be of a running host');
+
+  await context.startTurn(id, next);
+  await until(() => shown.at(-1)!.length > 0);
+  assert.deepEqual(shown.at(-1)!.slice(0, 2), [REQUEST, 'interrupted']);
+  void context.threads.liveSession(id)!.handle({type: 'session.cancel'});
+  await finished(host, id);
+  assert.deepEqual(turns((await log.read(id)).events).slice(0, 2), [
+    REQUEST,
+    'interrupted',
+  ]);
+});
+
+test('a notice leaves a turn alone that may still be running', async t => {
+  const {id, log, reopen} = await killedMidTurn(t);
+  const {host} = await reopen([], {ownsDataDir: false});
+  const before = await log.journal(id);
+  assert.equal(
+    await host.context.threads.appendMcpUpdate(id, 'key', 'news', () => true),
+    false,
+  );
+
+  assert.deepEqual(await log.journal(id), before);
+  // The host that ran it is gone, so opening the thread again recovers the turn.
+  await log.releaseLease!(id, host.context.store.hostId);
+  assert.deepEqual(turns(await host.context.threads.events(id)), [
+    REQUEST,
+    'interrupted',
+  ]);
+});
+
+/** The log with some of its methods replaced for the host; what the log calls itself stays as it is. */
+function patched(log: ThreadLog, methods: Partial<ThreadLog>): ThreadLog {
+  return new Proxy(log, {
+    get(_, name: keyof ThreadLog) {
+      return methods[name] ?? log[name]?.bind(log);
+    },
+  });
+}
+
+/** Lets a test hold calls at one point: they wait there from `close` until `open`. */
+function gate() {
+  let opened = Promise.resolve();
+  let reached = Promise.resolve();
+
+  let arrive = () => {};
+
+  let open = () => {};
+
+  return {
+    close() {
+      opened = new Promise(resolve => (open = resolve));
+      reached = new Promise(resolve => (arrive = resolve));
+    },
+    open: () => open(),
+    reached: () => reached,
+    async pass() {
+      arrive();
+      await opened;
+    },
+  };
+}
+
+const started = (id: string, seq: number, text: string) =>
+  ({type: 'turn.started', sessionId: id, seq, at: seq, text}) as CoreEvent;
+
+const runningJob = (id: string) =>
+  ({
+    type: 'job.updated',
+    sessionId: id,
+    seq: 0,
+    jobId: 'job',
+    command: 'npm run dev',
+    logFile: '/dev.log',
+    state: 'running',
+  }) as CoreEvent;
+
+/** A host whose log a test can interfere with, on a real database unless another storage is given, and a thread in it. */
+async function hostWith(
+  t: TestContext,
+  replies: Reply[],
+  interfere: (log: ThreadLog) => Partial<ThreadLog>,
+  given?: Storage,
+) {
+  const dir = folder(t);
+  const storage = given ?? (await openStorage(dir, true)).storage;
+  const model = fakeModel(replies);
+  const host = await openHost(dir, model, {
+    storage: {
+      ...storage,
+      threadLog: patched(storage.threadLog, interfere(storage.threadLog)),
+    },
+    ownsDataDir: true,
+  });
+
+  t.after(() => host.dispose());
+  const {store} = host.context;
+  const project = store.createProject({
+    name: 'Site',
+    sources: [{kind: 'folder', path: dir}],
+  });
+
+  const {id} = store.createThread(project.id, 'Deploy');
   await store.flush();
 
-  assert.equal(await store.acquireThreadLease(thread.id, leaseMs), true);
-  await store.appendJournal(thread.id, {
+  return {host, model, id, log: storage.threadLog};
+}
+
+/** What a turn that was cut off leaves, after an earlier one that left a dev server running. */
+async function cutOff(log: ThreadLog, id: string) {
+  await log.write(id, {history: [], events: [runningJob(id)]});
+  await log.appendJournal(id, {
     checkpoint: {
       at: 0,
       messages: [{role: 'user', content: REQUEST}],
       pending: [],
     },
-    events: [
-      {
-        type: 'turn.started',
-        sessionId: thread.id,
-        seq: 0,
-        text: REQUEST,
-      } as CoreEvent,
-    ],
+    events: [started(id, 1, REQUEST)],
   });
-
-  return {
-    threadId: thread.id,
-    reopen: (ownsDataDir = true) => createHost({...options, ownsDataDir}),
-    async cleanUp() {
-      await before.dispose();
-      await storage.close();
-      rmSync(dir, {recursive: true, force: true});
-    },
-  };
 }
 
-test('a host that reopens right after a kill recovers the turn its own lease still covers', async () => {
-  const killed = await killedMidTurn(60_000);
-  const host = await killed.reopen();
+const RECOVERED = [REQUEST, 'interrupted', 'next', 'completed'];
 
-  try {
-    const {store, threads} = host.context;
-    assert.equal(store.thread(killed.threadId)?.interrupted, true);
-    assert.match(
-      JSON.stringify(await threads.events(killed.threadId)),
-      /deploy/,
-    );
+test('opening a thread while a turn starts in it does not lose the one that was cut off', async t => {
+  const starting = gate();
+  const {host, id, log} = await hostWith(t, [], log => ({
+    async journal(id) {
+      await starting.pass();
 
-    assert.match(
-      JSON.stringify(await store.peekHistory(killed.threadId)),
-      /deploy/,
-    );
-  } finally {
-    await host.dispose();
-    await killed.cleanUp();
-  }
+      return log.journal(id);
+    },
+  }));
+
+  await cutOff(log, id);
+  starting.close();
+  const turn = host.context.startTurn(id, next);
+  await starting.reached();
+  await host.context.threads.events(id);
+  await host.context.threads.flush(id);
+  starting.open();
+  await turn;
+  await finished(host, id);
+  assert.deepEqual(turns((await log.read(id)).events), RECOVERED);
 });
 
-test('a turn that starts in an interrupted thread nobody opened recovers the old one first', async () => {
-  const killed = await killedMidTurn(1);
-  await new Promise(resolve => setTimeout(resolve, 20));
-  const host = await killed.reopen();
+test('a turn that starts while the thread is about to be recovered does not lose the one that was cut off', async t => {
+  const starting = gate();
+  const recovering = gate();
+  const {host, id, log} = await hostWith(t, [], log => ({
+    async journal(id) {
+      await starting.pass();
 
-  try {
-    const {context} = host;
+      return log.journal(id);
+    },
+    async recover(id, options) {
+      await recovering.pass();
 
-    // No model is set up, so it gets as far as making the session.
-    await assert.rejects(
-      context.startTurn(killed.threadId, {text: 'next', attachments: []}),
-    );
+      return log.recover!(id, options);
+    },
+  }));
 
-    assert.match(
-      JSON.stringify(await context.threads.events(killed.threadId)),
-      /deploy/,
-    );
-
-    assert.match(
-      JSON.stringify(await context.store.peekHistory(killed.threadId)),
-      /deploy/,
-    );
-  } finally {
-    await host.dispose();
-    await killed.cleanUp();
-  }
+  await cutOff(log, id);
+  starting.close();
+  recovering.close();
+  const opened = host.context.threads.events(id);
+  await recovering.reached();
+  const turn = host.context.startTurn(id, next);
+  await starting.reached();
+  recovering.open();
+  await opened;
+  await host.context.threads.flush(id);
+  starting.open();
+  await turn;
+  await finished(host, id);
+  assert.deepEqual(turns((await log.read(id)).events), RECOVERED);
 });
 
-test('a host that may share its data folder recovers the turn when the next one starts', async () => {
-  const killed = await killedMidTurn(60_000);
-  const host = await killed.reopen(false);
+test('a turn does not start on a copy that was read before the recovery', async t => {
+  const loading = gate();
+  const {host, id, log, model} = await hostWith(t, [], log => ({
+    async readEventsWithMeta(id) {
+      const read = await log.readEventsWithMeta!(id);
+      await loading.pass();
 
-  try {
-    const {context} = host;
-    await context.threads.events(killed.threadId);
-    await assert.rejects(
-      context.startTurn(killed.threadId, {text: 'next', attachments: []}),
-    );
+      return read;
+    },
+  }));
 
-    assert.match(
-      JSON.stringify(await context.store.peekHistory(killed.threadId)),
-      /deploy/,
-    );
-
-    assert.equal(await context.store.threadLeaseOwner(killed.threadId), null);
-  } finally {
-    await host.dispose();
-    await killed.cleanUp();
-  }
+  await cutOff(log, id);
+  await log.acquireLease!(id, host.context.store.hostId, 60_000);
+  loading.close();
+  const opened = host.context.threads.events(id);
+  await loading.reached();
+  const turn = host.context.startTurn(id, next);
+  await until(async () => (await log.journal(id)).length === 0);
+  loading.open();
+  await opened;
+  await turn;
+  await finished(host, id);
+  assert.match(JSON.stringify(model.doStreamCalls[0]!.prompt), /deploy/);
+  assert.deepEqual(turns((await log.read(id)).events), RECOVERED);
 });
 
-test("another host's running turn keeps its journal, and is recovered here once that host is gone", async () => {
-  const shared = memoryStorage();
-  const dirs = ['a', 'b'].map(n =>
-    mkdtempSync(join(tmpdir(), `loop-two-hosts-${n}-`)),
+test('a finished turn that could not be saved is not replaced by its journal', async t => {
+  let full = false;
+  const {host, id, log} = await hostWith(
+    t,
+    [{text: 'First'}, {text: 'Second'}],
+    log => ({
+      async write(id, data) {
+        if (full) throw new Error('disk full');
+        await log.write(id, data);
+      },
+    }),
   );
 
-  const open = (dir: string) =>
-    createHost({
-      env: testEnv(dir),
-      loadCatalog: false,
+  full = true;
+  await host.context.startTurn(id, {text: REQUEST, attachments: []});
+  await finished(host, id);
+  assert.notEqual((await log.journal(id)).length, 0);
+  full = false;
+  await host.context.startTurn(id, next);
+  await finished(host, id);
+  assert.deepEqual(turns((await log.read(id)).events), [
+    REQUEST,
+    'completed',
+    'next',
+    'completed',
+  ]);
+});
+
+test("another host's turn that was cut off is kept, also after this host failed to save its own", async t => {
+  let full = false;
+  const {host, id, log} = await hostWith(t, [], log => ({
+    async write(id, data) {
+      if (full) throw new Error('disk full');
+      await log.write(id, data);
+    },
+  }));
+
+  full = true;
+  await host.context.startTurn(id, {text: REQUEST, attachments: []});
+  await finished(host, id);
+  full = false;
+  // The other host opens the thread, which recovers that turn, and is killed in its own.
+  const {events, history} = await log.recover!(id);
+  await log.appendJournal(id, {
+    checkpoint: {
+      at: history!.length,
+      messages: [{role: 'user', content: 'from the laptop'}],
+      pending: [],
+    },
+    events: [started(id, events.at(-1)!.seq + 1, 'from the laptop')],
+  });
+
+  await host.context.startTurn(id, next);
+  await finished(host, id);
+  assert.deepEqual(turns((await log.read(id)).events), [
+    REQUEST,
+    'interrupted',
+    'from the laptop',
+    'interrupted',
+    'next',
+    'completed',
+  ]);
+});
+
+test('a message taken back is not taken for a turn that was cut off while its journal is still being removed', async t => {
+  const clearing = gate();
+  // Unlike the database, this saves a thread and removes its journal in two steps, as files do.
+  const {host, id, log} = await hostWith(
+    t,
+    [{text: 'First'}, 'hang', {text: 'Third'}],
+    log => ({
+      async clearJournal(id) {
+        await clearing.pass();
+        await log.clearJournal(id);
+      },
+    }),
+    memoryStorage(),
+  );
+
+  const {context} = host;
+  await context.startTurn(id, {text: REQUEST, attachments: []});
+  await finished(host, id);
+  await context.startTurn(id, {text: 'oops', attachments: []});
+  await until(async () => (await log.journal(id)).length > 0);
+  clearing.close();
+  await context.threads.liveSession(id)!.handle({type: 'session.cancel'});
+  await clearing.reached();
+  const turn = context.startTurn(id, next);
+  // The start takes many more steps than this to look at the journal, and has to wait instead.
+  await new Promise(setImmediate);
+  clearing.open();
+  await turn;
+  await finished(host, id);
+  assert.deepEqual(turns((await log.read(id)).events), [
+    REQUEST,
+    'completed',
+    'next',
+    'completed',
+  ]);
+});
+
+test('a lease that cannot be released does not keep the host from opening', async t => {
+  const {host, id, log} = await hostWith(t, [], () => ({}));
+  await cutOff(log, id);
+  const offline = patched(log, {
+    releaseLease: () => Promise.reject(new Error('offline')),
+  });
+
+  const store = await WorkspaceStore.open(null, host.context.store.dataDir, {
+    records: host.context.store.file,
+    threadLog: offline,
+    ownsDataDir: true,
+  });
+
+  assert.equal(store.thread(id)?.interrupted, true);
+});
+
+test("another host's running turn is left alone, and recovered once that host is gone", async t => {
+  const shared = memoryStorage();
+
+  const open = async () => {
+    const dir = folder(t);
+    const host = await openHost(dir, fakeModel([]), {
       storage: {
         ...shared,
         workspace: new BindingBackend(shared.workspace, hostId(dir)),
@@ -147,155 +488,29 @@ test("another host's running turn keeps its journal, and is recovered here once 
       },
     });
 
-  const running = await open(dirs[0]!);
-  const other = await open(dirs[1]!);
+    t.after(() => host.dispose());
 
-  try {
-    const {store} = running.context;
-    const project = store.createProject({name: 'Site', sources: []});
-    const {id} = store.createThread(project.id, 'Deploy');
-    await store.flush();
-    // An earlier turn left a job running, which a host that opens the thread would mark as lost and save.
-    await shared.threadLog.write(id, {
-      history: [],
-      events: [
-        {
-          type: 'job.updated',
-          sessionId: id,
-          seq: 0,
-          jobId: 'job',
-          command: 'npm run dev',
-          logFile: '/dev.log',
-          state: 'running',
-        } as CoreEvent,
-      ],
-    });
+    return host.context;
+  };
 
-    await store.acquireThreadLease(id, 60_000);
-    // Opened before the turn's first step is in its journal: the job isn't lost, so nothing is saved.
-    await other.context.syncFromDisk();
-    await other.context.threads.events(id);
-    await other.context.threads.flush(id);
-    assert.equal((await shared.threadLog.read(id)).events.length, 1);
+  const running = await open();
+  const other = await open();
+  const project = running.store.createProject({name: 'Site', sources: []});
+  const {id} = running.store.createThread(project.id, 'Deploy');
+  await running.store.flush();
+  await cutOff(shared.threadLog, id);
+  await running.store.acquireThreadLease(id, 60_000);
+  await other.syncFromDisk();
+  assert.deepEqual(await other.threads.events(id), [runningJob(id)]);
+  await assert.rejects(other.startTurn(id, next), /running on another device/);
 
-    await store.appendJournal(id, {
-      checkpoint: {
-        at: 0,
-        messages: [{role: 'user', content: REQUEST}],
-        pending: [],
-      },
-      events: [
-        {
-          type: 'turn.started',
-          sessionId: id,
-          seq: 1,
-          text: REQUEST,
-        } as CoreEvent,
-      ],
-    });
+  assert.equal((await shared.threadLog.journal(id)).length, 1);
 
-    // Trying to send leaves the journal alone.
-    await assert.rejects(
-      other.context.startTurn(id, {text: 'next', attachments: []}),
-      /running on another device/,
-    );
-
-    await other.context.threads.flush(id);
-    assert.equal((await shared.threadLog.journal(id)).length, 1);
-
-    // The running host is killed and its lease expires, with the copy loaded above still in memory here.
-    await store.releaseThreadLease(id);
-    // As the app does when the user sends from this device.
-    other.context.store.claimThreadOwnership(id);
-    await assert.rejects(
-      other.context.startTurn(id, {text: 'next', attachments: []}),
-    );
-
-    assert.match(
-      JSON.stringify(await other.context.store.peekHistory(id)),
-      /deploy/,
-    );
-  } finally {
-    await running.dispose();
-    await other.dispose();
-    for (const dir of dirs) rmSync(dir, {recursive: true, force: true});
-  }
-});
-
-test('a turn this host still has in memory is not replaced by its journal', async () => {
-  const killed = await killedMidTurn(1);
-  await new Promise(resolve => setTimeout(resolve, 20));
-  const host = await killed.reopen();
-
-  try {
-    const {store, threads} = host.context;
-    const id = killed.threadId;
-    assert.equal(await threads.missesTurn(id), true, 'cut off, not loaded');
-    await threads.events(id);
-    assert.equal(await threads.missesTurn(id), false, 'recovered');
-
-    // Its save is still under way, or failed: the journal is there, and older than what's in memory.
-    const started = (await threads.events(id)).find(
-      e => e.type === 'turn.started',
-    )!;
-
-    await store.appendJournal(id, {events: [started]});
-    assert.equal(await threads.missesTurn(id), false);
-
-    // The same place in the thread, but another host's turn.
-    await store.clearJournal(id);
-    await store.appendJournal(id, {
-      events: [{...started, at: 1, text: 'from elsewhere'} as CoreEvent],
-    });
-
-    assert.equal(await threads.missesTurn(id), true);
-  } finally {
-    await host.dispose();
-    await killed.cleanUp();
-  }
-});
-
-test('a turn withdrawn before its first step is not taken for one that was cut off', async () => {
-  const shared = memoryStorage();
-  const dir = mkdtempSync(join(tmpdir(), 'loop-withdrawn-'));
-  const host = await createHost({
-    env: testEnv(dir),
-    loadCatalog: false,
-    storage: {...shared, close: async () => {}},
-  });
-
-  try {
-    const {store, threads} = host.context;
-    const project = store.createProject({name: 'Site', sources: []});
-    const {id} = store.createThread(project.id, 'Deploy');
-    await threads.events(id);
-
-    // What a session reports: it starts, and the user takes the message back before the model answers.
-    const report = (event: object) =>
-      (
-        threads as unknown as {
-          onSessionEvent(id: string, event: CoreEvent): void;
-        }
-      ).onSessionEvent(id, {sessionId: id, ...event} as CoreEvent);
-
-    const started = {type: 'turn.started', seq: 0, at: 1, text: REQUEST};
-    report(started);
-    report({
-      type: 'turn.finished',
-      seq: 1,
-      status: 'cancelled',
-      withdrawn: true,
-    });
-
-    await threads.flush(id);
-    assert.deepEqual(await threads.events(id), []);
-
-    // Its journal is still there: clearing it is under way, or failed.
-    const journal = {events: [{sessionId: id, ...started} as CoreEvent]};
-    await store.appendJournal(id, journal);
-    assert.equal(await threads.missesTurn(id), false);
-  } finally {
-    await host.dispose();
-    rmSync(dir, {recursive: true, force: true});
-  }
+  // It's killed and its lease expires. The app claims a thread before it sends to it.
+  await running.store.releaseThreadLease(id);
+  other.store.claimThreadOwnership(id);
+  await other.startTurn(id, next);
+  await until(() => !other.threads.running(id));
+  await other.threads.flush(id);
+  assert.deepEqual(turns((await shared.threadLog.read(id)).events), RECOVERED);
 });

@@ -1326,33 +1326,19 @@ export class AppContext {
     let leaseAcquired = false;
     let session;
 
-    const acquire = async () => {
-      leaseAcquired = await this.store.acquireThreadLease(
+    try {
+      const acquired = await this.store.acquireThreadLease(
         threadId,
         TURN_LEASE_TTL_MS,
       );
 
-      if (!leaseAcquired)
+      if (!acquired) {
         throw new Error('This thread is currently running on another device.');
-    };
-
-    try {
-      await acquire();
-
-      // A turn that was cut off, here or on another device, is recovered first: this one would replace it. That takes
-      // letting go of the thread, as it's only done while no host holds it, this one included. Another can take it in
-      // that moment, so look again; a turn that can't be recovered doesn't keep the thread from being used, though.
-      for (
-        let tries = 0;
-        tries < 3 && (await this.threads.missesTurn(threadId));
-        tries++
-      ) {
-        await this.store.releaseThreadLease(threadId);
-        leaseAcquired = false;
-        await this.threads.reload(threadId);
-        await acquire();
       }
 
+      leaseAcquired = true;
+
+      await this.threads.recoverTurn(threadId);
       await this.ensureCatalogForModel(this.store.thread(threadId)?.modelId);
       session = await this.threads.session(threadId);
 

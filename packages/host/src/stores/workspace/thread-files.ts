@@ -196,6 +196,27 @@ export class ThreadFiles {
   }
 
   /**
+   * Replays the journal of a turn that was cut off into the saved thread; false when there's none. Only for the holder
+   * of the thread's lease: `load` recovers nothing while there is one.
+   */
+  async recoverTurn(
+    id: string,
+    save: (data: ThreadData) => Promise<void>,
+  ): Promise<boolean> {
+    const journal = await this.log.journal(id);
+    if (journal.length === 0) return false;
+    const {recovered, ...data} = recoverThread(
+      await this.log.read(id),
+      journal,
+    );
+
+    if (recovered) await save(data);
+    await this.clearJournal(id);
+
+    return true;
+  }
+
+  /**
    * Like `load`, but skips reading and unpacking `history` when there's no journal to recover and the log supports
    * reading events alone. Opening a thread to read it only needs events; history loads on demand when a turn starts.
    * When the log supports `readEventsWithMeta`, reads events, journal, version, and size in a single round-trip.
@@ -209,6 +230,8 @@ export class ThreadFiles {
     events: CoreEvent[];
     history: History | null;
     recovered: boolean;
+    /** The journal has a turn that isn't in `events`, as a host holds the thread's lease. */
+    missesTurn?: boolean;
     version?: number;
     size?: number;
   }> {
@@ -220,7 +243,14 @@ export class ThreadFiles {
         journal.length === 0 ||
         (await this.log.writtenElsewhere(id, journal))
       ) {
-        return {events, history: null, recovered: false, version, size};
+        return {
+          events,
+          history: null,
+          recovered: false,
+          missesTurn: journal.length > 0,
+          version,
+          size,
+        };
       }
 
       if (this.log.recover && (!beforeRecover || beforeRecover())) {
@@ -230,6 +260,7 @@ export class ThreadFiles {
           events: res.events,
           history: res.history,
           recovered: res.recovered,
+          missesTurn: !res.recovered,
           version: res.version,
           size: res.size,
         };
@@ -257,6 +288,7 @@ export class ThreadFiles {
         events: readResult.events,
         history: readResult.history,
         recovered: false,
+        missesTurn: journal.length > 0,
       };
     }
 
