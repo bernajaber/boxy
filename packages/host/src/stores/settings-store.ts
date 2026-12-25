@@ -256,6 +256,7 @@ interface StoredAuth {
 const VERSION = 5;
 const DEFAULTS: StoredSettings = {
   version: VERSION,
+  archiveRetentionDays: DEFAULT_ARCHIVE_RETENTION_DAYS,
   policy: 'auto',
   credentials: [],
   models: [],
@@ -389,13 +390,16 @@ export class SettingsStore {
     this.version = version;
     if (text === undefined) return false;
 
+    let saved: Partial<StoredSettings> | null;
+
     try {
+      saved = JSON.parse(text);
       this.data = {
         ...DEFAULTS,
         credentials: [],
         models: [],
         version: 1,
-        ...JSON.parse(text),
+        ...saved,
       };
     } catch (err) {
       // What's already loaded stays; the unreadable file is kept for rescue rather than overwritten by the next save.
@@ -413,6 +417,8 @@ export class SettingsStore {
       );
 
     if (this.data.version < VERSION) this.migrate();
+    // Older versions delete archived threads after 3 days when it isn't there.
+    else if (saved?.archiveRetentionDays === undefined) this.save();
     this.migrateLegacySubscriptionModels();
     this.syncTelemetryOptOutMarker();
 

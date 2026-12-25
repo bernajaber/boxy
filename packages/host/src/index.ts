@@ -243,8 +243,6 @@ export {
   isLegacyThreadBlobKey,
 } from './data/blob-sync.ts';
 export {
-  ARCHIVE_RETENTION_DAYS,
-  ARCHIVE_RETENTION_MS,
   ArchivePurger,
   type ArchivePurgeOptions,
   type ArchivePurgeResult,
