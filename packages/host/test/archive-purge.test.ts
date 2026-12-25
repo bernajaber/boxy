@@ -676,7 +676,9 @@ describe('archived thread auto-purge', () => {
       );
 
     execFileSync('git', ['init', '-q', '-b', 'main', repo]);
-    git(repo, 'commit', '-q', '--allow-empty', '-m', 'init');
+    writeFileSync(join(repo, 'a.txt'), 'one');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-q', '-m', 'init');
 
     const host = await createHost({
       env: testEnv(dataDir),
@@ -718,18 +720,38 @@ describe('archived thread auto-purge', () => {
         repos: add('shared'),
       });
 
+      // Recorded twice, once as added from disk.
+      store.addWorktree(project.id, {
+        id: 'again',
+        createdAt: 1,
+        repos: add('twice'),
+        adopted: true,
+      });
+
+      add('hidden');
+      writeFileSync(join(at('hidden'), 'a.txt'), 'edited');
+      git(at('hidden'), 'update-index', '--assume-unchanged', 'a.txt');
+
       // Last, so that it's gone only once the others were looked at.
       add('clean');
+
+      const kept = [
+        'dirty',
+        'detached',
+        'merging',
+        'adopted',
+        'shared',
+        'twice',
+        'hidden',
+      ];
 
       host.handlers.deleteProject(project.id);
       for (let i = 0; i < 100 && existsSync(at('clean')); i++)
         await new Promise(resolve => setTimeout(resolve, 50));
 
       assert.deepEqual(
-        ['clean', 'dirty', 'detached', 'merging', 'adopted', 'shared'].filter(
-          id => existsSync(at(id)),
-        ),
-        ['dirty', 'detached', 'merging', 'adopted', 'shared'],
+        ['clean', ...kept].filter(id => existsSync(at(id))),
+        kept,
       );
 
       assert.ok(existsSync(join(at('dirty'), 'new.txt')));
