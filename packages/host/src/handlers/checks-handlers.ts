@@ -9,6 +9,7 @@ import type {
 } from '@n8n-werk/protocol/host-api/checks';
 import type {Place} from '@n8n-werk/protocol/host-api/inputs';
 import type {Placement} from '@n8n-werk/protocol/host-api/types';
+import {commandEnv} from '@n8n-werk/sandbox';
 
 import type {AppContext} from '../app-context';
 import {type Handlers, ProjectNotFoundError} from '../dispatcher';
@@ -142,6 +143,8 @@ export function checksHandlers(ctx: AppContext): ChecksHandlers {
         cwd,
         timeout,
         maxBuffer: MAX_BUFFER,
+        // gh runs git in the checkout, whose config can run a program; keep Boxy's secrets out of its environment.
+        env: commandEnv(process.env),
       });
 
       return {ok: true, stdout};

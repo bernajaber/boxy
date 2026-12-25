@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
-import {commandEnv} from '../src/index.ts';
+import {commandEnv, withoutDatabaseUrls} from '../src/index.ts';
 
 test('command environments drop model API keys and keep everything else', () => {
   const env = commandEnv({
@@ -43,4 +43,21 @@ test("command environments drop Boxy's own database URLs but keep a project's", 
     env.TEST_DATABASE_URL,
     'postgres://user:secret@localhost/my_project_test',
   );
+});
+
+test('withoutDatabaseUrls drops only Boxy database URLs, keeping API keys and project URLs', () => {
+  const env = withoutDatabaseUrls({
+    PATH: '/usr/bin',
+    OPENAI_API_KEY: 'sk-user',
+    N8N_WERK_LOCAL_PG_URL: 'postgres://postgres:secret@127.0.0.1:5432/postgres',
+    N8N_WERK_DATABASE_URL: 'postgres://user:secret@db.example.com/app',
+    DATABASE_URL: 'postgres://user:secret@localhost/my_project',
+  });
+
+  assert.equal(env.PATH, '/usr/bin');
+  assert.equal(env.N8N_WERK_LOCAL_PG_URL, undefined);
+  assert.equal(env.N8N_WERK_DATABASE_URL, undefined);
+  // A user script keeps its own model key and its own project database URL.
+  assert.equal(env.OPENAI_API_KEY, 'sk-user');
+  assert.equal(env.DATABASE_URL, 'postgres://user:secret@localhost/my_project');
 });

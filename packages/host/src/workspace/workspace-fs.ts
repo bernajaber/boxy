@@ -13,6 +13,7 @@ import type {
   SearchOptions,
 } from '@n8n-werk/protocol/host-api/inputs';
 import {fileView} from '@n8n-werk/protocol/host-api/preview';
+import {commandEnv} from '@n8n-werk/sandbox';
 
 import type {AppContext} from '../app-context';
 import {locateFile} from '../locate-file';
@@ -317,6 +318,8 @@ function gitIgnored(dir: string, names: string[]): Promise<Set<string>> {
         ...(wsl ? {} : {cwd: dir}),
         stdio: ['pipe', 'pipe', 'ignore'],
         windowsHide: true,
+        // The checkout's git config can run a program; keep Boxy's secrets out of its environment.
+        env: commandEnv(process.env),
       },
     );
 

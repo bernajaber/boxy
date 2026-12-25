@@ -10,6 +10,17 @@ const MODEL_KEY = /_API_KEY$/i;
 const DATABASE_KEY =
   /^(?:N8N_WERK|N8N_LOOP|ROKURA)_(?:LOCAL_PG|DATABASE)_URL$/i;
 
+/**
+ * Drops only the URLs of Boxy's own database. For a child that legitimately keeps the rest of the environment - a
+ * user's workspace script that may need a model API key from their shell - but must never be handed Boxy's own
+ * database login.
+ */
+export function withoutDatabaseUrls(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(env).filter(([name]) => !DATABASE_KEY.test(name)),
+  );
+}
+
 export function commandEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return Object.fromEntries(
     Object.entries(env).filter(
