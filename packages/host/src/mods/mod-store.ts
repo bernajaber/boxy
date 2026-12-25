@@ -1,4 +1,4 @@
-import type {ModGroup} from '@n8n-werk/protocol/host-api/mods';
+import type {ModGroup, ModSettingValue} from '@n8n-werk/protocol/host-api/mods';
 
 import type {DocumentStore} from '../data/storage';
 import type {SecretCipher} from '../env';
@@ -24,6 +24,7 @@ export interface StoredModRecord {
   approvedHash?: string;
   groupId?: string;
   storage?: Record<string, unknown>;
+  settings?: Record<string, ModSettingValue>;
 }
 
 interface StoredModsDoc {
@@ -275,6 +276,43 @@ export class ModStore {
 
   allStorage(modId: string): Record<string, unknown> {
     return {...this.doc.mods[modId]?.storage};
+  }
+
+  getSetting(modId: string, key: string): ModSettingValue | undefined {
+    return this.doc.mods[modId]?.settings?.[key];
+  }
+
+  hasSetting(modId: string, key: string): boolean {
+    const bucket = this.doc.mods[modId]?.settings;
+
+    return Boolean(bucket && key in bucket);
+  }
+
+  allSettings(modId: string): Record<string, ModSettingValue> {
+    return {...this.doc.mods[modId]?.settings};
+  }
+
+  setSettings(
+    modId: string,
+    values: Record<string, ModSettingValue | null>,
+  ): void {
+    const rec = this.doc.mods[modId];
+    if (!rec) return;
+    const bucket = (rec.settings ??= {});
+
+    for (const [key, value] of Object.entries(values)) {
+      if (value === null) {
+        delete bucket[key];
+      } else {
+        bucket[key] = value;
+      }
+    }
+
+    if (Object.keys(bucket).length === 0) {
+      delete rec.settings;
+    }
+
+    this.scheduleSave();
   }
 
   getSecret(modId: string, key: string): string | undefined {

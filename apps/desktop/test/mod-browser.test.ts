@@ -417,3 +417,34 @@ test('abandons a browser request if the iframe is replaced while authorization i
   assert.deepEqual(browser.actions, []);
   assert.deepEqual(replies, []);
 });
+
+test('modMessageHandler forwards ui-error only when nonce and source match', async () => {
+  const reported: string[] = [];
+  const fakeWindow = {postMessage: () => {}} as unknown as Window;
+  const handler = modMessageHandler({
+    frame: () => fakeWindow,
+    nonce: 'secret-nonce',
+    modId: 'test-mod',
+    ready: () => {},
+    rpc: async () => undefined,
+    browserOpenModIds: async () => [],
+    openBrowserTab: async () => {},
+    reportUiError: msg => reported.push(msg),
+  });
+
+  await handler({
+    source: fakeWindow,
+    data: {__loopModNonce: 'wrong', type: 'ui-error', message: 'ignored'},
+  } as unknown as MessageEvent);
+
+  await handler({
+    source: fakeWindow,
+    data: {
+      __loopModNonce: 'secret-nonce',
+      type: 'ui-error',
+      message: 'ReferenceError: x is not defined',
+    },
+  } as unknown as MessageEvent);
+
+  assert.deepEqual(reported, ['ReferenceError: x is not defined']);
+});

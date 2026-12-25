@@ -154,6 +154,7 @@ import {
   useMods,
   useModUi,
 } from '@/features/mods';
+import {ModPromptDialog} from '@/features/mods/mod-prompt-dialog';
 import {Onboarding} from '@/features/onboarding';
 import {
   CHAT,
@@ -323,6 +324,7 @@ import {useCheckoutGit} from './use-checkout-git';
 import {useCloudProgress} from './use-cloud-progress';
 import {useItemsDerived} from './use-items-derived';
 import {useModThreadDraft} from './use-mod-thread-draft';
+import {useModUiEffects} from './use-mod-ui-effects';
 import {
   isHubPage,
   type NavLocation,
@@ -341,7 +343,7 @@ import {
 import {useThreadTabs} from './use-thread-tabs';
 import {useUpdateNotice} from './use-update-notice';
 import {coverOf, frontCover, type ThreadPage, useView} from './use-view';
-import {Navigation, WindowBar} from './window-bar';
+import {DesktopDragBar, Navigation, WindowBar} from './window-bar';
 
 function paletteNames(projects: Project[]) {
   const byId = new Map(projects.map(p => [p.id, p]));
@@ -1692,7 +1694,7 @@ export function App() {
     [effectiveChangesScope, branchLog?.base, branchLog?.head],
   );
 
-  const diffs = useFileDiffs(
+  const {diffs, ready: diffsReady} = useFileDiffs(
     readOnlyLocal
       ? null
       : (session?.threadId ?? (activeDiffScope ? gitAt : null)),
@@ -1713,6 +1715,7 @@ export function App() {
       [effectiveChangesScope, branchChanges, changes],
     ),
     activeDiffScope,
+    diffsReady,
   );
 
   const review = reviewState.comments;
@@ -1822,6 +1825,8 @@ export function App() {
     toggleTerminal(): void;
     close(): void;
     newThread(): void;
+    newSubThread(): void;
+    archiveThread(): void;
     newTab(): void;
     split(edge: 'right' | 'bottom'): void;
     settings(): void;
@@ -1835,6 +1840,8 @@ export function App() {
     toggleTerminal: () => {},
     close: () => {},
     newThread: () => {},
+    newSubThread: () => {},
+    archiveThread: () => {},
     newTab: () => {},
     split: () => {},
     settings: () => {},
@@ -1857,6 +1864,8 @@ export function App() {
     },
     onPanelKey: action => keys.current.panel(action),
     onNewKey: () => keys.current.newThread(),
+    onNewSubThreadKey: () => keys.current.newSubThread(),
+    onArchiveThreadKey: () => keys.current.archiveThread(),
     onNewTabKey: () => {
       flushSync(followFrame);
       keys.current.newTab();
@@ -1944,6 +1953,28 @@ export function App() {
 
   useUpdateNotice(local, () => openSettings('updates'));
   useModThreadDraft();
+  const {activePrompt: modPrompt, respondPrompt: respondModPrompt} =
+    useModUiEffects({
+      openThread: id => {
+        dispatch({type: 'leave'});
+        void host.openThread(id);
+      },
+      openFile: (path, line) => {
+        dispatch({type: 'leave'});
+        const id = openFileTab(path);
+        setActiveTabId(id);
+        if (line !== undefined) revealFileLine(id, line);
+      },
+      openModPanel: (modId, panelId) => {
+        dispatch({type: 'leave'});
+        setPanelTab(modPanelTabId(modId, panelId));
+        setPanelOpen(true);
+      },
+      openModRail: (modId, pageId) => {
+        dispatch({type: 'cover', cover: {kind: 'mod', modId, pageId}});
+      },
+    });
+
   useModNotices(modsOn, modId => {
     mods.selectMod(modId);
     openSettings('mods');
@@ -3162,6 +3193,43 @@ export function App() {
     newThread: () => {
       if (listedWorkspace.projects.length > 0) newThread();
     },
+    // Cmd+Shift+N starts a sub-thread under the open thread when it can take one.
+    newSubThread: () => {
+      if (
+        !thread ||
+        thread.startedBy ||
+        thread.archivedAt ||
+        thread.privateTo ||
+        openBotOf
+      )
+        return;
+      dispatch({type: 'to-thread'});
+      void host
+        .newThread(
+          thread.projectId,
+          thread.worktreeId,
+          thread.placement ?? 'local',
+          thread.id,
+        )
+        .catch(err =>
+          showNotice({
+            tone: 'error',
+            title: "Couldn't open the sub-thread",
+            lines: [ipcErrorMessage(err)],
+          }),
+        );
+    },
+    // Cmd+Shift+A archives the open thread (with an Undo toast).
+    archiveThread: () => {
+      if (
+        !thread ||
+        thread.archivedAt ||
+        openBotOf ||
+        botProjectIds.has(thread.projectId)
+      )
+        return;
+      void archiveThreads([thread.id]);
+    },
     // Cmd+T opens the new-artefact tab, from the chat or any other tab.
     newTab: () => {
       if (!showingStrip) return;
@@ -3672,6 +3740,21 @@ export function App() {
               toThread();
               newThread();
             }
+          : undefined,
+      newSubThread:
+        thread &&
+        !thread.startedBy &&
+        !thread.archivedAt &&
+        !thread.privateTo &&
+        !openBotOf
+          ? () => keys.current.newSubThread()
+          : undefined,
+      archiveThread:
+        thread &&
+        !thread.archivedAt &&
+        !openBotOf &&
+        !botProjectIds.has(thread.projectId)
+          ? () => keys.current.archiveThread()
           : undefined,
       nextNeedy: needy.next ? openNextNeedy : undefined,
       newWorktree:
@@ -6240,99 +6323,104 @@ export function App() {
               <AppContextMenu />
             </ThreadCommentsContext.Provider>
             {isMobile ? (
-              <MobileShell
-                workspace={workspace}
-                listedWorkspace={listedWorkspace}
-                threadsByProject={threadsByProject}
-                project={project}
-                thread={thread}
-                place={place}
-                placeLabel={placeStep?.label ?? null}
-                botsView={botsView}
-                botThreads={botThreads}
-                openBotOf={openBotOf}
-                memoryPendingCount={memory.pending.length}
-                usageTotalLabel={usageTotalLabel}
-                showSettings={showSettings && !railNav}
-                settingsTab={settingsTab}
-                onSettingsTab={t => {
-                  setSettingsProvider(null);
-                  setSettingsTab(t);
-                }}
-                railNav={rail ? railNav : null}
-                showingUsage={showingUsage}
-                editingProject={editingProject}
-                projectTab={projectTab}
-                onProjectTab={selectProjectTab}
-                hubTitle={hubTitle}
-                showingChanges={showingChanges}
-                showingConflicts={showingConflicts}
-                showingContext={showingContextPage}
-                showingNewArtifact={showingNewArtifact}
-                onNewThread={newThread}
-                onOpenThread={() => dispatch({type: 'to-thread'})}
-                readOnly={readOnlyLocal}
-                hasGit={workspaceHasGit}
-                onNewProject={() => openProject(null)}
-                onEditProject={openProject}
-                onOpenBot={openBot}
-                onNewBot={() => openHub({page: 'bot', id: null})}
-                onBotSettings={bot => openHub({page: 'bot', id: bot.id})}
-                onOpenMemory={openMemory}
-                onOpenScratchpad={openScratchpad}
-                onOpenSettings={openSettings}
-                onOpenUsage={() =>
-                  dispatch({type: 'cover', cover: {kind: 'usage'}})
-                }
-                onOpenPalette={() => palette.current?.open()}
-                onLeaveCovers={() => {
-                  dispatch({type: 'leave'});
-                  if (showingChanges) closePage('changes');
-                  if (showingConflicts) closePage('conflicts');
-                  if (showingContextPage) closePage('context');
-                  if (showingNewArtifact) closePage('new-artifact');
-                }}
-                onOpenConflicts={openConflicts}
-                onOpenTerminal={target => void openArtifactsAt(target)}
-                onReviewAll={() => openPage({kind: 'changes', all: true})}
-                onOpenContext={() => openPage({kind: 'context'})}
-                artifacts={artifacts}
-                onOpenArtifact={at => setActiveTabId(openArtifactTab(at))}
-                changesCount={readOnlyLocal ? 0 : changes.length}
-                conflictsCount={
-                  readOnlyLocal ? 0 : conflicts.active ? conflicts.count : 0
-                }
-                panelAllowed={panelAllowed && !readOnlyLocal}
-                shownPanelTabs={shownPanelTabs}
-                activePanelTab={activePanelTab}
-                onPanelTab={setPanelTab}
-                panels={panelContents}
-                sourceControl={panelContents.changes}
-                toolsSheetOpen={mobileToolsOpen}
-                onToolsSheetOpenChange={setMobileToolsOpen}
-                botPanelAllowed={requestsAllowed && Boolean(openBotOf)}
-                botPanelHeader={
-                  <BotPanelTabs tab={botPanelTab} onTab={setBotPanelTab} />
-                }
-                botPanelBody={
-                  openBotOf &&
-                  (botPanelTab === 'folders' ? (
-                    <FoldersPanel
-                      bot={openBotOf}
-                      sources={project?.sources ?? []}
-                    />
-                  ) : (
-                    <BotRequestsScope
-                      bot={openBotOf}
-                      view={botsView}
-                      threads={workspace.threads}
-                    >
-                      <RequestsPanel requests={botRequests} />
-                    </BotRequestsScope>
-                  ))
-                }
-                mainContent={mainColumn}
-              />
+              <div className="flex h-full flex-col overflow-hidden">
+                <DesktopDragBar />
+                <div className="min-h-0 flex-1 overflow-hidden">
+                  <MobileShell
+                    workspace={workspace}
+                    listedWorkspace={listedWorkspace}
+                    threadsByProject={threadsByProject}
+                    project={project}
+                    thread={thread}
+                    place={place}
+                    placeLabel={placeStep?.label ?? null}
+                    botsView={botsView}
+                    botThreads={botThreads}
+                    openBotOf={openBotOf}
+                    memoryPendingCount={memory.pending.length}
+                    usageTotalLabel={usageTotalLabel}
+                    showSettings={showSettings && !railNav}
+                    settingsTab={settingsTab}
+                    onSettingsTab={t => {
+                      setSettingsProvider(null);
+                      setSettingsTab(t);
+                    }}
+                    railNav={rail ? railNav : null}
+                    showingUsage={showingUsage}
+                    editingProject={editingProject}
+                    projectTab={projectTab}
+                    onProjectTab={selectProjectTab}
+                    hubTitle={hubTitle}
+                    showingChanges={showingChanges}
+                    showingConflicts={showingConflicts}
+                    showingContext={showingContextPage}
+                    showingNewArtifact={showingNewArtifact}
+                    onNewThread={newThread}
+                    onOpenThread={() => dispatch({type: 'to-thread'})}
+                    readOnly={readOnlyLocal}
+                    hasGit={workspaceHasGit}
+                    onNewProject={() => openProject(null)}
+                    onEditProject={openProject}
+                    onOpenBot={openBot}
+                    onNewBot={() => openHub({page: 'bot', id: null})}
+                    onBotSettings={bot => openHub({page: 'bot', id: bot.id})}
+                    onOpenMemory={openMemory}
+                    onOpenScratchpad={openScratchpad}
+                    onOpenSettings={openSettings}
+                    onOpenUsage={() =>
+                      dispatch({type: 'cover', cover: {kind: 'usage'}})
+                    }
+                    onOpenPalette={() => palette.current?.open()}
+                    onLeaveCovers={() => {
+                      dispatch({type: 'leave'});
+                      if (showingChanges) closePage('changes');
+                      if (showingConflicts) closePage('conflicts');
+                      if (showingContextPage) closePage('context');
+                      if (showingNewArtifact) closePage('new-artifact');
+                    }}
+                    onOpenConflicts={openConflicts}
+                    onOpenTerminal={target => void openArtifactsAt(target)}
+                    onReviewAll={() => openPage({kind: 'changes', all: true})}
+                    onOpenContext={() => openPage({kind: 'context'})}
+                    artifacts={artifacts}
+                    onOpenArtifact={at => setActiveTabId(openArtifactTab(at))}
+                    changesCount={readOnlyLocal ? 0 : changes.length}
+                    conflictsCount={
+                      readOnlyLocal ? 0 : conflicts.active ? conflicts.count : 0
+                    }
+                    panelAllowed={panelAllowed && !readOnlyLocal}
+                    shownPanelTabs={shownPanelTabs}
+                    activePanelTab={activePanelTab}
+                    onPanelTab={setPanelTab}
+                    panels={panelContents}
+                    sourceControl={panelContents.changes}
+                    toolsSheetOpen={mobileToolsOpen}
+                    onToolsSheetOpenChange={setMobileToolsOpen}
+                    botPanelAllowed={requestsAllowed && Boolean(openBotOf)}
+                    botPanelHeader={
+                      <BotPanelTabs tab={botPanelTab} onTab={setBotPanelTab} />
+                    }
+                    botPanelBody={
+                      openBotOf &&
+                      (botPanelTab === 'folders' ? (
+                        <FoldersPanel
+                          bot={openBotOf}
+                          sources={project?.sources ?? []}
+                        />
+                      ) : (
+                        <BotRequestsScope
+                          bot={openBotOf}
+                          view={botsView}
+                          threads={workspace.threads}
+                        >
+                          <RequestsPanel requests={botRequests} />
+                        </BotRequestsScope>
+                      ))
+                    }
+                    mainContent={mainColumn}
+                  />
+                </div>
+              </div>
             ) : (
               <div
                 data-sidebar={columnShown ? 'open' : 'hidden'}
@@ -6365,8 +6453,6 @@ export function App() {
                   onToggleSidebar={toggleSidebar}
                   panelOpen={rightOpen}
                   panelDock={panelDock}
-                  nextNeedy={needy.next}
-                  onNextNeedy={openNextNeedy}
                   voiceActive={voiceControlOn ? voice.active : undefined}
                   onToggleVoice={voiceControlOn ? voice.toggle : undefined}
                   onTogglePanel={
@@ -6813,6 +6899,9 @@ export function App() {
                           onSaveSecrets={secrets =>
                             mods.setSecrets(selectedMod.id, secrets)
                           }
+                          onSaveSettings={nextSettings =>
+                            mods.setSettings(selectedMod.id, nextSettings)
+                          }
                           onOpenFolder={() => mods.openFolder(selectedMod.id)}
                           onRemove={async () => {
                             await mods.remove(selectedMod.id);
@@ -6864,6 +6953,7 @@ export function App() {
                   : undefined
               }
             />
+            <ModPromptDialog request={modPrompt} onRespond={respondModPrompt} />
             {vimMode && <VimIndicator />}
             {voiceControlOn && (
               <VoiceHud
@@ -6911,11 +7001,7 @@ export function App() {
             />
             {!local && <WebFindBar view={findView} />}
             <ExportDialog />
-            <ImportDialog
-              projects={workspace.projects}
-              activeProjectId={workspace.activeProjectId}
-              settings={settings}
-            />
+            <ImportDialog projects={workspace.projects} settings={settings} />
             <UnexpectedSignOutDialog />
           </MentionDirectoryContext.Provider>
         </OpenMcpSettingsContext.Provider>

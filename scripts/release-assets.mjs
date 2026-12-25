@@ -60,6 +60,10 @@ export function filenames(version) {
     linux: `Boxy-${version}-linux-x86_64.AppImage`,
     appImage: 'Boxy-linux-x86_64.AppImage',
     linuxFeed: 'latest-linux.yml',
+    win: `n8n-Werk-${version}-setup.exe`,
+    winInstaller: 'n8n-Werk-setup.exe',
+    winMap: `n8n-Werk-${version}-setup.exe.blockmap`,
+    winFeed: 'latest.yml',
   };
 }
 
@@ -108,6 +112,7 @@ export async function verifyMetadata(version, hashes, read) {
     [names.dmg, names.loop],
     [names.cli, names.loopCli],
     [names.linux, names.appImage],
+    [names.win, names.winInstaller],
   ]) {
     assert.deepEqual(
       hashes[name],
@@ -119,6 +124,7 @@ export async function verifyMetadata(version, hashes, read) {
   for (const [feed, payloads] of [
     [names.macFeed, [names.zip, names.dmg]],
     [names.linuxFeed, [names.linux]],
+    [names.winFeed, [names.win]],
   ]) {
     const bytes = await read(feed);
     assert.equal(
@@ -142,11 +148,23 @@ export async function verifyMetadata(version, hashes, read) {
 
 export async function stagedHashes(dir, version) {
   const names = filenames(version);
-  // Avoid storing a duplicate AppImage in Actions.
+  // Avoid storing duplicate desktop installers in Actions.
   const image = join(dir, names.linux);
   assert(lstatSync(image).isFile(), 'Expected a regular AppImage.');
   if (!readdirSync(dir).includes(names.appImage))
     copyFileSync(image, join(dir, names.appImage), constants.COPYFILE_EXCL);
+  const winSetup = join(dir, names.win);
+  assert(
+    lstatSync(winSetup).isFile(),
+    'Expected a regular Windows NSIS installer.',
+  );
+
+  if (!readdirSync(dir).includes(names.winInstaller))
+    copyFileSync(
+      winSetup,
+      join(dir, names.winInstaller),
+      constants.COPYFILE_EXCL,
+    );
   assert.deepEqual(
     readdirSync(dir).sort(),
     Object.values(names).sort(),

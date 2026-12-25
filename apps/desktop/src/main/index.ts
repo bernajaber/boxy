@@ -22,12 +22,16 @@ import {
   threadAttachmentsDir,
 } from '@n8n-werk/host/desktop';
 import {API_ROUTES, APP_DATA_DIR} from '@n8n-werk/protocol/constants';
+import {detectNodeOsInfo} from '@n8n-werk/telemetry/os-info';
 import {app, BrowserWindow, dialog, ipcMain, powerMonitor} from 'electron';
 
 import {
+  DISTRIBUTION_ARG_PREFIX,
   HOST_PORT_REQUEST,
   type MainCall,
   MOVING_DATA_ARG,
+  OS_DISTRO_ARG_PREFIX,
+  OS_VERSION_ARG_PREFIX,
   PACKAGED_ARG,
   SERVER_ARG,
   TELEMETRY_DISABLED_ARG,
@@ -113,8 +117,13 @@ if (
   app.isPackaged &&
   process.platform !== 'darwin' &&
   !app.requestSingleInstanceLock()
-)
+) {
+  console.error(
+    `n8n Werk: another instance holds the single-instance lock for ${app.getPath('userData')}; exiting.`,
+  );
+
   app.exit(0);
+}
 
 // The dev build keeps its own user-wide folder (`~/.n8n-werk-dev`: mcp.json, the sign-in file, themes), so adding or
 // changing MCP servers in dev never touches the stable app's `~/.n8n-werk/mcp.json`. It starts with no servers; the
@@ -192,9 +201,18 @@ function movingData(): boolean {
   );
 }
 
+const osInfo = detectNodeOsInfo({isPackaged: app.isPackaged});
+
 const window = new MainWindow([
   ...(app.isPackaged ? [PACKAGED_ARG] : []),
   ...(isTelemetryDisabledByEnv() ? [TELEMETRY_DISABLED_ARG] : []),
+  ...(osInfo.os_version
+    ? [`${OS_VERSION_ARG_PREFIX}${osInfo.os_version}`]
+    : []),
+  ...(osInfo.os_distro ? [`${OS_DISTRO_ARG_PREFIX}${osInfo.os_distro}`] : []),
+  ...(osInfo.distribution
+    ? [`${DISTRIBUTION_ARG_PREFIX}${osInfo.distribution}`]
+    : []),
   ...(useServer
     ? [SERVER_ARG, ...(movingData() ? [MOVING_DATA_ARG] : [])]
     : []),
@@ -404,6 +422,9 @@ function bootApp(): void {
     contextMenuAction: action => {
       window.runContextMenuAction(action);
     },
+    setTitleBarOverlay: appearance => {
+      window.setTitleBarOverlay(appearance);
+    },
     takePendingMcpInstall: () => takePendingMcpInstall(),
     ...accountHandlers(account, {
       beforeExportLocal: async () => {
@@ -542,7 +563,13 @@ async function restart(): Promise<void> {
  */
 async function holdDataFolder(): Promise<boolean> {
   const dir = app.getPath('userData');
-  const got = await lockDataDir(dir, DevData.enabled ? 10_000 : 2_000);
+  const waitMs = DevData.enabled
+    ? 10_000
+    : process.platform === 'win32'
+      ? 5_000
+      : 2_000;
+
+  const got = await lockDataDir(dir, waitMs);
 
   if ('release' in got) {
     dataLock = got;
@@ -710,9 +737,27 @@ app.whenReady().then(async () => {
   );
 
   window.onClosed = () => runtime.stopFileWatch();
-  // Read on every call: the dev build rebuilds the host when it switches data folder.
+  // Cache the merged handler table per (runtime.handlers(), appHandlers) pair so sign-in/out or profile
+  // switches that replace appHandlers in server mode always invalidate the cached table.
+  let cachedRuntimeHandlers: ReturnType<typeof runtime.handlers> | undefined;
+  let cachedAppHandlers: typeof appHandlers | undefined;
+  let cachedMergedHandlers: Handlers | undefined;
   const dispatcher = new Dispatcher(
-    () => ({...runtime.handlers(), ...appHandlers}) as Handlers,
+    () => {
+      const current = runtime.handlers();
+
+      if (
+        current !== cachedRuntimeHandlers ||
+        appHandlers !== cachedAppHandlers ||
+        !cachedMergedHandlers
+      ) {
+        cachedRuntimeHandlers = current;
+        cachedAppHandlers = appHandlers;
+        cachedMergedHandlers = {...current, ...appHandlers} as Handlers;
+      }
+
+      return cachedMergedHandlers;
+    },
     (name, err) => {
       getMainTelemetry().captureError(err, {
         error_source: 'host_rpc',
@@ -837,8 +882,8 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.on(signal, () => (app.isReady() ? app.quit() : app.exit(0)));
 }
 
-// A dev instance whose dev server died is reparented to launchd; nothing would ever stop it.
-if (process.env.ELECTRON_RENDERER_URL) {
+// A dev instance whose dev server died is reparented to launchd/init on POSIX; nothing would ever stop it.
+if (process.env.ELECTRON_RENDERER_URL && process.platform !== 'win32') {
   const parent = process.ppid;
   setInterval(() => {
     if (process.ppid !== parent) app.quit();

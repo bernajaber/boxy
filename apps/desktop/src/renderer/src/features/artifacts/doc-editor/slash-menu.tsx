@@ -178,6 +178,7 @@ export function SlashMenu({
 }) {
   const [selection, setSelection] = useState({query: state.query, index: 0});
   const selectedIndex = selection.query === state.query ? selection.index : 0;
+  const menuRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
   const items = useMemo(() => {
@@ -246,9 +247,19 @@ export function SlashMenu({
       }
     };
 
-    window.addEventListener('keydown', onKeyDown, true);
+    const onPointerDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        onClose();
+      }
+    };
 
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('mousedown', onPointerDown, true);
+
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('mousedown', onPointerDown, true);
+    };
   }, [items, selectedIndex, onClose, execute, state.query]);
 
   useEffect(() => {
@@ -261,6 +272,7 @@ export function SlashMenu({
 
   return (
     <div
+      ref={menuRef}
       onMouseDown={e => e.preventDefault()}
       style={{top: state.top, left: state.left}}
       className="absolute z-40 w-64 overflow-hidden rounded-[10px] border border-hairline bg-surface-card py-1 shadow-(--shadow-md)"

@@ -4,11 +4,16 @@ import {test} from 'node:test';
 import type {ModelMessage} from 'ai';
 import {MockLanguageModelV4, simulateReadableStream} from 'ai/test';
 
+import {MAX_SEND_TOOL_RESULT_CHARS} from '../../src/control/loop/history.ts';
 import {
   buildBtwMessages,
   modelHarnessFor,
   streamBtwAnswer,
 } from '../../src/index.ts';
+import {
+  toolImageOutput,
+  userContent,
+} from '../../src/intelligence/attachments.ts';
 import {withContextState} from '../../src/intelligence/context/context-block.ts';
 
 test('buildBtwMessages snapshots history without mutating it and closes unanswered tool calls', () => {
@@ -161,4 +166,289 @@ test("a side question stands alone, so it asks for no cache points on the thread
       [[text, undefined]],
     );
   }
+});
+
+const PNG_1X1 = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+function captureModel(onPrompt: (prompt: unknown) => void) {
+  return new MockLanguageModelV4({
+    doStream: async options => {
+      onPrompt(options.prompt);
+
+      return {
+        stream: simulateReadableStream({
+          chunks: [
+            {type: 'text-start', id: 't1'},
+            {type: 'text-delta', id: 't1', delta: 'ok'},
+            {type: 'text-end', id: 't1'},
+            {
+              type: 'finish',
+              finishReason: {unified: 'stop', raw: 'stop'},
+              usage: {
+                inputTokens: {
+                  total: 5,
+                  noCache: 5,
+                  cacheRead: 0,
+                  cacheWrite: 0,
+                },
+                outputTokens: {total: 1, text: 1, reasoning: 0},
+              },
+            },
+          ],
+        }),
+      };
+    },
+  });
+}
+
+test('streamBtwAnswer resolves tool and user rokura-attachment refs when readAttachment is provided', async () => {
+  let receivedPrompt: unknown;
+  const model = captureModel(p => {
+    receivedPrompt = p;
+  });
+
+  const userMsg = await userContent(
+    'Check this mockup',
+    [
+      {
+        id: 'user-img-1',
+        name: 'mockup.png',
+        mediaType: 'image/png',
+        size: PNG_1X1.length,
+      },
+    ],
+    async () => new Uint8Array(PNG_1X1),
+    {image: true, pdf: true},
+  );
+
+  const history: ModelMessage[] = [
+    {role: 'user', content: userMsg},
+    {
+      role: 'assistant',
+      content: [
+        {
+          type: 'tool-call',
+          toolCallId: 'call-shot',
+          toolName: 'browser_screenshot',
+          input: {},
+        },
+      ],
+    },
+    {
+      role: 'tool',
+      content: [
+        {
+          type: 'tool-result',
+          toolCallId: 'call-shot',
+          toolName: 'browser_screenshot',
+          output: toolImageOutput('Screenshot captured', [
+            {id: 'shot-1', mediaType: 'image/png'},
+          ]),
+        },
+      ],
+    },
+  ];
+
+  const readIds: string[] = [];
+  const answer = await streamBtwAnswer({
+    model,
+    harness: modelHarnessFor({
+      adapter: 'anthropic',
+      providerId: 'anthropic',
+      modelId: 'claude-opus-5-6',
+    }),
+    history,
+    question: 'What did the screenshot show?',
+    readAttachment: async id => {
+      readIds.push(id);
+
+      return new Uint8Array(PNG_1X1);
+    },
+    modelInputs: {image: true, pdf: true},
+    onDelta: () => {},
+  });
+
+  assert.equal(answer, 'ok');
+  assert.deepEqual(readIds, ['user-img-1', 'shot-1']);
+  assert.ok(!JSON.stringify(receivedPrompt).includes('rokura-attachment:'));
+});
+
+test('streamBtwAnswer strips rokura-attachment refs to text notes when no readAttachment is provided', async () => {
+  let receivedPrompt: unknown;
+  const model = captureModel(p => {
+    receivedPrompt = p;
+  });
+
+  const userMsg = await userContent(
+    'See attached',
+    [
+      {
+        id: 'user-img-2',
+        name: 'diagram.png',
+        mediaType: 'image/png',
+        size: PNG_1X1.length,
+      },
+    ],
+    async () => new Uint8Array(PNG_1X1),
+    {image: true, pdf: true},
+  );
+
+  const history: ModelMessage[] = [
+    {role: 'user', content: userMsg},
+    {
+      role: 'assistant',
+      content: [
+        {
+          type: 'tool-call',
+          toolCallId: 'call-shot',
+          toolName: 'browser_screenshot',
+          input: {},
+        },
+      ],
+    },
+    {
+      role: 'tool',
+      content: [
+        {
+          type: 'tool-result',
+          toolCallId: 'call-shot',
+          toolName: 'browser_screenshot',
+          output: toolImageOutput('Screenshot captured', [
+            {id: 'shot-2', mediaType: 'image/png'},
+          ]),
+        },
+      ],
+    },
+  ];
+
+  const answer = await streamBtwAnswer({
+    model,
+    history,
+    question: 'What tool ran?',
+    onDelta: () => {},
+  });
+
+  assert.equal(answer, 'ok');
+  const serialized = JSON.stringify(receivedPrompt);
+  assert.ok(!serialized.includes('rokura-attachment:'));
+  assert.ok(serialized.includes('diagram.png'));
+  assert.ok(serialized.includes('browser_screenshot'));
+});
+
+test('streamBtwAnswer resolves images before openai-compatible moveToolMedia and respects modelInputs', async () => {
+  let compatPrompt: unknown;
+  const compatModel = captureModel(p => {
+    compatPrompt = p;
+  });
+
+  const history: ModelMessage[] = [
+    {role: 'user', content: 'Take a screenshot'},
+    {
+      role: 'assistant',
+      content: [
+        {
+          type: 'tool-call',
+          toolCallId: 'call-shot',
+          toolName: 'browser_screenshot',
+          input: {},
+        },
+      ],
+    },
+    {
+      role: 'tool',
+      content: [
+        {
+          type: 'tool-result',
+          toolCallId: 'call-shot',
+          toolName: 'browser_screenshot',
+          output: toolImageOutput('Screenshot captured', [
+            {id: 'shot-3', mediaType: 'image/png'},
+          ]),
+        },
+      ],
+    },
+  ];
+
+  await streamBtwAnswer({
+    model: compatModel,
+    harness: modelHarnessFor({
+      adapter: 'openai-compatible',
+      providerId: 'openrouter',
+      modelId: 'anthropic/claude-sonnet-4',
+    }),
+    history,
+    question: 'What is on screen?',
+    readAttachment: async () => new Uint8Array(PNG_1X1),
+    modelInputs: {image: true, pdf: false},
+    onDelta: () => {},
+  });
+
+  const compatJson = JSON.stringify(compatPrompt);
+  assert.ok(!compatJson.includes('rokura-attachment:'));
+
+  let textOnlyPrompt: unknown;
+  const textOnlyModel = captureModel(p => {
+    textOnlyPrompt = p;
+  });
+
+  await streamBtwAnswer({
+    model: textOnlyModel,
+    history,
+    question: 'What is on screen?',
+    readAttachment: async () => new Uint8Array(PNG_1X1),
+    modelInputs: {image: false, pdf: false},
+    onDelta: () => {},
+  });
+
+  const textOnlyJson = JSON.stringify(textOnlyPrompt);
+  assert.ok(!textOnlyJson.includes('rokura-attachment:'));
+  assert.ok(textOnlyJson.includes("doesn't take images"));
+});
+
+test('streamBtwAnswer caps oversized tool results before sending', async () => {
+  let receivedPrompt: unknown;
+  const model = captureModel(p => {
+    receivedPrompt = p;
+  });
+
+  const huge = 'x'.repeat(MAX_SEND_TOOL_RESULT_CHARS + 50_000);
+  const history: ModelMessage[] = [
+    {role: 'user', content: 'Dump logs'},
+    {
+      role: 'assistant',
+      content: [
+        {
+          type: 'tool-call',
+          toolCallId: 'call-dump',
+          toolName: 'run_script',
+          input: {},
+        },
+      ],
+    },
+    {
+      role: 'tool',
+      content: [
+        {
+          type: 'tool-result',
+          toolCallId: 'call-dump',
+          toolName: 'run_script',
+          output: {type: 'text', value: huge},
+        },
+      ],
+    },
+  ];
+
+  await streamBtwAnswer({
+    model,
+    history,
+    question: 'Done?',
+    onDelta: () => {},
+  });
+
+  const serialized = JSON.stringify(receivedPrompt);
+  assert.ok(serialized.includes('characters omitted'));
+  assert.ok(serialized.length < huge.length);
 });

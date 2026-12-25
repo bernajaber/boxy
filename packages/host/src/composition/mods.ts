@@ -92,7 +92,10 @@ export async function composeMods(ctx: AppContext): Promise<ModManager> {
     changed: () => ctx.events.push('modsChanged', null),
     uiChanged: () => ctx.events.push('modsUiChanged', null),
     emitEvent: payload => ctx.events.push('modEvent', payload),
-    stageHtml: html => ctx.previewStage.page(html),
+    uiEffect: effect => ctx.events.push('modUiEffect', effect),
+    promptRequest: request => ctx.events.push('modPromptRequest', request),
+    hasThread: threadId => Boolean(ctx.store.thread(threadId)),
+    stageHtml: (html, opts) => ctx.previewStage.page(html, opts),
     projects: () => {
       const botProjectIds = new Set(ctx.bots.all().map(b => b.projectId));
 
@@ -173,14 +176,65 @@ export async function composeMods(ctx: AppContext): Promise<ModManager> {
         ctx.env.images,
       ),
     draftThread: (input, modName) => draftModThread(ctx, input, modName),
+    mcp: {
+      server: name => {
+        if (!ctx.mcpService) {
+          return {
+            name,
+            state: 'not-configured',
+            signedIn: false,
+            tools: [],
+          };
+        }
+
+        const status = ctx.mcpService.server(name);
+
+        if (!status) {
+          return {
+            name,
+            state: 'not-configured',
+            signedIn: false,
+            tools: [],
+          };
+        }
+
+        return {
+          name: status.name,
+          state: status.state,
+          signedIn: status.signedIn,
+          ...(status.error ? {error: status.error} : {}),
+          tools: ctx.mcpService.toolDetails(name),
+        };
+      },
+      call: (server, tool, args, signal) => {
+        if (!ctx.mcpService) {
+          return Promise.resolve({
+            ok: false,
+            text: '',
+            error: 'MCP is not available in this host.',
+          });
+        }
+
+        return ctx.mcpService.callToolRaw(server, tool, args, signal, {
+          readOnlyOnly: true,
+        });
+      },
+    },
     workspaceDirs: threadId => {
       const bot = ctx.bots.ofThread(threadId);
-      if (!bot) return [];
-      const project = ctx.store.project(bot.projectId);
-      const own = botFolder(ctx.env.dataDir, bot.id);
-      if (!project) return [{name: bot.id, path: own}];
 
-      return ctx.store.mounts(bot.projectId, threadId);
+      if (bot) {
+        const project = ctx.store.project(bot.projectId);
+        const own = botFolder(ctx.env.dataDir, bot.id);
+        if (!project) return [{name: bot.id, path: own}];
+
+        return ctx.store.mounts(bot.projectId, threadId);
+      }
+
+      const thread = ctx.store.thread(threadId);
+      if (!thread) return [];
+
+      return ctx.store.mounts(thread.projectId, threadId);
     },
   });
 }

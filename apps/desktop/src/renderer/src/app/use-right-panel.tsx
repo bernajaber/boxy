@@ -63,7 +63,7 @@ export interface UseRightPanelOptions {
   workspace: Workspace | null | undefined;
   localPlace: Place | null;
   changes: SourceControlProps['changes'];
-  diffs: ReturnType<typeof useFileDiffs>;
+  diffs: ReturnType<typeof useFileDiffs>['diffs'];
   statuses: SourceControlProps['statuses'];
   review: SourceControlProps['comments'];
   viewed: SourceControlProps['viewed'];

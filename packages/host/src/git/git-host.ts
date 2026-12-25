@@ -8,15 +8,23 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
+import {dirname, join, posix} from 'node:path';
 import {promisify} from 'node:util';
 
+import {osPlatform} from '../platform';
+import {parseWslUncPath, toWslUncPath} from '../wsl/wsl';
+import {getWslGitHost} from '../wsl/wsl-git-host';
+
 const run = promisify(execFile);
+
+const gitArgs = (args: readonly string[]): string[] => [
+  ...osPlatform.gitFlags,
+  ...args,
+];
 
 /**
  * Prevents read-only git commands (diff, ls-files, log, rev-parse, etc.) from taking optional locks or rewriting
@@ -28,8 +36,8 @@ const gitEnv = (
   env?: Record<string, string>,
 ): NodeJS.ProcessEnv =>
   args.includes('core.untrackedCache=true')
-    ? {...process.env, ...env}
-    : {...process.env, GIT_OPTIONAL_LOCKS: '0', ...env};
+    ? osPlatform.mergeEnv(process.env, env)
+    : osPlatform.mergeEnv(process.env, {GIT_OPTIONAL_LOCKS: '0', ...env});
 
 /** Caps concurrent local `git` child processes so a multi-hook refresh burst cannot saturate CPU/I/O on large repos. */
 export const MAX_CONCURRENT_GIT = 8;
@@ -109,8 +117,8 @@ export interface GitHost {
   readFile(abs: string): Promise<string>;
   /** The size in bytes of a file, or undefined when nothing is there. */
   size(abs: string): Promise<number | undefined>;
-  /** A path for a scratch file that nothing else uses. */
-  tempPath(): string;
+  /** A path for a scratch file that nothing else uses, scoped to `forDir` when given. */
+  tempPath(forDir?: string): string;
   writeFile(abs: string, data: string): Promise<void>;
   /** Copies a file byte for byte, making the folders it goes in; one already at `to` is left alone. */
   copyFile(from: string, to: string): Promise<void>;
@@ -149,7 +157,7 @@ const READONLY_GIT_CMDS = new Set([
 
 const READONLY_GIT_TIMEOUT_MS = 60_000;
 
-function gitTimeoutMs(args: readonly string[]): number | undefined {
+export function gitTimeoutMs(args: readonly string[]): number | undefined {
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
 
@@ -170,26 +178,40 @@ function gitTimeoutMs(args: readonly string[]): number | undefined {
   return undefined;
 }
 
+function wslHostFor(path: string): GitHost | null {
+  const wsl = parseWslUncPath(path);
+
+  return wsl ? getWslGitHost(wsl.distro) : null;
+}
+
 export const localGit: GitHost = {
   async git(cwd, args, env = {}) {
+    const wsl = wslHostFor(cwd);
+    if (wsl) return wsl.git(cwd, args, env);
+
     return withGitSlot(async () => {
-      const {stdout} = await run('git', ['-C', cwd, ...args], {
+      const {stdout} = await run('git', gitArgs(['-C', cwd, ...args]), {
         env: gitEnv(args, env),
         maxBuffer: 256 * 1024 * 1024,
         timeout: gitTimeoutMs(args),
+        windowsHide: true,
       });
 
       return stdout.trim();
     });
   },
   async gitRaw(cwd, args, env) {
+    const wsl = wslHostFor(cwd);
+    if (wsl) return wsl.gitRaw(cwd, args, env);
+
     return withGitSlot(async () => {
       try {
-        const {stdout} = await run('git', [...args], {
+        const {stdout} = await run('git', gitArgs(args), {
           cwd,
           maxBuffer: 20 * 1024 * 1024,
           env: gitEnv(args, env),
           timeout: gitTimeoutMs(args),
+          windowsHide: true,
         });
 
         return stdout;
@@ -214,8 +236,15 @@ export const localGit: GitHost = {
       }
     });
   },
-  exists: async abs => existsSync(abs),
+  exists: async abs => {
+    const wsl = wslHostFor(abs);
+
+    return wsl ? wsl.exists(abs) : existsSync(abs);
+  },
   async realpath(abs) {
+    const wsl = wslHostFor(abs);
+    if (wsl) return wsl.realpath(abs);
+
     try {
       return realpathSync(abs);
     } catch {
@@ -223,22 +252,41 @@ export const localGit: GitHost = {
     }
   },
   async mkdir(abs) {
+    const wsl = wslHostFor(abs);
+    if (wsl) return wsl.mkdir(abs);
     mkdirSync(abs, {recursive: true});
   },
-  readFile: async abs => readFileSync(abs, 'utf8'),
+  readFile: async abs => {
+    const wsl = wslHostFor(abs);
+
+    return wsl ? wsl.readFile(abs) : readFileSync(abs, 'utf8');
+  },
   async size(abs) {
+    const wsl = wslHostFor(abs);
+    if (wsl) return wsl.size(abs);
+
     try {
       return statSync(abs).size;
     } catch {
       return undefined;
     }
   },
-  tempPath: () => join(tmpdir(), `n8n-werk-${randomUUID()}`),
+  tempPath: forDir => {
+    const wsl = forDir ? parseWslUncPath(forDir) : null;
+
+    return wsl
+      ? toWslUncPath(wsl.distro, posix.join('/tmp', `n8n-werk-${randomUUID()}`))
+      : join(tmpdir(), `n8n-werk-${randomUUID()}`);
+  },
   async writeFile(abs, data) {
+    const wsl = wslHostFor(abs);
+    if (wsl) return wsl.writeFile(abs, data);
     mkdirSync(dirname(abs), {recursive: true});
     writeFileSync(abs, data);
   },
   async copyFile(from, to) {
+    const wsl = wslHostFor(to) ?? wslHostFor(from);
+    if (wsl) return wsl.copyFile(from, to);
     mkdirSync(dirname(to), {recursive: true});
 
     try {
@@ -248,7 +296,9 @@ export const localGit: GitHost = {
     }
   },
   async remove(abs) {
-    rmSync(abs, {recursive: true, force: true});
+    const wsl = wslHostFor(abs);
+    if (wsl) return wsl.remove(abs);
+    osPlatform.rmSync(abs, {recursive: true, force: true});
   },
 };
 
@@ -257,22 +307,49 @@ export const localGit: GitHost = {
  * the only places n8n Werk starts git, so how it's run (environment, buffers, error wording) is decided here.
  */
 
+function wslGitExec(
+  cwd: string,
+  args: readonly string[],
+): {cmd: string; argv: string[]; cwd?: string} {
+  const wsl = process.platform === 'win32' ? parseWslUncPath(cwd) : null;
+
+  if (wsl) {
+    const mapped = args.map(a => {
+      const u = parseWslUncPath(a);
+
+      return u && u.distro.toLowerCase() === wsl.distro.toLowerCase()
+        ? u.linuxPath
+        : a;
+    });
+
+    return {
+      cmd: 'wsl.exe',
+      argv: ['-d', wsl.distro, '--exec', 'git', '-C', wsl.linuxPath, ...mapped],
+    };
+  }
+
+  return {cmd: 'git', argv: gitArgs(args), cwd};
+}
+
 /** git's stdout as bytes, for binary output such as bundles and binary diffs. Fails with git's stderr. */
 export function localGitBuffer(
   cwd: string,
   args: readonly string[],
 ): Promise<Buffer> {
+  const spec = wslGitExec(cwd, args);
+
   return withGitSlot(
     () =>
       new Promise((resolve, reject) =>
         execFile(
-          'git',
-          [...args],
+          spec.cmd,
+          spec.argv,
           {
-            cwd,
+            ...(spec.cwd ? {cwd: spec.cwd} : {}),
             encoding: 'buffer',
             maxBuffer: 512 * 1024 * 1024,
             env: gitEnv(args),
+            windowsHide: true,
           },
           (err, stdout, stderr) =>
             err
@@ -289,12 +366,15 @@ export function localGitWithInput(
   args: readonly string[],
   input: string,
 ): Promise<Buffer> {
+  const spec = wslGitExec(cwd, args);
+
   return withGitSlot(
     () =>
       new Promise((resolve, reject) => {
-        const child = spawn('git', [...args], {
-          cwd,
+        const child = spawn(spec.cmd, spec.argv, {
+          ...(spec.cwd ? {cwd: spec.cwd} : {}),
           env: gitEnv(args),
+          windowsHide: true,
         });
 
         const chunks: Buffer[] = [];
@@ -323,13 +403,19 @@ export function localGitProbe(
   args: readonly string[],
   timeoutMs: number,
 ): Promise<{code: number | null; stdout: string}> {
+  const wsl = process.platform === 'win32' ? parseWslUncPath(cwd) : null;
+  const cmd = wsl ? 'wsl.exe' : 'git';
+  const argv = wsl
+    ? ['-d', wsl.distro, '--exec', 'git', '-C', wsl.linuxPath, ...args]
+    : gitArgs(['-C', cwd, ...args]);
+
   return withGitSlot(
     () =>
       new Promise(done =>
         execFile(
-          'git',
-          ['-C', cwd, ...args],
-          {timeout: timeoutMs, env: gitEnv(args)},
+          cmd,
+          argv,
+          {timeout: timeoutMs, env: gitEnv(args), windowsHide: true},
           (error, stdout) => {
             if (!error) return done({code: 0, stdout});
             const code = typeof error.code === 'number' ? error.code : null;

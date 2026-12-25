@@ -1,3 +1,4 @@
+import {execFileSync} from 'node:child_process';
 import {mkdirSync, readFileSync, unlinkSync, writeFileSync} from 'node:fs';
 import {uptime} from 'node:os';
 import {join} from 'node:path';
@@ -22,6 +23,27 @@ interface Holder {
 
 const bootMinute = () => Math.round((Date.now() / 1000 - uptime()) / 60);
 
+const WINDOWS_HOLDER_IMAGE = /^"(?:n8n werk|electron|node)\.exe",/i;
+
+/** Whether a Windows `tasklist /FO CSV /NH` line names a process that could hold `host.lock`. */
+export function isWindowsHolderImage(csvLine: string): boolean {
+  return WINDOWS_HOLDER_IMAGE.test(csvLine.trim());
+}
+
+function isWindowsPidHeldByApp(pid: number): boolean {
+  try {
+    const out = execFileSync(
+      'tasklist',
+      ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'],
+      {encoding: 'utf8', windowsHide: true, timeout: 3000},
+    );
+
+    return isWindowsHolderImage(out);
+  } catch {
+    return true;
+  }
+}
+
 function alive(holder: Holder): boolean {
   // Two readings of the boot time differ by rounding; a restart moves it by far more.
   if (Math.abs(holder.boot - bootMinute()) > 2) return false;
@@ -29,10 +51,23 @@ function alive(holder: Holder): boolean {
   try {
     process.kill(holder.pid, 0);
 
+    // On Windows, PIDs are aggressively reused even within the same user session;
+    // verify the process image name so a recycled PID never locks the user out.
+    if (process.platform === 'win32') return isWindowsPidHeldByApp(holder.pid);
+
     return true;
   } catch (error) {
-    // EPERM: it runs, as another user. Only "no such process" frees the lock.
-    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ESRCH') return false;
+
+    // On Windows, a standard user hitting EPERM on a PID recycled by a SYSTEM/admin
+    // process shouldn't be locked out of its own data folder.
+    if (process.platform === 'win32' && code === 'EPERM') {
+      return isWindowsPidHeldByApp(holder.pid);
+    }
+
+    // EPERM on POSIX: it runs, as another user. Only "no such process" frees the lock.
+    return true;
   }
 }
 

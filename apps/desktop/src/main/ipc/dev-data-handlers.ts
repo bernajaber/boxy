@@ -23,7 +23,9 @@ export function devDataHandlers(
       devDataUse: devOnly,
       devDataDelete: devOnly,
       devDataReveal: devOnly,
-      devAppearance: devOnly,
+      devAppearance(mode) {
+        nativeTheme.themeSource = mode;
+      },
     };
   }
 
