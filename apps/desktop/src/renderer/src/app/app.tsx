@@ -67,6 +67,7 @@ import {
   ChangesBar,
   type ChangesScopeMode,
   CompareBase,
+  diffStamps,
   fileChanges,
   formatReview,
   getReviewDrafts,
@@ -1694,6 +1695,11 @@ export function App() {
     [effectiveChangesScope, branchLog?.base, branchLog?.head],
   );
 
+  const stamps = useMemo(
+    () => diffStamps(git.state, [...index.working, ...index.staged]),
+    [git.state, index],
+  );
+
   const {diffs, ready: diffsReady} = useFileDiffs(
     readOnlyLocal
       ? null
@@ -1702,6 +1708,7 @@ export function App() {
     git.version,
     changesPageOpen || sourceControlOpen,
     activeDiffScope,
+    activeDiffScope ? undefined : stamps,
   );
 
   const reviewState = useReview(

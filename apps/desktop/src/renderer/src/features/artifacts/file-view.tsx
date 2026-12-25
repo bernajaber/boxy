@@ -268,10 +268,13 @@ export function FileView({
           // can't be edited, is simply taken; otherwise the user picks which to keep.
           if (d?.created) {
             setFile(f);
+
             if (f.type !== 'text' || f.text === d.text)
               setDraft(scope, tab.path, null);
-            else if (f.text !== d.theirs)
+            else if (f.text !== d.theirs) {
               setDraft(scope, tab.path, {...d, theirs: f.text});
+              if (d.theirs !== undefined) setNote('updated');
+            }
 
             return;
           }
@@ -287,8 +290,11 @@ export function FileView({
             if (f.text === d.text) {
               setFile(f);
               setDraft(scope, tab.path, null);
-            } else if (f.text !== d.base && f.text !== d.theirs) {
-              setDraft(scope, tab.path, {...d, theirs: f.text});
+            } else if (f.text !== (d.theirs ?? d.base)) {
+              // Back to what the edits began from, there's nothing to pick between any more.
+              const theirs = f.text === d.base ? undefined : f.text;
+              setDraft(scope, tab.path, {...d, theirs});
+              if (d.theirs !== undefined) setNote('updated');
             }
 
             return;
@@ -710,10 +716,12 @@ export function FileView({
         )}
         {tab.diff && reviewMenu && (
           <>
-            <ViewedToggle
-              viewed={reviewMenu.review.viewed.has(tab.path)}
-              onToggle={() => reviewMenu.review.toggleViewed(tab.path)}
-            />
+            {diff && (
+              <ViewedToggle
+                viewed={reviewMenu.review.isViewed(tab.path, diff)}
+                onToggle={() => reviewMenu.review.toggleViewed(tab.path, diff)}
+              />
+            )}
             <ReviewMenu key={reviewMenu.review.threadId} {...reviewMenu} />
           </>
         )}

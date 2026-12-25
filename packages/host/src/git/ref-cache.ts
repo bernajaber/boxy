@@ -102,7 +102,7 @@ function gitDirs(root: string): {own: string; common: string} | null {
 }
 
 /** A file's identity and last change: it differs once git rewrites it, which it does by renaming a new file over it. */
-function fileStamp(path: string): string {
+export function fileStamp(path: string): string {
   const s = statSync(path, {bigint: true, throwIfNoEntry: false});
 
   return s ? `${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}` : '-';

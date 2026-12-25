@@ -7,7 +7,8 @@ import {ipcErrorMessage} from '@/lib/ipc-error';
 
 import type {FileChange} from './file-changes';
 
-export type LoadedDiff = FileDiff | {error: string};
+/** `stamp` as in {@link FileDiff}: of what was read, or, without one, what the file's was when it was asked for. */
+export type LoadedDiff = FileDiff | {error: string; stamp?: string};
 export type FileStatus = 'new' | 'deleted' | 'modified';
 
 export function fileStatus(
@@ -96,6 +97,8 @@ export function useFileDiffs(
   enabled = true,
   /** Absent for uncommitted changes; {stage: 'branch', base, head} for branch-vs-base diffs at that head. */
   scope?: DiffScope,
+  /** For uncommitted changes, what changes with each file on disk, whoever edited it (see `diffStamps`). */
+  stamps?: Map<string, string>,
 ): {diffs: Map<string, LoadedDiff>; ready: boolean} {
   const atKey =
     typeof at === 'string'
@@ -125,10 +128,16 @@ export function useFileDiffs(
     diffs: (cacheKey && getCachedDiffs(cacheKey)) || EMPTY_DIFFS,
   }));
 
-  // Each file's edit count: another edit to a listed file changes its hunks, not its path, and should load it again.
-  // A file the thread didn't edit has no hunks; git's line counts for it change instead.
+  // Each file's stamp says when to load it again. Its edit and line counts do where it has none (a branch's files), and
+  // sooner than git, which is asked only after a pause.
   const signature = changes
-    .map(c => `${c.hunks.length}:${c.additions}:${c.deletions}\t${c.path}`)
+    .map(c =>
+      [
+        `${c.hunks.length}:${c.additions}:${c.deletions}`,
+        stamps?.get(c.path) ?? '',
+        c.path,
+      ].join('\t'),
+    )
     .join('\n');
 
   // Another thread's (or scope's) diffs may hold the same paths with different text, so they're never shown here.
@@ -150,7 +159,7 @@ export function useFileDiffs(
   const loaded = useRef<{
     cacheKey: string | null;
     version: number;
-    edits: Map<string, string>;
+    edits: Map<string, {counts: string; stamp: string}>;
   }>({cacheKey: null, version, edits: new Map()});
 
   useEffect(() => {
@@ -164,17 +173,21 @@ export function useFileDiffs(
 
     const current = new Map(
       signature.split('\n').map(line => {
-        const tab = line.indexOf('\t');
+        const [counts = '', stamp = '', ...path] = line.split('\t');
 
-        return [line.slice(tab + 1), line.slice(0, tab)] as const;
+        return [path.join('\t'), {counts, stamp}] as const;
       }),
     );
 
     const prev = loaded.current;
     const fresh = prev.cacheKey !== cacheKey || prev.version !== version;
-    const stale = [...current].flatMap(([path, edits]) =>
-      fresh || prev.edits.get(path) !== edits ? [path] : [],
-    );
+    const stale = [...current].flatMap(([path, now]) => {
+      const was = prev.edits.get(path);
+
+      return fresh || was?.counts !== now.counts || was.stamp !== now.stamp
+        ? [path]
+        : [];
+    });
 
     if (stale.length === 0) {
       const timer = setTimeout(() => {
@@ -205,7 +218,7 @@ export function useFileDiffs(
     const DIFF_CHUNK_SIZE = 24;
 
     const loadChunks = async () => {
-      const doneEdits = fresh ? new Map<string, string>() : new Map(prev.edits);
+      const doneEdits: typeof prev.edits = new Map(fresh ? [] : prev.edits);
 
       for (let offset = 0; offset < stale.length; offset += DIFF_CHUNK_SIZE) {
         if (!live) return;
@@ -221,9 +234,10 @@ export function useFileDiffs(
             : new Map(getCachedDiffs(cacheKey) ?? []);
 
         batch.forEach((path, i) => {
-          next.set(path, ds[i]!);
-          const sig = current.get(path);
-          if (sig !== undefined) doneEdits.set(path, sig);
+          const {counts, stamp: asked} = current.get(path)!;
+          const stamp = ds[i]!.stamp ?? asked;
+          next.set(path, {...ds[i]!, stamp});
+          doneEdits.set(path, {counts, stamp});
         });
 
         // Files the thread no longer lists drop out of both the diff map and doneEdits so an
@@ -238,22 +252,23 @@ export function useFileDiffs(
 
         const complete = offset + DIFF_CHUNK_SIZE >= stale.length;
         setCachedDiffs(cacheKey, next);
-        loaded.current = {
-          cacheKey,
-          version,
-          edits: complete ? current : new Map(doneEdits),
-        };
+        loaded.current = {cacheKey, version, edits: new Map(doneEdits)};
 
         setEntry({cacheKey, version, signature, complete, diffs: next});
       }
     };
 
-    // A thread opened fresh loads at once; edits arriving during a turn wait for a pause.
+    // A thread opened fresh loads at once, and so does what git says changed, as it was asked after a pause; edits
+    // arriving during a turn wait for one.
+    const settled = stale.every(
+      path => current.get(path)!.stamp !== (prev.edits.get(path)?.stamp ?? ''),
+    );
+
     const timer = setTimeout(
       () => {
         void loadChunks();
       },
-      fresh && prev.cacheKey !== cacheKey ? 0 : RELOAD_DELAY_MS,
+      settled || (fresh && prev.cacheKey !== cacheKey) ? 0 : RELOAD_DELAY_MS,
     );
 
     return () => {
