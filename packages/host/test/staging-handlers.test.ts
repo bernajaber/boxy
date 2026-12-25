@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -459,6 +460,19 @@ test('commitChanges is refused while a merge is pending, so the merge keeps the 
 
   assert.equal(sh(app, 'rev-parse', 'HEAD'), head);
   sh(app, 'rev-parse', '-q', '--verify', 'MERGE_HEAD');
+
+  await host.dispose(0);
+});
+
+test('a link that leads nowhere costs no other file its place in the lists', async () => {
+  const {host, app, id} = await setup();
+  writeFileSync(join(app, 'a.txt'), 'changed\n');
+  symlinkSync('loop', join(app, 'loop'));
+
+  const unstaged = await host.handlers.getUnstagedChanges(id, ['a.txt']);
+  assert.deepEqual(unstaged.map(f => f.path).toSorted(), ['a.txt', 'loop']);
+  const state = await host.handlers.getGitState(id, ['a.txt', 'loop']);
+  assert.deepEqual(state.uncommittedPaths, ['a.txt', 'loop']);
 
   await host.dispose(0);
 });

@@ -164,7 +164,9 @@ function quoteSection(q: CommentsQuote): string {
     .join('\n\n');
 }
 
-const INTRO = /^I left (?:a comment|\d+ comments) on this thread\./;
+/** The whole first line `formatCommentsMessage` writes, so a typed message that starts alike stays a message. */
+const INTRO =
+  /^I left (?:a comment|\d+ comments) on this thread\. Please address (?:it|each one)\.(?:\n\n|$)/;
 
 export function formatCommentsMessage({note, items}: CommentsMessage): string {
   const n = items.length;
@@ -209,7 +211,8 @@ function parseQuote(section: string): CommentsQuote {
 /** The comments a message holds, or null when it's an ordinary message. */
 export function parseCommentsMessage(text: string): CommentsMessage | null {
   if (!INTRO.test(text)) return null;
-  const [note, sections] = splitSections(text);
+  const [before, sections] = splitSections(text);
+  let note = before;
   const items: CommentsEntry[] = [];
 
   for (const section of sections) {
@@ -221,10 +224,10 @@ export function parseCommentsMessage(text: string): CommentsMessage | null {
     else if (section.startsWith('### On '))
       items.push({kind: 'quote', ...parseQuote(section.trim())});
     else {
-      // A comment that itself had a blank line then "### " in it: it's still the comment before.
+      // A comment, or the note, that itself had a blank line then "### " in it: it's still what came before.
       const prev = items.at(-1);
-      if (!prev) return null;
-      if (prev.kind === 'diff') prev.text += `\n\n${section.trim()}`;
+      if (!prev) note += `\n\n${section.trim()}`;
+      else if (prev.kind === 'diff') prev.text += `\n\n${section.trim()}`;
       else prev.comment += `\n\n${section.trim()}`;
     }
   }

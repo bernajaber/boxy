@@ -230,6 +230,18 @@ test('getBranchLog says of each commit whether the base has it and whether it wa
   await host.dispose(0);
 });
 
+test('getBranchLog answers for a branch with no commit yet', async () => {
+  const {host, app, id} = await setup();
+  git(app, 'checkout', '-q', '--orphan', 'docs');
+  const log = await host.handlers.getBranchLog(id, undefined);
+  assert.deepEqual(
+    [log?.branch, log?.base, log?.commits],
+    ['docs', 'origin/main', []],
+  );
+
+  await host.dispose(0);
+});
+
 /** Another clone pushes a commit writing `file` to origin; the checkout under test doesn't have it yet. */
 function pushFromElsewhere(
   dir: string,

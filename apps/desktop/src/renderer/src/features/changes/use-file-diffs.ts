@@ -181,13 +181,19 @@ export function useFileDiffs(
 
     const prev = loaded.current;
     const fresh = prev.cacheKey !== cacheKey || prev.version !== version;
-    const stale = [...current].flatMap(([path, now]) => {
-      const was = prev.edits.get(path);
 
-      return fresh || was?.counts !== now.counts || was.stamp !== now.stamp
+    // Git may not have answered for a file yet, which doesn't say it changed.
+    const restamped = (path: string) => {
+      const {stamp} = current.get(path)!;
+
+      return stamp !== '' && stamp !== prev.edits.get(path)?.stamp;
+    };
+
+    const stale = [...current].flatMap(([path, {counts}]) =>
+      fresh || prev.edits.get(path)?.counts !== counts || restamped(path)
         ? [path]
-        : [];
-    });
+        : [],
+    );
 
     if (stale.length === 0) {
       const timer = setTimeout(() => {
@@ -260,15 +266,13 @@ export function useFileDiffs(
 
     // A thread opened fresh loads at once, and so does what git says changed, as it was asked after a pause; edits
     // arriving during a turn wait for one.
-    const settled = stale.every(
-      path => current.get(path)!.stamp !== (prev.edits.get(path)?.stamp ?? ''),
-    );
-
     const timer = setTimeout(
       () => {
         void loadChunks();
       },
-      settled || (fresh && prev.cacheKey !== cacheKey) ? 0 : RELOAD_DELAY_MS,
+      stale.every(restamped) || (fresh && prev.cacheKey !== cacheKey)
+        ? 0
+        : RELOAD_DELAY_MS,
     );
 
     return () => {

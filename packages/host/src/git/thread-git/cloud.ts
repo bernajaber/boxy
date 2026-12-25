@@ -97,9 +97,14 @@ export class CloudThreadGit implements ThreadGit {
   }
 
   /** A few at a time: each runs git in the cloud box, and a thread can touch hundreds of files. */
-  diffs(paths: string[]): Promise<(FileDiff | {error: string})[]> {
+  async diffs(paths: string[]): Promise<(FileDiff | {error: string})[]> {
+    const stamps = await this.git.stamps(paths);
+
     return mapLimit(paths, DIFF_CONCURRENCY, path =>
-      this.git.diff(path).catch(asError),
+      this.git
+        .diff(path)
+        .then(d => ({...d, stamp: stamps[path]}))
+        .catch(asError),
     );
   }
 }

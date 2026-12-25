@@ -117,8 +117,26 @@ describe('parseCommentsMessage', () => {
     assert.deepEqual(roundTrip(message), message);
   });
 
+  it('keeps a heading in the note', () => {
+    const message: CommentsMessage = {
+      note: 'Two things.\n\n### Naming\nRename foo.',
+      items: [
+        {kind: 'quote', heading: 'On my message', quote: 'hi', comment: 'x'},
+      ],
+    };
+
+    assert.deepEqual(roundTrip(message), message);
+  });
+
   it('is null for ordinary messages and for code reviews', () => {
     assert.equal(parseCommentsMessage('Fix the build'), null);
+    assert.equal(
+      parseCommentsMessage(
+        'I left 2 comments on this thread. Please take a look.',
+      ),
+      null,
+    );
+
     assert.equal(
       parseCommentsMessage(formatReviewMessage({summary: 'ok', comments: []})),
       null,
@@ -170,6 +188,7 @@ describe('parseReviewMessage', () => {
       {summary, comments: []},
       {summary, comments: [comment]},
       {summary: '', comments: [comment, {...comment, text: 'Again.'}]},
+      {summary: 'See:\n\n### Inline\n```foo``` is bar.', comments: [comment]},
     ])
       assert.deepEqual(parseReviewMessage(formatReviewMessage(review)), review);
   });

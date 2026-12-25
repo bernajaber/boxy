@@ -6,7 +6,7 @@ import {
   EMPTY_REVIEW,
   MAX_STEP_FILES,
   type ReviewFindings,
-  type ReviewGuide,
+  ReviewGuide,
   type ReviewGuideStep,
   type ReviewQuestion,
   ReviewState,
@@ -112,18 +112,14 @@ function withDecisions(
 /** More steps than a reader would follow; the files of any past it join the other changes. */
 const MAX_GUIDE_STEPS = 50;
 
-/** A step cut to what a saved review can hold, in several when it has too many files. */
+/** A step in as many as its files need. */
 function fitStep(step: ReviewGuideStep): ReviewGuideStep[] {
   const parts = Math.ceil(step.files.length / MAX_STEP_FILES);
 
   return Array.from({length: parts}, (_, i) => ({
     ...step,
     id: i === 0 ? step.id : `${step.id}-${i + 1}`,
-    title: step.title.slice(0, 300),
-    why: step.why.slice(0, 4000),
-    files: step.files
-      .slice(i * MAX_STEP_FILES, (i + 1) * MAX_STEP_FILES)
-      .map(f => ({...f, note: f.note.slice(0, 1000)})),
+    files: step.files.slice(i * MAX_STEP_FILES, (i + 1) * MAX_STEP_FILES),
   }));
 }
 
@@ -363,7 +359,7 @@ export function reviewHandlers(
       // mustn't drop them. The decisions on findings are the page's.
       save(threadId, prev => ({
         ...state,
-        guide: state.guide ?? prev.guide,
+        guide: prev.guide,
         findings: withDecisions(prev.findings, state.findings),
         agentReview: prev.agentReview,
       })),
@@ -417,7 +413,11 @@ export function reviewHandlers(
           files: [...left].map(path => ({path, note: ''})),
         });
 
-      const guide = {fingerprint, steps: steps.flatMap(fitStep)};
+      const guide = ReviewGuide.parse({
+        fingerprint,
+        steps: steps.flatMap(fitStep),
+      });
+
       await save(threadId, prev => ({...prev, guide}));
 
       return guide;

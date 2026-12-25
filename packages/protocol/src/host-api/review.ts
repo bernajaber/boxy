@@ -1,7 +1,11 @@
 import {z} from 'zod';
 
-/** The most of a selection (quoted text, commented code) a review keeps. */
-export const MAX_SELECTION = 50_000;
+/** Text cut to what a review keeps of it: refusing one too long would refuse, or lose, the rest of the review with it. */
+const cut = (max: number, min = 0) =>
+  z
+    .string()
+    .min(min)
+    .transform(s => s.slice(0, max));
 
 /** A review comment waiting to be sent, as the review page keeps it. */
 export const SavedReviewComment = z.object({
@@ -15,8 +19,8 @@ export const SavedReviewComment = z.object({
   startLine: z.number().int().min(1),
   endLine: z.number().int().min(1),
   anchor: z.number().int().min(0),
-  code: z.string().max(MAX_SELECTION),
-  text: z.string().max(20_000),
+  code: cut(50_000),
+  text: cut(20_000),
   /** When it was made, so it takes its place among the thread's quotes in the tray; older saves have none. */
   at: z.number().optional(),
 });
@@ -40,27 +44,27 @@ export const SavedQuote = z.object({
   id: z.string().max(100),
   kind: QuoteKind,
   /** For the user, e.g. "Your message" or "`pnpm test` output"; backticks show as code. */
-  label: z.string().max(4096),
+  label: cut(4096),
   /** For the agent, after "### ", e.g. "On your reply". */
-  heading: z.string().max(4096),
+  heading: cut(4096),
   /** The selected prose; empty when it's code. */
-  quote: z.string().max(MAX_SELECTION),
+  quote: cut(50_000),
   /** The selected code: from a code block, or whole lines of a file. */
   code: z
     .object({
-      text: z.string().max(MAX_SELECTION),
+      text: cut(50_000),
       lang: z.string().max(40).optional(),
       path: z.string().max(4096).optional(),
       startLine: z.number().int().min(1).optional(),
     })
     .optional(),
-  comment: z.string().max(20_000),
+  comment: cut(20_000),
   /** Where in the transcript it was selected, so its highlight comes back after a reload: the item, and where in it. */
   anchor: z
     .object({
       itemId: z.string().max(200),
       start: z.number().int().min(0),
-      text: z.string().max(MAX_SELECTION),
+      text: cut(50_000),
     })
     .optional(),
   at: z.number(),
@@ -72,13 +76,13 @@ export const MAX_STEP_FILES = 500;
 
 export const ReviewGuideStep = z.object({
   id: z.string().max(100),
-  title: z.string().max(300),
+  title: cut(300),
   /** Why these files changed together, for the reader to understand before reading the diff. */
-  why: z.string().max(4000),
+  why: cut(4000),
   /** Glue, renames, tests and wiring: read after the core steps, or skimmed. */
   supporting: z.boolean(),
   files: z
-    .array(z.object({path: z.string().max(4096), note: z.string().max(1000)}))
+    .array(z.object({path: z.string().max(4096), note: cut(1000)}))
     .max(MAX_STEP_FILES),
 });
 export type ReviewGuideStep = z.infer<typeof ReviewGuideStep>;
@@ -143,16 +147,16 @@ export type AgentReviewRun = z.infer<typeof AgentReviewRun>;
 
 /** A follow-up question in a question's thread, and its answer. */
 export const ReviewAskReply = z.object({
-  question: z.string().min(1).max(10_000),
-  answer: z.string().max(100_000).optional(),
-  error: z.string().max(4000).optional(),
+  question: cut(10_000, 1),
+  answer: cut(100_000).optional(),
+  error: cut(4000).optional(),
 });
 export type ReviewAskReply = z.infer<typeof ReviewAskReply>;
 
 /** A question about the change, answered on the side; never part of the conversation. */
 export const ReviewAsk = z.object({
   id: z.string().max(100),
-  question: z.string().min(1).max(10_000),
+  question: cut(10_000, 1),
   /** The step it was asked from, when asked about a step. */
   stepId: z.string().max(100).optional(),
   /**
@@ -168,9 +172,9 @@ export const ReviewAsk = z.object({
   startLine: z.number().int().min(1).optional(),
   endLine: z.number().int().min(1).optional(),
   anchor: z.number().int().min(0).optional(),
-  code: z.string().max(MAX_SELECTION).optional(),
-  answer: z.string().max(100_000).optional(),
-  error: z.string().max(4000).optional(),
+  code: cut(50_000).optional(),
+  answer: cut(100_000).optional(),
+  error: cut(4000).optional(),
   /** Follow-ups asked in the same thread, oldest first. */
   replies: z.array(ReviewAskReply).max(100).optional(),
 });

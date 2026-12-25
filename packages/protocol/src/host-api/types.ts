@@ -752,7 +752,7 @@ export interface FileDiff {
   binary?: boolean;
   /** Set when other threads edited the file too: `modified` then holds only this thread's edits on top of HEAD. */
   othersExcluded?: boolean;
-  /** For an uncommitted diff in a local checkout, the file's {@link GitState.stamps} when it was read. */
+  /** The file's {@link GitState.stamps} when it was read; for a branch's binary file, the commits it's between. */
   stamp?: string;
 }
 

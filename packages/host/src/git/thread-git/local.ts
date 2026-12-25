@@ -1,4 +1,5 @@
 import {existsSync, readFileSync} from 'node:fs';
+import {stat} from 'node:fs/promises';
 import {join, relative} from 'node:path';
 import {setImmediate as nextTurn} from 'node:timers/promises';
 
@@ -41,7 +42,7 @@ import {
   parseLog,
   parseNumstat,
 } from '../parse';
-import {byRefs, fileStamp} from '../ref-cache';
+import {byRefs} from '../ref-cache';
 import {
   branchFiles,
   branchLines,
@@ -498,7 +499,7 @@ export class LocalThreadGit implements ThreadGit {
         out.push({
           path: named.get(absolute) ?? prefix + rel,
           ...file,
-          stamp: diffStamp(head, absolute),
+          stamp: await diffStamp(head, absolute),
         });
       }
     }
@@ -596,7 +597,11 @@ export class LocalThreadGit implements ThreadGit {
   ): Promise<FileDiff> {
     const file = locateFile(this.folders, path);
     if (!file) throw new Error(`${path} is outside the project's folders.`);
-    const stamp = diffStamp(head.shas.get(file.root) ?? '', file.absolute);
+    const stamp = await diffStamp(
+      head.shas.get(file.root) ?? '',
+      file.absolute,
+    );
+
     const modified = existsSync(file.absolute)
       ? readFileSync(file.absolute, 'utf8')
       : '';
@@ -660,8 +665,11 @@ const headSha = (root: string) =>
   );
 
 /** What an uncommitted diff is made from: HEAD, and the file as it was last written. */
-const diffStamp = (head: string, absolute: string) =>
-  `${head}:${fileStamp(absolute)}`;
+const diffStamp = (head: string, absolute: string): Promise<string> =>
+  stat(absolute, {bigint: true}).then(
+    s => `${head}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`,
+    () => `${head}:-`, // Deleted, or can't be read.
+  );
 
 /** How many commits the log shows. */
 const LOG_LIMIT = 50;
@@ -850,10 +858,7 @@ async function branchLog(
         localRepos.aheadBehind(root, '@{u}', 'HEAD').catch(() => null),
         base ? branchFiles(root, base, fork) : [],
         base ? shownCommits(root, [`${base}..HEAD`]) : new Set<string>(),
-        // Fails before the first commit, when there's none to tell this of.
-        unpushedRange(root)
-          .then(range => shownCommits(root, range))
-          .catch(() => new Set<string>()),
+        unpushedRange(root).then(range => shownCommits(root, range)),
       ]);
 
       const commits = parseLog(out).map(c => {
@@ -920,6 +925,7 @@ const unpushedRange = async (root: string) =>
 const shownCommits = (root: string, range: string[]): Promise<Set<string>> =>
   git(root, ['rev-list', `-n${LOG_LIMIT}`, ...range]).then(
     out => new Set(out.split('\n')),
+    () => new Set(), // Before the branch's first commit.
   );
 
 /** How many commits are left to push. */
@@ -974,7 +980,7 @@ async function gitState(folders: Folder[], paths: string[]): Promise<GitState> {
   for (const p of uncommittedPaths) {
     const file = locateFile(folders, p);
     if (!file) continue;
-    stamps[p] = diffStamp(heads.get(file.root)!, file.absolute);
+    stamps[p] = await diffStamp(heads.get(file.root)!, file.absolute);
     if (repos.get(file.root)) uncommitted++;
   }
 

@@ -1,7 +1,6 @@
 import {
   type AgentReviewRun,
   EMPTY_REVIEW,
-  MAX_SELECTION,
   type ReviewAsk,
   type ReviewFinding,
   type ReviewFindings,
@@ -502,7 +501,7 @@ export function useReview(
     quotes: review.quotes,
     addQuote: quote => {
       const made = {
-        ...fitQuote(quote),
+        ...quote,
         id: crypto.randomUUID(),
         at: Date.now(),
       };
@@ -602,18 +601,6 @@ function withDecisions(
   };
 }
 
-/** A quote cut to what a review can keep: one longer would make the host refuse the whole review. */
-function fitQuote(q: NewQuote): NewQuote {
-  const cut = (text: string) => text.slice(0, MAX_SELECTION);
-
-  return {
-    ...q,
-    quote: cut(q.quote),
-    ...(q.code && {code: {...q.code, text: cut(q.code.text)}}),
-    ...(q.anchor && {anchor: {...q.anchor, text: cut(q.anchor.text)}}),
-  };
-}
-
 /** A finding as a pending comment on its lines, in words the agent can act on. */
 function findingComment(
   f: ReviewFinding,
@@ -654,7 +641,7 @@ interface Unsaved {
   changes: Change[];
   timer?: number;
   syncing?: boolean;
-  /** The changes the user was last told couldn't be saved. */
+  /** The changes as they were when the user was last told of a failure. */
   told?: Change[];
 }
 
@@ -720,24 +707,27 @@ function useReviewStore(threadId: string | null) {
               prev.threadId === id
                 ? {
                     ...saved,
-                    guide: prev.review.guide,
+                    guide: prev.review.guide ?? saved.guide,
                     findings: withDecisions(
-                      prev.review.findings,
+                      prev.review.findings ?? saved.findings,
                       saved.findings,
                     ),
-                    agentReview: prev.review.agentReview,
+                    agentReview: prev.review.agentReview ?? saved.agentReview,
                   }
                 : saved,
           }));
       } catch (err) {
         failed = true;
 
-        if (made.length > 0 && entry.told !== entry.changes) {
+        if (entry.told !== entry.changes) {
           entry.told = entry.changes;
           showNotice({
             id: noticeId(id),
             tone: 'error',
-            title: "Your review changes aren't saved yet",
+            title:
+              made.length > 0
+                ? "Your review changes aren't saved yet"
+                : "This thread's review hasn't loaded yet",
             lines: [ipcErrorMessage(err)],
             sticky: true,
           });
@@ -745,6 +735,7 @@ function useReviewStore(threadId: string | null) {
       }
 
       entry.syncing = false;
+      clearTimeout(entry.timer);
       const open = current.current === id;
 
       // A thread that isn't open is tried again when it's opened: it may be gone for good.

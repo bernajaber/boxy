@@ -74,7 +74,7 @@ export function parseReviewSection(
 /** Whether a section's code block is still open at its end, i.e. the code had a blank line then "### " in it. */
 function fenceOpen(section: string): boolean {
   const lines = section.split('\n');
-  const open = /^(`{3,})/.exec(lines[1] ?? '')?.[1];
+  const open = /^(`{3,})[^`]*$/.exec(lines[1] ?? '')?.[1];
 
   return open !== undefined && !lines.slice(2).includes(open);
 }
