@@ -78,7 +78,7 @@ export function SignInFileField({
           <CheckIcon size={15} />
         </span>
         <div className="min-w-0 flex-1">
-          <p className="truncate type-small text-ink">n8n sign-in file</p>
+          <p className="truncate type-small text-ink">Your OAuth client</p>
           <p className="truncate type-caption text-muted-ink">
             {formatNames(file.imported)} · saved on this computer
           </p>

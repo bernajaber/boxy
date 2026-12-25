@@ -720,11 +720,14 @@ test('a server that fails after the session started is reported as failed, not a
     onOutput: () => {},
   };
 
-  const failed = /linear: couldn't start \(The command exited/;
+  const failed = /The linear MCP server couldn't start: The command exited/;
   const input = {namespace: 'linear', tool: 'list_issues', arguments: {}};
   assert.match((await call!.run(input, ctx)).output, failed);
   assert.match((await find!.run({namespace: 'linear'}, ctx)).output, failed);
-  assert.match((await section?.refreshContext?.()) ?? '', failed);
+  assert.match(
+    (await section?.refreshContext?.()) ?? '',
+    /linear: couldn't start \(The command exited/,
+  );
 });
 
 test('sign-in errors are surfaced in view() even before a server has connected', async () => {

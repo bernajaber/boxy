@@ -26,7 +26,7 @@ export class HttpTransport extends StreamableHTTPClientTransport {
 
     return super.send(message, {
       ...options,
-      // The stream ends after an answer too; the SDK ignores a second one.
+      // The stream ends after an answer too; the SDK then has no use for this one.
       onRequestStreamEnd: () =>
         this.onmessage?.({
           jsonrpc: '2.0',

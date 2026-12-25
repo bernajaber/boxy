@@ -816,7 +816,7 @@ function PendingSignIn({
             {server.error}
           </pre>
         )}
-        {client && !connected && (needsFile || n8nOnly) && (
+        {client && !connected && (needsFile || client !== 'github') && (
           <SignInFileField
             client={client}
             file={signInFileOf(view, send)}

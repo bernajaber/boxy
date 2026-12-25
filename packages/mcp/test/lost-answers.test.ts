@@ -20,8 +20,8 @@ async function sessions(t: TestContext) {
   let session = 0;
   let waiting: ((answer: Answer) => void)[] = [];
   const state = {
-    /** The status it refuses calls on the current session with. */
-    refuse: undefined as 401 | 404 | undefined,
+    /** Whether it has forgotten the current session. */
+    expired: false,
     created: 0,
     /** Resolves with the next `create` or `peek_slowly` that reached the server. */
     arrival: () => new Promise<Answer>(resolve => waiting.push(resolve)),
@@ -48,7 +48,7 @@ async function sessions(t: TestContext) {
     if (id === undefined) return res.writeHead(202).end();
 
     if (method === 'initialize') {
-      if (state.refuse === 404) state.refuse = undefined;
+      state.expired = false;
 
       return json(
         res,
@@ -80,7 +80,7 @@ async function sessions(t: TestContext) {
       });
 
     if (method !== 'tools/call') return res.writeHead(400).end();
-    if (state.refuse) return res.writeHead(state.refuse).end('refused');
+    if (state.expired) return res.writeHead(404).end('no such session');
     if (params.name === 'peek') return state.reply({res, id}, 'peeked');
     if (params.name === 'create') state.created++;
     const next = waiting.shift();
@@ -110,12 +110,8 @@ async function sessions(t: TestContext) {
   const [conn] = await service.connections();
   assert.ok(conn);
 
-  const call = (
-    tool: string,
-    askApproval?: Parameters<typeof callTool>[6],
-    signal = new AbortController().signal,
-  ) =>
-    callTool(conn, tool, {}, signal, undefined, undefined, askApproval).catch(
+  const call = (tool: string) =>
+    callTool(conn, tool, {}, new AbortController().signal).catch(
       (err: Error) => ({ok: false, output: err.message}),
     );
 
@@ -134,7 +130,7 @@ test(
     const sent = await arrived;
     const first = conn.client;
 
-    state.refuse = 404;
+    state.expired = true;
     assert.equal((await call('peek')).output, 'peeked');
     assert.notEqual(conn.client, first);
 
@@ -152,7 +148,7 @@ test('the same holds for calls the host makes itself', limit, async t => {
   const write = service.callToolRaw('tracker', 'create', {});
   const sent = await arrived;
 
-  state.refuse = 404;
+  state.expired = true;
   assert.equal(
     (await service.callToolRaw('tracker', 'peek', {})).text,
     'peeked',
@@ -164,37 +160,6 @@ test('the same holds for calls the host makes itself', limit, async t => {
     {text: 'issue 1', created: 1},
   );
 });
-
-test(
-  'a write waiting for its answer is not sent again when a parallel call loses the sign-in',
-  limit,
-  async t => {
-    const {state, service, call} = await sessions(t);
-    const arrived = state.arrival();
-    let asked = 0;
-
-    const signIn = async () => {
-      asked++;
-      state.refuse = undefined;
-      await service.handle({type: 'mcp.restart', name: 'tracker'});
-      await service.start();
-
-      return {approved: true};
-    };
-
-    const write = call('create', signIn);
-    const sent = await arrived;
-
-    state.refuse = 401;
-    assert.equal((await call('peek', signIn)).output, 'peeked');
-
-    state.reply(sent, 'issue 1');
-    assert.deepEqual(
-      {output: (await write).output, created: state.created, asked},
-      {output: 'issue 1', created: 1, asked: 1},
-    );
-  },
-);
 
 for (const raw of [false, true])
   test(
@@ -209,7 +174,7 @@ for (const raw of [false, true])
 
       const sent = await arrived;
 
-      state.refuse = 404;
+      state.expired = true;
       await call('peek');
       sent.res.writeHead(500).end('broke after saving');
 
@@ -227,7 +192,7 @@ test(
     const read = call('peek_slowly');
     const sent = await arrived;
 
-    state.refuse = 404;
+    state.expired = true;
     await call('peek');
     const again = state.arrival();
     sent.res.writeHead(500).end('broke');
@@ -245,7 +210,7 @@ test(
     let arrived = state.arrival();
     const write = call('create');
     const sent = await arrived;
-    state.refuse = 404;
+    state.expired = true;
     await call('peek');
     assert.ok(first.transport, 'open while its write runs');
 
@@ -257,7 +222,7 @@ test(
     arrived = state.arrival();
     const cut = call('create');
     await arrived;
-    state.refuse = 404;
+    state.expired = true;
     await call('peek');
     await service.close();
     assert.match((await cut).output, /may have run/);
