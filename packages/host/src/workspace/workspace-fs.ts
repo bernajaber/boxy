@@ -638,7 +638,8 @@ export class CloudWorkspaceFS implements WorkspaceFS {
     );
 
     if (!mount) return null;
-    const info = await this.box.stat(abs).catch(() => undefined);
+    // Rejects when it can't tell, so a save never takes a file it couldn't reach for a missing one.
+    const info = await this.box.stat(abs);
     if (!info && !missingToo) return null;
 
     return {

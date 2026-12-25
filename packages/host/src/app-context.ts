@@ -727,6 +727,11 @@ export class AppContext {
               occurredAt: Date.now(),
               metadata: {projectId},
             })
+            .then(() => {
+              // Deleted meanwhile, when this summary wasn't there to delete yet.
+              if (!store.thread(threadId))
+                return eventStore.removeSummary(threadId);
+            })
             .catch(err => {
               console.warn(
                 `[memory] failed to persist session summary for ${threadId}:`,
@@ -1128,8 +1133,7 @@ export class AppContext {
     });
 
     this.gitQueue = new GitQueue({
-      busy: place =>
-        this.threadsIn(place).filter(id => this.threads.status(id) !== 'idle'),
+      busy: place => this.busyIn(place),
       placeOf: threadId => {
         const t = store.thread(threadId);
         if (!t) return undefined;
@@ -1142,15 +1146,13 @@ export class AppContext {
           placement: w ? (w.placement ?? 'local') : t.placement,
         };
       },
-      cancel: threadId => void this.threads.liveSession(threadId)?.cancel(),
+      cancel: threadId => this.stopTurn(threadId),
       onChanged: () => this.broadcastWorkspace(),
       onFinished: outcome => {
         push('gitJobFinished', outcome);
         this.loopEvents.gitFinished(outcome);
       },
-      onReleased: place => {
-        for (const id of this.threadsIn(place)) this.queue.resume(id);
-      },
+      onFree: threadId => this.queue.resume(threadId),
     });
 
     const waitingFrom = new Map<string, string>();
@@ -1298,6 +1300,13 @@ export class AppContext {
       .map(t => t.id);
   }
 
+  /** Those of them with a turn running, or about to: preparing one takes a moment before its status says so. */
+  busyIn(place: GitPlace): string[] {
+    return this.threadsIn(place).filter(
+      id => this.threads.status(id) !== 'idle' || this.isStartingTurn(id),
+    );
+  }
+
   /** Where a thread or place runs on this host: a cloud-only host runs every thread in the cloud. */
   effectivePlacement(placement: Placement): Placement {
     return this.env.cloudOnly ? 'cloud' : placement;
@@ -1342,6 +1351,12 @@ export class AppContext {
     this.stops.get(threadId)?.abort();
     this.stops.delete(threadId);
     if (threadId) this.threads.liveSession(threadId)?.cancel();
+  }
+
+  /** The turn runs now, or couldn't start: then no end of it sets off a git change that waited for it. */
+  private doneStarting(threadId: string): void {
+    this.startingTurns.delete(threadId);
+    this.gitQueue.check();
   }
 
   /** Starts a turn in the thread with a message whose attachments are already saved with it. */
@@ -1412,7 +1427,7 @@ export class AppContext {
       }
 
       // Not before: this would release the lease of a turn started meanwhile.
-      this.startingTurns.delete(threadId);
+      this.doneStarting(threadId);
       throw err;
     }
 
@@ -1491,7 +1506,7 @@ export class AppContext {
       // Stopped while it was starting: it ends as a turn stopped right after its start does.
       if (stop.aborted) session.cancel();
     } finally {
-      this.startingTurns.delete(threadId);
+      this.doneStarting(threadId);
     }
   }
 

@@ -50,7 +50,13 @@ import {deferred} from '@/lib/deferred';
 import {host, local as localApi, previewSrc} from '@/lib/host';
 import {shortcutHint} from '@/lib/shortcuts';
 
-import {changedLines, getDraft, setDraft, useDraft} from './file-drafts';
+import {
+  changedLines,
+  draftAgainst,
+  getDraft,
+  setDraft,
+  useDraft,
+} from './file-drafts';
 import {ArtifactIcon, IconButton} from './parts';
 import {tabDiffKey, tabDiffs} from './tab-diffs';
 import type {FileTab} from './use-file-tabs';
@@ -74,14 +80,14 @@ type Rendered = 'rendered' | 'split' | 'source';
 type Note = 'saved' | 'updated' | null;
 
 /** What a new file's tab shows until it's on disk: an empty text file at its path ("folder-name/rest"). */
-function blankFile(path: string): FileArtifact {
+function blankFile(path: string, text = ''): FileArtifact {
   const cut = path.indexOf('/');
 
   return {
     type: 'text',
     folder: cut < 0 ? '' : path.slice(0, cut),
     relative: path.slice(cut + 1),
-    text: '',
+    text,
   };
 }
 
@@ -143,7 +149,7 @@ export function FileView({
   onShowFolder?: (path: string) => void;
 }) {
   // A new file has nothing to read yet; its tab starts on an empty one, in the editor (a Markdown file's source).
-  const [file, setFile] = useState<FileArtifact | null>(() =>
+  const [read, setFile] = useState<FileArtifact | null>(() =>
     getDraft(scope, tab.path)?.created ? blankFile(tab.path) : null,
   );
 
@@ -158,6 +164,7 @@ export function FileView({
   const diff = diffEntry.key === diffKey ? diffEntry.diff : lastDiff(diffKey);
 
   const [error, setError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const review = reviewMenu?.review;
   const [diffLayout, setDiffLayout] = useDiffLayout();
   const [view, setView] = useState<Rendered>(() =>
@@ -167,10 +174,26 @@ export function FileView({
   const [note, setNote] = useState<Note>(null);
   const [flash, setFlash] = useState<{start: number; end: number}[]>([]);
   const [comparing, setComparing] = useState(false);
+
+  // The same tab shows the file in another thread that has it open too, with edits of its own.
+  const [shownScope, setShownScope] = useState(scope);
+
+  if (shownScope !== scope) {
+    setShownScope(scope);
+    setSaveError(null);
+    setComparing(false);
+  }
+
   const [busy, setBusy] = useState(false);
   const [reloadGen, setReloadGen] = useState(0);
   const root = useRef<HTMLDivElement>(null);
   const draft = useDraft(scope, tab.path);
+
+  // Unsaved edits always stay in the editor, whatever became of the file on disk.
+  const file: FileArtifact | null =
+    draft && !tab.diff && read?.type !== 'text'
+      ? blankFile(tab.path, draft.base)
+      : read;
 
   // Keep HTML in source mode after consuming the jump, including on subsequent refreshes.
   const htmlSource =
@@ -183,13 +206,15 @@ export function FileView({
   }
 
   // Read in effects and callbacks without re-subscribing them on every keystroke.
-  const latest = useRef({file, draft, diff});
+  const latest = useRef({read, file, draft, diff});
   useLayoutEffect(() => {
-    latest.current = {file, draft, diff};
+    latest.current = {read, file, draft, diff};
   });
 
   // Counts saves: a read begun before the last save may have seen the file before it, so what it got is dropped.
   const saves = useRef(0);
+  // What the user typed last since the save that is running began.
+  const typed = useRef<string | null>(null);
 
   const local = localApi();
 
@@ -229,7 +254,8 @@ export function FileView({
               was.original === d.original &&
               was.modified === d.modified &&
               was.additions === d.additions &&
-              was.deletions === d.deletions
+              was.deletions === d.deletions &&
+              was.stamp === d.stamp
                 ? was
                 : d;
 
@@ -262,34 +288,32 @@ export function FileView({
             setFlash([{start: line, end: line}]);
           }
 
-          const {file: was, draft: d} = latest.current;
+          const {read: was, draft: d} = latest.current;
 
-          // A new file is on disk before the user saved it: the agent made it too. The same text, or something that
-          // can't be edited, is simply taken; otherwise the user picks which to keep.
-          if (d?.created) {
+          // With unsaved edits, however the file came to be read again: the same text is simply taken, another is one
+          // to pick from. So is a new file's that's on disk before the user saved it: the agent made it too.
+          if (d && f.type === 'text') {
+            const next = draftAgainst(d, f.text);
             setFile(f);
-            if (f.type !== 'text' || f.text === d.text)
-              setDraft(scope, tab.path, null);
-            else if (f.text !== d.theirs)
-              setDraft(scope, tab.path, {...d, theirs: f.text});
+            if (next?.theirs !== undefined) setSaveError(null);
+            if (next && next.theirs === d.theirs) return;
+            if (next?.theirs === undefined) setComparing(false);
+            setDraft(scope, tab.path, next);
+            if (next && d.theirs !== undefined) setNote('updated');
 
             return;
+          }
+
+          // Something that can't be edited took its place: there's no version to pick, and only an empty new file is
+          // nothing to keep.
+          if (d) {
+            const empty = d.created && !d.text;
+            setDraft(scope, tab.path, empty ? null : {...d, theirs: undefined});
+            setComparing(false);
           }
 
           if (f.type !== 'text' || !quiet || was?.type !== 'text') {
             setFile(f);
-
-            return;
-          }
-
-          if (d) {
-            // The agent made the same change as the user: nothing is left to pick.
-            if (f.text === d.text) {
-              setFile(f);
-              setDraft(scope, tab.path, null);
-            } else if (f.text !== d.base && f.text !== d.theirs) {
-              setDraft(scope, tab.path, {...d, theirs: f.text});
-            }
 
             return;
           }
@@ -305,17 +329,21 @@ export function FileView({
           onDone?.();
           const d = latest.current.draft;
 
+          // The agent's version went with the file: that leaves nothing to pick.
+          if (d?.theirs !== undefined) {
+            setDraft(scope, tab.path, {...d, theirs: undefined});
+            setComparing(false);
+          }
+
           if (!d?.created) {
             setError(err.message);
 
             return;
           }
 
-          // A new file not on disk (yet, or again: one the agent made and removed leaves nothing to pick).
+          // A new file not on disk (yet, or again: the agent made it and removed it).
           setError(null);
           setFile(blankFile(tab.path));
-          if (d.theirs !== undefined)
-            setDraft(scope, tab.path, {...d, theirs: undefined});
         },
       );
 
@@ -399,6 +427,8 @@ export function FileView({
       const {file: f, draft: d} = latest.current;
       if (f?.type !== 'text') return;
       setDraft(scope, tab.path, {...d, base: d?.base ?? f.text, text: next});
+      typed.current = next;
+      if (!d) setSaveError(null);
       setNote(null);
     },
     [scope, tab.path],
@@ -415,38 +445,55 @@ export function FileView({
       // Saving would overwrite the agent's changes: one version has to be picked first.
       if (d.theirs !== undefined && over === undefined) return false;
       setBusy(true);
+      typed.current = null;
 
       try {
+        // Once the user has been told the file is gone, saving puts it back.
+        const gone = !!(error ?? saveError) && !(await host.findFile(tab.path));
+
         // A new file is created, never written over one that's there by now (null: only if nothing is).
         const result = await host.saveFile(
           tab.path,
           d.text,
-          over ?? (d.created ? null : d.base),
+          gone ? null : (over ?? (d.created ? null : d.base)),
         );
 
+        setSaveError(null);
+
+        setError(null);
+        // The user may have gone on typing, and a read may have seen the file, while it was written.
+        const now = getDraft(scope, tab.path);
+
         if (!result.saved) {
-          setDraft(scope, tab.path, {...d, theirs: result.text});
+          setFile({...f, text: result.text});
+          const next = now ? draftAgainst(now, result.text) : null;
+          setDraft(scope, tab.path, next);
+          if (next?.theirs === undefined) setComparing(false);
 
           return false;
         }
 
         saves.current++;
         setFile({...f, text: d.text});
-        setDraft(scope, tab.path, null);
+        setDraft(scope, tab.path, {
+          base: d.text,
+          text: now?.text ?? typed.current ?? d.text,
+        });
+
         setComparing(false);
         setNote('saved');
-        if (d.created) onCreated?.(tab.path);
+        if (d.created || gone) onCreated?.(tab.path);
 
         return true;
       } catch (err) {
-        setError((err as Error).message);
+        setSaveError((err as Error).message);
 
         return false;
       } finally {
         setBusy(false);
       }
     },
-    [busy, scope, tab.path, onCreated],
+    [busy, error, saveError, scope, tab.path, onCreated],
   );
 
   const keepMine = () => {
@@ -470,9 +517,18 @@ export function FileView({
     setComparing(false);
   };
 
+  const draftError =
+    draft && !tab.diff
+      ? (saveError ??
+        error ??
+        (read && read.type !== 'text'
+          ? "What's at this path no longer opens as text."
+          : null))
+      : null;
+
   let body: React.ReactNode = null;
 
-  if (error) {
+  if (error && (!draft || tab.diff)) {
     body = <Notice>{error}</Notice>;
   } else if (tab.diff) {
     // The editor grows to fit the diff, so the tab scrolls. Reserve the scrollbar gutter so mounting a tall diff
@@ -710,10 +766,12 @@ export function FileView({
         )}
         {tab.diff && reviewMenu && (
           <>
-            <ViewedToggle
-              viewed={reviewMenu.review.viewed.has(tab.path)}
-              onToggle={() => reviewMenu.review.toggleViewed(tab.path)}
-            />
+            {diff && (
+              <ViewedToggle
+                viewed={reviewMenu.review.isViewed(tab.path, diff)}
+                onToggle={() => reviewMenu.review.toggleViewed(tab.path, diff)}
+              />
+            )}
             <ReviewMenu key={reviewMenu.review.threadId} {...reviewMenu} />
           </>
         )}
@@ -752,7 +810,12 @@ export function FileView({
           <>
             {/* A new file has nothing to go back to: closing it without saving drops it. */}
             {!created && (
-              <Button variant="outline" size="sm" onClick={revert}>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={revert}
+              >
                 <RotateCcwIcon size={13} />
                 Revert
               </Button>
@@ -818,6 +881,7 @@ export function FileView({
             <Button
               variant="outline"
               size="sm"
+              disabled={busy}
               title="Drop your edits and take the agent's version"
               onClick={takeTheirs}
             >
@@ -832,6 +896,18 @@ export function FileView({
             >
               Keep mine
             </Button>
+          </span>
+        </div>
+      )}
+
+      {draftError && (
+        <div
+          role="alert"
+          className="flex min-h-11 shrink-0 items-center gap-2 border-y border-hairline bg-surface px-4 py-1.5"
+        >
+          <TriangleAlertIcon size={14} className="shrink-0 text-warning-ink" />
+          <span className="min-w-0 flex-1 type-small text-muted-ink">
+            {draftError} Your unsaved edits are still here.
           </span>
         </div>
       )}
@@ -859,6 +935,7 @@ export function FileView({
             <Button
               variant="outline"
               size="sm"
+              disabled={busy}
               onClick={() => {
                 setDraft(scope, tab.path, null);
                 onClose();

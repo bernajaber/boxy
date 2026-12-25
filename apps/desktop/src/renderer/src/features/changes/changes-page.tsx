@@ -677,7 +677,9 @@ export function ChangesPage({
         viewed={viewed.has(path)}
         open={isOpen(path)}
         onToggleOpen={() => toggleOpen(path)}
-        onToggleViewed={canReview ? () => toggleViewed(path) : undefined}
+        onToggleViewed={
+          canReview && diffs.has(path) ? () => toggleViewed(path) : undefined
+        }
         comments={commentsByPath.get(path) ?? EMPTY_COMMENTS}
         commentNumbers={commentNumbers}
         reviewing={comments.length > 0}
@@ -936,7 +938,7 @@ function FileCard({
   viewed: boolean;
   open: boolean;
   onToggleOpen: () => void;
-  /** Absent on a threadless checkout where viewed state can't be saved yet. */
+  /** Absent on a threadless checkout where viewed state can't be saved yet, and until there's a diff to have seen. */
   onToggleViewed?: () => void;
   comments: ReviewComment[];
   commentNumbers?: Map<string, number>;
@@ -1795,11 +1797,7 @@ export function ReviewMenu({
                           aria-label="Delete comment"
                           title="Delete comment"
                           className="mt-2 mr-2 shrink-0 rounded-full text-muted-soft opacity-0 transition-opacity group-hover:opacity-100 hover:text-error-ink focus-visible:opacity-100"
-                          onClick={() =>
-                            review.setComments(
-                              comments.filter(item => item.id !== c.id),
-                            )
-                          }
+                          onClick={() => review.removeComment(c.id)}
                         >
                           <XIcon className="size-3.5" />
                         </Button>
