@@ -159,6 +159,8 @@ async function start(config: ServerStart): Promise<void> {
     // The server keeps its data in the database. Coming from files (the flag was off last launch), they're copied in
     // first and left in place, so turning the flag off again finds them.
     storage: 'database',
+    // The main process took the data folder's lock before it started this server.
+    ownsDataDir: true,
     ...(config.remoteStorage && {
       account: {
         ...config.remoteStorage,
