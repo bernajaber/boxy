@@ -316,7 +316,7 @@ function sourcesFor({
   for (const src of todos.snapshot?.sources ?? []) {
     const items = tasks.filter(t => t.source === src.id);
     if (!items.length) continue;
-    const name = src.id === 'local' ? 'Werk / Local tasks' : src.label;
+    const name = src.id === 'local' ? 'Boxy / Local tasks' : src.label;
     sources.push({
       id: src.id,
       name,
@@ -584,7 +584,7 @@ function TaskContent(
           <SquareCheck size={24} className="text-muted-ink" />
           <h3 className="font-semibold">Add your first task</h3>
           <p className="text-muted-ink text-center max-w-sm">
-            Create a task in Werk or link one from your task list. No external
+            Create a task in Boxy or link one from your task list. No external
             account required.
           </p>
           {actions}

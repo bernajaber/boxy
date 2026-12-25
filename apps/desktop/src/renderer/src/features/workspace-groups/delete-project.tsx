@@ -92,7 +92,7 @@ export function DeleteProject({
               </p>
             )}
             <p>
-              Werk will remove {count(impact.links, 'task or project link')} and
+              Boxy will remove {count(impact.links, 'task or project link')} and
               all project notes.
             </p>
             {impact.memories > 0 && (
