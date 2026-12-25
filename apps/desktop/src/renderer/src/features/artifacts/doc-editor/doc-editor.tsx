@@ -34,6 +34,7 @@ import {
   KbdMark,
   MarkdownKeymap,
   RawHtmlNode,
+  RawMarkdownNode,
   SubscriptMark,
   SuperscriptMark,
   WorkspaceImageNode,
@@ -199,6 +200,7 @@ export function DocEditor({
       FrontmatterNode,
       HtmlCommentNode,
       RawHtmlNode,
+      RawMarkdownNode,
       Placeholder.configure({
         placeholder: ({node}) =>
           node.type.name === 'heading'
@@ -297,7 +299,7 @@ export function DocEditor({
     if (!editor) return;
     if (value === lastEmitted.current) return;
     lastEmitted.current = value;
-    const parsed = parseMarkdownWithSource(value);
+    const parsed = parseMarkdownWithSource(value, sourceRef.current);
     sourceRef.current = parsed.source;
     suppressUpdate.current = true;
     editor.commands.setContent(parsed.doc, {emitUpdate: false});
