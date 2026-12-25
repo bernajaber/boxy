@@ -7,6 +7,7 @@ import path from 'node:path';
 import {LINUX_HELP, spawnBubblewrap} from './bubblewrap.ts';
 import {CappedBuffer} from './capped-buffer.ts';
 import {commandEnv} from './env.ts';
+import {isolate} from './isolate.ts';
 import {killTree} from './kill-tree.ts';
 import {
   type NetworkMode,
@@ -19,6 +20,8 @@ import type {
   ExecOptions,
   ExecResult,
   FileStat,
+  IsolatedProgram,
+  IsolatedProgramEvents,
   LocalSandboxOptions,
   Location,
   Mount,
@@ -228,6 +231,10 @@ export class LocalSandbox implements Sandbox {
 
       signal?.addEventListener('abort', onAbort, {once: true});
     });
+  }
+
+  isolate(source: string, on: IsolatedProgramEvents): IsolatedProgram {
+    return isolate(source, on, this.backend === 'bubblewrap');
   }
 
   async readDir(abs: string): Promise<DirEntry[]> {

@@ -4,6 +4,8 @@ export type {
   ExecOptions,
   ExecResult,
   FileStat,
+  IsolatedProgram,
+  IsolatedProgramEvents,
   Location,
   Mount,
   Platform,

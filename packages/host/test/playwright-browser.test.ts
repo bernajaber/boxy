@@ -7,6 +7,7 @@ import {pathToFileURL} from 'node:url';
 
 import type {Tool} from '@n8n-werk/core';
 import {previewKey, previewUrl} from '@n8n-werk/protocol/host-api/preview';
+import {LocalSandbox} from '@n8n-werk/sandbox';
 
 import {browserTools} from '../src/browser.ts';
 import {previewHandler, stagedDir} from '../src/canvas/preview.ts';
@@ -102,7 +103,11 @@ await page.type('input[name=q]', 'loop', {submit: true});
 await page.waitFor('#q');
 return await page.eval(() => document.getElementById('q').textContent);`,
     },
-    {callId: 'c1', signal: new AbortController().signal} as never,
+    {
+      sandbox: new LocalSandbox({root: dataDir}),
+      callId: 'c1',
+      signal: new AbortController().signal,
+    } as never,
   );
 
   const {ok, output} = result as {ok: boolean; output?: string};

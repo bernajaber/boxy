@@ -28,6 +28,14 @@ function bubblewrapPath() {
   return '/usr/bin/bwrap';
 }
 
+export function bubblewrapAvailable(): boolean {
+  return (
+    process.platform === 'linux' &&
+    process.env.LOOP_BWRAP !== 'unavailable' &&
+    existsSync(bubblewrapPath())
+  );
+}
+
 export const LINUX_HELP =
   'Linux sandbox could not start. Check Bash and libcap, or install system Bubblewrap (0.9+). Check that your system permits unprivileged user namespaces. The command was not retried outside the sandbox.';
 
@@ -236,11 +244,13 @@ export function resolvConfBindTarget(resolvedPath: string): string | undefined {
   return undefined;
 }
 
+/** Runs a shell command, or a program given as its path and arguments, inside Bubblewrap. */
 export function spawnBubblewrap(
-  command: string,
+  command: string | readonly string[],
   folders: BubblewrapFolders,
   cwd: string,
   network: NetworkMode,
+  stdin: 'ignore' | 'pipe' = 'ignore',
 ): ChildProcess {
   const binary = bubblewrapPath();
   if (!existsSync(binary) || !existsSync('/bin/bash'))
@@ -303,9 +313,7 @@ export function spawnBubblewrap(
       '-epc',
       CLOSE_INHERITED,
       'loop',
-      '/bin/bash',
-      '-c',
-      command,
+      ...(typeof command === 'string' ? ['/bin/bash', '-c', command] : command),
     );
 
     return spawn(binary, args, {
@@ -322,7 +330,7 @@ export function spawnBubblewrap(
         npm_config_store_dir: '/tmp/pnpm-store',
         npm_config_cache_dir: '/tmp/pnpm-cache',
       }),
-      stdio: ['ignore', 'pipe', 'pipe', ...fds],
+      stdio: [stdin, 'pipe', 'pipe', ...fds],
     });
   } finally {
     for (const fd of fds) closeSync(fd);

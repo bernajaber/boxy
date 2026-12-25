@@ -1,14 +1,13 @@
 import {createHash, randomBytes} from 'node:crypto';
 import {mkdir, writeFile as writeFsFile} from 'node:fs/promises';
-import {stripTypeScriptTypes} from 'node:module';
 import path from 'node:path';
-import {Script, createContext} from 'node:vm';
 
 import type {ScriptStep, ToolFileEdit} from '@n8n-werk/protocol';
 import {z} from 'zod';
 
 import {withFileLock} from '../../../execution/file-lock.ts';
 import type {Job} from '../../../execution/jobs.ts';
+import {ScriptProcess} from '../../../execution/script-process.ts';
 import {TOOL_OUTPUT_DIR, isToolOutput} from '../../../execution/tool-output.ts';
 import {imageType, looksBinaryText} from '../../../shared/file-kind.ts';
 import {unlessAborted} from '../../../shared/signal.ts';
@@ -66,6 +65,8 @@ export interface RunScriptOptions {
   namespaces?: readonly ToolNamespace[];
   /** Live lookup for namespaces that connect mid-turn. */
   liveNamespaces?: () => readonly ToolNamespace[];
+  /** Where scripts run, for a caller that disposes of it. */
+  scripts?: ScriptProcess;
 }
 
 export interface SearchMatch {
@@ -209,23 +210,6 @@ function scriptErrorLocation(err: unknown): string {
   return ` (at line ${line}:${m[2]})`;
 }
 
-/** Compiles a wrapped script as JS, falling back to stripping TypeScript type annotations on SyntaxError. */
-function compileScript(wrapped: string): Script {
-  try {
-    return new Script(wrapped, {filename: 'run_script.js'});
-  } catch (err) {
-    if (!(err instanceof SyntaxError)) throw err;
-
-    try {
-      const stripped = stripTypeScriptTypes(wrapped, {mode: 'strip'});
-
-      return new Script(stripped, {filename: 'run_script.js'});
-    } catch {
-      throw err;
-    }
-  }
-}
-
 function formatScriptOutput(payload: unknown): string {
   const serialized = JSON.stringify(payload);
 
@@ -233,7 +217,7 @@ function formatScriptOutput(payload: unknown): string {
 }
 
 /**
- * Programmatic tool calling (`run_script`): runs an async JavaScript program in an isolated VM
+ * Programmatic tool calling (`run_script`): runs an async JavaScript program in an isolated process
  * with bridged access to workspace files, structured search, edits, shell commands, background
  * script management, and all deferred catalog/MCP namespaces.
  *
@@ -245,8 +229,8 @@ export function runScriptTool(options: RunScriptOptions = {}) {
     (options.namespaces ?? []).map(ns => [ns.name, ns]),
   );
 
-  /** Persistent session-scoped heap shared across `run_script` calls so fetched datasets never need re-fetching. */
-  const sessionState: Record<string, unknown> = Object.create(null);
+  /** Keeps `state` across `run_script` calls, so fetched datasets never need re-fetching. */
+  const scripts = options.scripts ?? new ScriptProcess();
   /** Background scripts started in this session. */
   const bgScripts = new Map<string, BgScriptRecord>();
 
@@ -262,7 +246,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
   return toolFromDef({
     description:
       'Run an async JavaScript program to execute multi-step coding, search, edit, shell, or MCP workflows in ONE step so large raw payloads never bloat context. ' +
-      'All `fs.*`, `sh`, `call`, and `history.*` helpers are async - always `await` them. Inside the script you have: ' +
+      'All `fs.*`, `sh`, `call`, `bg.*`, and `history.*` helpers are async - always `await` them. Inside the script you have: ' +
       '`fs.list(dir?, glob?)` -> Promise<string[]> (workspace-relative paths, e.g. `fs.list("src")` returns `["src/a.ts"]` - pass directly to `fs.read`/`fs.edit` without prepending `dir`), ' +
       '`fs.read(path, {lineNumbers?, offset?, limit?}?)` -> Promise<string> (whole file by default; 1-based line offset; guard speculative paths with `.catch(() => null)`), ' +
       '`fs.readImage(path)` -> Promise<string> (attaches PNG/JPEG/GIF/WebP to view), ' +
@@ -1615,67 +1599,30 @@ export function runScriptTool(options: RunScriptOptions = {}) {
             )
           : undefined;
 
-        const globals: Record<string, unknown> = Object.assign(
-          Object.create(null) as Record<string, unknown>,
-          {
-            call: callNamespaceTool,
-            fs: fsApi,
-            sh: shFn,
-            bg: bgApi,
-            ...(historyApi ? {history: historyApi} : {}),
-            state: sessionState,
-            log: logFn,
-            setTimeout,
-            clearTimeout,
-            atob,
-            btoa,
-            TextEncoder,
-            TextDecoder,
-            URL,
-            URLSearchParams,
-            structuredClone,
-            console: Object.freeze(
-              Object.assign(Object.create(null) as Record<string, unknown>, {
-                log: logFn,
-                warn: logFn,
-                error: logFn,
-              }),
-            ),
-          },
-        );
-
-        const bindNamespaceGlobal = (name: string) => {
-          if (/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(name) && !(name in globals)) {
-            globals[name] = new Proxy(
-              Object.create(null) as Record<string, unknown>,
-              {
-                get(_target, prop) {
-                  if (typeof prop !== 'string') return undefined;
-
-                  return (args?: Record<string, unknown>) =>
-                    callNamespaceTool(name, prop, args ?? {});
-                },
-              },
-            );
-          }
-        };
-
-        for (const ns of currentByName().values()) {
-          bindNamespaceGlobal(ns.name);
-
-          for (const alias of ns.aliases ?? []) {
-            bindNamespaceGlobal(alias);
-          }
-        }
-
-        const vmContext = createContext(globals);
-        const wrapped = `(async () => {\n${code}\n})()`;
         checkAborted();
-        const script = compileScript(wrapped);
+        const loss = scripts.takeLoss();
+        if (loss) logs.push(`\`state\` is empty again: ${loss}`);
 
-        return script.runInContext(vmContext, {
-          timeout: Math.min(timeout_ms, 5_000),
-        }) as Promise<unknown>;
+        return scripts.run(
+          ctx.sandbox,
+          {
+            code,
+            filename: 'run_script.js',
+            api: {
+              call: callNamespaceTool,
+              fs: fsApi,
+              sh: shFn,
+              bg: bgApi,
+              ...(historyApi ? {history: historyApi} : {}),
+              log: logFn,
+            },
+            namespaces: [...currentByName().values()].flatMap(ns => [
+              ns.name,
+              ...(ns.aliases ?? []),
+            ]),
+          },
+          scriptSignal,
+        );
       };
 
       if (background) {

@@ -36,6 +36,7 @@ const sandbox: Sandbox = {
   writeFile: unavailable,
   stat: unavailable,
   exec: unavailable,
+  isolate: unavailable,
 };
 
 const input = createInterface({input: process.stdin, crlfDelay: Infinity});

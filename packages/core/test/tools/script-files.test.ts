@@ -328,8 +328,8 @@ test('failed edits of a background script reach the model', async t => {
       background: true,
       code: `${FAILED} return 'all edited';`,
     },
-    `const [{id}] = bg.list(); return (await bg.wait(id, 10_000)).result;`,
-    `const [{id}] = bg.list(); await bg.wait(id); return bg.status(id).status;`,
+    `const [{id}] = await bg.list(); return (await bg.wait(id, 10_000)).result;`,
+    `const [{id}] = await bg.list(); await bg.wait(id); return (await bg.status(id)).status;`,
   );
 
   for (const [res, result] of [
@@ -359,7 +359,7 @@ test('failed edits of a background script that is stopped reach the model', asyn
       code: `${FAILED} state.failed = true; while (true) { await fs.read('a.txt'); await new Promise(r => setTimeout(r, 20)); }`,
     },
     `while (!state.failed) await new Promise(resolve => setTimeout(resolve, 1));
-    const [{id}] = bg.list();
+    const [{id}] = await bg.list();
     return (await bg.stop(id)).status;`,
   );
 
@@ -372,17 +372,21 @@ test('failed edits of a background script that is stopped reach the model', asyn
 test('failed edits reach the model when time runs out while a background script is being stopped', async t => {
   const {dir, sandbox} = workspace(t);
   writeFileSync(path.join(dir, 'a.txt'), 'text');
+  // A read that hangs, as on a lost network drive: the script it belongs to can't be done stopping before it is.
+  const read = sandbox.readFile.bind(sandbox);
+  sandbox.readFile = file =>
+    file === 'hangs.txt' ? new Promise(() => {}) : read(file);
 
   const [started, timedOut] = await runScripts(
     sandbox,
     {
       background: true,
-      code: `${FAILED} state.failed = true; await new Promise(() => {});`,
+      code: `${FAILED} state.failed = true; await fs.read('hangs.txt');`,
     },
     {
       timeout_ms: 1000,
       code: `while (!state.failed) await new Promise(resolve => setTimeout(resolve, 1));
-      const [{id}] = bg.list();
+      const [{id}] = await bg.list();
       await bg.stop(id);`,
     },
   );
@@ -404,9 +408,9 @@ test('failed edits reach the model when a script throws while it waits for a bac
       code: `${FAILED} state.failed = true; await new Promise(r => { state.end = r; });`,
     },
     `while (!state.failed) await new Promise(resolve => setTimeout(resolve, 1));
-    const [{id}] = bg.list();
+    const [{id}] = await bg.list();
     await Promise.all([bg.wait(id), Promise.reject(new Error('boom'))]);`,
-    `state.end(); return (await bg.wait(bg.list()[0].id)).status;`,
+    `state.end(); return (await bg.wait((await bg.list())[0].id)).status;`,
   );
 
   t.after(() => rmSync(JSON.parse(started!.output).logFile, {force: true}));
