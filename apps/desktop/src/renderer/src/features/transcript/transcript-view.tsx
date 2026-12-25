@@ -1324,6 +1324,10 @@ export function TranscriptView({
 
   const outerPeers = useContext(BotPeersContext);
   const peers = bot?.peers ?? outerPeers;
+  const continueStopped = useMemo(
+    () => (running || !onContinue ? undefined : {lastId: stopId, onContinue}),
+    [running, onContinue, stopId],
+  );
 
   return (
     <InBotContext.Provider value={isBot}>
@@ -1340,13 +1344,7 @@ export function TranscriptView({
           <BotPeersContext.Provider value={peers}>
             <ExpandedContext.Provider value={expanded}>
               <ResumeContext.Provider value={running ? undefined : onResume}>
-                <ContinueStoppedContext.Provider
-                  value={
-                    running || !onContinue
-                      ? undefined
-                      : {lastId: stopId, onContinue}
-                  }
-                >
+                <ContinueStoppedContext.Provider value={continueStopped}>
                   <RetryContext.Provider value={running ? undefined : onRetry}>
                     <CondenseContext.Provider
                       value={running ? undefined : onCondense}

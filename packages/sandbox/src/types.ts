@@ -12,7 +12,12 @@ export type {
   Sandbox,
 } from '@n8n-werk/protocol';
 
-export type IsolationMode = 'auto' | 'seatbelt' | 'bubblewrap' | 'none';
+export type IsolationMode =
+  | 'auto'
+  | 'seatbelt'
+  | 'bubblewrap'
+  | 'windows'
+  | 'none';
 
 export interface LocalSandboxOptions {
   /** A single folder. Ignored when `mounts` is given. */

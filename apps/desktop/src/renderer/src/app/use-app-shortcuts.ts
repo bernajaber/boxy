@@ -28,6 +28,10 @@ interface Options {
   onPanelKey(action: PanelShortcut): boolean;
   /** Cmd+N: a new thread where the open one is. */
   onNewKey(): void;
+  /** Cmd+Shift+N (Alt+Shift+N on web): a new sub-thread under the open thread. */
+  onNewSubThreadKey(): void;
+  /** Cmd+Shift+A: archive the open thread. */
+  onArchiveThreadKey(): void;
   /** Cmd+T: the new-artefact tab. */
   onNewTabKey(): void;
   /** Cmd+D (right) and Cmd+Shift+D (bottom): splits the focused pane with the new-artefact page. */
@@ -76,6 +80,8 @@ export function useAppShortcuts({
   onCloseKey,
   onPanelKey,
   onNewKey,
+  onNewSubThreadKey,
+  onArchiveThreadKey,
   onNewTabKey,
   onSplitKey,
   onSettingsKey,
@@ -235,6 +241,28 @@ export function useAppShortcuts({
     e.stopPropagation();
     setQuickOpen(false);
     palette.current?.toggle(THREADS_PAGE);
+  });
+
+  // Cmd+Shift+N (Ctrl+Shift+N elsewhere, Alt+Shift+N on web) starts a sub-thread under the open thread.
+  useCaptureKey(e => {
+    if (!isShortcut('new-sub-thread', e)) return;
+    if (!local && e.altKey && (e.target as Element | null)?.closest?.('.xterm'))
+      return;
+    e.preventDefault();
+    e.stopPropagation();
+    palette.current?.close();
+    setQuickOpen(false);
+    onNewSubThreadKey();
+  });
+
+  // Cmd+Shift+A (Ctrl+Shift+A elsewhere) archives the open thread (with an Undo toast).
+  useCaptureKey(e => {
+    if (!isShortcut('archive-thread', e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    palette.current?.close();
+    setQuickOpen(false);
+    onArchiveThreadKey();
   });
 
   // Cmd+J (Ctrl+Alt+J elsewhere) goes to the next thread that needs the user.

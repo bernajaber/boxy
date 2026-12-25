@@ -6,6 +6,7 @@ import {
   generateThreadNames,
   generateThreadTitle,
   minimalReasoning,
+  modelInputs,
   resolveModel,
   streamBtwAnswer,
 } from '@n8n-werk/core';
@@ -34,6 +35,7 @@ import {artifactsIn, RECENT_THREADS} from '../threads/artifacts';
 import {
   attachmentImage,
   attachmentPreview,
+  attachmentReader,
   attachmentText,
   openAttachment,
   type PreparedAttachment,
@@ -837,6 +839,9 @@ export function threadHandlers(
           cacheKey: threadId,
           history,
           question,
+          readAttachment: attachmentReader(store.attachmentsDir(threadId)),
+          maxImages: settings.maxImages,
+          modelInputs: modelInputs(ctx.catalog, config),
           abortSignal: ac.signal,
           onDelta: text => {
             if (ac.signal.aborted) return;

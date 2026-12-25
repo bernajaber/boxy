@@ -6,7 +6,12 @@ import path from 'node:path';
 import {test} from 'node:test';
 
 import {localRepos} from '../src/git/git.ts';
-import {byRefs, refStamp} from '../src/git/ref-cache.ts';
+import {
+  byRefs,
+  readLocalBranch,
+  readLocalIntegration,
+  refStamp,
+} from '../src/git/ref-cache.ts';
 
 const sh = (cwd: string, ...args: string[]) =>
   execFileSync('git', args, {cwd, encoding: 'utf8'}).trim();
@@ -143,4 +148,30 @@ test('the refs are read through a linked worktree too, and a failed read is not 
   await assert.rejects(failing(), /no/);
   await assert.rejects(failing(), /no/);
   assert.equal(calls, 2);
+});
+
+test('readLocalBranch and readLocalIntegration read attached, detached, and worktree state and bypass WSL UNC paths', () => {
+  const {base, root} = repo();
+  assert.equal(readLocalBranch(root), 'main');
+  assert.equal(readLocalIntegration(root), null);
+
+  const wt = path.join(base, 'wt-local');
+  sh(root, 'worktree', 'add', '-q', '-b', 'feature/fast', wt);
+  assert.equal(readLocalBranch(wt), 'feature/fast');
+  assert.equal(readLocalIntegration(wt), null);
+
+  const sha = sh(wt, 'rev-parse', 'HEAD');
+  sh(wt, 'checkout', '-q', '--detach', sha);
+  assert.equal(readLocalBranch(wt), null);
+
+  // WSL UNC paths must bypass local filesystem fast paths (undefined = fall back to git subprocess).
+  assert.equal(
+    readLocalBranch('\\\\wsl$\\Ubuntu\\home\\user\\repo'),
+    undefined,
+  );
+
+  assert.equal(
+    readLocalIntegration('\\\\wsl.localhost\\Ubuntu\\repo'),
+    undefined,
+  );
 });

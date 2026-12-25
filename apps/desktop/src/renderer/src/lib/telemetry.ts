@@ -4,6 +4,7 @@ import {
   NoopTelemetryAdapter,
   resolveBrowserTelemetryConfig,
   type TelemetryClient,
+  type TelemetryDistribution,
 } from '@n8n-werk/telemetry';
 import {createPostHogBrowserAdapter} from '@n8n-werk/telemetry/posthog-browser';
 import {useEffect, useRef, useState} from 'react';
@@ -63,6 +64,15 @@ export const telemetry: TelemetryClient = createTelemetryClient({
     env: config.env,
     ...(appVersion ? {app_version: appVersion} : {}),
     platform: host.platform,
+    ...(host.osVersion ? {os_version: host.osVersion} : {}),
+    ...(host.osDistro ? {os_distro: host.osDistro} : {}),
+    ...((isWeb ? 'web' : host.distribution)
+      ? {
+          distribution: (isWeb
+            ? 'web'
+            : host.distribution) as TelemetryDistribution,
+        }
+      : {}),
   },
   enabled: false,
 });

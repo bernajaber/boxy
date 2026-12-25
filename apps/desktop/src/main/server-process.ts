@@ -242,6 +242,7 @@ export class ServerProcess {
       case 'startError':
         if (typeof payload === 'string' && payload.trim()) {
           this.lastStartError = payload.trim();
+          this.log(`startError: ${this.lastStartError}`);
         }
 
         return;

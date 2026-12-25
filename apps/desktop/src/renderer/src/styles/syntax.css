@@ -1,56 +1,38 @@
-/* Prism token colours for CodeBlock. `.prismjs` is the class react-syntax-highlighter puts on its <pre>. */
+/* Token colours for CodeBlock and DocEditor, driven by --syntax-* theme variables. */
 
-.prismjs .token.comment,
-.prismjs .token.prolog,
-.prismjs .token.doctype,
-.prismjs .token.cdata {
+.shiki-code .tk-cmt {
   color: var(--syntax-comment);
   font-style: italic;
 }
 
-.prismjs .token.keyword,
-.prismjs .token.atrule,
-.prismjs .token.important,
-.prismjs .token.selector,
-.prismjs .token.builtin {
+.shiki-code .tk-kw {
   color: var(--syntax-keyword);
 }
 
-.prismjs .token.string,
-.prismjs .token.char,
-.prismjs .token.template-string,
-.prismjs .token.attr-value,
-.prismjs .token.regex,
-.prismjs .token.inserted {
+.shiki-code .tk-str {
   color: var(--syntax-string);
 }
 
-.prismjs .token.function,
-.prismjs .token.class-name,
-.prismjs .token.maybe-class-name {
+.shiki-code .tk-fn {
   color: var(--syntax-function);
 }
 
-.prismjs .token.number,
-.prismjs .token.boolean,
-.prismjs .token.constant,
-.prismjs .token.symbol {
+.shiki-code .tk-num {
   color: var(--syntax-number);
 }
 
-.prismjs .token.property,
-.prismjs .token.tag,
-.prismjs .token.attr-name,
-.prismjs .token.variable,
-.prismjs .token.deleted {
+.shiki-code .tk-prop {
   color: var(--syntax-property);
 }
 
-.prismjs .token.punctuation,
-.prismjs .token.operator {
+.shiki-code .tk-punc {
   color: var(--syntax-punctuation);
 }
 
-.prismjs .token.bold {
+.shiki-code .tk-bold {
   font-weight: 600;
+}
+
+.shiki-code .tk-italic {
+  font-style: italic;
 }
