@@ -43,3 +43,7 @@ test('an empty listing says what it leaves out', () => {
 test('a path that starts with a bracket is a file, not a note', () => {
   assert.deepEqual(shown('[slug]/page.tsx'), ['[slug]', '1', 'page.tsx']);
 });
+
+test('a note cut short in an older thread is still a note', () => {
+  assert.deepEqual(shown('a.txt\n[134 mo…'), ['a.txt', '134 mo']);
+});

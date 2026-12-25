@@ -20,7 +20,7 @@ export async function ripgrep(
   const skipped = stderr
     .split('\n')
     .filter(Boolean)
-    .map(line => line.replace(/^rg: (?:\.[\\/])?/, ''));
+    .map(line => line.replace(/^rg: (?:\.[\\/](?!:))?/, ''));
 
   if (
     exitCode === 2 &&

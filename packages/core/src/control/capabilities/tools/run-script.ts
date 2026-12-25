@@ -43,6 +43,8 @@ const MAX_SCRIPT_STEPS = 64;
 const MAX_STEP_SUBJECT_CHARS = 256;
 const MAX_STEP_OUTPUT_CHARS = 2_000;
 const MAX_TRACE_OUTPUT_CHARS = 12_000;
+/** Kept free after a shown list for the line that counts the rest. */
+const OMITTED_NOTE_CHARS = 40;
 /** How long before the script's own timeout a command it waits on moves to the background, so the timeout doesn't kill it. */
 const DEADLINE_MARGIN_MS = 3_000;
 
@@ -330,8 +332,10 @@ export function runScriptTool(options: RunScriptOptions = {}) {
       };
 
       const captureListOutput = (step: ScriptStep, files: string[]) => {
-        if (!files.length || remainingOutput <= 0) return;
-        const limit = Math.min(MAX_STEP_OUTPUT_CHARS, remainingOutput);
+        const limit =
+          Math.min(MAX_STEP_OUTPUT_CHARS, remainingOutput) - OMITTED_NOTE_CHARS;
+
+        if (!files.length || limit <= 0) return;
         const kept: string[] = [];
         let used = 0;
 
@@ -1322,6 +1326,9 @@ export function runScriptTool(options: RunScriptOptions = {}) {
         };
 
         const stopBgScript = async (s: BgScriptRecord) => {
+          // Now too, as this script can run out of time while the other one ends.
+          takeFailedEdits(s);
+
           if (s.status === 'running') {
             s.status = 'stopped';
             s.endedAt = Date.now();
