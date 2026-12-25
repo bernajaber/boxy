@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -485,8 +486,8 @@ test('a thread that another copy deleted is closed here when a failed save of it
   const other = await WorkspaceStore.open(null, dataDir);
   await other.deleteThread(open.id);
   await other.flush();
-  const file = path.join(dataDir, 'workspace.json');
-  writeFileSync(file, readFileSync(file));
+  // File versions are by mtime; make sure this copy sees a change.
+  utimesSync(path.join(dataDir, 'workspace.json'), 1, 1);
 
   await mine.flush();
   assert.equal(mine.thread(open.id), undefined);

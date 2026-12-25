@@ -287,7 +287,7 @@ export class DataStore {
     const built = this.buildBatch(false, hints);
     if (!built) return [];
     const {batch, changes} = built;
-    this.queueWrite(batch, Date.now(), after);
+    this.queueWrite(batch, Date.now(), {after});
     this.publish(changes);
 
     return changes;
@@ -297,13 +297,17 @@ export class DataStore {
   private queueWrite(
     batch: Batch,
     changedAt: number,
-    after?: Promise<unknown>,
+    {after, retry}: {after?: Promise<unknown>; retry?: boolean} = {},
   ): void {
     const wait = after
       ? this.pendingWrite.then(() => after.catch(() => undefined))
       : this.pendingWrite;
 
-    const next = wait.then(() => this.persistBatch(batch, Object.keys(batch)));
+    const next = wait.then(async () => {
+      // By now the storage may be closed, and another host may be running on it.
+      if (retry && this.stopped) return;
+      await this.persistBatch(batch, Object.keys(batch));
+    });
 
     this.pendingWrite = next.catch(err => {
       console.error('DataStore write failed:', err);
@@ -416,7 +420,9 @@ export class DataStore {
     }
 
     for (const {write, changedAt} of writes)
-      this.queueWrite({[kind]: {...write, ...(order && {order})}}, changedAt);
+      this.queueWrite({[kind]: {...write, ...(order && {order})}}, changedAt, {
+        retry: true,
+      });
 
     return merged;
   }

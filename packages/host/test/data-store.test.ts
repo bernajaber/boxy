@@ -575,6 +575,28 @@ test('a retry that is reading when the backend is about to close writes nothing'
   assert.equal(backend.tries, tries);
 });
 
+test('retries still waiting when the backend is about to close are dropped, a new save is not', async t => {
+  const {backend, store, items, tick} = await failingStore(t);
+  backend.refuses = () => true;
+  items().push({id: 'a', name: 'a'}, {id: 'b', name: 'b'});
+  store.commit();
+  await tick(0);
+
+  backend.refuses = () => false;
+  const write = backend.write.bind(backend);
+
+  backend.write = async batch => {
+    backend.write = write;
+    items().push({id: 'c', name: 'c'});
+    store.commit();
+    store.stopRetrying();
+    await write(batch);
+  };
+
+  await store.flush();
+  assert.deepEqual(names(await backend.items()), ['a', 'c']);
+});
+
 test('workspace.json: failed saves are tried again, but not over what another copy saved later', async t => {
   t.mock.method(console, 'error', () => {});
   t.mock.timers.enable({apis: ['Date'], now: 1_000_000});
