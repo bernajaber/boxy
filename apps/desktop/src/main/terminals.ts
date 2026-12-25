@@ -8,6 +8,7 @@ import type {
   TerminalShellEnvVar,
   TerminalSnapshot,
 } from '@n8n-werk/protocol/host-api/types';
+import {withoutDatabaseUrls} from '@n8n-werk/sandbox';
 import {type IPty, spawn} from 'node-pty';
 
 import {isValidEnvVarKey, parseShellArgs} from './terminal-config';
@@ -311,7 +312,10 @@ function shellCommand(): string {
   return process.env.SHELL || '/bin/zsh';
 }
 
-/** The app's environment, minus what only makes sense to Electron itself, plus any user-configured variables. */
+/**
+ * The app's environment, minus what only makes sense to Electron itself and the address of Boxy's own database, plus any
+ * user-configured variables.
+ */
 function shellEnv(
   extra?: TerminalShellEnvVar[],
   forWsl = false,
@@ -330,7 +334,7 @@ function shellEnv(
     env[key] = value;
   };
 
-  for (const [key, value] of Object.entries(process.env)) {
+  for (const [key, value] of Object.entries(withoutDatabaseUrls(process.env))) {
     if (value !== undefined && !key.startsWith('ELECTRON_')) setKey(key, value);
   }
 
