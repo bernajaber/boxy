@@ -10,6 +10,7 @@ import {
   type ModelInputs,
   toolImageOutput,
 } from '../../intelligence/attachments.ts';
+import type {NoteCall} from '../../intelligence/context/notes.ts';
 import {DEFAULT_MODEL_INPUTS, OUTPUT, PART} from '../../shared/constants.ts';
 import {errorMessage} from '../../shared/errors.ts';
 import {unlessAborted} from '../../shared/signal.ts';
@@ -70,6 +71,8 @@ export interface ToolRunnerHost {
   emit(event: CoreEventInput): void;
   checkpoint(pending: readonly ToolResultPart[]): void;
   spawn(opts: ChildOptions): ChildRun;
+  /** See `RunContext.holdForRules`. */
+  holdForRules(call: NoteCall): Promise<boolean>;
 }
 
 /** Runs a model reply's tool calls for a session: approval, middleware, the tool itself, and its result as history keeps it. */
@@ -446,6 +449,7 @@ export class ToolRunner {
           input: nestedInput,
           signal: own,
         }),
+      holdForRules: call => this.host.holdForRules(call),
       approvalScope: this.host.opts.approvalScope ?? this.host.id,
       steered: () => this.host.steered(),
       onOutput: chunk => emit({type: 'tool.output', callId: toolCallId, chunk}),

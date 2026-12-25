@@ -43,6 +43,7 @@ import {jobNotes} from '../../intelligence/context/job-notes.ts';
 import {
   appendToResults,
   contextWindowNotes,
+  type NoteCall,
   NoteLedger,
   type NoteMoment,
   type NoteSource,
@@ -277,6 +278,7 @@ export class Session {
       emit,
       checkpoint: pending => this.checkpoint(pending),
       spawn: child => this.spawn(child),
+      holdForRules: call => this.holdForRules(call),
     });
 
     const watching = this.opts.watchWorkspace ?? Boolean(this.opts.loadTools);
@@ -1084,7 +1086,13 @@ export class Session {
         const baseTold = toldIn(this.messages);
         let stepTold = baseTold;
         const preRecalled: RecalledEntry[] = [];
-        const preRecalledIds = new Set<string>();
+
+        const addRecalled = (entries: readonly RecalledEntry[]) => {
+          for (const entry of entries)
+            if (!preRecalled.some(e => e.id === entry.id))
+              preRecalled.push(entry);
+        };
+
         const runnableCalls: PendingCall[] = [];
         const blockedResults: ToolResultPart[] = [];
 
@@ -1105,12 +1113,7 @@ export class Session {
           if (pre.notes.length) {
             stepTold = mergeTold(stepTold, pre.told, baseTold);
 
-            for (const entry of pre.recalled) {
-              if (!preRecalledIds.has(entry.id)) {
-                preRecalledIds.add(entry.id);
-                preRecalled.push(entry);
-              }
-            }
+            addRecalled(pre.recalled);
 
             this.emit({
               type: 'tool.started',
@@ -1185,13 +1188,33 @@ export class Session {
           };
         });
 
+        // Looked up now rather than when they were held, as the model may have read the rules since.
+        const heldCalls = [...metas.values()].flatMap(m => m.heldCalls ?? []);
+        const held = heldCalls.length
+          ? await this.collectNotes(
+              'pre-step',
+              step,
+              {calls: heldCalls},
+              false,
+              stepTold,
+            )
+          : undefined;
+
+        if (held) addRecalled(held.recalled);
+
         const {notes, told, recalled} = await this.collectNotes(
           'step',
           step,
           {calls: ranStepCalls},
           false,
-          stepTold,
+          held?.told ?? stepTold,
         );
+
+        if (held?.notes.length)
+          notes.unshift(
+            'A call in a script was paused before it ran, so that you can review relevant memory rules first. Review the rule(s) below, adjust if needed, and retry the call if you still want to proceed.',
+            ...held.notes,
+          );
 
         const loopAction = readLoop?.record(ranStepCalls);
         if (loopAction?.kind === 'warn') notes.push(loopAction.message);
@@ -1462,6 +1485,15 @@ export class Session {
       ...(this.stepBudget ? [this.stepBudget] : []),
       ...(this.extra.notes ?? []),
     ]).collect(moment, baseTold ?? toldIn(this.messages), step, subject, whole);
+  }
+
+  /** See `RunContext.holdForRules`: a call that a script makes waits for what one made on its own waits for. */
+  private async holdForRules(call: NoteCall): Promise<boolean> {
+    const {notes} = await this.collectNotes('pre-step', undefined, {
+      calls: [call],
+    });
+
+    return notes.length > 0;
   }
 
   /**
