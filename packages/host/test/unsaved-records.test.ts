@@ -23,6 +23,8 @@ async function setup(t: TestContext) {
   mkdirSync(repo);
   const git = (...args: string[]) => execFileSync('git', args, {cwd: repo});
   git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 't@t');
+  git('config', 'user.name', 't');
   git('commit', '-q', '--allow-empty', '-m', 'initial');
 
   let stop = async () => {};
