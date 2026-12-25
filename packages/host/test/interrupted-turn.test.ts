@@ -288,17 +288,22 @@ async function hostWith(
   return {host, model, id, log: storage.threadLog};
 }
 
-/** What a turn that was cut off leaves, after an earlier one that left a dev server running. */
-async function cutOff(log: ThreadLog, id: string) {
-  await log.write(id, {history: [], events: [runningJob(id)]});
+/** What a turn that was cut off leaves. */
+async function journalTurn(log: ThreadLog, id: string, seq: number) {
   await log.appendJournal(id, {
     checkpoint: {
       at: 0,
       messages: [{role: 'user', content: REQUEST}],
       pending: [],
     },
-    events: [started(id, 1, REQUEST)],
+    events: [started(id, seq, REQUEST)],
   });
+}
+
+/** The same, after an earlier turn that left a dev server running. */
+async function cutOff(log: ThreadLog, id: string) {
+  await log.write(id, {history: [], events: [runningJob(id)]});
+  await journalTurn(log, id, 1);
 }
 
 const RECOVERED = [REQUEST, 'interrupted', 'next', 'completed'];
@@ -351,13 +356,15 @@ for (const open of ['events', 'eventTail'] as const)
     assert.deepEqual(turns((await log.read(id)).events), RECOVERED);
   });
 
-test('a turn that starts while the thread is about to be recovered does not lose the one that was cut off', async t => {
+test('a thread that another host took for a moment while it was opened keeps the turn that was cut off', async t => {
   const recovering = gate();
   const {host, id, log} = await hostWith(t, [], log => ({
     async recover(id, options) {
       await recovering.pass();
+      const refused = await log.recover!(id, options);
+      await log.releaseLease!(id, 'other');
 
-      return log.recover!(id, options);
+      return refused;
     },
   }));
 
@@ -365,7 +372,7 @@ test('a turn that starts while the thread is about to be recovered does not lose
   recovering.close();
   const opened = host.context.threads.events(id);
   await recovering.reached();
-  await log.acquireLease!(id, host.context.store.hostId, 60_000);
+  await log.acquireLease!(id, 'other', 60_000);
   recovering.open();
   await opened;
   await host.context.threads.flush(id);
@@ -409,6 +416,103 @@ test('a turn waits for a load that began before it, which does not have the one 
   assert.deepEqual(order.slice(0, 2), ['loaded', 'recovering']);
   await finished(host, id);
   assert.match(JSON.stringify(model.doStreamCalls[0]!.prompt), /deploy/);
+  assert.deepEqual(turns((await log.read(id)).events), RECOVERED);
+});
+
+test('a window that opened a thread during a turn on another host shows the turn once it is done', async t => {
+  const {host, id, log} = await hostWith(t, [], () => ({}));
+  const open = async () =>
+    turns((await host.context.threads.eventTail(id, 250)).events);
+
+  await cutOff(log, id);
+  await log.acquireLease!(id, 'other', 60_000);
+  assert.deepEqual(await open(), []);
+  await log.write(id, {
+    history: [],
+    events: [
+      started(id, 0, REQUEST),
+      {type: 'turn.finished', sessionId: id, seq: 1, status: 'completed'},
+    ] as CoreEvent[],
+  });
+
+  await log.releaseLease!(id, 'other');
+  assert.deepEqual(await open(), [REQUEST, 'completed']);
+});
+
+test('a notice that checks its copy during a recovery does not put it back', async t => {
+  const checking = gate();
+  const recovered = gate();
+  const {host, id, log} = await hostWith(t, [], log => ({
+    async version(id) {
+      const version = await log.version(id);
+      await checking.pass();
+
+      return version;
+    },
+  }));
+
+  const {context} = host;
+  context.ensureCatalogForModel = () => recovered.pass();
+  await context.threads.events(id);
+  await journalTurn(log, id, 0);
+  checking.close();
+  const notice = context.threads.appendMcpUpdate(id, 'key', 'news', () => true);
+  await checking.reached();
+  recovered.close();
+  const turn = context.startTurn(id, next);
+  await recovered.reached();
+  checking.open();
+  await notice;
+  recovered.open();
+  await turn;
+  await finished(host, id);
+  assert.deepEqual(turns((await log.read(id)).events), RECOVERED);
+});
+
+test('a load that checked its copy before a recovery waits for it', async t => {
+  const checking = gate();
+  const starting = gate();
+  const order: string[] = [];
+  const {host, id, log} = await hostWith(t, [], log => ({
+    async version(id) {
+      const version = await log.version(id);
+      await checking.pass();
+
+      return version;
+    },
+    async journal(id) {
+      order.push('recovering');
+      await starting.pass();
+
+      return log.journal(id);
+    },
+    async write(id, data) {
+      await log.write(id, data);
+      order.push('recovered');
+    },
+    readEventsWithMeta(id) {
+      order.push('loading');
+
+      return log.readEventsWithMeta!(id);
+    },
+  }));
+
+  const {context} = host;
+  await context.threads.events(id);
+  await cutOff(log, id);
+  order.length = 0;
+  checking.close();
+  starting.close();
+  const opened = context.threads.events(id);
+  await checking.reached();
+  const turn = context.startTurn(id, next);
+  await starting.reached();
+  checking.open();
+  await new Promise(setImmediate);
+  starting.open();
+  await Promise.all([opened, turn]);
+  await finished(host, id);
+  assert.deepEqual(order.slice(0, 3), ['recovering', 'recovered', 'loading']);
   assert.deepEqual(turns((await log.read(id)).events), RECOVERED);
 });
 
@@ -499,11 +603,8 @@ test('a message taken back is not taken for a turn that was cut off while its jo
   clearing.close();
   await context.threads.liveSession(id)!.handle({type: 'session.cancel'});
   await clearing.reached();
-  const turn = context.startTurn(id, next);
-  // The start takes many more steps than this to look at the journal, and has to wait instead.
-  await new Promise(setImmediate);
+  await context.startTurn(id, next);
   clearing.open();
-  await turn;
   await finished(host, id);
   assert.deepEqual(turns((await log.read(id)).events), [
     REQUEST,

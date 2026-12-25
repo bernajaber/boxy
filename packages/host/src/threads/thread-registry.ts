@@ -314,8 +314,8 @@ export class ThreadRegistry {
       return this.sliceEventTail(existing.events, limit);
     }
 
-    // If a full load is already in flight, reuse it.
-    if (this.loading.has(id) || this.recovering.has(id)) {
+    // If a full load is already in flight, reuse it. A copy that misses a turn is replaced by one.
+    if (existing || this.loading.has(id) || this.recovering.has(id)) {
       return this.sliceEventTail((await this.get(id)).events, limit);
     }
 
@@ -1325,13 +1325,18 @@ export class ThreadRegistry {
     const existing = this.live.get(id);
 
     if (existing) {
-      if (
+      const current =
         existing.fresh ||
         existing.session?.running ||
         existing.writing ||
         (!existing.missesTurn &&
-          existing.version === (await this.deps.store.threadVersion(id)))
-      ) {
+          existing.version === (await this.deps.store.threadVersion(id)));
+
+      // A recovery began or finished while the version was read.
+      if (this.recovering.has(id) || this.live.get(id) !== existing)
+        return this.get(id);
+
+      if (current) {
         // Map order is recency order: move it to the end.
         this.live.delete(id);
         this.live.set(id, existing);
