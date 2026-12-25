@@ -567,14 +567,16 @@ export function createRemoteStorage(
   const invalidateThreadReadCache = (threadId: string) => {
     const threadNeedle = JSON.stringify(threadId);
 
-    for (const key of cache.keys()) {
-      if (
-        key.startsWith('threadLog.ids:') ||
-        (key.startsWith('threadLog.') && key.includes(threadNeedle))
-      ) {
-        cache.delete(key);
+    // Reads in flight too, so a later one doesn't join them.
+    for (const reads of [cache, inflight])
+      for (const key of reads.keys()) {
+        if (
+          key.startsWith('threadLog.ids:') ||
+          (key.startsWith('threadLog.') && key.includes(threadNeedle))
+        ) {
+          reads.delete(key);
+        }
       }
-    }
   };
 
   const invalidateCache: RemoteStorage['invalidateCache'] = (scope = 'all') => {
@@ -1047,13 +1049,25 @@ export function createRemoteStorage(
           version: number;
           size: number;
         }>('threadLog.readEventsWithMeta', false, id),
-      acquireLease: (id, owner, ttlMs, now) =>
-        call<boolean>('threadLog.acquireLease', id, owner, ttlMs, now),
+      // Without `now`: leases go by the server's clock, and a missing one would arrive as null, which it reads as 1970.
+      acquireLease: async (id, owner, ttlMs) => {
+        const acquired = await call<boolean>(
+          'threadLog.acquireLease',
+          id,
+          owner,
+          ttlMs,
+        );
+
+        // The last holder may have saved the thread since it was read.
+        cacheGen++;
+        invalidateThreadReadCache(id);
+
+        return acquired;
+      },
       releaseLease: async (id, owner) => {
         await call('threadLog.releaseLease', id, owner);
       },
-      leaseOwner: (id, now) =>
-        call<string | null>('threadLog.leaseOwner', id, now),
+      leaseOwner: id => call<string | null>('threadLog.leaseOwner', id),
       search: options =>
         readCall<ThreadSearchHit[]>('threadLog.search', false, options),
       backfillSearchText: batchSize =>
