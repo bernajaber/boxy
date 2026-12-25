@@ -1326,6 +1326,9 @@ export class AppContext {
     let session;
 
     try {
+      // Before the lease: a turn that was cut off is only recovered while no host holds the thread, this one included.
+      await this.threads.events(threadId);
+
       const acquired = await this.store.acquireThreadLease(
         threadId,
         TURN_LEASE_TTL_MS,
