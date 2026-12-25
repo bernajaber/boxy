@@ -8,7 +8,7 @@ import type {CliOptions} from '../args.ts';
 import {unattendedAnswer} from '../host/cards.ts';
 import {ensureProject} from '../host/project.ts';
 import {modelForRun} from '../host/run-model.ts';
-import {cancelTurn, followTurn} from '../host/turn.ts';
+import {cancelTurn, followTurn, type TurnFinished} from '../host/turn.ts';
 import {type CliResult, createOutputWriter} from '../output.ts';
 import {writeArtifacts} from '../run-artifacts.ts';
 
@@ -82,7 +82,12 @@ export async function runPrint(
     if (io.signal?.aborted) stop();
     else io.signal?.addEventListener('abort', stop, {once: true});
 
-    const finished = await turn.done;
+    const finished: Pick<TurnFinished, 'status'> & Partial<TurnFinished> =
+      await turn.done.catch((err: Error) => ({
+        status: 'failed',
+        error: err.message,
+      }));
+
     const recorded = calls.slice();
     const spend = latestSpend;
     const {artifacts, errors} = await writeArtifacts(

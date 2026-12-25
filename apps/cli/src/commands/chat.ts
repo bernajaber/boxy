@@ -9,7 +9,12 @@ import {askCard} from '../host/cards.ts';
 import type {Note} from '../host/notify.ts';
 import {remoteSignInHint} from '../host/oauth.ts';
 import {ensureProject} from '../host/project.ts';
-import {type CardEvent, cancelTurn, followTurn} from '../host/turn.ts';
+import {
+  type CardEvent,
+  cancelTurn,
+  followTurn,
+  HOST_LOST,
+} from '../host/turn.ts';
 import {createRenderer, lastTurns} from '../render.ts';
 
 export interface ChatIo {
@@ -78,6 +83,8 @@ export async function chat(
   }
 
   let closed = false;
+  let lost = false;
+  let over = false;
   let running: {cancel(): void} | undefined;
   let question: AbortController | undefined;
   let interrupted = false;
@@ -85,6 +92,14 @@ export async function chat(
   rl.on('close', () => {
     closed = true;
     question?.abort();
+  });
+
+  void client.closed.then(() => {
+    if (over) return;
+    lost = true;
+    render.breakLine();
+    write(`Error: ${HOST_LOST}\n`);
+    rl.close();
   });
 
   // The first Ctrl-C stops the agent (or clears the prompt); a second one quits.
@@ -273,14 +288,16 @@ export async function chat(
         else if (text === '/memory') await reviewMemory();
         else await send(text);
       } catch (err) {
+        if (lost) break;
         render.breakLine();
         write(`Error: ${err instanceof Error ? err.message : String(err)}\n`);
       }
     }
   } finally {
+    over = true;
     offMcp();
     rl.close();
   }
 
-  return 0;
+  return lost ? 1 : 0;
 }
