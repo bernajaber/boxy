@@ -18,6 +18,7 @@ import {editFile} from '../../src/control/capabilities/tools/edit-file.ts';
 import {listFiles} from '../../src/control/capabilities/tools/list-files.ts';
 import {readFile} from '../../src/control/capabilities/tools/read-file.ts';
 import {incompleteNote} from '../../src/control/capabilities/tools/ripgrep.ts';
+import {runScriptTool} from '../../src/control/capabilities/tools/run-script.ts';
 import {search} from '../../src/control/capabilities/tools/search.ts';
 import {writeFile} from '../../src/control/capabilities/tools/write-file.ts';
 import {Session} from '../../src/control/loop/session.ts';
@@ -237,6 +238,29 @@ test('fs.list gives a script every file', async t => {
   assert.deepEqual(result, [700, 700]);
 });
 
+test('the shown part of a long fs.list ends with how many files it leaves out', async t => {
+  const {dir, sandbox} = workspace(t);
+  for (let i = 100; i < 400; i++) writeFileSync(path.join(dir, `f${i}.ts`), '');
+
+  // Every step shows part of its list, until the room for all of them is used up.
+  const res = await runScriptTool().run(
+    {
+      title: 'list',
+      code: 'for (let i = 0; i < 9; i++) await fs.list();',
+    },
+    {...toolCtx(sandbox), authorizeTool: async () => ({})},
+  );
+
+  const outputs = res.meta!.scriptSteps!.flatMap(step => step.output ?? []);
+  assert.ok(outputs.length > 1);
+
+  for (const output of outputs) {
+    const lines = output.split('\n');
+    const note = lines.pop();
+    assert.equal(note, `[${300 - lines.length} more files not shown]`);
+  }
+});
+
 test('fs.list gives a script paths it can read', async t => {
   const {dir, sandbox} = workspace(t);
   mkdirSync(path.join(dir, 'app', 'app'), {recursive: true});
@@ -343,6 +367,30 @@ test('failed edits of a background script that is stopped reach the model', asyn
   assert.equal(parsed.failedEdits?.[0].path, 'a.txt');
 });
 
+test('failed edits reach the model when time runs out while a background script is being stopped', async t => {
+  const {dir, sandbox} = workspace(t);
+  writeFileSync(path.join(dir, 'a.txt'), 'text');
+
+  const [started, timedOut] = await runScripts(
+    sandbox,
+    {
+      background: true,
+      code: `${FAILED} state.failed = true; await new Promise(() => {});`,
+    },
+    {
+      timeout_ms: 1000,
+      code: `while (!state.failed) await new Promise(resolve => setTimeout(resolve, 1));
+      const [{id}] = bg.list();
+      await bg.stop(id);`,
+    },
+  );
+
+  t.after(() => rmSync(JSON.parse(started!.output).logFile, {force: true}));
+  const parsed = JSON.parse(timedOut!.output);
+  assert.equal(parsed.timedOut, true);
+  assert.equal(parsed.failedEdits?.[0].path, 'a.txt');
+});
+
 test('failed edits of a script that times out or throws reach the model', async t => {
   const {dir, sandbox} = workspace(t);
   writeFileSync(path.join(dir, 'a.txt'), 'text');
@@ -409,6 +457,21 @@ test(
     assert.match(listed.output, new RegExp(`^${note}a\\.txt$`));
     const nothing = await listFiles.run({glob: '*.md'}, ctx);
     assert.match(nothing.output, new RegExp(`^${note}\\(no files\\)$`));
+  },
+);
+
+test(
+  'a folder that itself cannot be read is named',
+  {skip: noPermissions},
+  async t => {
+    const {dir, sandbox} = workspace(t);
+    const locked = path.join(dir, 'locked');
+    mkdirSync(locked);
+    // It can be entered but not listed.
+    chmodSync(locked, 0o111);
+    const {output} = await listFiles.run({path: 'locked'}, toolCtx(sandbox));
+    chmodSync(locked, 0o700);
+    assert.match(output, /Not covered: \.\/: Permission denied/);
   },
 );
 

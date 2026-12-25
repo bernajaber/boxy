@@ -141,7 +141,8 @@ export function FileTree({
   className?: string;
 }) {
   const lines = output.split('\n').map(l => l.trim());
-  const isNote = (l: string) => l.startsWith('[') && l.endsWith(']');
+  // Older threads hold notes that were cut short.
+  const isNote = (l: string) => /^\[.*[\]…]$/.test(l);
   const paths = lines.filter(l => l && !isNote(l) && l !== '(no files)');
   const notes = lines.filter(isNote).map(l => (
     <p key={l} className={NOTE}>
