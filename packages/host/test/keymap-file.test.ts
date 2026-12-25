@@ -262,8 +262,11 @@ test('opening the keymap makes a starter and its schema, never writes over it, a
   assert.deepEqual(shown, [file]);
 
   const change = new Promise<void>(resolve => (saved = resolve));
-  writeFileSync(file, '{"unmap": ["H"]}');
-  await change;
+  // Saved again until it's seen: a watch just made can miss the first save on macOS.
+  const save = () => writeFileSync(file, '{"unmap": ["H"]}');
+  save();
+  const again = setInterval(save, 200);
+  await change.finally(() => clearInterval(again));
   assert.deepEqual((await handlers.keymap()).ops, [{op: 'unmap', keys: 'H'}]);
 
   // Thrown away, it's no keys again, and stays gone until it's opened.
