@@ -30,7 +30,7 @@ const subscribe = (l: () => void) => {
  */
 export function useThreadComments(
   threadId: string | null,
-  revision: string | undefined,
+  revision: string,
 ): CommentThread[] {
   useEffect(() => {
     if (!threadId) return;

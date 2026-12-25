@@ -168,6 +168,17 @@
   user-select: text;
   -webkit-user-select: text;
 }
+/* Monaco hides a card outside the drawn part of the diff. It's kept laid out there, unseen, so its height is known
+   before the page scrolls to it and it can still take the focus. */
+.review-diff .monaco-editor .editor-scrollable {
+  container-type: inline-size;
+}
+.review-diff .monaco-editor .review-zone:not([monaco-visible-view-zone]) {
+  display: block !important;
+  width: 100cqw !important;
+  opacity: 0;
+  pointer-events: none;
+}
 .review-diff .monaco-editor .view-lines.line-delete ::selection {
   background: var(--color-selection);
 }
