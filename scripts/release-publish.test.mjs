@@ -44,6 +44,8 @@ async function fixture(t, target = 'desktop', previous = legacyRepository) {
   write(names.zip, 'archive');
   write(names.map, 'map');
   write(names.linux, 'app');
+  write(names.win, 'nsis');
+  write(names.winMap, 'winmap');
 
   function manifest(files) {
     return stringify({
@@ -60,6 +62,7 @@ async function fixture(t, target = 'desktop', previous = legacyRepository) {
 
   write(names.macFeed, manifest([names.zip, names.dmg]));
   write(names.linuxFeed, manifest([names.linux]));
+  write(names.winFeed, manifest([names.win]));
   const hashes = await stagedHashes(dir, version);
   await verifyMetadata(version, hashes, read);
   const plan = {
@@ -257,7 +260,7 @@ test('a nightly stages, promotes and verifies the same native build in one run',
   const draft = await run('build');
   assert.equal(draft.draft, true);
   assert.equal(data.ref, null);
-  assert.equal(draft.assets.length, 11);
+  assert.equal(draft.assets.length, Object.keys(names).length);
   const writes = data.writes.length;
   const release = await run('promote');
   assert.equal(release.id, draft.id);
@@ -270,7 +273,7 @@ test('a nightly stages, promotes and verifies the same native build in one run',
 test('private draft → approval → public downloads uses identical bytes, no republish or public credentials', async t => {
   const {run, data, request, token} = await fixture(t);
   const draft = await run('build');
-  assert.equal(draft.assets.length, 11);
+  assert.equal(draft.assets.length, Object.keys(names).length);
   assert.equal(draft.draft, true);
   assert.equal(data.ref, null);
   assert.equal((await run('publish')).draft, true);
@@ -308,7 +311,7 @@ test('recover resumes a partial draft after an interrupted upload, never overwri
   await assert.rejects(run('publish'), /Missing release assets/);
   data.failUpload = null;
   await run('recover');
-  assert.equal(data.files.size, 11);
+  assert.equal(data.files.size, Object.keys(names).length);
   assert.equal(data.release.draft, true);
 });
 
@@ -348,8 +351,8 @@ test('only recovery can replace an empty starter left after a failed upload', as
 
   await run('recover');
   assert.equal(data.writes[before], '/releases/assets/500');
-  assert.equal(data.files.size, 11);
-  assert.equal(data.release.assets.length, 11);
+  assert.equal(data.files.size, Object.keys(names).length);
+  assert.equal(data.release.assets.length, Object.keys(names).length);
   assert(data.release.assets.every(a => a.state === 'uploaded'));
   const after = data.writes.length;
   await run('recover');

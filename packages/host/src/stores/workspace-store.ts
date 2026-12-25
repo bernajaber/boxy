@@ -381,6 +381,10 @@ export class WorkspaceStore {
     this.projectRepo.moveWorktreesToGroup(projectId, groupId, worktreeIds);
   }
 
+  reorderWorkspaceGroups(projectId: string, groupIds: readonly string[]): void {
+    this.projectRepo.reorderWorkspaceGroups(projectId, groupIds);
+  }
+
   /** Deletes a named project; its threads and worktrees go back to No project. */
   deleteWorkspaceGroup(projectId: string, groupId: string): void {
     const threads = this.threadIndex.inProject(projectId);

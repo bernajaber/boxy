@@ -7,6 +7,7 @@ mock.module('electron', {
     screen: {},
     BrowserWindow: class {},
     shell: {openExternal: async () => {}, openPath: async () => ''},
+    nativeTheme: {shouldUseDarkColors: false, on: () => {}, off: () => {}},
   },
 });
 

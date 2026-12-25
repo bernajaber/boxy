@@ -1,13 +1,58 @@
 import type {SourceInput} from '@n8n-werk/protocol/host-api/inputs';
 import type {Source, SourceKind} from '@n8n-werk/protocol/host-api/types';
+import {useEffect, useState} from 'react';
 
 import {local} from '@/lib/host';
 
+import type {WslDistroOption} from './wsl-picker-pure';
+
+export type {WslDistroOption};
+
 interface AddableKind {
+  key?: string;
   kind: SourceKind;
   label: string;
   /** Returns nothing when the user cancels. Absent for repos, which are typed in as a URL instead. */
   pick?: () => Promise<SourceInput[]>;
+}
+
+let cachedWslDistros: WslDistroOption[] | null = null;
+
+/** Discovers installed WSL 2 distros once on Windows; returns an empty list on macOS/Linux or remote hosts. */
+export function useWslDistros(): WslDistroOption[] {
+  const [distros, setDistros] = useState<WslDistroOption[]>(
+    cachedWslDistros ?? [],
+  );
+
+  useEffect(() => {
+    if (cachedWslDistros !== null) return;
+
+    if (window.n8nWerk?.platform !== 'win32') {
+      cachedWslDistros = [];
+
+      return;
+    }
+
+    const api = local();
+    if (!api?.wslDistros) return;
+
+    let cancelled = false;
+    void api
+      .wslDistros()
+      .then(list => {
+        cachedWslDistros = list;
+        if (!cancelled) setDistros(list);
+      })
+      .catch(() => {
+        cachedWslDistros = [];
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  return distros;
 }
 
 /** A repo source from a typed URL (https or ssh), or null when it doesn't look like one. */
@@ -22,18 +67,31 @@ export function repoInput(text: string): SourceInput | null {
  * What the "Add" menu offers, one entry per kind. Folders are picked with the host machine's own dialog, so a remote
  * host offers only repos, which are cloned into cloud sandboxes; a local host offers only folders.
  */
-export function addableKinds(): AddableKind[] {
+export function addableKinds(
+  wslDistros: readonly WslDistroOption[] = [],
+): AddableKind[] {
   const repo: AddableKind = {kind: 'repo', label: 'Git repository…'};
   const api = local();
   if (!api) return [repo];
 
   return [
     {
+      key: 'folder',
       kind: 'folder',
       label: 'Folder…',
       pick: async () =>
         (await api.pickFolders()).map(path => ({kind: 'folder', path})),
     },
+    ...wslDistros.map((d): AddableKind => ({
+      key: `wsl:${d.name}`,
+      kind: 'folder',
+      label: `WSL: ${d.name}…`,
+      pick: async () =>
+        (await api.pickFolders(d.rootPath)).map(path => ({
+          kind: 'folder',
+          path,
+        })),
+    })),
   ];
 }
 

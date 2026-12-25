@@ -2,6 +2,8 @@ import type {ModFile} from '@n8n-werk/protocol/host-api/mods';
 import {CheckIcon, CopyIcon} from 'lucide-react';
 import {useRef, useState} from 'react';
 
+import {CodeBlock} from '@/components/code-block';
+import {languageFor} from '@/components/code-languages';
 import {cn} from '@/lib/utils';
 
 export function ModCodeViewer({
@@ -110,15 +112,16 @@ export function ModCodeViewer({
           )}
         </button>
       </div>
-      <pre
-        role="region"
-        // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable code region must be keyboard-focusable (WCAG / axe scrollable-region-focusable)
-        tabIndex={0}
-        aria-label={`${current.name} source code`}
-        className="max-h-[420px] overflow-auto p-3 type-code text-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring"
-      >
-        <code>{current.content}</code>
-      </pre>
+      <CodeBlock
+        code={current.content}
+        language={languageFor(current.name)}
+        className="max-h-[420px] rounded-none border-0 bg-transparent p-3 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring"
+        preProps={{
+          role: 'region',
+          tabIndex: 0,
+          'aria-label': `${current.name} source code`,
+        }}
+      />
     </div>
   );
 }

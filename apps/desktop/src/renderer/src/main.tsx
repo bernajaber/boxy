@@ -11,6 +11,7 @@ import {showScrollbarsWhileScrolling} from '@/lib/scrollbars';
 import {telemetry, TelemetrySync} from '@/lib/telemetry';
 import {loadTerminalDefaults} from '@/lib/terminal-defaults';
 import {applyTheme} from '@/lib/theme';
+import {installTitleBarOverlaySync} from '@/lib/titlebar-overlay';
 import {loadViewState} from '@/lib/view-state';
 
 import {App} from './app/app';
@@ -48,6 +49,7 @@ local()?.onFrameEscape(() => {
 
 applyAccessibility();
 applyTheme();
+installTitleBarOverlaySync();
 applyIconTheme();
 showScrollbarsWhileScrolling();
 // Pre-warm local terminal appearance in the background so the first terminal tab opens immediately.
@@ -59,7 +61,7 @@ const root = document.getElementById('root')!;
 
 if ((window.n8nWerk ?? window.n8nLoop)?.movingData) {
   root.innerHTML =
-    '<div style="height:100vh;display:grid;place-items:center;font:13px system-ui;color:GrayText;background:Canvas;color-scheme:light dark">Moving your data into the new storage. This takes a few seconds, once.</div>';
+    '<div style="height:100vh;display:grid;place-items:center;font:13px system-ui;color:GrayText;background:Canvas;color-scheme:light dark;-webkit-app-region:drag">Moving your data into the new storage. This takes a few seconds, once.</div>';
 }
 
 let startupError: Error | null = null;

@@ -1,0 +1,50 @@
+name: Build Windows Installer
+description: Package, verify and upload the Windows x64 NSIS desktop release assets.
+inputs:
+  retention-days:
+    description: Keep release builds long enough for approval and recovery.
+    default: '2'
+  upload:
+    description: Upload the built NSIS installer, blockmap and updater manifest as a workflow artifact.
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - name: Cache Electron and electron-builder downloads
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/AppData/Local/electron/Cache
+          ~/AppData/Local/electron-builder/Cache
+        key: electron-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+        restore-keys: |
+          electron-${{ runner.os }}-
+    - name: Run native Windows unit tests (host platform/WSL/ports, sandbox, desktop)
+      shell: bash
+      run: |
+        node --import tsx --test packages/host/test/platform.test.ts packages/host/test/wsl.test.ts packages/host/test/ports-handlers.test.ts packages/sandbox/test/windows-compat.test.ts
+        pnpm --filter @n8n-werk/desktop test
+    - name: Build Windows NSIS installer and verify updater metadata
+      shell: bash
+      env:
+        N8N_WERK_RELEASE_BUILD: '1'
+        NODE_OPTIONS: --max-old-space-size=5120
+      run: |
+        pnpm --filter @n8n-werk/desktop dist:win
+        node scripts/release-win.mjs
+    - name: Install silently, launch twice and verify Postgres persistence and terminal
+      shell: bash
+      run: |
+        installers=(apps/desktop/dist/*-setup.exe)
+        node scripts/smoke-win.mjs "${installers[0]}"
+    - if: inputs.upload == 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: desktop-win
+        path: |
+          apps/desktop/dist/*-setup.exe
+          apps/desktop/dist/*-setup.exe.blockmap
+          apps/desktop/dist/latest.yml
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: ${{ inputs.retention-days }}

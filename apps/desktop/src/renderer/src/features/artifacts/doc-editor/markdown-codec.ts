@@ -5,6 +5,103 @@ interface Mark {
   attrs?: Record<string, unknown>;
 }
 
+export type TableAlign = 'left' | 'center' | 'right' | null;
+
+export interface MarkdownSourceBlock {
+  /** Exact raw Markdown slice of this top-level block from the original document. */
+  raw: string;
+  /** Exact newline/whitespace separator between this block and the next original block. */
+  separatorAfter: string;
+  /** Canonical serialized form (`serializeBlock(node)`) of this block when parsed. */
+  canonical: string;
+}
+
+export interface MarkdownDocumentSource {
+  /** Original line ending style. */
+  eol: '\n' | '\r\n';
+  /** Leading blank lines / whitespace before the first block. */
+  leading: string;
+  /** Trailing whitespace / newlines after the last block. */
+  trailing: string;
+  /** Top-level blocks in order, matching `doc.content` 1:1. */
+  blocks: MarkdownSourceBlock[];
+}
+
+export interface ParsedMarkdownDocument {
+  doc: JSONContent;
+  source: MarkdownDocumentSource;
+}
+
+/**
+ * Parse the `(url "title")` target of a Markdown link or image starting at `(`,
+ * supporting balanced parentheses inside the URL (e.g. Wikipedia links).
+ */
+function parseLinkTarget(
+  input: string,
+  openParenIdx: number,
+): {url: string; title: string | null; end: number} | null {
+  if (input[openParenIdx] !== '(') return null;
+  let i = openParenIdx + 1;
+  while (i < input.length && (input[i] === ' ' || input[i] === '\t')) i++;
+
+  let url = '';
+  let depth = 0;
+
+  while (i < input.length) {
+    const ch = input[i]!;
+
+    if (ch === '\\' && i + 1 < input.length) {
+      url += input[i + 1]!;
+      i += 2;
+      continue;
+    }
+
+    if (ch === '(') {
+      depth++;
+      url += ch;
+      i++;
+      continue;
+    }
+
+    if (ch === ')') {
+      if (depth === 0) break;
+      depth--;
+      url += ch;
+      i++;
+      continue;
+    }
+
+    if (/\s/.test(ch)) break;
+    url += ch;
+    i++;
+  }
+
+  if (!url) return null;
+
+  while (i < input.length && (input[i] === ' ' || input[i] === '\t')) i++;
+
+  let title: string | null = null;
+
+  if (input[i] === '"') {
+    i++;
+    const titleStart = i;
+
+    while (i < input.length && input[i] !== '"') {
+      if (input[i] === '\\' && i + 1 < input.length) i += 2;
+      else i++;
+    }
+
+    if (input[i] !== '"') return null;
+    title = input.slice(titleStart, i);
+    i++;
+    while (i < input.length && (input[i] === ' ' || input[i] === '\t')) i++;
+  }
+
+  if (input[i] !== ')') return null;
+
+  return {url, title, end: i + 1};
+}
+
 /** Parse inline Markdown into Tiptap text/hardBreak/image nodes with marks. */
 export function parseInlineMarkdown(input: string): JSONContent[] {
   const nodes: JSONContent[] = [];
@@ -117,7 +214,17 @@ export function parseInlineMarkdown(input: string): JSONContent[] {
         const end = input.indexOf(ticks, i + ticks.length);
 
         if (end !== -1) {
-          const code = input.slice(i + ticks.length, end);
+          let code = input.slice(i + ticks.length, end);
+
+          if (
+            code.length >= 2 &&
+            code.startsWith(' ') &&
+            code.endsWith(' ') &&
+            code.trim().length > 0
+          ) {
+            code = code.slice(1, -1);
+          }
+
           pushText(code, [{type: 'code'}]);
           i = end + ticks.length;
           continue;
@@ -127,48 +234,52 @@ export function parseInlineMarkdown(input: string): JSONContent[] {
 
     // Inline image ![alt](src "title")
     if (input[i] === '!' && input[i + 1] === '[') {
-      const img = /^!\[([^\]]*)\]\(([^\s)]+)(?:\s+"([^"]*)")?\)/.exec(
-        input.slice(i),
-      );
+      const closeBracket = input.indexOf(']', i + 2);
 
-      if (img) {
-        nodes.push({
-          type: 'image',
-          attrs: {
-            src: img[2]!,
-            alt: img[1] ?? '',
-            title: img[3] ?? null,
-          },
-        });
+      if (closeBracket !== -1 && input[closeBracket + 1] === '(') {
+        const target = parseLinkTarget(input, closeBracket + 1);
 
-        i += img[0].length;
-        continue;
+        if (target) {
+          nodes.push({
+            type: 'inlineImage',
+            attrs: {
+              src: target.url,
+              alt: input.slice(i + 2, closeBracket),
+              title: target.title,
+            },
+          });
+
+          i = target.end;
+          continue;
+        }
       }
     }
 
     // Link [text](href "title")
     if (input[i] === '[') {
-      const link = /^\[([^\]]+)\]\(([^\s)]+)(?:\s+"([^"]*)")?\)/.exec(
-        input.slice(i),
-      );
+      const closeBracket = input.indexOf(']', i + 1);
 
-      if (link) {
-        const inner = parseInlineMarkdown(link[1]!);
-        const href = link[2]!;
+      if (closeBracket > i + 1 && input[closeBracket + 1] === '(') {
+        const target = parseLinkTarget(input, closeBracket + 1);
 
-        for (const child of inner) {
-          if (child.type === 'text') {
-            pushText(child.text ?? '', [
-              ...(child.marks ?? []),
-              {type: 'link', attrs: {href}},
-            ]);
-          } else {
-            nodes.push(child);
+        if (target) {
+          const inner = parseInlineMarkdown(input.slice(i + 1, closeBracket));
+          const href = target.url;
+
+          for (const child of inner) {
+            if (child.type === 'text') {
+              pushText(child.text ?? '', [
+                ...(child.marks ?? []),
+                {type: 'link', attrs: {href}},
+              ]);
+            } else {
+              nodes.push(child);
+            }
           }
-        }
 
-        i += link[0].length;
-        continue;
+          i = target.end;
+          continue;
+        }
       }
     }
 
@@ -246,16 +357,54 @@ export function parseInlineMarkdown(input: string): JSONContent[] {
       }
     }
 
-    // Italic *text* (not followed by space)
+    // Italic *text* (not part of a ** run and not hugging whitespace)
     if (
       input[i] === '*' &&
+      input[i - 1] !== '*' &&
       input[i + 1] &&
       input[i + 1] !== ' ' &&
       input[i + 1] !== '*'
     ) {
       const end = input.indexOf('*', i + 1);
 
-      if (end !== -1 && end > i + 1 && input[end - 1] !== ' ') {
+      if (end !== -1 && end > i + 1 && !/\s/.test(input[end - 1]!)) {
+        const inner = parseInlineMarkdown(input.slice(i + 1, end));
+
+        for (const child of inner) {
+          if (child.type === 'text') {
+            pushText(child.text ?? '', [
+              ...(child.marks ?? []),
+              {type: 'italic'},
+            ]);
+          } else {
+            nodes.push(child);
+          }
+        }
+
+        i = end + 1;
+        continue;
+      }
+    }
+
+    // Italic _text_ (word-boundary only, so snake_case stays plain text)
+    if (
+      input[i] === '_' &&
+      input[i + 1] &&
+      !/\s/.test(input[i + 1]!) &&
+      input[i + 1] !== '_' &&
+      (i === 0 || !/[A-Za-z0-9]/.test(input[i - 1]!))
+    ) {
+      let end = input.indexOf('_', i + 1);
+
+      while (
+        end !== -1 &&
+        (/\s/.test(input[end - 1]!) ||
+          (end + 1 < input.length && /[A-Za-z0-9]/.test(input[end + 1]!)))
+      ) {
+        end = input.indexOf('_', end + 1);
+      }
+
+      if (end !== -1 && end > i + 1) {
         const inner = parseInlineMarkdown(input.slice(i + 1, end));
 
         for (const child of inner) {
@@ -294,7 +443,19 @@ function isTableSeparator(line: string): boolean {
   if (!trimmed.includes('|') && !trimmed.includes('-')) return false;
   const cells = splitTableRow(trimmed);
 
-  return cells.length > 0 && cells.every(c => /^:?-{3,}:?$/.test(c));
+  return cells.length > 0 && cells.every(c => /^:?-+:?$/.test(c));
+}
+
+function parseTableAlignments(separatorLine: string): TableAlign[] {
+  return splitTableRow(separatorLine.trim()).map(cell => {
+    const left = cell.startsWith(':');
+    const right = cell.endsWith(':');
+    if (left && right) return 'center';
+    if (right) return 'right';
+    if (left) return 'left';
+
+    return null;
+  });
 }
 
 function splitTableRow(line: string): string[] {
@@ -321,11 +482,42 @@ function splitTableRow(line: string): string[] {
   return cells;
 }
 
+function lineIndent(line: string): number {
+  let width = 0;
+
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === ' ') width++;
+    else if (line[i] === '\t') width += 2;
+    else break;
+  }
+
+  return width;
+}
+
+function stripIndent(line: string, maxCols: number): string {
+  let cols = 0;
+  let i = 0;
+
+  while (i < line.length && cols < maxCols) {
+    if (line[i] === ' ') {
+      cols++;
+      i++;
+    } else if (line[i] === '\t') {
+      cols += 2;
+      i++;
+    } else {
+      break;
+    }
+  }
+
+  return line.slice(i);
+}
+
 function isBlockStart(line: string, nextLine?: string): boolean {
   const t = line.trim();
   if (!t) return true;
   if (/^#{1,6}\s/.test(t)) return true;
-  if (/^```|^~~~/.test(t)) return true;
+  if (/^(?:`{3,}[^`]*|~{3,}.*)$/.test(t)) return true;
   if (/^>\s?/.test(t)) return true;
   if (/^[-*+]\s+/.test(t)) return true;
   if (/^\d+\.\s+/.test(t)) return true;
@@ -343,109 +535,228 @@ function isBlockStart(line: string, nextLine?: string): boolean {
   return false;
 }
 
-interface ListEntry {
+interface ListMarker {
   indent: number;
+  contentIndent: number;
   kind: 'bullet' | 'ordered' | 'task';
   checked?: boolean;
+  start?: number;
   text: string;
 }
 
-function parseListLine(line: string): ListEntry | null {
-  const indent = line.match(/^(\s*)/)?.[1]?.replace(/\t/g, '  ').length ?? 0;
+function parseListLine(line: string): ListMarker | null {
+  const indent = lineIndent(line);
   const rest = line.slice(line.match(/^\s*/)?.[0]?.length ?? 0);
 
-  const task = /^[-*+]\s+\[([ xX])\]\s*(.*)$/.exec(rest);
+  const task = /^([-*+]\s+)\[([ xX])\]\s*(.*)$/.exec(rest);
 
   if (task) {
     return {
       indent,
+      contentIndent: indent + task[1]!.length,
       kind: 'task',
-      checked: task[1]!.toLowerCase() === 'x',
-      text: task[2] ?? '',
+      checked: task[2]!.toLowerCase() === 'x',
+      text: task[3] ?? '',
     };
   }
 
-  const bullet = /^[-*+]\s+(.*)$/.exec(rest);
+  const bullet = /^([-*+]\s+)(.*)$/.exec(rest);
 
   if (bullet) {
-    return {indent, kind: 'bullet', text: bullet[1] ?? ''};
+    return {
+      indent,
+      contentIndent: indent + bullet[1]!.length,
+      kind: 'bullet',
+      text: bullet[2] ?? '',
+    };
   }
 
-  const ordered = /^\d+\.\s+(.*)$/.exec(rest);
+  const ordered = /^((\d+)\.\s+)(.*)$/.exec(rest);
 
   if (ordered) {
-    return {indent, kind: 'ordered', text: ordered[1] ?? ''};
+    return {
+      indent,
+      contentIndent: indent + ordered[1]!.length,
+      kind: 'ordered',
+      start: Number(ordered[2]),
+      text: ordered[3] ?? '',
+    };
   }
 
   return null;
 }
 
-function buildListNodes(entries: ListEntry[]): JSONContent[] {
-  const root: JSONContent[] = [];
-
-  const listTypeFor = (k: ListEntry['kind']) =>
-    k === 'task' ? 'taskList' : k === 'ordered' ? 'orderedList' : 'bulletList';
-
-  const makeItem = (e: ListEntry): JSONContent =>
-    e.kind === 'task'
-      ? {
-          type: 'taskItem',
-          attrs: {checked: !!e.checked},
-          content: [paragraphOf(e.text)],
-        }
-      : {
-          type: 'listItem',
-          content: [paragraphOf(e.text)],
-        };
-
-  let idx = 0;
-
-  function collect(minIndent: number): JSONContent[] {
-    const out: JSONContent[] = [];
-
-    while (idx < entries.length && entries[idx]!.indent >= minIndent) {
-      const first = entries[idx]!;
-      const levelIndent = first.indent;
-      const kind = first.kind;
-      const items: JSONContent[] = [];
-
-      while (
-        idx < entries.length &&
-        entries[idx]!.indent === levelIndent &&
-        entries[idx]!.kind === kind
-      ) {
-        const entry = entries[idx]!;
-        idx++;
-        const item = makeItem(entry);
-
-        if (idx < entries.length && entries[idx]!.indent > levelIndent) {
-          const nested = collect(entries[idx]!.indent);
-          item.content = [...(item.content ?? []), ...nested];
-        }
-
-        items.push(item);
-      }
-
-      out.push({type: listTypeFor(kind), content: items});
-    }
-
-    return out;
-  }
-
-  root.push(...collect(0));
-
-  return root;
+interface ParsedBlock {
+  node: JSONContent;
+  startLine: number;
+  endLine: number;
 }
 
-/** Parse a Markdown document into Tiptap JSONContent, preserving frontmatter, HTML comments, raw HTML, and GFM tables. */
-export function parseMarkdownToDoc(markdown: string): JSONContent {
-  const normalized = markdown.replace(/\r\n/g, '\n');
-  const lines = normalized.split('\n');
-  const content: JSONContent[] = [];
+function parseListBlock(
+  lines: string[],
+  startIdx: number,
+): {node: JSONContent; endIdx: number} {
+  const first = parseListLine(lines[startIdx]!)!;
+  const baseIndent = first.indent;
+  const kind = first.kind;
+  const listStart = first.start ?? 1;
+  const items: JSONContent[] = [];
+  let i = startIdx;
+
+  while (i < lines.length) {
+    const marker = parseListLine(lines[i]!);
+    if (!marker || marker.indent !== baseIndent || marker.kind !== kind) break;
+
+    const itemLines: string[] = [marker.text];
+    const minContIndent = Math.min(marker.contentIndent, baseIndent + 2);
+    i++;
+
+    // Track open code fences inside this list item so blank lines inside a fenced
+    // code block are always kept as part of the item.
+    let openFence: {marker: string; len: number} | null = null;
+    const firstTrim = marker.text.trim();
+    const firstFence = /^(`{3,})(?=[^`]*$)|^(~{3,})/.exec(firstTrim);
+
+    if (firstFence) {
+      const run = firstFence[1] ?? firstFence[2]!;
+      openFence = {marker: run[0]!, len: run.length};
+    }
+
+    while (i < lines.length) {
+      const curLine = lines[i]!;
+      const curTrim = curLine.trim();
+
+      if (openFence) {
+        const stripped = stripIndent(curLine, marker.contentIndent);
+        itemLines.push(stripped);
+
+        if (
+          curTrim.startsWith(openFence.marker.repeat(openFence.len)) &&
+          curTrim.replaceAll(openFence.marker, '') === ''
+        ) {
+          openFence = null;
+        }
+
+        i++;
+        continue;
+      }
+
+      if (!curTrim) {
+        // Look ahead past blank lines to see if the next non-blank line is still
+        // indented inside this item.
+        let look = i + 1;
+        while (look < lines.length && !lines[look]!.trim()) look++;
+
+        if (look < lines.length && lineIndent(lines[look]!) >= minContIndent) {
+          while (i < look) {
+            itemLines.push('');
+            i++;
+          }
+
+          continue;
+        }
+
+        break;
+      }
+
+      const curIndent = lineIndent(curLine);
+
+      // Next sibling or outer list item ends this item.
+      const nextMarker = parseListLine(curLine);
+      if (nextMarker && curIndent <= baseIndent) break;
+
+      if (curIndent >= minContIndent) {
+        const stripped = stripIndent(curLine, marker.contentIndent);
+        const fenceMatch = /^(`{3,})(?=[^`]*$)|^(~{3,})/.exec(stripped.trim());
+
+        if (fenceMatch) {
+          const run = fenceMatch[1] ?? fenceMatch[2]!;
+          openFence = {
+            marker: run[0]!,
+            len: run.length,
+          };
+        }
+
+        itemLines.push(stripped);
+        i++;
+        continue;
+      }
+
+      // Lazy continuation line for a paragraph inside the item (not a new block start)
+      if (!isBlockStart(curLine, lines[i + 1])) {
+        itemLines.push(curLine);
+        i++;
+        continue;
+      }
+
+      break;
+    }
+
+    const innerBlocks = parseBlocks(itemLines, false).map(b => b.node);
+    const itemContent =
+      innerBlocks.length === 0
+        ? [{type: 'paragraph'}]
+        : innerBlocks[0]!.type === 'paragraph'
+          ? innerBlocks
+          : [{type: 'paragraph'}, ...innerBlocks];
+
+    items.push(
+      kind === 'task'
+        ? {
+            type: 'taskItem',
+            attrs: {checked: !!marker.checked},
+            content: itemContent,
+          }
+        : {
+            type: 'listItem',
+            content: itemContent,
+          },
+    );
+
+    // Check if there's another sibling item after optional blank lines (loose list).
+    let look = i;
+    while (look < lines.length && !lines[look]!.trim()) look++;
+
+    if (look < lines.length) {
+      const nextSibling = parseListLine(lines[look]!);
+
+      if (
+        nextSibling &&
+        nextSibling.indent === baseIndent &&
+        nextSibling.kind === kind
+      ) {
+        i = look;
+        continue;
+      }
+    }
+
+    break;
+  }
+
+  const listType =
+    kind === 'task'
+      ? 'taskList'
+      : kind === 'ordered'
+        ? 'orderedList'
+        : 'bulletList';
+
+  const node: JSONContent =
+    kind === 'ordered' && listStart !== 1
+      ? {type: listType, attrs: {start: listStart}, content: items}
+      : {type: listType, content: items};
+
+  return {node, endIdx: i};
+}
+
+function parseBlocks(
+  lines: string[],
+  allowFrontmatter: boolean,
+): ParsedBlock[] {
+  const blocks: ParsedBlock[] = [];
   let i = 0;
 
   // 1. Optional YAML frontmatter at very start
-  if (lines[0]?.trim() === '---') {
+  if (allowFrontmatter && lines[0]?.trim() === '---') {
     let end = -1;
 
     for (let j = 1; j < lines.length; j++) {
@@ -457,7 +768,12 @@ export function parseMarkdownToDoc(markdown: string): JSONContent {
 
     if (end > 0) {
       const yaml = lines.slice(1, end).join('\n');
-      content.push({type: 'frontmatter', attrs: {content: yaml}});
+      blocks.push({
+        node: {type: 'frontmatter', attrs: {content: yaml}},
+        startLine: 0,
+        endLine: end + 1,
+      });
+
       i = end + 1;
     }
   }
@@ -471,13 +787,18 @@ export function parseMarkdownToDoc(markdown: string): JSONContent {
       continue;
     }
 
-    // Fenced code block
-    const fence = /^(`{3,}|~{3,})([\w+-]*)/.exec(trimmed);
+    const startLine = i;
+
+    // Fenced code block (CommonMark: backtick fence info strings cannot contain backticks)
+    const fence = /^(`{3,})([^`]*)$|^(~{3,})(.*)$/.exec(trimmed);
 
     if (fence) {
-      const marker = fence[1]![0]!;
-      const len = fence[1]!.length;
-      const lang = fence[2] || '';
+      const fenceRun = fence[1] ?? fence[3]!;
+      const fenceInfo = fence[2] ?? fence[4] ?? '';
+      const fenceIndent = lineIndent(line);
+      const marker = fenceRun[0]!;
+      const len = fenceRun.length;
+      const lang = fenceInfo.trim();
       const codeLines: string[] = [];
       i++;
 
@@ -492,15 +813,22 @@ export function parseMarkdownToDoc(markdown: string): JSONContent {
           break;
         }
 
-        codeLines.push(lines[i]!);
+        codeLines.push(
+          fenceIndent > 0 ? stripIndent(lines[i]!, fenceIndent) : lines[i]!,
+        );
+
         i++;
       }
 
       const codeText = codeLines.join('\n');
-      content.push({
-        type: 'codeBlock',
-        attrs: {language: lang || null},
-        content: codeText ? [{type: 'text', text: codeText}] : [],
+      blocks.push({
+        node: {
+          type: 'codeBlock',
+          attrs: {language: lang || null},
+          content: codeText ? [{type: 'text', text: codeText}] : [],
+        },
+        startLine,
+        endLine: i,
       });
 
       continue;
@@ -521,7 +849,12 @@ export function parseMarkdownToDoc(markdown: string): JSONContent {
       i++;
       const joined = commentLines.join('\n').trim();
       const inner = joined.replace(/^<!--\s?/, '').replace(/\s?-->$/, '');
-      content.push({type: 'htmlComment', attrs: {content: inner}});
+      blocks.push({
+        node: {type: 'htmlComment', attrs: {content: inner}},
+        startLine,
+        endLine: i,
+      });
+
       continue;
     }
 
@@ -534,64 +867,105 @@ export function parseMarkdownToDoc(markdown: string): JSONContent {
     if (htmlOpen) {
       const tag = htmlOpen[1]!.toLowerCase();
       const rawLines: string[] = [line];
-      const selfClosing =
-        tag === 'img' ||
-        trimmed.endsWith('/>') ||
-        new RegExp(`</${tag}>\\s*$`, 'i').test(trimmed);
 
-      if (!selfClosing) {
-        while (i + 1 < lines.length) {
+      // First finish the opening tag itself if it spans multiple lines (e.g. <div\n  align="center">)
+      while (
+        !rawLines[rawLines.length - 1]!.includes('>') &&
+        i + 1 < lines.length
+      ) {
+        i++;
+        rawLines.push(lines[i]!);
+      }
+
+      if (tag !== 'img') {
+        const openRe = new RegExp(`<${tag}\\b[^>]*>`, 'gi');
+        const closeRe = new RegExp(`</${tag}\\s*>`, 'gi');
+        const selfCloseRe = new RegExp(`<${tag}\\b[^>]*/>`, 'gi');
+
+        const countDelta = (s: string) => {
+          const opens = (s.match(openRe) ?? []).length;
+          const selfCloses = (s.match(selfCloseRe) ?? []).length;
+          const closes = (s.match(closeRe) ?? []).length;
+
+          return opens - selfCloses - closes;
+        };
+
+        let depth = countDelta(rawLines.join('\n'));
+
+        while (depth > 0 && i + 1 < lines.length) {
           i++;
           rawLines.push(lines[i]!);
-          if (new RegExp(`</${tag}>\\s*$`, 'i').test(lines[i]!.trim())) break;
+          depth += countDelta(lines[i]!);
         }
       }
 
       i++;
-      content.push({type: 'rawHtml', attrs: {content: rawLines.join('\n')}});
+      blocks.push({
+        node: {type: 'rawHtml', attrs: {content: rawLines.join('\n')}},
+        startLine,
+        endLine: i,
+      });
+
       continue;
     }
 
     // Horizontal rule
     if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
-      content.push({type: 'horizontalRule'});
       i++;
+      blocks.push({
+        node: {type: 'horizontalRule'},
+        startLine,
+        endLine: i,
+      });
+
       continue;
     }
 
-    // Headings
-    const heading = /^(#{1,4})\s+(.*)$/.exec(trimmed);
+    // Headings (H1–H6)
+    const heading = /^(#{1,6})\s+(.*)$/.exec(trimmed);
 
     if (heading) {
       const level = heading[1]!.length;
       const inline = parseInlineMarkdown(heading[2]!);
-      content.push({
-        type: 'heading',
-        attrs: {level},
-        content: inline.length > 0 ? inline : undefined,
+      i++;
+      blocks.push({
+        node: {
+          type: 'heading',
+          attrs: {level},
+          content: inline.length > 0 ? inline : undefined,
+        },
+        startLine,
+        endLine: i,
       });
 
-      i++;
       continue;
     }
 
     // Standalone image block
-    const imgBlock = /^!\[([^\]]*)\]\(([^\s)]+)(?:\s+"([^"]*)")?\)$/.exec(
-      trimmed,
-    );
+    if (trimmed.startsWith('![')) {
+      const closeBracket = trimmed.indexOf(']', 2);
 
-    if (imgBlock) {
-      content.push({
-        type: 'image',
-        attrs: {
-          src: imgBlock[2]!,
-          alt: imgBlock[1] ?? '',
-          title: imgBlock[3] ?? null,
-        },
-      });
+      if (closeBracket !== -1 && trimmed[closeBracket + 1] === '(') {
+        const target = parseLinkTarget(trimmed, closeBracket + 1);
 
-      i++;
-      continue;
+        if (target && target.end === trimmed.length) {
+          i++;
+          blocks.push({
+            node: {
+              type: 'image',
+              attrs: {
+                src: target.url,
+                alt: trimmed.slice(2, closeBracket),
+                title: target.title,
+              },
+            },
+            startLine,
+            endLine: i,
+          });
+
+          continue;
+        }
+      }
     }
 
     // GFM Table
@@ -601,12 +975,21 @@ export function parseMarkdownToDoc(markdown: string): JSONContent {
       isTableSeparator(lines[i + 1]!)
     ) {
       const headerCells = splitTableRow(trimmed);
+      const alignments = parseTableAlignments(lines[i + 1]!);
       i += 2; // skip header + separator
+
+      const cellAttrs = (colIdx: number) => {
+        const align = alignments[colIdx] ?? null;
+
+        return align ? {attrs: {textAlign: align}} : {};
+      };
+
       const rows: JSONContent[] = [
         {
           type: 'tableRow',
-          content: headerCells.map(cell => ({
+          content: headerCells.map((cell, colIdx) => ({
             type: 'tableHeader',
+            ...cellAttrs(colIdx),
             content: [paragraphOf(cell)],
           })),
         },
@@ -621,64 +1004,59 @@ export function parseMarkdownToDoc(markdown: string): JSONContent {
         while (rowCells.length < headerCells.length) rowCells.push('');
         rows.push({
           type: 'tableRow',
-          content: rowCells.slice(0, headerCells.length).map(cell => ({
-            type: 'tableCell',
-            content: [paragraphOf(cell)],
-          })),
+          content: rowCells
+            .slice(0, headerCells.length)
+            .map((cell, colIdx) => ({
+              type: 'tableCell',
+              ...cellAttrs(colIdx),
+              content: [paragraphOf(cell)],
+            })),
         });
 
         i++;
       }
 
-      content.push({type: 'table', content: rows});
-      continue;
-    }
-
-    // Blockquote
-    if (/^>\s?/.test(trimmed)) {
-      const qLines: string[] = [];
-
-      while (i < lines.length && /^>\s?/.test(lines[i]!.trim())) {
-        qLines.push(lines[i]!.trim().replace(/^>\s?/, ''));
-        i++;
-      }
-
-      const innerDoc = parseMarkdownToDoc(qLines.join('\n'));
-      content.push({
-        type: 'blockquote',
-        content:
-          innerDoc.content && innerDoc.content.length > 0
-            ? innerDoc.content
-            : [{type: 'paragraph'}],
+      blocks.push({
+        node: {type: 'table', content: rows},
+        startLine,
+        endLine: i,
       });
 
       continue;
     }
 
-    // Lists (bullet, ordered, task, including nested)
-    if (parseListLine(line)) {
-      const entries: ListEntry[] = [];
+    // Blockquote
+    if (/^\s{0,3}>\s?/.test(line)) {
+      const qLines: string[] = [];
 
-      while (i < lines.length) {
-        const entry = parseListLine(lines[i]!);
-
-        if (entry) {
-          entries.push(entry);
-          i++;
-          continue;
-        }
-
-        // Continuation line indented under previous list item
-        if (entries.length > 0 && /^\s{2,}\S/.test(lines[i]!)) {
-          entries[entries.length - 1]!.text += ' ' + lines[i]!.trim();
-          i++;
-          continue;
-        }
-
-        break;
+      while (i < lines.length && /^\s{0,3}>\s?/.test(lines[i]!)) {
+        qLines.push(lines[i]!.replace(/^\s{0,3}>\s?/, ''));
+        i++;
       }
 
-      content.push(...buildListNodes(entries));
+      const innerBlocks = parseBlocks(qLines, false).map(b => b.node);
+      blocks.push({
+        node: {
+          type: 'blockquote',
+          content: innerBlocks.length > 0 ? innerBlocks : [{type: 'paragraph'}],
+        },
+        startLine,
+        endLine: i,
+      });
+
+      continue;
+    }
+
+    // Lists (bullet, ordered, task, including nested & multi-block items)
+    if (parseListLine(line)) {
+      const {node, endIdx} = parseListBlock(lines, i);
+      i = endIdx;
+      blocks.push({
+        node,
+        startLine,
+        endLine: i,
+      });
+
       continue;
     }
 
@@ -701,13 +1079,147 @@ export function parseMarkdownToDoc(markdown: string): JSONContent {
       })
       .join('');
 
-    content.push(paragraphOf(joined));
+    blocks.push({
+      node: paragraphOf(joined),
+      startLine,
+      endLine: i,
+    });
   }
 
+  return blocks;
+}
+
+/**
+ * Parse a Markdown document into Tiptap JSONContent along with per-block source
+ * metadata so untouched blocks keep their exact original Markdown when edited.
+ */
+export function parseMarkdownWithSource(
+  markdown: string,
+): ParsedMarkdownDocument {
+  const eol: '\n' | '\r\n' = markdown.includes('\r\n') ? '\r\n' : '\n';
+  const normalized = markdown.replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  const parsed = parseBlocks(lines, true);
+
+  if (parsed.length === 0) {
+    return {
+      doc: {type: 'doc', content: [{type: 'paragraph'}]},
+      source: {
+        eol,
+        leading: '',
+        trailing: normalized,
+        blocks: [],
+      },
+    };
+  }
+
+  const firstStart = parsed[0]!.startLine;
+  const leading =
+    firstStart > 0 ? `${lines.slice(0, firstStart).join('\n')}\n` : '';
+
+  const lastEnd = parsed[parsed.length - 1]!.endLine;
+  const trailing =
+    lastEnd < lines.length ? `\n${lines.slice(lastEnd).join('\n')}` : '';
+
+  const blocks: MarkdownSourceBlock[] = parsed.map((b, idx) => {
+    const raw = lines.slice(b.startLine, b.endLine).join('\n');
+    let separatorAfter = '\n\n';
+
+    if (idx + 1 < parsed.length) {
+      const nextStart = parsed[idx + 1]!.startLine;
+      const between = lines.slice(b.endLine, nextStart);
+      separatorAfter = between.length > 0 ? `\n${between.join('\n')}\n` : '\n';
+    }
+
+    return {
+      raw,
+      separatorAfter,
+      canonical: blockStructuralKey(b.node),
+    };
+  });
+
   return {
-    type: 'doc',
-    content: content.length > 0 ? content : [{type: 'paragraph'}],
+    doc: {type: 'doc', content: parsed.map(b => b.node)},
+    source: {eol, leading, trailing, blocks},
   };
+}
+
+/** Parse a Markdown document into Tiptap JSONContent, preserving frontmatter, HTML comments, raw HTML, and GFM tables. */
+export function parseMarkdownToDoc(markdown: string): JSONContent {
+  return parseMarkdownWithSource(markdown).doc;
+}
+
+/**
+ * Escape literal Markdown syntax characters inside plain text so that characters
+ * like `*args*`, `~~strike~~`, or `\`code\`` don't turn into formatting on re-parse.
+ */
+function escapeInlineMarkdown(text: string): string {
+  let out = text;
+
+  // Escape backslashes that precede another escapable Markdown character
+  out = out.replace(/\\(?=[\\`*_{}[\]()#+.!~|<>-])/g, '\\\\');
+
+  // Escape backticks
+  out = out.replace(/`/g, '\\`');
+
+  // Escape asterisks adjacent to non-whitespace (leaves `2 * 3 = 6` untouched)
+  out = out.replace(/(?<=\S)\*|\*(?=\S)/g, '\\*');
+
+  // Escape double underscores
+  out = out.replace(/__/g, '\\_\\_');
+
+  // Escape word-boundary single underscores when at least two exist (leaves snake_case & _private untouched)
+  if ((out.match(/(?<!\\)_/g)?.length ?? 0) >= 2) {
+    out = out.replace(
+      /(?<![A-Za-z0-9\\])_(?=[^\s_])|(?<=[^\s_])_(?![A-Za-z0-9])/g,
+      '\\_',
+    );
+  }
+
+  // Escape strikethrough tildes
+  out = out.replace(/~~/g, '\\~\\~');
+
+  // Escape link/image openers that would parse as a Markdown link
+  out = out.replace(/\[(?=[^\]]*\]\()/g, '\\[');
+
+  // Escape inline HTML tags that our parser interprets as marks/breaks
+  out = out.replace(/<(?=\/?(?:br|sub|sup|kbd)(?:\s|\/?>))/gi, '\\<');
+
+  return out;
+}
+
+/**
+ * Escape backslashes and unbalanced parentheses in a Markdown link/image destination
+ * so `parseLinkTarget` always decodes it back to the exact original URL/path.
+ */
+function serializeLinkDest(url: string): string {
+  const balanced = new Set<number>();
+  const stack: number[] = [];
+
+  for (let i = 0; i < url.length; i++) {
+    if (url[i] === '(') {
+      stack.push(i);
+    } else if (url[i] === ')' && stack.length > 0) {
+      balanced.add(stack.pop()!);
+      balanced.add(i);
+    }
+  }
+
+  let out = '';
+
+  for (let i = 0; i < url.length; i++) {
+    const ch = url[i]!;
+
+    if (ch === '\\') {
+      out += '\\\\';
+    } else if ((ch === '(' || ch === ')') && !balanced.has(i)) {
+      out += `\\${ch}`;
+    } else {
+      out += ch;
+    }
+  }
+
+  return out;
 }
 
 /** Serialize inline Tiptap nodes to Markdown. */
@@ -718,9 +1230,9 @@ function serializeInline(nodes?: JSONContent[]): string {
     .map(node => {
       if (node.type === 'hardBreak') return '  \n';
 
-      if (node.type === 'image') {
+      if (node.type === 'image' || node.type === 'inlineImage') {
         const alt = String(node.attrs?.alt ?? '');
-        const src = String(node.attrs?.src ?? '');
+        const src = serializeLinkDest(String(node.attrs?.src ?? ''));
         const title = node.attrs?.title ? ` "${String(node.attrs.title)}"` : '';
 
         return `![${alt}](${src}${title})`;
@@ -745,9 +1257,18 @@ function serializeInline(nodes?: JSONContent[]): string {
       }
 
       if (hasCode) {
-        const fence = out.includes('`') ? '``' : '`';
-        const pad = out.startsWith('`') || out.endsWith('`') ? ' ' : '';
+        const runs = out.match(/`+/g) ?? [];
+        const maxTicks = runs.reduce((m, r) => Math.max(m, r.length), 0);
+        const fence = '`'.repeat(maxTicks + 1);
+        const needsPad =
+          out.startsWith('`') ||
+          out.endsWith('`') ||
+          (out.startsWith(' ') && out.endsWith(' ') && out.trim().length > 0);
+
+        const pad = needsPad ? ' ' : '';
         out = `${fence}${pad}${out}${pad}${fence}`;
+      } else {
+        out = escapeInlineMarkdown(out);
       }
 
       for (const m of marks) {
@@ -760,7 +1281,7 @@ function serializeInline(nodes?: JSONContent[]): string {
         else if (m.type === 'superscript') out = `<sup>${out}</sup>`;
         else if (m.type === 'kbd') out = `<kbd>${out}</kbd>`;
         else if (m.type === 'link') {
-          const href = String(m.attrs?.href ?? '');
+          const href = serializeLinkDest(String(m.attrs?.href ?? ''));
           out = `[${out}](${href})`;
         }
       }
@@ -773,21 +1294,33 @@ function serializeInline(nodes?: JSONContent[]): string {
 function serializeList(node: JSONContent, indent = 0): string {
   const items = node.content ?? [];
   const pad = '  '.repeat(indent);
+  const start =
+    node.type === 'orderedList' ? Number(node.attrs?.start ?? 1) : 1;
+
   const lines: string[] = [];
 
   items.forEach((item, index) => {
     const marker =
       node.type === 'orderedList'
-        ? `${index + 1}. `
+        ? `${start + index}. `
         : node.type === 'taskList'
           ? `- [${item.attrs?.checked ? 'x' : ' '}] `
           : '- ';
+
+    const childIndent =
+      node.type === 'orderedList' ? ' '.repeat(marker.length) : '  ';
 
     const children = item.content ?? [];
     children.forEach((child, cIdx) => {
       if (child.type === 'paragraph') {
         const text = serializeInline(child.content);
-        lines.push(cIdx === 0 ? `${pad}${marker}${text}` : `${pad}  ${text}`);
+
+        if (cIdx === 0) {
+          lines.push(`${pad}${marker}${text}`);
+        } else {
+          lines.push('');
+          lines.push(`${pad}${childIndent}${text}`);
+        }
       } else if (
         child.type === 'bulletList' ||
         child.type === 'orderedList' ||
@@ -798,10 +1331,11 @@ function serializeList(node: JSONContent, indent = 0): string {
         const rendered = serializeBlock(child);
 
         if (rendered) {
+          if (cIdx > 0) lines.push('');
           lines.push(
             rendered
               .split('\n')
-              .map(l => `${pad}  ${l}`)
+              .map(l => (l ? `${pad}${childIndent}${l}` : ''))
               .join('\n'),
           );
         }
@@ -810,6 +1344,14 @@ function serializeList(node: JSONContent, indent = 0): string {
   });
 
   return lines.join('\n');
+}
+
+function separatorForAlign(align: unknown): string {
+  if (align === 'center') return ':---:';
+  if (align === 'right') return '---:';
+  if (align === 'left') return ':---';
+
+  return '---';
 }
 
 function serializeTable(node: JSONContent): string {
@@ -825,6 +1367,7 @@ function serializeTable(node: JSONContent): string {
   );
 
   const colCount = Math.max(...matrix.map(r => r.length), 1);
+  const headerNodes = rows[0]?.content ?? [];
 
   const padRow = (r: string[]) => {
     const copy = [...r];
@@ -834,13 +1377,16 @@ function serializeTable(node: JSONContent): string {
   };
 
   const header = padRow(matrix[0] ?? []);
-  const sep = `| ${Array.from({length: colCount}, () => '---').join(' | ')} |`;
+  const sep = `| ${Array.from({length: colCount}, (_, idx) =>
+    separatorForAlign(headerNodes[idx]?.attrs?.textAlign),
+  ).join(' | ')} |`;
+
   const body = matrix.slice(1).map(padRow);
 
   return [header, sep, ...body].join('\n');
 }
 
-function serializeBlock(node: JSONContent): string {
+export function serializeBlock(node: JSONContent): string {
   switch (node.type) {
     case 'frontmatter': {
       const yaml = String(node.attrs?.content ?? '');
@@ -858,7 +1404,7 @@ function serializeBlock(node: JSONContent): string {
       return String(node.attrs?.content ?? '');
 
     case 'heading': {
-      const level = Math.min(4, Math.max(1, Number(node.attrs?.level ?? 1)));
+      const level = Math.min(6, Math.max(1, Number(node.attrs?.level ?? 1)));
 
       return `${'#'.repeat(level)} ${serializeInline(node.content)}`;
     }
@@ -870,7 +1416,7 @@ function serializeBlock(node: JSONContent): string {
 
     case 'image': {
       const alt = String(node.attrs?.alt ?? '');
-      const src = String(node.attrs?.src ?? '');
+      const src = serializeLinkDest(String(node.attrs?.src ?? ''));
       const title = node.attrs?.title ? ` "${String(node.attrs.title)}"` : '';
 
       return `![${alt}](${src}${title})`;
@@ -879,9 +1425,17 @@ function serializeBlock(node: JSONContent): string {
     case 'codeBlock': {
       const lang = String(node.attrs?.language ?? '');
       const text = (node.content ?? []).map(c => c.text ?? '').join('');
-      const fence = text.includes('```') ? '~~~~' : '```';
+      const useTilde = lang.includes('`');
+      const runs = useTilde
+        ? (text.match(/~+/g) ?? [])
+        : (text.match(/`+/g) ?? []);
 
-      return `${fence}${lang}\n${text}\n${fence}`;
+      const maxRun = runs.reduce((m, r) => Math.max(m, r.length), 0);
+      const fenceChar = useTilde ? '~' : '`';
+      const fence = fenceChar.repeat(Math.max(3, maxRun + 1));
+      const sep = lang.startsWith(fenceChar) ? ' ' : '';
+
+      return `${fence}${sep}${lang}\n${text}\n${fence}`;
     }
 
     case 'blockquote': {
@@ -907,16 +1461,214 @@ function serializeBlock(node: JSONContent): string {
   }
 }
 
-/** Serialize a Tiptap JSONContent document back to clean GFM Markdown. */
-export function serializeDocToMarkdown(doc: JSONContent): string {
-  const blocks = (doc.content ?? []).map(serializeBlock);
+/**
+ * Match current canonical block strings against original canonical block strings
+ * via prefix/suffix trim + LCS so unchanged blocks keep their original raw Markdown.
+ */
+function matchBlocksByCanonical(orig: string[], curr: string[]): number[] {
+  const result = Array.from({length: curr.length}, () => -1);
+  let prefix = 0;
+
+  while (
+    prefix < orig.length &&
+    prefix < curr.length &&
+    orig[prefix] === curr[prefix]
+  ) {
+    result[prefix] = prefix;
+    prefix++;
+  }
+
+  let origEnd = orig.length;
+  let currEnd = curr.length;
+
+  while (
+    origEnd > prefix &&
+    currEnd > prefix &&
+    orig[origEnd - 1] === curr[currEnd - 1]
+  ) {
+    origEnd--;
+    currEnd--;
+    result[currEnd] = origEnd;
+  }
+
+  const m = origEnd - prefix;
+  const n = currEnd - prefix;
+  if (m === 0 || n === 0) return result;
+
+  // Guard against quadratic blowup on massive multi-hundred-block rewrites:
+  // fall back to linear same-position matching for equal-length spans so distant
+  // edits at both ends of a large file still preserve all untouched middle blocks.
+  if (m * n > 250_000) {
+    if (m === n) {
+      for (let k = 0; k < m; k++) {
+        if (orig[prefix + k] === curr[prefix + k]) {
+          result[prefix + k] = prefix + k;
+        }
+      }
+    }
+
+    return result;
+  }
+
+  const dp = new Int32Array((m + 1) * (n + 1));
+  const cols = n + 1;
+
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      if (orig[prefix + i] === curr[prefix + j]) {
+        dp[i * cols + j] = dp[(i + 1) * cols + (j + 1)]! + 1;
+      } else {
+        const down = dp[(i + 1) * cols + j]!;
+        const right = dp[i * cols + (j + 1)]!;
+        dp[i * cols + j] = down >= right ? down : right;
+      }
+    }
+  }
+
+  let i = 0;
+  let j = 0;
+
+  while (i < m && j < n) {
+    if (orig[prefix + i] === curr[prefix + j]) {
+      result[prefix + j] = prefix + i;
+      i++;
+      j++;
+    } else if (dp[(i + 1) * cols + j]! >= dp[i * cols + (j + 1)]!) {
+      i++;
+    } else {
+      j++;
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Serialize a Tiptap JSONContent document back to GFM Markdown.
+ * When `source` (from `parseMarkdownWithSource`) is provided, untouched top-level
+ * blocks keep their exact original Markdown, separators, and line endings.
+ */
+function normalizeNodeForKey(node: JSONContent): unknown {
+  const type = node.type ?? '';
+
+  if (type === 'text') {
+    const marks = (node.marks ?? [])
+      .map(m =>
+        m.type === 'link'
+          ? {type: 'link', href: String(m.attrs?.href ?? '')}
+          : {type: m.type},
+      )
+      .sort((a, b) => a.type.localeCompare(b.type));
+
+    return marks.length > 0
+      ? {t: 'text', v: node.text ?? '', m: marks}
+      : {t: 'text', v: node.text ?? ''};
+  }
+
+  const attrs: Record<string, unknown> = {};
+  const raw = node.attrs ?? {};
+
+  if (type === 'heading') attrs.level = Number(raw.level ?? 1);
+  else if (type === 'codeBlock') attrs.language = raw.language ?? null;
+  else if (type === 'orderedList') attrs.start = Number(raw.start ?? 1);
+  else if (type === 'taskItem') attrs.checked = Boolean(raw.checked);
+  else if (type === 'tableHeader' || type === 'tableCell') {
+    if (raw.textAlign) attrs.textAlign = raw.textAlign;
+  } else if (type === 'image' || type === 'inlineImage') {
+    attrs.src = String(raw.src ?? '');
+    attrs.alt = String(raw.alt ?? '');
+    if (raw.title) attrs.title = String(raw.title);
+  } else if (
+    type === 'frontmatter' ||
+    type === 'htmlComment' ||
+    type === 'rawHtml'
+  ) {
+    attrs.content = String(raw.content ?? '');
+  }
+
+  const content = (node.content ?? []).map(normalizeNodeForKey);
+
+  return {
+    t: type,
+    ...(Object.keys(attrs).length > 0 ? {a: attrs} : {}),
+    ...(content.length > 0 ? {c: content} : {}),
+  };
+}
+
+/**
+ * Structural key for a top-level Tiptap block node (type, semantic attrs, content, marks)
+ * so blocks with different AST types (e.g. a paragraph `\# Title` vs heading `# Title`)
+ * never collide during source-preserving diff matching.
+ */
+export function blockStructuralKey(node: JSONContent): string {
+  return JSON.stringify(normalizeNodeForKey(node));
+}
+
+export function serializeDocToMarkdown(
+  doc: JSONContent,
+  source?: MarkdownDocumentSource,
+): string {
+  const nodes = [...(doc.content ?? [])];
+  const blocks = nodes.map(serializeBlock);
 
   // Drop trailing empty paragraphs so files don't grow blank lines, while preserving intentional single newline at EOF.
   while (blocks.length > 1 && blocks[blocks.length - 1] === '') {
     blocks.pop();
+    nodes.pop();
   }
 
-  const joined = blocks.join('\n\n');
+  if (!source) {
+    const joined = blocks.join('\n\n');
 
-  return joined ? `${joined}\n` : '';
+    return joined ? `${joined}\n` : '';
+  }
+
+  if (blocks.length === 1 && blocks[0] === '') {
+    if (source.blocks.length === 0) {
+      const out = source.leading + source.trailing;
+
+      return source.eol === '\r\n' ? out.replace(/\n/g, '\r\n') : out;
+    }
+
+    return '';
+  }
+
+  const match = matchBlocksByCanonical(
+    source.blocks.map(b => b.canonical),
+    nodes.map(blockStructuralKey),
+  );
+
+  const parts: string[] = [];
+
+  if (match[0] === 0 && source.leading) {
+    parts.push(source.leading);
+  }
+
+  for (let idx = 0; idx < blocks.length; idx++) {
+    if (idx > 0) {
+      const prevOrig = match[idx - 1]!;
+      const curOrig = match[idx]!;
+      const sep =
+        prevOrig !== -1 && curOrig === prevOrig + 1
+          ? source.blocks[prevOrig]!.separatorAfter
+          : '\n\n';
+
+      parts.push(sep);
+    }
+
+    const origIdx = match[idx]!;
+    parts.push(origIdx !== -1 ? source.blocks[origIdx]!.raw : blocks[idx]!);
+  }
+
+  const lastOrig = match[blocks.length - 1]!;
+  const trailing =
+    lastOrig !== -1 && lastOrig === source.blocks.length - 1
+      ? source.trailing
+      : '\n';
+
+  parts.push(trailing);
+
+  const joined = parts.join('');
+
+  return source.eol === '\r\n' ? joined.replace(/\n/g, '\r\n') : joined;
 }

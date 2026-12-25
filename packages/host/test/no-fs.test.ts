@@ -54,6 +54,8 @@ const ALLOWED: Record<string, string> = {
 
   // Git, worktrees and the user's folders
   'git/git-host.ts': 'git',
+  'git/github-repos.ts':
+    "git and the user's folders: creates new workspace folders and clones repositories to disk",
   'git/git-locks.ts': 'git',
   'git/ref-cache.ts': 'git',
   'git/thread-commit.ts': 'git',
@@ -85,7 +87,6 @@ const ALLOWED: Record<string, string> = {
   'boot.ts':
     'host: reads local telemetry-disabled marker and settings.json before storage opens',
   'data-lock.ts': 'host: one app per data folder',
-  'host-socket.ts': "host: the data folder's socket a local loop attaches to",
   'env.ts': 'host: data directory setup',
   'runtime.ts': 'host: local runtime environment and data folder',
   'host-id.ts': "host: this computer's id",

@@ -139,7 +139,7 @@ export async function rebuildWorkspace({
       continue;
     }
 
-    const file = host.tempPath();
+    const file = host.tempPath(target);
 
     try {
       await host.writeFile(file, patch);
@@ -182,7 +182,7 @@ export async function workingTree(
   exclude: string[] = [],
   host: GitHost = localGit,
 ): Promise<string> {
-  const index = host.tempPath();
+  const index = host.tempPath(dir);
   const env = {GIT_INDEX_FILE: index};
 
   try {

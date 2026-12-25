@@ -1,5 +1,13 @@
-import {existsSync, readdirSync, readFileSync, statSync} from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+} from 'node:fs';
 import {join, resolve} from 'node:path';
+
+import {parseWslUncPath} from '../wsl/wsl';
 
 /**
  * Answers worked out from a local repository's refs (its branches, remotes and checkouts), kept until those change.
@@ -18,7 +26,59 @@ const IGNORED_REF_DIRS = new Set(['rokura', 'rokura-turns']);
 const cache = new Map<string, {stamp: string; at: number; value: unknown}>();
 
 /** The checkout's own git folder and the one its repository shares (the same unless it's a linked worktree). */
+/**
+ * Fast-path local branch read directly from `.git/HEAD` (0 subprocesses). Returns `undefined` when HEAD cannot be
+ * read directly (e.g. reftable, subdirectory, or unreadable), signalling callers to fall back to `git symbolic-ref`.
+ */
+export function readLocalBranch(cwd: string): string | null | undefined {
+  try {
+    const dirs = gitDirs(cwd);
+    if (!dirs || existsSync(join(dirs.common, 'reftable'))) return undefined;
+    const headPath = join(dirs.own, 'HEAD');
+    // Symlinked HEAD (rare legacy symbolic ref) falls back to git symbolic-ref.
+    if (lstatSync(headPath).isSymbolicLink()) return undefined;
+    const head = readFileSync(headPath, 'utf8').trim();
+
+    if (head.startsWith('ref: refs/heads/')) {
+      return head.slice('ref: refs/heads/'.length) || null;
+    }
+
+    if (/^[0-9a-f]{40,64}$/i.test(head)) return null;
+
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Fast-path local merge/rebase check directly from `.git/` (0 subprocesses). Returns `undefined` when the repo's
+ * gitdir cannot be located or read from `cwd`, signalling callers to fall back to `git rev-parse --git-path`.
+ */
+export function readLocalIntegration(
+  cwd: string,
+): 'merge' | 'rebase' | null | undefined {
+  try {
+    const dirs = gitDirs(cwd);
+    if (!dirs || !existsSync(join(dirs.own, 'HEAD'))) return undefined;
+
+    if (
+      existsSync(join(dirs.own, 'rebase-merge')) ||
+      existsSync(join(dirs.own, 'rebase-apply'))
+    ) {
+      return 'rebase';
+    }
+
+    return existsSync(join(dirs.own, 'MERGE_HEAD')) ? 'merge' : null;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The checkout's own git folder and the one its repository shares (the same unless it's a linked worktree). */
 function gitDirs(root: string): {own: string; common: string} | null {
+  // Never do synchronous host-side FS reads over WSL 9P UNC shares (and WSL linked worktrees hold Linux gitdir paths).
+  if (parseWslUncPath(root)) return null;
   const dotGit = join(root, '.git');
   const st = statSync(dotGit, {throwIfNoEntry: false});
   if (!st) return null;
@@ -28,12 +88,15 @@ function gitDirs(root: string): {own: string; common: string} | null {
     const to = /^gitdir: (.+)$/m.exec(readFileSync(dotGit, 'utf8'))?.[1];
     if (!to) return null;
     own = resolve(root, to.trim());
+    if (!existsSync(own)) return null;
   }
 
   const commondir = join(own, 'commondir');
   const common = existsSync(commondir)
     ? resolve(own, readFileSync(commondir, 'utf8').trim())
     : own;
+
+  if (!existsSync(common)) return null;
 
   return {own, common};
 }
@@ -69,39 +132,82 @@ function treeStamp(dir: string, out: string[], isRefsRoot = false): void {
  * linked worktrees (their HEADs and where they are) and its config (for the remotes). Null when they can't be read this
  * way, such as with the reftable format, and then nothing is cached.
  */
-export function refStamp(root: string): string | null {
+function commonPartStamp(common: string): string {
+  const out = [
+    fileStamp(join(common, 'HEAD')),
+    fileStamp(join(common, 'packed-refs')),
+    fileStamp(join(common, 'config')),
+  ];
+
+  treeStamp(join(common, 'refs'), out, true);
+  const worktrees = join(common, 'worktrees');
+  out.push(fileStamp(worktrees));
+
+  for (const id of existsSync(worktrees) ? readdirSync(worktrees) : []) {
+    out.push(
+      id,
+      fileStamp(join(worktrees, id, 'HEAD')),
+      fileStamp(join(worktrees, id, 'gitdir')),
+    );
+  }
+
+  return out.join('\n');
+}
+
+function refStampWithCommon(
+  root: string,
+  commonCache?: Map<string, string>,
+): string | null {
   try {
     const dirs = gitDirs(root);
     if (!dirs) return null;
     const {own, common} = dirs;
     if (existsSync(join(common, 'reftable'))) return null;
-    const out = [own, common];
 
-    for (const file of [
-      join(own, 'HEAD'),
-      join(common, 'HEAD'),
-      join(common, 'packed-refs'),
-      join(common, 'config'),
-      join(own, 'config.worktree'),
-    ])
-      out.push(fileStamp(file));
+    let commonStamp = commonCache?.get(common);
 
-    treeStamp(join(common, 'refs'), out, true);
-    const worktrees = join(common, 'worktrees');
-    out.push(fileStamp(worktrees));
-
-    for (const id of existsSync(worktrees) ? readdirSync(worktrees) : []) {
-      out.push(
-        id,
-        fileStamp(join(worktrees, id, 'HEAD')),
-        fileStamp(join(worktrees, id, 'gitdir')),
-      );
+    if (commonStamp === undefined) {
+      commonStamp = commonPartStamp(common);
+      commonCache?.set(common, commonStamp);
     }
 
-    return out.join('\n');
+    return [
+      own,
+      common,
+      fileStamp(join(own, 'HEAD')),
+      fileStamp(join(own, 'config.worktree')),
+      commonStamp,
+    ].join('\n');
   } catch {
     return null;
   }
+}
+
+export function refStamp(root: string): string | null {
+  return refStampWithCommon(root);
+}
+
+// Coalesce back-to-back byRefs(root, ...) calls within the same event-loop turn (e.g. Promise.all across 12 worktrees
+// sharing the same common .git/refs dir) without making direct refStamp() calls stale across synchronous git operations.
+const byRefsStampMemo = new Map<string, string | null>();
+const byRefsCommonMemo = new Map<string, string>();
+let byRefsClearScheduled = false;
+
+function cachedRefStamp(root: string): string | null {
+  if (byRefsStampMemo.has(root)) return byRefsStampMemo.get(root) ?? null;
+  const stamp = refStampWithCommon(root, byRefsCommonMemo);
+  byRefsStampMemo.set(root, stamp);
+
+  if (!byRefsClearScheduled) {
+    byRefsClearScheduled = true;
+    queueMicrotask(() => {
+      byRefsStampMemo.clear();
+      byRefsCommonMemo.clear();
+      byRefsClearScheduled = false;
+    });
+  }
+
+  return stamp;
 }
 
 /**
@@ -109,12 +215,13 @@ export function refStamp(root: string): string | null {
  * at before `read` runs, so a change made while it runs makes the next call read again. Callers mustn't change what
  * they get back: later callers get the same value.
  */
+
 export function byRefs<T>(
   root: string,
   what: string,
   read: () => Promise<T>,
 ): Promise<T> {
-  const stamp = refStamp(root);
+  const stamp = cachedRefStamp(root);
   if (stamp === null) return read();
   const key = `${what}\0${root}`;
   const hit = cache.get(key);

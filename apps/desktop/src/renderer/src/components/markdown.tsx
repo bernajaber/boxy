@@ -163,13 +163,23 @@ function renderCode(
   const block = text.replace(/\n$/, '');
 
   return (
-    // Its language, for a quote of code in it (features/comments).
-    <div className={cn('group/code relative', BLOCK)} data-lang={tag}>
+    // Its language, for a quote of code in it (features/comments). The label is drawn via CSS ::after so
+    // copying a reply selection never captures an extra text node after the fenced block.
+    <div
+      className={cn(
+        'group/code relative',
+        tag &&
+          'after:pointer-events-none after:absolute after:top-1.5 after:right-2.5 after:font-mono after:text-[11px] after:leading-5 after:text-muted-soft after:lowercase after:transition-opacity after:duration-(--duration-fast) after:content-[attr(data-lang)] hover:after:opacity-0',
+        BLOCK,
+      )}
+      data-lang={tag}
+    >
       <CodeBlock
         code={block}
         language={highlight ? languageFor(tag) : undefined}
         // Wrapped, not scrolled: a long command cut off at the edge looks truncated, since macOS hides the scrollbar.
         wrap
+        className={tag ? 'pt-7' : undefined}
       />
       <CopyButton
         text={block}

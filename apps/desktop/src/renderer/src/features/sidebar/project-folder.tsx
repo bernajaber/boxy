@@ -1,6 +1,5 @@
 import type {Project, WorkspaceGroup} from '@n8n-werk/protocol/host-api/types';
 import {
-  ChevronDownIcon,
   CornerDownLeftIcon,
   CopyIcon,
   FolderPlusIcon,
@@ -11,6 +10,8 @@ import {
   Trash2Icon,
 } from 'lucide-react';
 import {
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
   useContext,
@@ -18,7 +19,7 @@ import {
   useState,
 } from 'react';
 
-import {MoreIcon} from '@/components/icons';
+import {ChevronDownIcon, MoreIcon} from '@/components/icons';
 import {
   ContextMenu,
   ContextMenuContent,
@@ -40,6 +41,7 @@ import {
 import {host} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {showNotice} from '@/lib/notify';
+import {isShortcut} from '@/lib/shortcuts';
 import {cn} from '@/lib/utils';
 
 import {requestNewWorktree} from './new-worktree-request';
@@ -47,6 +49,7 @@ import {ProjectDropTarget} from './project-drag';
 import {ProjectDropZone} from './project-drop-zone';
 import type {groupPlaces} from './project-places';
 import {SidebarAction} from './sidebar-parts';
+import {useProjectSort} from './use-project-sort';
 
 import './project-tree.css';
 
@@ -79,6 +82,25 @@ export function ProjectFolders({
   onNewThread?: (group: WorkspaceGroup) => void;
   children: (section: FolderSection) => ReactNode;
 }): ReactNode {
+  // Named projects reorder by dragging their rows, as worktrees do; No project stays first.
+  const named = sections.flatMap(s =>
+    s.group.id === 'default' ? [] : [s.group.id],
+  );
+
+  // The order saved is the one shown: a second move may come before the first one's answer.
+  const sort = useProjectSort(named, (_id, _index, next) =>
+    host.reorderWorkspaceGroups(project.id, next).catch(err => {
+      showNotice({tone: 'error', title: ipcErrorMessage(err)});
+      throw err;
+    }),
+  );
+
+  const byId = new Map(sections.map(s => [s.group.id, s]));
+  const ordered = [
+    ...sections.filter(s => s.group.id === 'default'),
+    ...sort.order.flatMap(id => byId.get(id) ?? []),
+  ];
+
   return (
     <ProjectDropZone
       threadGroups={sections.map(s =>
@@ -89,7 +111,7 @@ export function ProjectFolders({
       project={project}
       onReveal={folders.reveal}
     >
-      {sections.map(section => {
+      {ordered.map(section => {
         const id = section.group.id;
         const key = 'group:' + id;
         const open = !folders.folds.has(key);
@@ -106,6 +128,18 @@ export function ProjectFolders({
             onNewThread={onNewThread}
             worktrees={worktrees}
             canCreate={canWorktree}
+            sortable={
+              id === 'default'
+                ? undefined
+                : {
+                    ref: sort.ref(id),
+                    style: sort.styleFor(id),
+                    lifted: sort.dragging === id,
+                    sorting: sort.dragging !== null,
+                    onPointerDown: e => sort.onPointerDown(id, e),
+                    moveBy: by => sort.moveBy(id, by),
+                  }
+            }
           >
             {open && children(section)}
           </ProjectFolder>
@@ -125,9 +159,21 @@ function ProjectFolder({
   onReveal,
   worktrees,
   canCreate,
+  sortable,
   children,
 }: {
   project: Project;
+  /** How a named project reorders among the others. */
+  sortable?: {
+    ref: (el: HTMLElement | null) => void;
+    style: CSSProperties | undefined;
+    /** It is the one being dragged: it folds to its row, as a dragged worktree does. */
+    lifted: boolean;
+    /** A project is being dragged. */
+    sorting: boolean;
+    onPointerDown: (e: ReactPointerEvent) => void;
+    moveBy: (by: number) => void;
+  };
   onNewThread?: (group: WorkspaceGroup) => void;
   section: FolderSection;
   onNewProject: () => void;
@@ -170,16 +216,20 @@ function ProjectFolder({
 
   const targeted = useContext(ProjectDropTarget) === group.id;
   const headerClass =
-    'group/head flex h-7 items-center gap-0.5 rounded-(--radius-sm) pr-1 transition-colors duration-(--duration-fast) hover:bg-floor-hover has-data-popup-open:bg-floor-hover';
+    // Its fill stays 1px inside the row, top and bottom, like a thread's (project-tree.css).
+    'group/head flex h-7 items-center rounded-(--radius-sm) border-y border-transparent bg-clip-padding pr-1 transition-colors duration-(--duration-fast) hover:bg-floor-hover has-data-popup-open:bg-floor-hover';
 
+  // The tree's 16px slot, with the chevron every fold in it has.
   const chevron = (
-    <ChevronDownIcon
-      className={cn(
-        'shrink-0 transition-transform duration-(--duration-fast) ease-(--ease-out) motion-reduce:transition-none',
-        !open && '-rotate-90',
-      )}
-      size={13}
-    />
+    <span className="flex size-4 shrink-0 items-center justify-center">
+      <ChevronDownIcon
+        className={cn(
+          'transition-transform duration-(--duration-fast) ease-(--ease-out) motion-reduce:transition-none',
+          !open && '-rotate-90',
+        )}
+        size={12}
+      />
+    </span>
   );
 
   const unassigned = group.id === 'default';
@@ -286,10 +336,14 @@ function ProjectFolder({
 
   return (
     <section
+      ref={sortable?.ref}
+      style={sortable?.style}
       data-project-group={group.id}
+      data-open={open || undefined}
       className={cn(
-        'rounded-md',
+        'relative rounded-md',
         targeted && 'bg-primary/10 ring-1 ring-inset ring-primary/50',
+        sortable?.sorting && 'select-none [&_*]:pointer-events-none',
       )}
     >
       {unassigned ? (
@@ -298,7 +352,7 @@ function ProjectFolder({
             type="button"
             aria-expanded={open}
             onClick={onToggle}
-            className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 pl-1.5 type-caption font-[450] text-muted-ink hover:text-ink"
+            className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1 pl-1 type-caption font-medium text-ink"
           >
             {chevron}
             {label}
@@ -320,13 +374,35 @@ function ProjectFolder({
         </div>
       ) : (
         <ContextMenu>
-          <ContextMenuTrigger className={headerClass}>
+          <ContextMenuTrigger
+            className={cn(
+              headerClass,
+              sortable?.lifted &&
+                'bg-surface-raised/90 shadow-xs ring-1 ring-hairline-soft',
+            )}
+            // The row is the handle; its + and menu keep their own presses.
+            onPointerDown={e => {
+              // A press in its menu bubbles here through React, though the menu is drawn elsewhere.
+              if (!e.currentTarget.contains(e.target as Node)) return;
+              const control = (e.target as Element).closest(
+                '[aria-haspopup], [data-slot=button]',
+              );
+
+              if (!control || control === e.currentTarget)
+                sortable?.onPointerDown(e);
+            }}
+            onKeyDown={e => {
+              if (!sortable || !isShortcut('reorder-item', e)) return;
+              e.preventDefault();
+              sortable.moveBy(e.key === 'ArrowUp' ? -1 : 1);
+            }}
+          >
             <button
               type="button"
               aria-label={(open ? 'Collapse ' : 'Expand ') + group.name}
               aria-expanded={open}
               onClick={onToggle}
-              className="flex shrink-0 items-center justify-center pl-1.5 pr-1 h-full cursor-pointer text-muted-soft hover:text-ink"
+              className="flex h-full shrink-0 cursor-pointer items-center pl-1 text-muted-soft hover:text-ink"
             >
               {chevron}
             </button>
@@ -334,7 +410,7 @@ function ProjectFolder({
               type="button"
               onClick={details}
               title={group.name}
-              className="flex flex-1 items-center min-w-0 h-full gap-1.5 type-caption font-[560] tracking-[-0.012em] text-body-strong hover:text-ink cursor-pointer"
+              className="ml-1 flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 type-caption font-medium text-ink"
             >
               {label}
             </button>
@@ -361,7 +437,7 @@ function ProjectFolder({
           </ContextMenuContent>
         </ContextMenu>
       )}
-      <div hidden={!open} className="project-tree">
+      <div hidden={!open || sortable?.lifted} className="project-tree">
         {children}
       </div>
       {deleting && (

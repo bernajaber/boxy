@@ -5,7 +5,10 @@ import type {NoteSource} from './notes.ts';
  * Tells the agent, once, about background jobs that ended while it wasn't waiting on them: at the start of its next
  * turn, or between steps of the current one.
  */
-export function jobNotes(jobs: Jobs): NoteSource {
+export function jobNotes(
+  jobs: Jobs,
+  scriptMode: boolean | (() => boolean) = false,
+): NoteSource {
   return {
     id: 'jobs',
     at: ['turn', 'step'],
@@ -13,10 +16,17 @@ export function jobNotes(jobs: Jobs): NoteSource {
       const {jobs: ended, lost} = jobs.takeUnreported();
       if (!ended.length && !lost.length) return undefined;
 
+      const inScriptMode =
+        typeof scriptMode === 'function' ? scriptMode() : scriptMode;
+
       const lines = [
         ...ended.map(
           j =>
-            `- ${j.id} (\`${j.command}\`) ${jobEnding(j)}. Its last output:\n${indent(j.last(2000).trimEnd() || '(no output)')}\n  Read more with command_output or from ${j.logFile}.`,
+            `- ${j.id} (\`${j.command}\`) ${jobEnding(j)}. Its last output:\n${indent(j.last(2000).trimEnd() || '(no output)')}\n  ${
+              inScriptMode
+                ? `Read more with bg.status("${j.id}") or fs.read("${j.logFile}").`
+                : `Read more with command_output or from ${j.logFile}.`
+            }`,
         ),
         ...lost.map(
           j =>

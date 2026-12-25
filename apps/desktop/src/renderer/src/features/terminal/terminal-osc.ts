@@ -41,11 +41,14 @@ export function parseOsc7Cwd(data: string): string | null {
 
   try {
     const url = new URL(trimmed);
-    const decoded = decodeURIComponent(url.pathname);
-    if (!decoded) return null;
+    const raw = decodeURIComponent(url.pathname);
+    if (!raw) return null;
+    const decoded = raw.replace(/^\/([A-Za-z]:[\\/])/, '$1');
 
-    // Strip trailing slash except for root `/`.
-    return decoded.length > 1 && decoded.endsWith('/')
+    // Strip trailing slash except for root `/` or Windows drive root `C:/`.
+    if (/^[A-Za-z]:[\\/]$/.test(decoded)) return decoded;
+
+    return decoded.length > 1 && /[\\/]$/.test(decoded)
       ? decoded.slice(0, -1)
       : decoded;
   } catch {
@@ -55,9 +58,10 @@ export function parseOsc7Cwd(data: string): string | null {
 
 /** Formats a full directory path into a short tab hint (its last path segment, or `/` for root). */
 export function formatCwdHint(cwd: string): string {
-  const trimmed = cwd.replace(/\/+$/, '');
+  if (/^[A-Za-z]:[\\/]?$/.test(cwd)) return cwd.slice(0, 2);
+  const trimmed = cwd.replace(/[\\/]+$/, '');
   if (!trimmed) return '/';
-  const slash = trimmed.lastIndexOf('/');
+  const slash = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
 
   return slash === -1 ? trimmed : trimmed.slice(slash + 1) || '/';
 }

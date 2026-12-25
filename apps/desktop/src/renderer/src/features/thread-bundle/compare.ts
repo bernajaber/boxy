@@ -70,24 +70,43 @@ interface Repo {
   folder: string;
   branch: string | null;
   commit: string | null;
+  remote?: string | null;
 }
 
-/** "webhook-retries @ 9b0e771": where a repo's checkout stood at export, when the export knows. */
+/** "n8n-io/n8n" from "github.com/n8n-io/n8n", keeping the full string when it isn't a host/owner/repo path. */
+export function repoName(remote: string): string {
+  const [host, ...rest] = remote.split('/').filter(Boolean);
+
+  return host?.includes('.') && rest.length >= 2 ? rest.join('/') : remote;
+}
+
+/** "n8n-io/n8n · webhook-retries @ 9b0e771": where a repo's checkout stood at export, when the export knows. */
 export function repoAt(repo: Repo): string | null {
   const at = [repo.branch, repo.commit?.slice(0, 7)]
     .filter(Boolean)
     .join(' @ ');
 
-  return at || null;
+  const name = repo.remote ? repoName(repo.remote) : null;
+
+  return [name, at].filter(Boolean).join(' · ') || null;
 }
 
-/** "relay on webhook-retries @ 9b0e771". */
+/** "n8n-io/n8n on webhook-retries @ 9b0e771", or "relay on webhook-retries @ 9b0e771" without a remote. */
 export function repoLine(repo: Repo): string | null {
-  const at = repoAt(repo);
-  if (!at) return null;
-  const name = repo.folder.split('/').at(-1) || repo.folder;
+  const at = [repo.branch, repo.commit?.slice(0, 7)]
+    .filter(Boolean)
+    .join(' @ ');
 
-  return `${name} on ${at}`;
+  const name = repo.remote
+    ? repoName(repo.remote)
+    : repo.folder
+        .split(/[\\/]+/)
+        .filter(Boolean)
+        .at(-1) || repo.folder;
+
+  if (at) return `${name} on ${at}`;
+
+  return repo.remote ? name : null;
 }
 
 export function windowLine(runtime: BundleRuntime): string {
