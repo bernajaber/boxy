@@ -278,27 +278,38 @@ export async function sharedFiles(
   return out;
 }
 
-/**
- * The file as it would be with only this thread's edits made to `head`, for showing the thread its own changes when
- * other threads in the checkout edited the same file. Null when nobody else touched it, or when the thread's part
- * can't be told apart (it wrote the whole file, or its edits no longer match), so the caller shows the file on disk.
- */
-export function ownFileText(
+/** The files these threads edited, by absolute path. */
+export function editedFiles(
   folders: Folder[],
+  threads: OtherThread[],
+): Set<string> {
+  // Each path once: finding its file asks the disk, and threads edit the same files over and over.
+  const paths = new Set(threads.flatMap(t => t.edits.map(e => e.path)));
+
+  return new Set(
+    [...paths].flatMap(path => locateFile(folders, path)?.absolute ?? []),
+  );
+}
+
+/**
+ * The file as it would be with only this thread's `edits` made to `head`, for showing the thread its own changes when
+ * other threads in the checkout edited the same file. Null when that's what is on `disk` anyway, when nobody else
+ * touched it, or when the thread's part can't be told apart (it wrote the whole file, or its edits no longer match),
+ * so the caller shows the file on disk.
+ */
+export async function ownFileText(
   absolute: string,
   head: string,
-  events: readonly CoreEvent[],
-  others: OtherThread[],
-): string | null {
-  const touched = others.some(t =>
-    resolveEdits(folders, t.edits).has(absolute),
-  );
-
-  if (!touched) return null;
-  const edits = threadEdits(folders, events).get(absolute);
+  disk: string,
+  edits: Edit[] | undefined,
+  byOthers: () => Promise<Set<string>>,
+): Promise<string | null> {
   if (!edits?.length) return null;
+  const own = ownVersion(head, edits);
+  if (own === null || own === disk) return null;
 
-  return ownVersion(head, edits);
+  // Asked last, as it can mean reading every thread in the checkout, and most files don't get this far.
+  return (await byOthers()).has(absolute) ? own : null;
 }
 
 /** Lines added and removed between two texts, as git counts them. */
@@ -361,9 +372,7 @@ export async function othersOnly(
   }
 
   if (candidates.length === 0) return new Set();
-  const touched = new Set(
-    (await others()).flatMap(t => [...resolveEdits(folders, t.edits).keys()]),
-  );
+  const touched = editedFiles(folders, await others());
 
   return new Set(
     candidates.filter(c => touched.has(c.absolute)).map(c => c.path),

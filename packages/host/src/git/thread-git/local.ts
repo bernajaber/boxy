@@ -48,6 +48,8 @@ import {
   commitStagedIn,
   discardFiles,
   discardUnstaged,
+  type Edit,
+  editedFiles,
   forkAndHead,
   headAndIndex,
   headTexts,
@@ -63,6 +65,7 @@ import {
   stage,
   stageFiles,
   textNumstat,
+  threadEdits,
   unstageFiles,
   workingFiles,
 } from '../thread-commit';
@@ -83,6 +86,12 @@ export interface LocalThread {
   others: () => OtherThread[] | Promise<OtherThread[]>;
   /** Serializes git work that writes to a repository. */
   locks: Pick<GitLocks, 'repo'>;
+}
+
+/** Which files the thread edited and how, and which ones other threads did, by absolute path. */
+interface EditLookup {
+  mine: () => Promise<Map<string, Edit[]>>;
+  byOthers: () => Promise<Set<string>>;
 }
 
 /**
@@ -397,7 +406,7 @@ export class LocalThreadGit implements ThreadGit {
 
     return this.fileDiff(
       path,
-      this.thread.others,
+      this.editLookup(),
       await atHead(this.folders, [path]),
     );
   }
@@ -417,8 +426,7 @@ export class LocalThreadGit implements ThreadGit {
     }
 
     const head = await atHead(this.folders, paths);
-    let others: Promise<OtherThread[]> | undefined;
-    const lazyOthers = () => (others ??= Promise.resolve(this.thread.others()));
+    const edits = this.editLookup();
 
     // A few at a time: a file other threads edited too runs git on its own to count its lines.
     return mapLimit(paths, DIFF_CONCURRENCY, async path => {
@@ -426,7 +434,7 @@ export class LocalThreadGit implements ThreadGit {
       // shares Electron's main process, answer anyone else during thousands of files.
       await nextTurn();
 
-      return this.fileDiff(path, lazyOthers, head).catch(asError);
+      return this.fileDiff(path, edits, head).catch(asError);
     });
   }
 
@@ -518,10 +526,37 @@ export class LocalThreadGit implements ThreadGit {
     return sharedFiles(this.folders, paths, events, others);
   }
 
+  /** Who edited which files, for one call's diffs: read when a file first needs it, and resolved once for them all. */
+  private editLookup(): EditLookup {
+    let events: Promise<readonly CoreEvent[]> | undefined;
+    let mine = new Map<string, Edit[]>();
+    let upTo = -1;
+    let byOthers: Promise<Set<string>> | undefined;
+
+    return {
+      mine: async () => {
+        const all = await (events ??= Promise.resolve(this.thread.events()));
+        // A running turn adds to these events, and its edits count once their call has finished.
+        const last = all.findLastIndex(e => e.type === 'tool.finished');
+
+        if (last !== upTo) {
+          upTo = last;
+          mine = threadEdits(this.folders, all);
+        }
+
+        return mine;
+      },
+      byOthers: () =>
+        (byOthers ??= Promise.resolve(this.thread.others()).then(others =>
+          editedFiles(this.folders, others),
+        )),
+    };
+  }
+
   /** A file's diff against HEAD; when other threads changed it too, only this thread's part, if it can be told apart. */
   private async fileDiff(
     path: string,
-    others: () => OtherThread[] | Promise<OtherThread[]>,
+    edits: EditLookup,
     head: AtHead,
   ): Promise<FileDiff> {
     const file = locateFile(this.folders, path);
@@ -534,20 +569,15 @@ export class LocalThreadGit implements ThreadGit {
     const original = head.texts.get(file.absolute) ?? '';
 
     if (modified !== '') {
-      const [events, otherList] = await Promise.all([
-        this.thread.events(),
-        others(),
-      ]);
-
-      const own = ownFileText(
-        this.folders,
+      const own = await ownFileText(
         file.absolute,
         original,
-        events,
-        otherList,
+        modified,
+        (await edits.mine()).get(file.absolute),
+        edits.byOthers,
       );
 
-      if (own !== null && own !== modified) {
+      if (own !== null) {
         return {
           original,
           modified: own,
