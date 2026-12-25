@@ -2,7 +2,6 @@ import {createHash} from 'node:crypto';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
 
 import {
   decideMcp,
@@ -20,7 +19,6 @@ import type {Sandbox} from '@n8n-werk/protocol';
 import {BROWSER_APP} from '@n8n-werk/protocol/host-api/bots';
 import {z} from 'zod';
 
-import {toUrl} from './browser-scripts';
 import type {BrowserControl, BrowserPage} from './env';
 
 /** The namespace of the tool catalog holding the browser tools. */
@@ -590,47 +588,6 @@ function browserTool<S extends z.ZodType>(
 }
 
 /** The tools that let the agent drive the browser built into the app, in a deferred catalog namespace. */
-/** The same browser, except that it doesn't open or read a file that is `refused`, in one of the page's frames either. */
-export function withoutFiles(
-  browser: BrowserControl,
-  refused: (path: string) => boolean,
-): BrowserControl {
-  const check = (url: string) => {
-    const file = /^(?:view-source:)?(file:.*)/is.exec(url)?.[1];
-    if (file && refused(fileURLToPath(file)))
-      throw new Error(
-        `Boxy keeps its own keys and data in ${url}, so its browser can't open it for you.`,
-      );
-  };
-
-  const checkPage = async () => {
-    for (const frame of (await browser.frames?.()) ?? []) check(frame.url);
-  };
-
-  const checked = async <T>(work: () => Promise<T>): Promise<T> => {
-    await checkPage();
-
-    try {
-      return await work();
-    } finally {
-      // The page can have gone there meanwhile, and an error says what is on it too.
-      await checkPage();
-    }
-  };
-
-  return {
-    ...browser,
-    open: async url => {
-      check(toUrl(url));
-
-      return browser.open(url);
-    },
-    read: selector => checked(() => browser.read(selector)),
-    evaluate: (script, frame) => checked(() => browser.evaluate(script, frame)),
-    screenshot: () => checked(() => browser.screenshot()),
-  };
-}
-
 export function browserTools({
   browser,
   onOpen,

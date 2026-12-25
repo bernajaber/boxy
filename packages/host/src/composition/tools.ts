@@ -11,14 +11,13 @@ import {
   type ToolProvider,
 } from '@n8n-werk/core';
 import {mcpAppTool} from '@n8n-werk/mcp';
-import {isPrivate} from '@n8n-werk/sandbox';
 
 import type {AppContext} from '../app-context';
 import {boardToolProvider} from '../board/board-tool';
 import {botGuidance} from '../bots/bot-guidance';
 import {botHandoffTools} from '../bots/bot-handoff';
 import {botSettingsTools} from '../bots/bot-settings-tool';
-import {browserTools, withoutFiles} from '../browser';
+import {browserTools} from '../browser';
 import {codeGuideTools} from '../canvas/code-guide';
 import {commentTools} from '../canvas/comment-tools';
 import {pageTools} from '../canvas/page';
@@ -42,7 +41,6 @@ import {
 } from '../memory/memory-sql-tool';
 import {searchThreads} from '../memory/thread-search';
 import {modAppTool} from '../mods/mod-tool';
-import {privatePaths} from '../private-paths';
 import {resolveRequestedSubagentModel, resolveSubagentModel} from '../runtime';
 import {scratchpadTools} from '../scratchpad/scratchpad-tool';
 import {NEW_THREAD_TITLE} from '../stores/workspace/thread-index';
@@ -641,10 +639,7 @@ export function sessionTools(ctx: AppContext): ExtraTools {
       ...(env.desktop?.browser
         ? [
             browserTools({
-              browser: withoutFiles(
-                env.desktop.browser.forThread(threadId),
-                path => isPrivate(path, privatePaths(env.dataDir)),
-              ),
+              browser: env.desktop.browser.forThread(threadId),
               threadDir: store.attachmentsDir(threadId),
               onOpen: () =>
                 ctx.telemetry.track('browser_opened', {source: 'agent'}),

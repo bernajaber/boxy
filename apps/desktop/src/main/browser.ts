@@ -4,11 +4,13 @@ import type {BrowserControl, BrowserFrame, BrowserPage} from '@n8n-werk/host';
 import {
   evaluateExpression,
   findScript,
+  isPrivateUrl,
   readScript,
   toUrl,
 } from '@n8n-werk/host/desktop';
 import type {BrowserState, BrowserTab} from '@n8n-werk/protocol/host-api/ipc';
 import {
+  app,
   type BrowserWindow,
   type BrowserWindowConstructorOptions,
   session,
@@ -901,15 +903,21 @@ class BrowserTabView {
     ] as const)
       wc.on(event as 'did-stop-loading', changed);
 
+    const browsing = session.fromPartition(PARTITION);
     // Nothing in the browser may ask for the camera, notifications or the like.
-    session
-      .fromPartition(PARTITION)
-      .setPermissionRequestHandler((_wc, permission, done) =>
-        done(
-          permission === 'clipboard-sanitized-write' ||
-            permission === 'fullscreen',
-        ),
-      );
+    browsing.setPermissionRequestHandler((_wc, permission, done) =>
+      done(
+        permission === 'clipboard-sanitized-write' ||
+          permission === 'fullscreen',
+      ),
+    );
+
+    // The agent reads what it shows, so the app's own keys and data don't load, in a frame or after a redirect either.
+    browsing.webRequest.onBeforeRequest(
+      {urls: ['file://*/*']},
+      ({url}, answer) =>
+        answer({cancel: isPrivateUrl(url, app.getPath('userData'))}),
+    );
 
     trimBrowserHttpCacheOnce();
 

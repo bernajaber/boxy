@@ -1,6 +1,8 @@
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 
 import {loopHome} from '@n8n-werk/mcp';
+import {isPrivate} from '@n8n-werk/sandbox';
 
 import {DATABASE_DIR} from './data/pg/open-storage';
 
@@ -19,3 +21,16 @@ export const privatePaths = (dataDir: string): string[] => [
   ].map(name => join(dataDir, name)),
   join(loopHome(), 'mcp-auth.json'),
 ];
+
+/**
+ * Whether the agent's browser has to refuse a `file:` request. Asked for each one, a frame's or a redirect's too, so that
+ * nothing the browser can do shows such a file: it is never loaded.
+ */
+export function isPrivateUrl(url: string, dataDir: string): boolean {
+  try {
+    return isPrivate(fileURLToPath(url), privatePaths(dataDir));
+  } catch {
+    // Not a path on this computer.
+    return true;
+  }
+}

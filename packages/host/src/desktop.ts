@@ -20,6 +20,7 @@ export {servePort, type PortClient} from './port-server.ts';
 export {serveHostSocket, type HostSocket} from './host-socket.ts';
 export {hostId} from './host-id.ts';
 export {plainCipher} from './key-cipher.ts';
+export {isPrivateUrl} from './private-paths.ts';
 export {sharpImages} from './node/images.ts';
 export {adoptLoginShellPath, appendBundledBinToPath} from './platform.ts';
 export {threadAttachmentsDir} from './stores/workspace/thread-files.ts';

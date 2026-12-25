@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -9,7 +9,7 @@ import {pathToFileURL} from 'node:url';
 import type {Tool, ToolNamespace} from '@n8n-werk/core';
 import {LocalSandbox} from '@n8n-werk/sandbox';
 
-import {browserTools, diffPageText, withoutFiles} from '../src/browser.ts';
+import {browserTools, diffPageText} from '../src/browser.ts';
 import {sessionTools} from '../src/composition/tools.ts';
 import type {BrowserControl, BrowserPage} from '../src/env.ts';
 import {createHost} from '../src/index.ts';
@@ -594,50 +594,24 @@ test('a browser_run process ends with its call, whatever the script left in it',
   assert.equal(running, false);
 });
 
-test("the browser does not show the agent a file that is Boxy's own", async () => {
-  const {browser, calls} = fakeBrowser();
-  const frames = [{index: 0, url: 'https://example.com', name: ''}];
-  browser.frames = async () => frames;
-  const guarded = withoutFiles(browser, path => path.startsWith('/own/'));
+test("a thread's browser tools show nothing of the host's keys, however a page gets there", async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'loop-browser-'));
+  const work = join(dataDir, 'work');
+  mkdirSync(work);
+  // Not auth.json, which the host writes itself.
+  writeFileSync(join(dataDir, 'cli-session.json'), 'the-key');
 
-  await assert.rejects(guarded.open('file:///own/auth.json'), /keys and data/);
-  await assert.rejects(guarded.open(' FILE:///own/%61uth.json'), /keys and/);
-  assert.deepEqual(calls, []);
-  await guarded.open('file:///work/page.html');
-  assert.equal((await guarded.read()).text, 'Hello\n[1] button "Go"');
-  assert.equal(await guarded.evaluate('1'), '"eval-ok"');
+  const url = (name: string, text?: string) => {
+    if (text !== undefined) writeFileSync(join(work, name), text);
 
-  // The page got there by itself, or has it in a frame: then nothing runs in it, or comes out as an error.
-  calls.length = 0;
-  frames.push({index: 1, url: 'file:///own/auth.json', name: ''});
-  await assert.rejects(guarded.read(), /keys and data/);
-  await assert.rejects(guarded.evaluate('1', 1), /keys and data/);
-  await assert.rejects(guarded.screenshot(), /keys and data/);
-  assert.deepEqual(calls, []);
-
-  frames.pop();
-
-  browser.evaluate = async () => {
-    frames.push({index: 1, url: 'view-source:file:///own/auth.json', name: ''});
-    throw new Error('what is in the file');
+    return pathToFileURL(join(work, name)).href;
   };
 
-  await assert.rejects(guarded.evaluate('1'), /keys and data/);
-});
-
-test("a thread's browser tools do not open the host's keys", async t => {
-  const dataDir = mkdtempSync(join(tmpdir(), 'loop-browser-'));
-  const key = join(dataDir, 'auth.json');
-  const page = join(dataDir, 'page.html');
-  writeFileSync(key, '{}');
-  writeFileSync(page, '');
-  const {browser, calls} = fakeBrowser();
+  const shell = nodeShell({dataDir, env: {LOOP_BROWSER_HEADLESS: '1'}});
+  t.after(() => shell.dispose());
 
   const host = await createHost({
-    env: {
-      ...testEnv(dataDir),
-      desktop: {...nodeShell({dataDir}), browser: {forThread: () => browser}},
-    },
+    env: {...testEnv(dataDir), desktop: shell},
     loadCatalog: false,
   });
 
@@ -670,20 +644,62 @@ test("a thread's browser tools do not open the host's keys", async t => {
 
   const project = store.createProject({
     name: 'p',
-    sources: [{kind: 'folder', path: dataDir}],
+    sources: [{kind: 'folder', path: work}],
   });
 
   const {id} = store.createThread(project.id, 't');
   const {deferred} = await sessionTools(host.context)(project.id, id);
-  const open = deferred?.find(n => n.name === 'browser')?.tools.browser_open;
-  await runTool(open, {url: pathToFileURL(page).href});
-  assert.deepEqual(calls.shift(), ['open', pathToFileURL(page).href]);
-  calls.length = 0;
-  const refused = await runTool(open, {url: pathToFileURL(key).href}).then(
-    outputText,
-    String,
-  );
+  const tools = deferred?.find(n => n.name === 'browser')?.tools;
+  const use = (name: string, input: unknown) =>
+    runTool(tools?.[name], input).then(outputText, String);
 
-  assert.match(refused, /keys and data/);
-  assert.deepEqual(calls, []);
+  const plain = await use('browser_open', {url: url('ok.html', 'Welcome')});
+  if (/No Chromium/.test(plain)) return t.skip(plain);
+  assert.match(plain, /Welcome/);
+
+  for (const page of [
+    '../cli-session.json',
+    '../CLI-Session.json',
+    'refresh.html',
+    'later.html',
+    'framed.html',
+  ]) {
+    const opened = await use('browser_open', {
+      url: url(
+        page,
+        {
+          'refresh.html': `<meta http-equiv="refresh" content="0;url=../cli-session.json">`,
+          'later.html': `<script>setTimeout(() => (location = '../cli-session.json'), 50)</script>`,
+          'framed.html': `<iframe src="../cli-session.json"></iframe>`,
+        }[page],
+      ),
+    });
+
+    const looked = await use('browser_run', {
+      title: 'look',
+      script: `
+        await page.sleep(300);
+        const tries = {
+          waitFor: () => page.waitFor('text=the-key', 300),
+          click: () => page.click('text=the-key'),
+          clickText: () => page.clickText('the-key'),
+          read: () => page.read(),
+          eval: () => page.eval('document.body.innerText'),
+          frame: () => page.evalInFrame(1, 'document.body.innerText'),
+          thrown: () => page.evalInFrame(1, 'throw new Error(document.body.innerText)').catch(e => e.message),
+        };
+        const found = [];
+        for (const [name, look] of Object.entries(tries)) {
+          const got = await look().then(v => JSON.stringify(v), () => '');
+          if (got.includes('the-key') || (got && /waitFor|click/.test(name))) found.push(name);
+        }
+        return {found};`,
+    });
+
+    assert.doesNotMatch(opened, /the-key/, page);
+    assert.match(looked, /"found": ?\[\]/, page);
+  }
+
+  // The browser goes on as before.
+  assert.match(await use('browser_open', {url: url('ok.html')}), /Welcome/);
 });
