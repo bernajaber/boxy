@@ -439,10 +439,18 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           }
         };
 
+        const {askApproval, authorizeTool} = ctx;
+
         // Only sh() gets the thread's jobs (see shCtx); nested catalog tools run without them.
         const scriptCtx: RunContext = {
           ...ctx,
           signal: scriptSignal,
+          // A card closes with the script that asked, which can end before its turn or outlive it.
+          askApproval: askApproval && (gate => askApproval(gate, scriptSignal)),
+          authorizeTool:
+            authorizeTool &&
+            ((tool, input, name) =>
+              authorizeTool(tool, input, name, scriptSignal)),
           jobs: undefined,
           onOutput: onOutput ?? (() => {}),
         };

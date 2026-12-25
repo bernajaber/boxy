@@ -1161,6 +1161,7 @@ export class Session {
             )
           : new Map<string, ToolResultMeta>();
 
+        abort.signal.throwIfAborted();
         await this.watch?.afterTools();
         const order = new Map(calls.map((c, i) => [c.toolCallId, i]));
         pending.sort(

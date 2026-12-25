@@ -187,7 +187,7 @@ export class ApprovalFlow {
 
   /**
    * Decides whether a parsed call may run: reaching outside the workspace, then the tool's own gate, then middleware,
-   * then the saved rules, asking the user where one says to.
+   * then the saved rules, asking the user where one says to. Once `info.signal` aborts, it allows nothing more.
    */
   async authorize(
     def: Tool,
@@ -203,7 +203,7 @@ export class ApprovalFlow {
       signal: info.signal,
     };
 
-    const refused = await this.allowOutside(def, input, info.callId);
+    const refused = await this.allowOutside(def, input, info);
     if (refused) return {refused};
 
     const middleware = opts.middleware ?? [];
@@ -293,7 +293,7 @@ export class ApprovalFlow {
     }
 
     if (gate?.decision === 'ask') {
-      const decision = await this.request(gate, info.callId, undefined, true);
+      const decision = await this.request(gate, info.callId, info.signal, true);
 
       return decision.approved
         ? {approved: decision.action}
@@ -303,6 +303,8 @@ export class ApprovalFlow {
     // Tools that run only what the user approved (n8n Werk settings changes) take a rule's or the user's standing
     // approval (e.g. memory's auto-approve setting) as the user's.
     if (!gate || (gate === gated && gate.decision !== 'allow')) return {};
+
+    info.signal.throwIfAborted();
 
     // Said, so the transcript can show the change as it shows one approved on a card.
     if (gate.action.kind === 'app')
@@ -349,7 +351,7 @@ export class ApprovalFlow {
   private async allowOutside(
     def: Tool,
     input: unknown,
-    callId: string,
+    {callId, signal}: ToolCallInfo,
   ): Promise<Refusal | null> {
     const {opts} = this.host;
 
@@ -381,7 +383,11 @@ export class ApprovalFlow {
         };
 
       if ((ruled ?? decideExternal(opts.policy, opts.parentPolicy)) === 'ask') {
-        const decision = await this.request({decision: 'ask', action}, callId);
+        const decision = await this.request(
+          {decision: 'ask', action},
+          callId,
+          signal,
+        );
 
         if (!decision.approved) {
           if (decision.expired) return rejection(decision);
@@ -394,6 +400,7 @@ export class ApprovalFlow {
         }
       }
 
+      signal.throwIfAborted();
       opts.sandbox.allowFolder?.(directory);
     }
 
