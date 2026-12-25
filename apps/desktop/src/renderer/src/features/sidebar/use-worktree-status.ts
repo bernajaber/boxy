@@ -148,18 +148,18 @@ function useRefreshThreadPrs(
 
     if (!requests.length) return;
     let cancelled = false;
-    let loading = false;
+    let latest = 0;
 
     const load = async () => {
-      if (loading) return;
-      loading = true;
+      const mine = ++latest;
 
       for (const {projectId, placement, ids} of requests) {
         const next = await host
           .getWorktreePrs(projectId, placement, ids)
           .catch(() => null);
 
-        if (cancelled) return;
+        // A newer load asks for them all again.
+        if (cancelled || mine !== latest) return;
         if (!next) continue;
 
         saveWorktreePrs(projectId, placement, {
@@ -170,8 +170,6 @@ function useRefreshThreadPrs(
         // An answer that changed nothing keeps the object the list already drew from.
         setPrs(prev => shareStructure(prev, {...prev, ...next}));
       }
-
-      loading = false;
     };
 
     const timer = setTimeout(() => void load(), REFRESH_DELAY_MS);

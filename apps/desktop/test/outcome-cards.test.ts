@@ -404,6 +404,37 @@ test('a commit that a slow hook moved to the background shows as committed once 
   });
 });
 
+test('a refused commit does not show as committed when the shell hides that git refused it', async t => {
+  const dir = staged();
+  rejectCommits(dir);
+  const {outcome} = await askCommit(t, dir, [
+    sh('git commit -m "feat: add two" 2>&1 | tail -3'),
+    sh('git commit -m "feat: add two"; git status --short'),
+  ]);
+
+  assert.deepEqual(outcome, {status: 'pending', message: 'feat: add two'});
+});
+
+test('a commit whose hook was killed shows as failed', async t => {
+  const dir = staged();
+  writeFileSync(
+    join(dir, '.git/hooks/pre-commit'),
+    '#!/bin/sh\nkill -9 $PPID\n',
+    {mode: 0o755},
+  );
+
+  const before = head(dir);
+  const {text} = await askCommit(
+    t,
+    dir,
+    [runCommand('git commit -m "feat: add two"')],
+    NO_SCRIPT_MODE,
+  );
+
+  assert.equal(head(dir), before);
+  assert.equal(text[0], 'Commit failed');
+});
+
 test('a merge shows as resolved only when git finished it', async t => {
   const dir = conflicted('merge');
   const refused = await askResolve(t, dir, 'merge', [

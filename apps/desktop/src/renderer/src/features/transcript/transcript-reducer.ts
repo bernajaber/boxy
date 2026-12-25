@@ -47,6 +47,7 @@ export interface AgentInfo {
 /** A command left running in the background, on the `run_command` call that started it. */
 export interface JobInfo {
   id: string;
+  command: string;
   state: 'running' | 'exited' | 'stopped' | 'ended';
   /** When it started, in ms since the epoch: the row's clock counts from it, so it's right after a reload. */
   startedAt: number;
@@ -1104,6 +1105,7 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
             ...item,
             job: {
               id: e.jobId,
+              command: e.command,
               state: e.state,
               startedAt: e.startedAt,
               waiting:

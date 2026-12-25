@@ -127,5 +127,9 @@ test('a merge made after giving up the rebase shows as resolved', () => {
     cmd('t2', 'git commit --no-edit', 'ok', "[feat 9c41f2a] Merge 'main'"),
   ]);
 
-  assert.equal(outcomes.get('u1')?.status, 'resolved');
+  assert.deepEqual(outcomes.get('u1'), {
+    status: 'resolved',
+    operation: 'merge',
+    hash: '9c41f2a',
+  });
 });

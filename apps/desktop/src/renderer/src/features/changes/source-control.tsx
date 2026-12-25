@@ -106,7 +106,11 @@ import {
   sourceControlMenuItems,
 } from './source-control-action';
 import {PrTabStatus, SourceControlPrTab} from './source-control-pr';
-import {useBranchComparison, usePlaceStatus} from './use-branch-data';
+import {
+  refreshPrs,
+  useBranchComparison,
+  usePlaceStatus,
+} from './use-branch-data';
 import {type FileStatus, type LoadedDiff, lineStats} from './use-file-diffs';
 import type {GitActions} from './use-git-state';
 import {useIndex} from './use-index';
@@ -1886,7 +1890,7 @@ export const SourceControl = memo(function SourceControl({
             checks={checks}
             onCreated={() => {
               void checks.reload();
-              log?.reload();
+              refreshPrs();
             }}
             branchPr={branchPr}
             onReviewBranch={

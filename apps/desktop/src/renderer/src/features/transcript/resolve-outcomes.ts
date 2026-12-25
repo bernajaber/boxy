@@ -1,6 +1,7 @@
 import {
+  cut,
+  gitResult,
   printedCommit,
-  runsGit,
   type ShellStep,
   shellSteps,
 } from './shell-steps';
@@ -44,44 +45,70 @@ export function resolveOutcomes(items: Item[]): Map<string, ResolveOutcome> {
   return outcomes;
 }
 
-function follow(current: ResolveOutcome, {command, output, status}: ShellStep) {
+function follow(current: ResolveOutcome, step: ShellStep) {
+  const {output} = step;
+
   if (!current.operation) {
-    if (runsGit(command, 'rebase') || /rebase in progress/i.test(output)) {
+    // A rebase commits on no branch.
+    if (
+      gitResult(step, 'rebase') ||
+      /rebase in progress|^\[detached HEAD /im.test(output)
+    ) {
       current.operation = 'rebase';
     } else if (
-      runsGit(command, 'merge') ||
+      gitResult(step, 'merge') ||
       /still merging|fix conflicts and run "git commit"/i.test(output)
     ) {
       current.operation = 'merge';
     }
   }
 
-  for (const operation of ['merge', 'rebase'] as const)
-    if (runsGit(command, `${operation}\\s+--abort`)) {
-      current.operation = operation;
-      if (status === 'ok') current.status = 'aborted';
+  for (const operation of ['merge', 'rebase'] as const) {
+    const aborted = gitResult(step, operation, '--abort');
+    if (!aborted) continue;
+    current.operation = operation;
+    if (aborted === 'ok') current.status = 'aborted';
 
-      return;
-    }
+    return;
+  }
 
-  const continued = runsGit(command, 'rebase\\s+--(?:continue|skip)');
-  if (continued) current.operation = 'rebase';
-  else if (runsGit(command, 'merge\\s+--continue')) current.operation = 'merge';
-  else if (
-    !runsGit(command, 'commit') ||
-    // A commit is only a step of a rebase; continuing is what finishes it.
+  const continued = gitResult(step, 'rebase', '--continue', '--skip');
+  const finished =
+    (continued || cut(step.command)) &&
+    /Successfully rebased and updated/.test(output);
+
+  if (continued || finished) {
+    current.operation = 'rebase';
+    if (continued === 'ok' || finished) current.status = 'resolved';
+    // Stopped at the next commit's conflicts, it isn't over.
+    else if (
+      continued === 'failed' &&
+      current.status !== 'resolved' &&
+      !/^CONFLICT /m.test(output)
+    )
+      current.status = 'failed';
+
+    return;
+  }
+
+  const ran =
+    gitResult(step, 'commit') ?? gitResult(step, 'merge', '--continue');
+
+  const made = ran || cut(step.command) ? printedCommit(output) : undefined;
+  const merged = made ? 'ok' : ran;
+
+  // A commit is only a step of a rebase: continuing is what finishes it, unless it was given up for a merge.
+  if (
+    !merged ||
     (current.operation === 'rebase' && current.status !== 'aborted')
   )
     return;
 
-  // The rebase went on and stopped at the next commit's conflicts.
-  if (continued && /\bCONFLICT\b/.test(output)) return;
-  const made = continued ? undefined : printedCommit(output);
-
-  if (made || status === 'ok') {
+  if (merged === 'ok') {
     current.status = 'resolved';
+    current.operation &&= 'merge';
     if (made) current.hash = made.hash;
-  } else if (status === 'failed' && current.status !== 'resolved') {
+  } else if (merged === 'failed' && current.status !== 'resolved') {
     current.status = 'failed';
   }
 }
