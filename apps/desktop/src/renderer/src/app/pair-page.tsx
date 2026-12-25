@@ -60,7 +60,7 @@ export function PairPage({
         onSubmit={e => void submit(e)}
         className="flex w-full max-w-sm flex-col gap-3"
       >
-        <h1 className="type-title text-ink">Pair this device</h1>
+        <h1 className="text-ink">Pair this device</h1>
         <p className="type-small text-muted-ink">
           Enter the six-digit code from the cloud host&apos;s log. Each device
           gets its own access, which you can revoke later.

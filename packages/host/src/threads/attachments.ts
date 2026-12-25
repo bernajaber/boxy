@@ -70,8 +70,8 @@ export interface PreparedAttachment {
 }
 
 /**
- * Reads an attachment and fits images to what the model takes. The only part that waits (on the image codec, which in the
- * server process is a call to Electron main), so callers do it before anything that must happen in one go.
+ * Reads an attachment and fits images to what the model takes. The only part that waits (on the image codec), so callers
+ * do it before anything that must happen in one go.
  */
 export async function prepareAttachment(
   input: AttachmentInput,

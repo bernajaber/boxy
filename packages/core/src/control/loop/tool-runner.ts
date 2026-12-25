@@ -1,9 +1,9 @@
-import {realpathSync} from 'node:fs';
 import path from 'node:path';
 
 import type {CoreEventInput, Usage} from '@n8n-werk/protocol';
 import type {ToolResultPart} from 'ai';
 
+import {fileKey} from '../../execution/file-lock.ts';
 import type {Jobs} from '../../execution/jobs.ts';
 import {spillLargeOutput} from '../../execution/tool-output.ts';
 import {
@@ -34,22 +34,6 @@ const MAX_PARALLEL_CALLS = 8;
 
 /** Window to coalesce rapid parallel tool checkpoints before flushing to disk/DB. */
 const CHECKPOINT_COALESCE_MS = 250;
-
-const CASE_INSENSITIVE_FS =
-  process.platform === 'darwin' || process.platform === 'win32';
-
-/** Canonical overlap key for a resolved file path (resolves symlinks when present and folds case on darwin/win32). */
-function overlapKey(resolved: string): string {
-  let canonical = resolved;
-
-  try {
-    canonical = realpathSync.native(resolved);
-  } catch {
-    // File may not exist yet (e.g. write_file creating a new file); fall back to the resolved path.
-  }
-
-  return CASE_INSENSITIVE_FS ? canonical.toLowerCase() : canonical;
-}
 
 /** A call the model made, waiting to run. */
 export interface PendingCall {
@@ -275,7 +259,7 @@ export class ToolRunner {
         resolved = path.resolve(p);
       }
 
-      return overlapKey(resolved);
+      return fileKey(resolved);
     });
 
     // A write without explicit target paths can't be safely checked for overlap.
