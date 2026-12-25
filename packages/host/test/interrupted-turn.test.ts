@@ -6,8 +6,9 @@ import {test} from 'node:test';
 
 import type {CoreEvent} from '@n8n-werk/protocol';
 
+import {memoryStorage} from '../src/data/memory-storage.ts';
 import {openStorage} from '../src/data/pg/open-storage.ts';
-import {createHost} from '../src/index.ts';
+import {BindingBackend, createHost, hostId} from '../src/index.ts';
 import {testEnv} from './host-env.ts';
 import {sharePostgresForFile} from './shared-postgres.ts';
 
@@ -103,5 +104,93 @@ test('a turn that starts in an interrupted thread nobody opened recovers the old
   } finally {
     await host.dispose();
     await killed.cleanUp();
+  }
+});
+
+test("another host's running turn keeps its journal, and is recovered here once that host is gone", async () => {
+  const shared = memoryStorage();
+  const dirs = ['a', 'b'].map(n =>
+    mkdtempSync(join(tmpdir(), `loop-two-hosts-${n}-`)),
+  );
+
+  const open = (dir: string) =>
+    createHost({
+      env: testEnv(dir),
+      loadCatalog: false,
+      storage: {
+        ...shared,
+        workspace: new BindingBackend(shared.workspace, hostId(dir)),
+        close: async () => {},
+      },
+    });
+
+  const running = await open(dirs[0]!);
+  const other = await open(dirs[1]!);
+
+  try {
+    const {store} = running.context;
+    const project = store.createProject({name: 'Site', sources: []});
+    const {id} = store.createThread(project.id, 'Deploy');
+    await store.flush();
+    // An earlier turn left a job running, which a host that opens the thread would mark as lost and save.
+    await shared.threadLog.write(id, {
+      history: [],
+      events: [
+        {
+          type: 'job.updated',
+          sessionId: id,
+          seq: 0,
+          jobId: 'job',
+          command: 'npm run dev',
+          logFile: '/dev.log',
+          state: 'running',
+        } as CoreEvent,
+      ],
+    });
+
+    await store.acquireThreadLease(id, 60_000);
+    await store.appendJournal(id, {
+      checkpoint: {
+        at: 0,
+        messages: [{role: 'user', content: REQUEST}],
+        pending: [],
+      },
+      events: [
+        {
+          type: 'turn.started',
+          sessionId: id,
+          seq: 1,
+          text: REQUEST,
+        } as CoreEvent,
+      ],
+    });
+
+    await other.context.syncFromDisk();
+    // Viewing it and trying to send both leave the journal alone.
+    await other.context.threads.events(id);
+    await assert.rejects(
+      other.context.startTurn(id, {text: 'next', attachments: []}),
+      /running on another device/,
+    );
+
+    await other.context.threads.flush(id);
+    assert.equal((await shared.threadLog.journal(id)).length, 1);
+
+    // The running host is killed and its lease expires, with the copy loaded above still in memory here.
+    await store.releaseThreadLease(id);
+    // As the app does when the user sends from this device.
+    other.context.store.claimThreadOwnership(id);
+    await assert.rejects(
+      other.context.startTurn(id, {text: 'next', attachments: []}),
+    );
+
+    assert.match(
+      JSON.stringify(await other.context.store.peekHistory(id)),
+      /deploy/,
+    );
+  } finally {
+    await running.dispose();
+    await other.dispose();
+    for (const dir of dirs) rmSync(dir, {recursive: true, force: true});
   }
 });

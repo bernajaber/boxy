@@ -1326,17 +1326,18 @@ export class AppContext {
     let session;
 
     try {
+      const elsewhere = 'This thread is currently running on another device.';
+      const holder = await this.store.threadLeaseOwner(threadId);
+      if (holder && holder !== this.store.hostId) throw new Error(elsewhere);
       // Before the lease: a turn that was cut off is only recovered while no host holds the thread, this one included.
-      await this.threads.events(threadId);
+      await this.threads.recover(threadId);
 
       const acquired = await this.store.acquireThreadLease(
         threadId,
         TURN_LEASE_TTL_MS,
       );
 
-      if (!acquired) {
-        throw new Error('This thread is currently running on another device.');
-      }
+      if (!acquired) throw new Error(elsewhere);
 
       leaseAcquired = true;
 

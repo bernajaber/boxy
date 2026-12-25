@@ -131,9 +131,9 @@ export class WorkspaceStore {
     const clearInterruptedIds = new Set<string>();
 
     // When the backend can list journaled threads in one query, skip N+1 per-thread journal checks for clean threads.
-    const journaled = files.log.journalIds
-      ? new Set(await files.log.journalIds())
-      : null;
+    // An account server whose storage can't list them answers null.
+    const journalIds = (await files.log.journalIds?.()) ?? null;
+    const journaled = journalIds && new Set(journalIds);
 
     // Left in place, the lease of a turn that was cut off reads as another host still writing it.
     if (backends.ownsDataDir) {
@@ -752,6 +752,7 @@ export class WorkspaceStore {
     events: CoreEvent[];
     history: History | null;
     recovered: boolean;
+    heldElsewhere?: boolean;
     version?: number;
     size?: number;
   }> {
