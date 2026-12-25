@@ -1,5 +1,8 @@
 import {z} from 'zod';
 
+/** The most of a selection (quoted text, commented code) a review keeps. */
+export const MAX_SELECTION = 50_000;
+
 /** A review comment waiting to be sent, as the review page keeps it. */
 export const SavedReviewComment = z.object({
   id: z.string().max(100),
@@ -12,7 +15,7 @@ export const SavedReviewComment = z.object({
   startLine: z.number().int().min(1),
   endLine: z.number().int().min(1),
   anchor: z.number().int().min(0),
-  code: z.string().max(50_000),
+  code: z.string().max(MAX_SELECTION),
   text: z.string().max(20_000),
   /** When it was made, so it takes its place among the thread's quotes in the tray; older saves have none. */
   at: z.number().optional(),
@@ -41,11 +44,11 @@ export const SavedQuote = z.object({
   /** For the agent, after "### ", e.g. "On your reply". */
   heading: z.string().max(4096),
   /** The selected prose; empty when it's code. */
-  quote: z.string().max(50_000),
+  quote: z.string().max(MAX_SELECTION),
   /** The selected code: from a code block, or whole lines of a file. */
   code: z
     .object({
-      text: z.string().max(50_000),
+      text: z.string().max(MAX_SELECTION),
       lang: z.string().max(40).optional(),
       path: z.string().max(4096).optional(),
       startLine: z.number().int().min(1).optional(),
@@ -57,12 +60,15 @@ export const SavedQuote = z.object({
     .object({
       itemId: z.string().max(200),
       start: z.number().int().min(0),
-      text: z.string().max(50_000),
+      text: z.string().max(MAX_SELECTION),
     })
     .optional(),
   at: z.number(),
 });
 export type SavedQuote = z.infer<typeof SavedQuote>;
+
+/** The most files a guide's step holds. */
+export const MAX_STEP_FILES = 500;
 
 export const ReviewGuideStep = z.object({
   id: z.string().max(100),
@@ -73,7 +79,7 @@ export const ReviewGuideStep = z.object({
   supporting: z.boolean(),
   files: z
     .array(z.object({path: z.string().max(4096), note: z.string().max(1000)}))
-    .max(500),
+    .max(MAX_STEP_FILES),
 });
 export type ReviewGuideStep = z.infer<typeof ReviewGuideStep>;
 
@@ -162,7 +168,7 @@ export const ReviewAsk = z.object({
   startLine: z.number().int().min(1).optional(),
   endLine: z.number().int().min(1).optional(),
   anchor: z.number().int().min(0).optional(),
-  code: z.string().max(50_000).optional(),
+  code: z.string().max(MAX_SELECTION).optional(),
   answer: z.string().max(100_000).optional(),
   error: z.string().max(4000).optional(),
   /** Follow-ups asked in the same thread, oldest first. */
@@ -172,11 +178,15 @@ export type ReviewAsk = z.infer<typeof ReviewAsk>;
 
 /** A thread's review page, kept with the thread so a reload or a thread switch doesn't lose it. */
 export const ReviewState = z.object({
+  /** Marks saved before {@link ReviewState.viewedDiffs}: not which diff was seen, so they count no more. */
   viewed: z.array(z.string().max(4096)).max(10_000),
+  /** The files marked viewed, each with a hash of the diff that was seen: another diff isn't viewed. */
+  viewedDiffs: z.record(z.string().max(4096), z.string().max(100)).default({}),
   comments: z.array(SavedReviewComment).max(1000),
   /** Quotes and comments on the thread itself; they go out with the diff comments, as one message. */
   quotes: z.array(SavedQuote).max(1000).default([]),
-  guide: ReviewGuide.nullable(),
+  /** One that can't be read, e.g. saved too big by an older version, costs the guide and not the whole review. */
+  guide: ReviewGuide.nullable().catch(null),
   asks: z.array(ReviewAsk).max(1000),
   /** Reviews saved before findings existed have none. */
   findings: ReviewFindings.nullable().default(null),
@@ -187,6 +197,7 @@ export type ReviewState = z.infer<typeof ReviewState>;
 
 export const EMPTY_REVIEW: ReviewState = {
   viewed: [],
+  viewedDiffs: {},
   comments: [],
   quotes: [],
   guide: null,

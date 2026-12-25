@@ -1,6 +1,7 @@
 import {
   type AgentReviewRun,
   EMPTY_REVIEW,
+  MAX_SELECTION,
   type ReviewAsk,
   type ReviewFinding,
   type ReviewFindings,
@@ -21,6 +22,7 @@ import {
 
 import {host} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
+import {dismissNotice, showNotice} from '@/lib/notify';
 import {telemetry} from '@/lib/telemetry';
 
 import {
@@ -44,6 +46,9 @@ import type {LoadedDiff} from './use-file-diffs';
 /** How long changes settle before they're saved, so ticking through files writes once. */
 const SAVE_DELAY_MS = 500;
 
+/** How long after a load or a save failed it's tried again. */
+const RETRY_DELAY_MS = 2000;
+
 /** A quote as made in the thread; the review gives it its id and time. */
 type NewQuote = Omit<SavedQuote, 'id' | 'at'>;
 
@@ -57,8 +62,6 @@ export interface ReviewApi {
   addComment(key: string, text: string): void;
   /** Adds a comment made some other way than a draft, such as from a question's answer, on the comparison it names. */
   makeComment(comment: ReviewComment): void;
-  /** New comments in it get the time they were made, for their place in the thread's tray. */
-  setComments: (comments: ReviewComment[]) => void;
   commentEdits: CommentEdits;
   updateComment: (id: string, text: string) => void;
   removeComment: (id: string) => void;
@@ -71,9 +74,12 @@ export interface ReviewApi {
   removeQuote: (id: string) => void;
   /** Drops the thread's quotes and diff comments both: Clear in the tray, or after they went to the agent. */
   clearAll: () => void;
+  /** The files marked viewed whose diff, as loaded, is still the one that was seen. */
   viewed: Set<string>;
-  setViewed: (viewed: Set<string>) => void;
-  toggleViewed: (path: string) => void;
+  /** The same for a file in a tab of its own, which may show another diff of it, e.g. only what's staged. */
+  isViewed: (path: string, diff: LoadedDiff) => boolean;
+  markViewed: (paths: string[]) => void;
+  toggleViewed: (path: string, diff?: LoadedDiff) => void;
   /** Every changed file in the current scope has a loaded diff (so fingerprints are complete). */
   diffsLoaded: boolean;
   guide: ReviewGuide | null;
@@ -128,6 +134,49 @@ function diffFingerprint(
 
   return `${diffs.size}-${(h >>> 0).toString(36)}`;
 }
+
+const hashes = new WeakMap<LoadedDiff, string>();
+
+/** Tells the diff a file was marked viewed at from any other, 53 bits of it (cyrb53). */
+function diffHash(d: LoadedDiff): string {
+  const known = hashes.get(d);
+  if (known) return known;
+
+  let text =
+    'error' in d ? d.error : `${d.original.length}\0${d.original}${d.modified}`;
+
+  // Where the text isn't the whole file (none, or bytes that aren't text), a change to it may only show in the stamp.
+  if ('error' in d || d.binary || text.includes('\uFFFD'))
+    text = `${d.stamp}\0${text}`;
+
+  let a = 0xdeadbeef;
+  let b = 0x41c6ce57;
+
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    a = Math.imul(a ^ c, 2654435761);
+    b = Math.imul(b ^ c, 1597334677);
+  }
+
+  a =
+    Math.imul(a ^ (a >>> 16), 2246822507) ^
+    Math.imul(b ^ (b >>> 13), 3266489909);
+
+  b =
+    Math.imul(b ^ (b >>> 16), 2246822507) ^
+    Math.imul(a ^ (a >>> 13), 3266489909);
+
+  const hash = (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
+  hashes.set(d, hash);
+
+  return hash;
+}
+
+/** The list with this in it once, last: a change is made again on what the host has, which may have it already. */
+const withItem = <T extends {id: string}>(list: T[], item: T): T[] => [
+  ...list.filter(x => x.id !== item.id),
+  item,
+];
 
 /**
  * A thread's review: viewed files, pending comments, its guide and questions, kept by the host with the thread so
@@ -210,7 +259,21 @@ export function useReview(
     if (reviewLoaded) commentEdits.retain(review.comments);
   }, [commentEdits, reviewLoaded, review.comments]);
 
-  const viewed = useMemo(() => new Set(review.viewed), [review.viewed]);
+  const isViewed = useCallback(
+    (path: string, diff: LoadedDiff) =>
+      review.viewedDiffs[path] !== undefined &&
+      review.viewedDiffs[path] === diffHash(diff),
+    [review.viewedDiffs],
+  );
+
+  const viewed = useMemo(
+    () =>
+      new Set(
+        [...diffs].flatMap(([path, d]) => (isViewed(path, d) ? [path] : [])),
+      ),
+    [diffs, isViewed],
+  );
+
   // Hashing every diff takes tens of milliseconds in a thread that changed many files, so it's worked out only when a
   // guide or review needs comparing or starting, not each time the diffs change, e.g. while a long thread opens.
   const fingerprint = useMemo(() => {
@@ -285,37 +348,35 @@ export function useReview(
       );
   };
 
-  const decideFinding: ReviewApi['decideFinding'] = (id, decision) =>
+  const decideFinding: ReviewApi['decideFinding'] = (id, decision) => {
+    const found = review.findings?.findings.find(x => x.id === id);
+    if (!found) return;
+    const comment =
+      decision === 'added'
+        ? newComment(findingComment(found, diffs.get(found.path)), scope)
+        : null;
+
     update(r => {
       const f = r.findings?.findings.find(x => x.id === id);
       if (!r.findings || !f) return r;
       // Undoing or changing an added finding takes its pending comment back out.
-      let comments = f.commentId
-        ? r.comments.filter(c => c.id !== f.commentId)
-        : r.comments;
-
-      let next: ReviewFinding = {
+      const comments = r.comments.filter(c => c.id !== f.commentId);
+      const next: ReviewFinding = {
         ...f,
         decision: decision ?? undefined,
-        commentId: undefined,
+        commentId: comment?.id,
       };
-
-      if (decision === 'added') {
-        const comment = newComment(findingComment(f, diffs.get(f.path)), scope);
-
-        comments = [...comments, comment];
-        next = {...next, commentId: comment.id};
-      }
 
       return {
         ...r,
-        comments,
+        comments: comment ? withItem(comments, comment) : comments,
         findings: {
           ...r.findings,
           findings: r.findings.findings.map(x => (x.id === id ? next : x)),
         },
       };
     });
+  };
 
   const send = (
     id: string,
@@ -351,7 +412,8 @@ export function useReview(
   const ask: ReviewApi['ask'] = q => {
     if (!threadId) return;
     const id = crypto.randomUUID();
-    update(r => ({...r, asks: [...r.asks, {id, ...q, ...askedIn(scope)}]}));
+    const made = {id, ...q, ...askedIn(scope)};
+    update(r => ({...r, asks: withItem(r.asks, made)}));
     const {anchor: _, ...question} = q;
     send(id, question, (a, result) => ({...a, ...result}));
   };
@@ -372,7 +434,10 @@ export function useReview(
       ...r,
       asks: r.asks.map(x =>
         x.id === id
-          ? {...x, replies: [...(x.replies ?? []), {question: text}]}
+          ? {
+              ...x,
+              replies: [...(x.replies ?? []).slice(0, index), {question: text}],
+            }
           : x,
       ),
     }));
@@ -414,24 +479,12 @@ export function useReview(
       const {key: _key, ...where} = target;
       const comment = newComment({...where, text}, scope);
 
-      update(r => ({...r, comments: [...r.comments, comment]}));
+      update(r => ({...r, comments: withItem(r.comments, comment)}));
       cancelDraft(key);
       telemetry.track('comment_created', {kind: 'diff', action: 'add'});
     },
     makeComment: comment =>
-      update(r => ({...r, comments: [...r.comments, comment]})),
-    setComments: comments =>
-      update(r => {
-        const known = new Set(r.comments.map(c => c.id));
-        const now = Date.now();
-
-        return {
-          ...r,
-          comments: comments.map(c =>
-            c.at !== undefined || known.has(c.id) ? c : {...c, at: now},
-          ),
-        };
-      }),
+      update(r => ({...r, comments: withItem(r.comments, comment)})),
     commentEdits,
     updateComment: (id, text) => {
       commentEdits.cancel(id);
@@ -448,8 +501,13 @@ export function useReview(
     },
     quotes: review.quotes,
     addQuote: quote => {
-      const made = {...quote, id: crypto.randomUUID(), at: Date.now()};
-      update(r => ({...r, quotes: [...r.quotes, made]}));
+      const made = {
+        ...fitQuote(quote),
+        id: crypto.randomUUID(),
+        at: Date.now(),
+      };
+
+      update(r => ({...r, quotes: withItem(r.quotes, made)}));
       telemetry.track('comment_created', {kind: 'quote', action: 'add'});
 
       return made;
@@ -461,16 +519,40 @@ export function useReview(
       })),
     removeQuote: id =>
       update(r => ({...r, quotes: r.quotes.filter(q => q.id !== id)})),
-    clearAll: () => update(r => ({...r, comments: [], quotes: []})),
-    viewed,
-    setViewed: next => update(r => ({...r, viewed: [...next]})),
-    toggleViewed: path =>
+    clearAll: () => {
+      // The ones shown: any the saved review has that didn't show yet weren't sent.
+      const gone = new Set(
+        [...review.comments, ...review.quotes].map(x => x.id),
+      );
+
       update(r => ({
         ...r,
-        viewed: r.viewed.includes(path)
-          ? r.viewed.filter(p => p !== path)
-          : [...r.viewed, path],
-      })),
+        comments: r.comments.filter(c => !gone.has(c.id)),
+        quotes: r.quotes.filter(q => !gone.has(q.id)),
+      }));
+    },
+    viewed,
+    isViewed,
+    markViewed: seen => {
+      const marks = Object.fromEntries(
+        seen.flatMap(path => {
+          const diff = diffs.get(path);
+
+          return diff ? [[path, diffHash(diff)]] : [];
+        }),
+      );
+
+      update(r => ({...r, viewedDiffs: {...r.viewedDiffs, ...marks}}));
+    },
+    toggleViewed: (path, diff = diffs.get(path)) => {
+      if (!diff) return;
+      const mark = isViewed(path, diff) ? null : diffHash(diff);
+      update(r => {
+        const {[path]: _, ...rest} = r.viewedDiffs;
+
+        return {...r, viewedDiffs: mark ? {...rest, [path]: mark} : rest};
+      });
+    },
     diffsLoaded: loaded,
     guide: review.guide,
     guideStale:
@@ -520,6 +602,18 @@ function withDecisions(
   };
 }
 
+/** A quote cut to what a review can keep: one longer would make the host refuse the whole review. */
+function fitQuote(q: NewQuote): NewQuote {
+  const cut = (text: string) => text.slice(0, MAX_SELECTION);
+
+  return {
+    ...q,
+    quote: cut(q.quote),
+    ...(q.code && {code: {...q.code, text: cut(q.code.text)}}),
+    ...(q.anchor && {anchor: {...q.anchor, text: cut(q.anchor.text)}}),
+  };
+}
+
 /** A finding as a pending comment on its lines, in words the agent can act on. */
 function findingComment(
   f: ReviewFinding,
@@ -550,42 +644,134 @@ function findingComment(
 
 export type ReviewStore = ReturnType<typeof useReviewStore>;
 
+type Change = (r: ReviewState) => ReviewState;
+
+const NO_CHANGES: Change[] = [];
+
+/** What a thread's saved review doesn't have yet. */
+interface Unsaved {
+  /** In the order they were made. Replaced, never changed in place. */
+  changes: Change[];
+  timer?: number;
+  syncing?: boolean;
+  /** The changes the user was last told couldn't be saved. */
+  told?: Change[];
+}
+
+const noticeId = (threadId: string) => `review-unsaved:${threadId}`;
+
+/**
+ * A thread's review as the host has it, with the changes made here on top. A change is kept until it's in the saved
+ * review, and is made on what the host has by then: what's shown here is never saved over it, as it may be older, or
+ * nothing at all when the review hasn't loaded.
+ */
 function useReviewStore(threadId: string | null) {
   const [state, setState] = useState<{
     threadId: string | null;
     review: ReviewState;
   }>({threadId: null, review: EMPTY_REVIEW});
 
+  // Mutable, as a save goes on after its thread was left: `refresh` shows a change to the one that's open.
+  const [unsaved] = useState(() => new Map<string, Unsaved>());
+  const [, refresh] = useState(0);
+
   const reviewLoaded = threadId !== null && state.threadId === threadId;
-  const review = reviewLoaded ? state.review : EMPTY_REVIEW;
+  const base = reviewLoaded ? state.review : EMPTY_REVIEW;
+  const changes = (threadId && unsaved.get(threadId)?.changes) || NO_CHANGES;
+  const review = useMemo(
+    () => changes.reduce((r, change) => change(r), base),
+    [base, changes],
+  );
+
   const latest = useRef(review);
-  const current = useRef(threadId);
+  const current = useRef<string | null>(null);
   useLayoutEffect(() => {
     latest.current = review;
-    current.current = threadId;
   });
 
-  // Once unmounted nothing renders this store, so a late change (a send that finished after its view closed) is
-  // applied to the host's latest review instead of saving this stale copy over it.
-  useLayoutEffect(
-    () => () => {
-      current.current = null;
+  /** Loads a thread's review and saves the changes made to it since; what fails is kept and tried again. */
+  const sync = useCallback(
+    async function sync(id: string): Promise<void> {
+      const entry = unsaved.get(id) ?? {changes: NO_CHANGES};
+      unsaved.set(id, entry);
+      clearTimeout(entry.timer);
+      // One at a time, or a change would be made twice; the one going on sees to what came after it.
+      if (entry.syncing) return;
+      entry.syncing = true;
+      const made = entry.changes;
+      let failed = false;
+
+      try {
+        const saved = made.reduce(
+          (r, change) => change(r),
+          await host.getReview(id),
+        );
+
+        if (made.length > 0) await host.saveReview(id, saved);
+        entry.changes = entry.changes.slice(made.length);
+        entry.told = undefined;
+        dismissNotice(noticeId(id));
+
+        if (current.current === id)
+          setState(prev => ({
+            threadId: id,
+            // The host pushes what's its own, maybe newer than what was read here.
+            review:
+              prev.threadId === id
+                ? {
+                    ...saved,
+                    guide: prev.review.guide,
+                    findings: withDecisions(
+                      prev.review.findings,
+                      saved.findings,
+                    ),
+                    agentReview: prev.review.agentReview,
+                  }
+                : saved,
+          }));
+      } catch (err) {
+        failed = true;
+
+        if (made.length > 0 && entry.told !== entry.changes) {
+          entry.told = entry.changes;
+          showNotice({
+            id: noticeId(id),
+            tone: 'error',
+            title: "Your review changes aren't saved yet",
+            lines: [ipcErrorMessage(err)],
+            sticky: true,
+          });
+        }
+      }
+
+      entry.syncing = false;
+      const open = current.current === id;
+
+      // A thread that isn't open is tried again when it's opened: it may be gone for good.
+      if (failed ? open : entry.changes.length > 0)
+        entry.timer = window.setTimeout(
+          () => void sync(id),
+          failed ? RETRY_DELAY_MS : 0,
+        );
+      else if (entry.changes.length === 0) unsaved.delete(id);
     },
-    [],
+    [unsaved],
   );
+
+  const flush = useCallback(() => {
+    if (threadId && unsaved.get(threadId)?.changes.length) void sync(threadId);
+  }, [threadId, unsaved, sync]);
 
   useEffect(() => {
     if (!threadId) return undefined;
-    let live = true;
-    void host
-      .getReview(threadId)
-      .catch(() => EMPTY_REVIEW)
-      .then(r => live && setState({threadId, review: r}));
+    current.current = threadId;
+    // Not for a thread only clicked past.
+    const opened = setTimeout(() => void sync(threadId), 0);
 
     // The agent review runs on the host: its progress and findings come in as it goes. Decisions made here and not yet
     // saved win over the host's.
     const off = host.onReviewChanged(({threadId: id, review: r}) => {
-      if (!live || id !== threadId) return;
+      if (id !== threadId) return;
       setState(prev =>
         prev.threadId === threadId
           ? {
@@ -601,50 +787,27 @@ function useReviewStore(threadId: string | null) {
     });
 
     return () => {
-      live = false;
+      current.current = null;
+      clearTimeout(opened);
       off();
+      // A pending save still goes out when the thread changes.
+      flush();
     };
-  }, [threadId]);
-
-  // Saves after changes settle; a pending save still goes out when the thread changes.
-  const pending = useRef<{threadId: string; timer: number} | null>(null);
-  const flush = useCallback(() => {
-    const p = pending.current;
-    if (!p) return;
-    clearTimeout(p.timer);
-    pending.current = null;
-    void host.saveReview(p.threadId, latest.current).catch(() => {});
-  }, []);
-
-  useLayoutEffect(() => flush, [threadId, flush]);
+  }, [threadId, sync, flush]);
 
   const update = useCallback(
-    (change: (r: ReviewState) => ReviewState) => {
-      // A late answer for a thread no longer open goes straight to that thread's file.
+    (change: Change) => {
+      // Maybe a late answer for a thread no longer open.
       if (!threadId) return;
-
-      if (current.current !== threadId) {
-        void host
-          .getReview(threadId)
-          .then(r => host.saveReview(threadId, change(r)))
-          .catch(() => {});
-
-        return;
-      }
-
-      setState(prev =>
-        prev.threadId === threadId
-          ? {threadId, review: change(prev.review)}
-          : prev,
-      );
-
-      if (pending.current) clearTimeout(pending.current.timer);
-      pending.current = {
-        threadId,
-        timer: window.setTimeout(flush, SAVE_DELAY_MS),
-      };
+      const entry = unsaved.get(threadId) ?? {changes: NO_CHANGES};
+      unsaved.set(threadId, entry);
+      entry.changes = [...entry.changes, change];
+      refresh(n => n + 1);
+      clearTimeout(entry.timer);
+      // Saves after changes settle.
+      entry.timer = window.setTimeout(() => void sync(threadId), SAVE_DELAY_MS);
     },
-    [threadId, flush],
+    [threadId, unsaved, sync],
   );
 
   return {threadId, review, reviewLoaded, setState, latest, update, flush};

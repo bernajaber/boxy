@@ -1,11 +1,13 @@
-import {mkdir, rename, writeFile} from 'node:fs/promises';
+import {mkdir, readFile, rename, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 
 import {answerReviewQuestion, generateReviewGuideSteps} from '@n8n-werk/core';
 import {
   EMPTY_REVIEW,
+  MAX_STEP_FILES,
   type ReviewFindings,
   type ReviewGuide,
+  type ReviewGuideStep,
   type ReviewQuestion,
   ReviewState,
 } from '@n8n-werk/protocol/host-api/review';
@@ -13,26 +15,43 @@ import type {DiffScope, FileDiff} from '@n8n-werk/protocol/host-api/types';
 
 import type {AppContext} from '../app-context';
 import {eventsTranscript} from '../memory-watch/transcript';
-import {readJsonFileAsync} from '../stores/json-file';
 import {threadModel} from '../thread-model';
 
 const reviewPath = (threadDir: string) => join(threadDir, 'review.json');
 
-/** A thread's saved review, or an empty one when none was saved or the file can't be read. */
+/** The saved review, an empty one when none was saved, or null when what's there isn't one. Throws when it can't be read. */
+async function savedReview(threadDir: string): Promise<ReviewState | null> {
+  let text: string;
+
+  try {
+    text = await readFile(reviewPath(threadDir), 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return EMPTY_REVIEW;
+    throw err;
+  }
+
+  try {
+    return ReviewState.parse(JSON.parse(text));
+  } catch {
+    return null;
+  }
+}
+
+/** A thread's saved review, or an empty one when none was saved or what's there isn't one. */
 export async function readReview(threadDir: string): Promise<ReviewState> {
-  return readJsonFileAsync(reviewPath(threadDir), EMPTY_REVIEW, {
-    parse: raw => ReviewState.parse(raw),
-  });
+  return (await savedReview(threadDir)) ?? EMPTY_REVIEW;
 }
 
 export async function writeReview(
   threadDir: string,
   state: ReviewState,
 ): Promise<void> {
+  // One that wouldn't read back is refused, and the one saved before stays.
+  const text = JSON.stringify(ReviewState.parse(state));
   await mkdir(threadDir, {recursive: true});
   // Written aside then moved, so a crash mid-write never leaves half a file.
   const tmp = `${reviewPath(threadDir)}.tmp`;
-  await writeFile(tmp, JSON.stringify(state));
+  await writeFile(tmp, text);
   await rename(tmp, reviewPath(threadDir));
 }
 
@@ -46,7 +65,17 @@ export function updateReview(
 ): Promise<ReviewState> {
   let saved = EMPTY_REVIEW;
   const next = (writes.get(threadDir) ?? Promise.resolve()).then(async () => {
-    saved = change(await readReview(threadDir));
+    const prev = await savedReview(threadDir);
+
+    if (!prev) {
+      // Never written over: it's moved aside, where it can still be rescued by hand.
+      const path = reviewPath(threadDir);
+      const aside = `${path}.corrupt-${Date.now()}`;
+      console.error(`${path} isn't a review; moved it to ${aside}.`);
+      await rename(path, aside);
+    }
+
+    saved = change(prev ?? EMPTY_REVIEW);
     await writeReview(threadDir, saved);
   });
 
@@ -78,6 +107,24 @@ function withDecisions(
       return c ? {...f, decision: c.decision, commentId: c.commentId} : f;
     }),
   };
+}
+
+/** More steps than a reader would follow; the files of any past it join the other changes. */
+const MAX_GUIDE_STEPS = 50;
+
+/** A step cut to what a saved review can hold, in several when it has too many files. */
+function fitStep(step: ReviewGuideStep): ReviewGuideStep[] {
+  const parts = Math.ceil(step.files.length / MAX_STEP_FILES);
+
+  return Array.from({length: parts}, (_, i) => ({
+    ...step,
+    id: i === 0 ? step.id : `${step.id}-${i + 1}`,
+    title: step.title.slice(0, 300),
+    why: step.why.slice(0, 4000),
+    files: step.files
+      .slice(i * MAX_STEP_FILES, (i + 1) * MAX_STEP_FILES)
+      .map(f => ({...f, note: f.note.slice(0, 1000)})),
+  }));
 }
 
 export type Diffs = (
@@ -353,21 +400,13 @@ export function reviewHandlers(
 
       // Keep only real paths, each once; files the model skipped go in a last step so none go missing.
       const left = new Set(paths);
-      const steps: ReviewGuide['steps'] = proposed.flatMap((s, i) => {
-        const files = s.files.filter(f => left.delete(f.path));
-
-        return files.length
-          ? [
-              {
-                id: `s${i + 1}`,
-                title: s.title,
-                why: s.why,
-                supporting: s.supporting,
-                files,
-              },
-            ]
-          : [];
-      });
+      const steps = proposed.slice(0, MAX_GUIDE_STEPS).map((s, i) => ({
+        id: `s${i + 1}`,
+        title: s.title,
+        why: s.why,
+        supporting: s.supporting,
+        files: s.files.filter(f => left.delete(f.path)),
+      }));
 
       if (left.size)
         steps.push({
@@ -378,7 +417,7 @@ export function reviewHandlers(
           files: [...left].map(path => ({path, note: ''})),
         });
 
-      const guide = {fingerprint, steps};
+      const guide = {fingerprint, steps: steps.flatMap(fitStep)};
       await save(threadId, prev => ({...prev, guide}));
 
       return guide;

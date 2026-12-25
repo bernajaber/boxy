@@ -40,7 +40,7 @@ import {
   parseLog,
   parseNumstat,
 } from '../parse';
-import {byRefs} from '../ref-cache';
+import {byRefs, fileStamp} from '../ref-cache';
 import {
   branchFiles,
   branchLines,
@@ -509,7 +509,7 @@ export class LocalThreadGit implements ThreadGit {
   private async repoFiles<T extends {rel: string}>(
     paths: string[],
     list: (root: string) => Promise<T[]>,
-  ): Promise<(Omit<T, 'rel'> & {path: string})[]> {
+  ): Promise<(Omit<T, 'rel'> & {path: string; stamp: string})[]> {
     const folders = this.folders;
     const named = new Map(
       paths.flatMap(p => {
@@ -519,15 +519,20 @@ export class LocalThreadGit implements ThreadGit {
       }),
     );
 
-    const out: (Omit<T, 'rel'> & {path: string})[] = [];
+    const out: (Omit<T, 'rel'> & {path: string; stamp: string})[] = [];
 
     for (const f of folders) {
       if (!(await isRepo(f.path))) continue;
+      const head = await headSha(f.path);
 
       for (const {rel, ...file} of await list(f.path)) {
         const absolute = join(f.path, rel);
         const prefix = folders.length > 1 ? `${f.name}/` : '';
-        out.push({path: named.get(absolute) ?? prefix + rel, ...file});
+        out.push({
+          path: named.get(absolute) ?? prefix + rel,
+          ...file,
+          stamp: diffStamp(head, absolute),
+        });
       }
     }
 
@@ -553,6 +558,7 @@ export class LocalThreadGit implements ThreadGit {
   ): Promise<FileDiff> {
     const file = locateFile(this.folders, path);
     if (!file) throw new Error(`${path} is outside the project's folders.`);
+    const stamp = diffStamp(head.shas.get(file.root) ?? '', file.absolute);
     const modified = existsSync(file.absolute)
       ? readFileSync(file.absolute, 'utf8')
       : '';
@@ -587,6 +593,7 @@ export class LocalThreadGit implements ThreadGit {
           modified: own,
           ...(await textNumstat(original, own)),
           othersExcluded: true,
+          stamp,
         };
       }
     }
@@ -595,6 +602,7 @@ export class LocalThreadGit implements ThreadGit {
       original,
       modified,
       ...lineCounts(original, modified, head.counts.get(file.absolute)),
+      stamp,
     };
   }
 }
@@ -603,6 +611,19 @@ const isRepo = (root: string) => byRefs(root, 'isRepo', () => rawIsRepo(root));
 
 const defaultBranch = (root: string) =>
   byRefs(root, 'defaultBranch', () => rawDefaultBranch(root));
+
+/** The commit checked out; empty before the first one. */
+const headSha = (root: string) =>
+  byRefs(root, 'head', () =>
+    git(root, ['rev-parse', '--verify', '--quiet', 'HEAD']).then(
+      out => out.trim(),
+      () => '',
+    ),
+  );
+
+/** What an uncommitted diff is made from: HEAD, and the file as it was last written. */
+const diffStamp = (head: string, absolute: string) =>
+  `${head}:${fileStamp(absolute)}`;
 
 /** How many commits the log shows. */
 const LOG_LIMIT = 50;
@@ -778,6 +799,8 @@ async function branchLog(
         hasUp,
         upstreamCounts,
         files,
+        onlyHere,
+        unpushedHere,
       ] = await Promise.all([
         base
           ? localRepos.aheadBehind(root, base, 'HEAD')
@@ -788,6 +811,11 @@ async function branchLog(
         hasUpstream(root),
         localRepos.aheadBehind(root, '@{u}', 'HEAD').catch(() => null),
         base ? branchFiles(root, base, fork) : [],
+        base ? shownCommits(root, [`${base}..HEAD`]) : new Set<string>(),
+        // Fails before the first commit, when there's none to tell this of.
+        unpushedRange(root)
+          .then(range => shownCommits(root, range))
+          .catch(() => new Set<string>()),
       ]);
 
       const commits = parseLog(out).map(c => {
@@ -796,7 +824,12 @@ async function branchLog(
           c.hash === baseTip && base !== branch && base,
         ];
 
-        return {...c, refs: refs.filter(r => typeof r === 'string')};
+        return {
+          ...c,
+          refs: refs.filter(r => typeof r === 'string'),
+          onBase: base !== null && !onlyHere.has(c.hash),
+          pushed: !unpushedHere.has(c.hash),
+        };
       });
 
       return {
@@ -841,12 +874,20 @@ async function tracksOwnName(root: string): Promise<boolean> {
   return merge.trim() === `refs/heads/${branch}`;
 }
 
-/** Commits on HEAD its upstream lacks, or, without one, that no remote branch has. */
+/** HEAD's commits its upstream lacks, or, without one, that no remote branch has. */
+const unpushedRange = async (root: string) =>
+  (await hasUpstream(root)) ? ['@{u}..HEAD'] : ['HEAD', '--not', '--remotes'];
+
+/** The commits in a range of HEAD's that the log may show: as many of the newest as it does. */
+const shownCommits = (root: string, range: string[]): Promise<Set<string>> =>
+  git(root, ['rev-list', `-n${LOG_LIMIT}`, ...range]).then(
+    out => new Set(out.split('\n')),
+  );
+
+/** How many commits are left to push. */
 async function unpushed(root: string): Promise<number> {
   try {
-    const range = (await hasUpstream(root))
-      ? ['@{u}..HEAD']
-      : ['HEAD', '--not', '--remotes'];
+    const range = await unpushedRange(root);
 
     return (
       Number((await git(root, ['rev-list', '--count', ...range])).trim()) || 0
@@ -888,11 +929,15 @@ async function gitState(folders: Folder[], paths: string[]): Promise<GitState> {
     })
     .map(l => l.path);
 
+  const heads = await headShas(roots);
+  const stamps: Record<string, string> = {};
   let uncommitted = 0;
 
   for (const p of uncommittedPaths) {
     const file = locateFile(folders, p);
-    if (file && repos.get(file.root)) uncommitted++;
+    if (!file) continue;
+    stamps[p] = diffStamp(heads.get(file.root)!, file.absolute);
+    if (repos.get(file.root)) uncommitted++;
   }
 
   let ahead = 0;
@@ -912,8 +957,22 @@ async function gitState(folders: Folder[], paths: string[]): Promise<GitState> {
     if (remote) canPush = true;
   }
 
-  return {uncommitted, uncommittedPaths, unpushed: ahead, canPush, hasRemote};
+  return {
+    uncommitted,
+    uncommittedPaths,
+    stamps,
+    unpushed: ahead,
+    canPush,
+    hasRemote,
+  };
 }
+
+const headShas = async (roots: string[]) =>
+  new Map(
+    await Promise.all(
+      roots.map(async root => [root, await headSha(root)] as const),
+    ),
+  );
 
 /**
  * Files with uncommitted changes under a folder, relative to it, untracked ones included; null when git fails. Renames
@@ -946,6 +1005,8 @@ async function changedFiles(root: string): Promise<Set<string> | null> {
 interface AtHead {
   texts: Map<string, string>;
   counts: Map<string, LineCounts>;
+  /** Each folder's HEAD, read before the rest: were it to move meanwhile, the stamp says the diff is an older one. */
+  shas: Map<string, string>;
 }
 
 /** Up to this many files, `git diff` names them; past it, it takes the whole folder, keeping the command line short. */
@@ -958,6 +1019,7 @@ const NUMSTAT_NAMED = 100;
 async function atHead(folders: Folder[], paths: string[]): Promise<AtHead> {
   const files = paths.flatMap(path => locateFile(folders, path) ?? []);
   const roots = [...new Set(files.map(f => f.root))];
+  const shas = await headShas(roots);
   const [texts, counts] = await Promise.all([
     headTexts(files),
     Promise.all(
@@ -972,7 +1034,7 @@ async function atHead(folders: Folder[], paths: string[]): Promise<AtHead> {
     ),
   ]);
 
-  return {texts, counts: new Map(counts.flatMap(c => [...c]))};
+  return {texts, counts: new Map(counts.flatMap(c => [...c])), shas};
 }
 
 /** Lines added and removed since HEAD in those of the files that changed, by absolute path; none outside git. */
