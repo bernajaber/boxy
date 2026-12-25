@@ -46,6 +46,8 @@ test('a rollback step that fails is logged, and the first error is still the one
   const g = {
     currentBranch: async () => 'main',
     headCommit: async () => 'abc',
+    operationInProgress: async () => null,
+    unmergedFiles: async () => [],
     git: async (root: string, args: string[]) => {
       calls.push(`${root}: ${args.join(' ')}`);
       // The second repository can't switch, and the first can't be put back either.
