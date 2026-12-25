@@ -188,7 +188,7 @@ async function openTab(
     shown: () => drawn()?.value ?? null,
     /** The agent's version, beside the user's in Compare. */
     theirs: () => drawn()?.theirs,
-    draft: () => drafts.getDraft(scope, path),
+    draft: () => drafts.getDraft(props.scope, path),
     type: (next: string) => act(() => drawn()!.onChange(next)),
     press: (label: string) => act(() => button(label).click()),
     disabled: (label: string) => button(label).disabled,
@@ -201,6 +201,8 @@ async function openTab(
       return redraw({version: props.version + 1});
     },
     askClose: () => redraw({askClose: true}),
+    /** Another thread with the same file open, which the same tab then shows. */
+    switchTo: (thread: string) => redraw({scope: thread}),
     /** Another thread and back: the tab starts over, with only the draft kept. */
     remount: async () => {
       await page.unmount();
@@ -590,6 +592,45 @@ test('nor does one that went with the file, or with a folder in its place', asyn
     assert.equal(tab.shown(), 'mine');
     assert.equal(tab.alert(), null);
   }
+});
+
+test('Compare stays in the thread it was opened in', async t => {
+  const tab = await openTab(t);
+  const other = `${t.name}, other`;
+  await tab.type('mine');
+  await tab.write('agent 1');
+  await tab.switchTo(other);
+  await tab.type('other');
+  await tab.write('agent 2');
+  await tab.switchTo(t.name);
+  await tab.press('Compare');
+  assert.equal(tab.theirs(), 'agent 2');
+
+  await tab.switchTo(other);
+  assert.match(tab.text(), /The agent changed this file/);
+  assert.equal(tab.theirs(), undefined);
+  assert.equal(tab.shown(), 'other');
+
+  await tab.switchTo(t.name);
+  await tab.press('Compare');
+  await tab.switchTo(`${t.name}, clean`);
+  assert.equal(tab.shown(), 'agent 2');
+  assert.match(tab.text(), /Document/);
+});
+
+test('a save error stays in the thread it happened in', async t => {
+  const tab = await openTab(t);
+  await tab.switchTo(`${t.name}, other`);
+  await tab.type('other');
+  await tab.switchTo(t.name);
+  await tab.type(EDITED);
+  chmodSync(tab.disk, 0o444);
+  await tab.press('Save');
+  assert.match(tab.alert() ?? '', /permission denied/);
+
+  await tab.switchTo(`${t.name}, other`);
+  assert.equal(tab.shown(), 'other');
+  assert.equal(tab.alert(), null);
 });
 
 test('a new file the agent made first is where the agent put it', async t => {

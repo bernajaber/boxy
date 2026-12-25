@@ -174,6 +174,16 @@ export function FileView({
   const [note, setNote] = useState<Note>(null);
   const [flash, setFlash] = useState<{start: number; end: number}[]>([]);
   const [comparing, setComparing] = useState(false);
+
+  // The same tab shows the file in another thread that has it open too, with edits of its own.
+  const [shownScope, setShownScope] = useState(scope);
+
+  if (shownScope !== scope) {
+    setShownScope(scope);
+    setSaveError(null);
+    setComparing(false);
+  }
+
   const [busy, setBusy] = useState(false);
   const [reloadGen, setReloadGen] = useState(0);
   const root = useRef<HTMLDivElement>(null);
