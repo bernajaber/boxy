@@ -754,6 +754,8 @@ export interface FileDiff {
   binary?: boolean;
   /** Set when other threads edited the file too: `modified` then holds only this thread's edits on top of HEAD. */
   othersExcluded?: boolean;
+  /** What it was made from: the file's {@link GitState.stamps} when it was read, a branch's commits, the index's version. */
+  stamp?: string;
 }
 
 /** A subagent's own transcript, as it saved it while it worked. */
@@ -784,6 +786,8 @@ export interface GitState {
    * Paths outside a git repository are always listed, having no commit to compare with.
    */
   uncommittedPaths: string[];
+  /** For each of them, what changes whenever its diff may have: with HEAD, or the file on disk, however it was changed. */
+  stamps: Record<string, string>;
   /** Commits on the current branches that no remote has yet. */
   unpushed: number;
   /** Whether a folder with unpushed commits has a remote to push to. */
@@ -833,6 +837,10 @@ export interface LogCommit {
   time: number;
   /** The thread's branch and the base when they point at it, like `feat/x` and `origin/main`. */
   refs: string[];
+  /** The base has it too. */
+  onBase: boolean;
+  /** The branch's upstream has it, or, without one, any remote branch. */
+  pushed: boolean;
 }
 
 /** The GitHub pull request opened from a thread's branch, as `gh` reports it. */
@@ -931,6 +939,8 @@ export interface StagedChange {
   partial: boolean;
   /** The staged lines; null for a binary file. */
   lines: LineCount | null;
+  /** As in {@link GitState.stamps}. */
+  stamp: string;
 }
 
 /** A change in the checkout that git hasn't staged: an edited, deleted or untracked file. */
@@ -940,6 +950,8 @@ export interface UnstagedChange {
   status: 'new' | 'modified' | 'deleted';
   /** The unstaged lines; null for a binary file, or an untracked one too big to read. */
   lines: LineCount | null;
+  /** As in {@link GitState.stamps}. */
+  stamp: string;
 }
 
 /** A tool as the model sees it. */

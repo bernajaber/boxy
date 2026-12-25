@@ -272,6 +272,7 @@ export function CompareEditor({
   const host = useRef<HTMLDivElement>(null);
   const on = useRef({onChange, onSave});
   const initial = useRef({theirs, mine});
+  const agents = useRef<monaco.editor.ITextModel | null>(null);
   useLayoutEffect(() => {
     on.current = {onChange, onSave};
     initial.current = {theirs, mine};
@@ -284,6 +285,7 @@ export function CompareEditor({
       language,
     );
 
+    agents.current = original;
     const modified = monaco.editor.createModel(initial.current.mine, language);
     const diff = monaco.editor.createDiffEditor(host.current!, {
       ...EDITING,
@@ -318,6 +320,11 @@ export function CompareEditor({
       }, 0);
     };
   }, [path]);
+
+  // The agent wrote the file again: keeping the user's version replaces this one, so it's the one to show.
+  useEffect(() => {
+    if (agents.current?.getValue() !== theirs) agents.current?.setValue(theirs);
+  }, [theirs]);
 
   return <div ref={host} className="size-full" />;
 }
