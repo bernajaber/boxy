@@ -6,6 +6,7 @@ import path from 'node:path';
 import {after, test} from 'node:test';
 import {setTimeout as wait} from 'node:timers/promises';
 
+import {callTool} from '../src/manager.ts';
 import {
   authKey,
   FileAuthStore,
@@ -310,6 +311,201 @@ test('a revoked refresh token (invalid_grant) clears dead tokens and transitions
   assert.equal(service.server('gated')?.state, 'needs-auth');
   assert.equal(isSignedIn(auth, authKey(oauth.url)), false);
 });
+
+const notNow = /couldn't be refreshed/;
+
+for (const failure of [503, 429, 408, 'drop'] as const)
+  test(`a refresh that fails for now (${failure}) keeps the sign-in, and the next call works again`, async () => {
+    const {oauth, auth, service, callPing, opened} = await setupSignedIn({
+      rotateRefreshTokens: true,
+    });
+
+    oauth.expireAccessToken();
+    oauth.failRefresh = failure;
+    for (const call of await Promise.allSettled([callPing(1), callPing(2)]))
+      assert.match(String(call.status === 'rejected' && call.reason), notNow);
+
+    assert.equal(service.server('gated')?.state, 'connected');
+    assert.equal(isSignedIn(auth, authKey(oauth.url)), true);
+
+    oauth.failRefresh = undefined;
+    assert.match((await callPing(3)).output, /pong:access-2:3/);
+    assert.equal(opened.length, 1);
+  });
+
+test('a refresh refused for good asks for a sign-in, whatever its HTTP status', async () => {
+  const {oauth, auth, service, callPing} = await setupSignedIn();
+  oauth.expireAccessToken();
+  oauth.failRefresh = 500;
+  oauth.refreshError = JSON.stringify({error: 'invalid_grant'});
+
+  assert.equal((await callPing(1)).ok, false);
+  assert.equal(service.server('gated')?.state, 'needs-auth');
+  assert.equal(isSignedIn(auth, authKey(oauth.url)), false);
+});
+
+test('a refresh error the SDK reads as an ended sign-in keeps it too', async () => {
+  const {oauth, service, callPing} = await setupSignedIn();
+  oauth.expireAccessToken();
+
+  for (const [status, body] of [
+    [503, {error: 'service_unavailable', error_description: null}],
+    [400, {error: 'server_error'}],
+  ] as const) {
+    oauth.failRefresh = status;
+    oauth.refreshError = JSON.stringify(body);
+    await assert.rejects(callPing(1), notNow);
+    assert.equal(service.server('gated')?.state, 'connected');
+  }
+});
+
+test('a server whose refresh failed while connecting is tried again by the next session', async () => {
+  const {oauth, service, callPing} = await setupSignedIn({
+    rotateRefreshTokens: true,
+  });
+
+  oauth.expireAccessToken();
+  oauth.failRefresh = 503;
+  await service.handle({type: 'mcp.restart', name: 'gated'});
+  await service.connections();
+  assert.equal(service.server('gated')?.state, 'error');
+  assert.match(service.server('gated')?.error ?? '', /HTTP 503/);
+  // The older SSE transport can't do better, so it isn't tried.
+  assert.equal(oauth.refreshTokensSeen.length, 1);
+
+  oauth.failRefresh = undefined;
+  assert.match((await callPing(1)).output, /pong:access-2:1/);
+});
+
+test('signing in still opens the browser when the token server is down', async () => {
+  const {oauth, service, opened} = await setupSignedIn();
+  oauth.expireAccessToken();
+  oauth.failRefresh = 503;
+  const signIn = service.signIn('gated');
+  await Promise.race([signIn, until(() => opened.length === 2)]);
+  await finishAuthorization(new URL(opened[1]!).searchParams, 'code-2');
+  await signIn;
+  assert.equal(service.server('gated')?.state, 'connected');
+});
+
+test('signing in leaves running calls alone, on this server and on ones sharing the sign-in', async () => {
+  const {oauth, service} = await setupSignedIn({rotateRefreshTokens: true});
+  await service.handle({
+    type: 'mcp.save',
+    name: 'twin',
+    config: {url: oauth.url},
+  });
+
+  for (const name of ['gated', 'twin']) {
+    const before = oauth.calls;
+    await service.connections();
+    const running = oauth.hold('tools/call');
+    const call = service.callToolRaw(name, 'ping', {n: 1});
+    await running.reached;
+    await service.signIn('gated');
+    running.release();
+    assert.match((await call).text, /^pong/);
+    assert.equal(oauth.calls - before, 1);
+  }
+});
+
+test('a write runs once when a parallel call has to sign in again', async () => {
+  const {oauth, service, opened} = await setupSignedIn({
+    rotateRefreshTokens: true,
+  });
+
+  const [conn] = await service.connections();
+  assert.ok(conn);
+  let asked = 0;
+
+  const signIn = async () => {
+    asked++;
+    const done = service.signIn('gated');
+    await until(() => opened.length === 2);
+    await finishAuthorization(new URL(opened[1]!).searchParams, 'code-2');
+    await done;
+
+    return {approved: true};
+  };
+
+  const call = (n: number) =>
+    callTool(
+      conn,
+      'ping',
+      {n},
+      new AbortController().signal,
+      undefined,
+      undefined,
+      signIn,
+    );
+
+  const running = oauth.hold('tools/call');
+  const write = call(1);
+  await running.reached;
+  oauth.expireAccessToken();
+  oauth.revokeRefreshToken();
+  assert.match((await call(2)).output, /:2$/);
+
+  running.release();
+  assert.match((await write).output, /:1$/);
+  assert.deepEqual({calls: oauth.calls, asked}, {calls: 2, asked: 1});
+});
+
+test('a replaced connection takes no more calls while its last one finishes', async () => {
+  const {oauth, service} = await setupSignedIn({rotateRefreshTokens: true});
+  const [conn] = await service.connections();
+  assert.ok(conn);
+  const call = () =>
+    callTool(conn, 'ping', {n: 1}, new AbortController().signal);
+
+  const running = oauth.hold('tools/call');
+  const first = call();
+  await running.reached;
+  // Saved again, but not started: this session still holds the old connection.
+  await service.handle({
+    type: 'mcp.save',
+    name: 'gated',
+    config: {url: oauth.url},
+  });
+
+  assert.match((await call()).output, /isn't connected/);
+  running.release();
+  assert.match((await first).output, /^pong/);
+  assert.equal(oauth.calls, 1);
+});
+
+for (const how of ['mcp.remove', 'mcp.setDisabled', 'close'] as const)
+  test(`${how} cuts off a call whose server was saved but not started again`, async () => {
+    const {oauth, service} = await setupSignedIn({rotateRefreshTokens: true});
+    const running = oauth.hold('tools/call');
+    const call = service.callToolRaw('gated', 'ping', {n: 1});
+    await running.reached;
+    await service.handle({
+      type: 'mcp.save',
+      name: 'gated',
+      config: {url: oauth.url},
+    });
+
+    if (how === 'close') await service.close();
+    else if (how === 'mcp.remove')
+      await service.handle({type: how, name: 'gated'});
+    else await service.handle({type: how, name: 'gated', disabled: true});
+
+    assert.match((await call).error ?? '', /may have run/);
+    running.release();
+  });
+
+for (const type of ['mcp.signOut', 'mcp.remove'] as const)
+  test(`${type} cuts off a running call, also on a client a sign-in replaced`, async () => {
+    const {oauth, service} = await setupSignedIn({rotateRefreshTokens: true});
+    const running = oauth.hold('tools/call');
+    const call = service.callToolRaw('gated', 'ping', {n: 1});
+    await running.reached;
+    await service.signIn('gated');
+    await service.handle({type, name: 'gated'});
+    assert.match((await call).error ?? '', /may have run/);
+    running.release();
+  });
 
 test('two OAuthProviders sharing the same AuthStore and key coalesce concurrent refresh_token POSTs', async () => {
   const base = mkdtempSync(path.join(tmpdir(), 'loop-mcp-shared-refresh-'));

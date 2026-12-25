@@ -193,7 +193,7 @@ export function IssueLinkDialog({
                   type="button"
                   disabled={saving}
                   onClick={() => linkRef(trimmed)}
-                  className="mb-0.5 flex w-full cursor-pointer items-center gap-2 rounded-(--radius-control) bg-hover px-2 py-1.5 text-left text-[12px] text-ink transition-colors hover:bg-selected"
+                  className="mb-0.5 flex w-full cursor-pointer items-center gap-2 rounded-(--radius-control) bg-floor-hover px-2 py-1.5 text-left text-[12px] text-ink transition-colors hover:bg-selected"
                 >
                   <span className="text-muted-soft">Link directly:</span>
                   <span className="truncate font-mono font-medium">
@@ -217,7 +217,7 @@ export function IssueLinkDialog({
                         'flex w-full cursor-pointer items-center gap-2 rounded-(--radius-control) px-2 py-1.5 text-left transition-colors',
                         isCurrent
                           ? 'bg-selected text-ink'
-                          : 'text-ink hover:bg-hover',
+                          : 'text-ink hover:bg-floor-hover',
                       )}
                     >
                       <StatusIcon status={item.status} size={13} />

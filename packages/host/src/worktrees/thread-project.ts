@@ -433,8 +433,8 @@ export function threadProjectHost(
           `That SVG is too large to save as a workspace icon; keep it under 150 KB ("${basename(resolvedPath)}").`,
         );
     } else {
-      // Scale raster images down to PROJECT_ICON_RASTER_SIZE (128px) via the host's image codec when available
-      // (Electron nativeImage on desktop), falling back to the raw bytes in headless/test hosts.
+      // Scale raster images down to PROJECT_ICON_RASTER_SIZE (128px) via the host's image codec when available,
+      // falling back to the raw bytes in headless/test hosts.
       const scaled = await ctx.env?.images
         ?.dataUrl(resolvedPath, PROJECT_ICON_RASTER_SIZE)
         .catch(() => null);

@@ -1,5 +1,6 @@
 import {z} from 'zod';
 
+import {withFileLock} from '../../../execution/file-lock.ts';
 import {decideWrite} from '../../policy/approval-policy.ts';
 import {clip, toolFromDef, fail, ok} from './define-tool.ts';
 import {
@@ -93,17 +94,19 @@ export const multiEdit = toolFromDef({
     };
   },
   files: ({path}) => [path],
-  async run({path: p, edits}, {sandbox}) {
-    const text = await readForEdit(sandbox, p);
-    const result = applyEdits(text, edits);
-    if (!result.ok) return fail(`${p}: ${result.error}`);
-    await sandbox.writeFile(p, result.text);
-    const n = edits.length;
+  async run({path: p, edits}, {sandbox, signal}) {
+    return withFileLock(sandbox.resolve(p), signal, async () => {
+      const text = await readForEdit(sandbox, p);
+      const result = applyEdits(text, edits);
+      if (!result.ok) return fail(`${p}: ${result.error}`);
+      await sandbox.writeFile(p, result.text);
+      const n = edits.length;
 
-    return ok(
-      `Edited ${p} (${n} edit${n > 1 ? 's' : ''}, ${result.replacements} replacement${result.replacements > 1 ? 's' : ''}).`,
-      `Edited ${p}`,
-    );
+      return ok(
+        `Edited ${p} (${n} edit${n > 1 ? 's' : ''}, ${result.replacements} replacement${result.replacements > 1 ? 's' : ''}).`,
+        `Edited ${p}`,
+      );
+    });
   },
 });
 

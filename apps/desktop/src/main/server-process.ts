@@ -1,6 +1,6 @@
 import {join} from 'node:path';
 
-import type {BrowserControl, DesktopShell, ImageCodec} from '@n8n-werk/host';
+import type {BrowserControl, DesktopShell} from '@n8n-werk/host';
 import {RpcPeer} from '@n8n-werk/protocol/host-api/port-rpc';
 import {
   MessageChannelMain,
@@ -26,7 +26,6 @@ const SERVER_ENTRY = join(__dirname, 'server.js');
 /** What main does for the server: the Electron half of `DesktopShell`, and what it hears from the server. */
 export interface ServerBridge {
   shell: DesktopShell;
-  images: ImageCodec;
   closePlace(place: unknown): void;
   closeProject(projectId: string): void;
   onAccountUnauthorized?: () => void;
@@ -39,11 +38,6 @@ const RESTART_MAX_MS = 15_000;
 const HEALTHY_MS = 60_000;
 /** Report startup failure to waiting windows after this many consecutive crashes before the server ever became ready. */
 const START_FAILURE_NOTIFY_COUNT = 2;
-
-/** Bytes cross as a plain Uint8Array; Electron's image and browser APIs want Buffers. */
-function buffer(bytes: Uint8Array): Buffer {
-  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-}
 
 /**
  * The local server process, as main runs it: starts it on a data folder, hands each window a port to it, answers what
@@ -281,7 +275,7 @@ export class ServerProcess {
     name: MainBridgeCall,
     args: unknown[],
   ): Promise<unknown> {
-    const {shell, images} = this.bridge;
+    const {shell} = this.bridge;
     // Arguments as the server sent them for `name`; each case passes them on to the matching Electron call.
     const a = args as [never, never, never];
 
@@ -304,10 +298,6 @@ export class ServerProcess {
         return shell.openInBrowser(a[0]);
       case 'inspectPage':
         return shell.inspectPage?.(a[0]) ?? null;
-      case 'downscale':
-        return images.downscale(buffer(a[0]), a[1], a[2]);
-      case 'dataUrl':
-        return images.dataUrl(a[0], a[1]);
 
       case 'browser': {
         const [threadId, method, rest] = args as [

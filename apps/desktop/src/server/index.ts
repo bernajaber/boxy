@@ -1,7 +1,7 @@
 /**
  * The local server: the host, run in an Electron utility process instead of in main, when the `server` feature flag is
  * on. Main starts it (`src/main/server-process.ts`) and sends `start`; windows get a port each and call the host over
- * it directly. What needs Electron (dialogs, notifications, `nativeImage`, the built-in browser, hidden windows) is
+ * it directly. What needs Electron (dialogs, notifications, the built-in browser, hidden windows) is
  * asked of main over this process's own channel.
  *
  * Nothing here imports Electron: utility processes only have Node, and `packages/host` never needs more.
@@ -18,13 +18,13 @@ import {
   hostId,
   hostTelemetry,
   type HostSocket,
-  type ImageCodec,
   type PageInspector,
   type Place,
   plainCipher,
   type PortClient,
   serveHostSocket,
   servePort,
+  sharpImages,
 } from '@n8n-werk/host/desktop';
 import {
   isRpcMessage,
@@ -70,18 +70,6 @@ function tell(name: ServerPush, payload?: unknown): void {
 function buffer(bytes: Uint8Array): Buffer {
   return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
-
-const images: ImageCodec = {
-  downscale: async (bytes, mediaType, fit) => {
-    const small = await ask<{
-      bytes: Uint8Array;
-      mediaType: 'image/png' | 'image/jpeg';
-    }>('downscale', bytes, mediaType, fit);
-
-    return {bytes: buffer(small.bytes), mediaType: small.mediaType};
-  },
-  dataUrl: (file, edge) => ask<string | null>('dataUrl', file, edge),
-};
 
 function browserFor(threadId: string): BrowserControl {
   const call = <T>(method: keyof BrowserControl, ...args: unknown[]) =>
@@ -186,7 +174,7 @@ async function start(config: ServerStart): Promise<void> {
       mcpEvents: true,
       ...(config.legacyDataDirs && {legacyDataDirs: config.legacyDataDirs}),
       cipher: plainCipher,
-      images,
+      images: sharpImages,
       sandboxes: localSandboxes(
         process.platform === 'linux' ? 'bubblewrap' : 'auto',
       ),
