@@ -494,3 +494,38 @@ test('a first commit with every file skipped says there is nothing to commit', a
     /^Error: There is nothing to commit\.$/,
   );
 });
+
+/** Has another git process take the index lock right after the app's commit, until `release` in the shell. */
+function lockAfterCommit(s: Setup, release: string) {
+  const lock = join(s.repo, '.git', 'index.lock');
+  s.script('hooks/post-commit', `touch '${lock}'`, release);
+
+  return lock;
+}
+
+test('a commit made while another git process holds the index is not undone by the next one', async t => {
+  const s = await setup(t);
+  const lock = join(s.repo, '.git', 'index.lock');
+  lockAfterCommit(s, `(sleep 0.5; rm '${lock}') >/dev/null 2>&1 &`);
+
+  await s.host.handlers.commitChanges(s.first, ['a.txt'], 'first');
+  rmSync(join(s.repo, '.git', 'hooks', 'post-commit'));
+
+  assert.equal(git(s.repo, 'diff', '--cached', '--name-only'), '');
+  writeFileSync(join(s.app, 'b.txt'), 'changed\n');
+  git(s.repo, 'add', 'b.txt');
+  git(s.repo, 'commit', '-qm', 'next');
+  assert.equal(s.show('HEAD:a.txt'), FIRST);
+});
+
+test('a commit whose index stays locked says it was made and what is left to do', async t => {
+  const s = await setup(t);
+  lockAfterCommit(s, '');
+
+  await assert.rejects(
+    async () => s.host.handlers.commitChanges(s.first, ['a.txt'], 'first'),
+    /The commit was made, but .*index\.lock/s,
+  );
+
+  assert.equal(s.show('HEAD:a.txt'), FIRST);
+});
