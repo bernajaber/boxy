@@ -308,7 +308,10 @@ export class AgentReviews {
     ].join('\n\n');
 
     try {
-      await this.ctx.startTurn(thread.id, {text, attachments: []});
+      const message = {text, attachments: []};
+      if (this.ctx.gitQueue.holds(thread.id))
+        this.ctx.queue.add(thread.id, message);
+      else await this.ctx.startTurn(thread.id, message);
     } catch (err) {
       this.removeReviewers(parentId);
       await this.update(parentId, prev => ({

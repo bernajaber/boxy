@@ -73,6 +73,8 @@ const jobTouches = (job: GitJob, place: GitPlace) =>
  */
 export class GitQueue {
   private entries: Entry[] = [];
+  /** The places of each change that runs without having waited in line. */
+  private readonly direct = new Set<GitPlace[]>();
 
   constructor(private readonly deps: GitQueueDeps) {}
 
@@ -80,16 +82,29 @@ export class GitQueue {
     return this.entries.map(e => ({...e.job}));
   }
 
-  /** Whether the thread's place has a git job waiting or running, so its messages wait. */
+  /** Whether a git change waits or runs in the thread's place, so its messages wait. */
   holds(threadId: string): boolean {
     const place = this.deps.placeOf(threadId);
 
-    return !!place && this.entries.some(e => jobTouches(e.job, place));
+    return !!place && this.pending(place);
   }
 
-  /** Whether the place has a job waiting or running, so another change there joins the line rather than running now. */
+  /** Whether a git change waits or runs in the place, so another one there joins the line rather than running now. */
   pending(place: GitPlace): boolean {
-    return this.entries.some(e => jobTouches(e.job, place));
+    return (
+      this.entries.some(e => jobTouches(e.job, place)) ||
+      [...this.direct].some(places => places.some(p => samePlace(p, place)))
+    );
+  }
+
+  /** Holds quiet places for a git change that runs at once, until the returned function is called. */
+  hold(places: GitPlace[]): () => void {
+    this.direct.add(places);
+
+    return () => {
+      this.direct.delete(places);
+      this.check();
+    };
   }
 
   /** First waiting (not yet running) job of this kind for the exact place, so repeat pulls don't stack up. */
@@ -152,7 +167,7 @@ export class GitQueue {
 
   /** Starts the first job whose places have no earlier job ahead of it and whose threads have all gone quiet. */
   check(): void {
-    const blocked: GitPlace[] = [];
+    const blocked: GitPlace[] = [...this.direct].flat();
 
     for (const entry of this.entries) {
       const places = jobPlaces(entry.job);

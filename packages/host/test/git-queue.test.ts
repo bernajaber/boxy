@@ -114,6 +114,22 @@ test('a job in a quiet place runs at once', async () => {
   assert.deepEqual(state.ran, ['pull']);
 });
 
+test('a change that runs at once holds messages and later jobs in its places until it is done', async () => {
+  const {state, queue, add} = setup();
+  const release = queue.hold([LOCAL]);
+  assert.ok(queue.holds('l'));
+  assert.ok(!queue.holds('c'), "another place isn't held");
+
+  add('pull', LOCAL);
+  await tick();
+  assert.deepEqual(state.ran, []);
+
+  release();
+  await tick();
+  assert.deepEqual(state.ran, ['pull']);
+  assert.ok(!queue.holds('l'));
+});
+
 test('a job with `also` waits for busy threads in both places, holds both, and releases both', async () => {
   const {state, queue, idle} = setup();
   state.threads.get('l')!.busy = true;
