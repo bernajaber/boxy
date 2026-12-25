@@ -36,6 +36,10 @@ export interface OAuthTestServer {
   refreshTokensSeen: string[];
   authenticatedRequests: number;
   revoked: boolean;
+  /** Fails token refreshes with this status, or drops their connection. */
+  failRefresh?: number | 'drop';
+  /** The body of a refresh failed with a status. */
+  refreshError?: string;
   /** Invalidates the current access token so the next MCP request receives HTTP 401. */
   expireAccessToken(): void;
   /** Revokes the current refresh token so the next refresh receives `invalid_grant`. */
@@ -142,6 +146,11 @@ export async function startOAuthServer(
         if (grantType === 'refresh_token') {
           const presented = params.get('refresh_token') ?? '';
           state.refreshTokensSeen.push(presented);
+          if (state.failRefresh === 'drop') return req.socket.destroy();
+          if (state.failRefresh)
+            return res
+              .writeHead(state.failRefresh)
+              .end(state.refreshError ?? 'try later');
 
           if (opts.rotateRefreshTokens) {
             if (usedRefreshTokens.has(presented)) {

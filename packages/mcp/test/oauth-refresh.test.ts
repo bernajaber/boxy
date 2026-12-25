@@ -311,6 +311,65 @@ test('a revoked refresh token (invalid_grant) clears dead tokens and transitions
   assert.equal(isSignedIn(auth, authKey(oauth.url)), false);
 });
 
+for (const failure of [503, 429, 'drop'] as const)
+  test(`a refresh that fails for now (${failure}) keeps the sign-in, and the next call works again`, async () => {
+    const {oauth, auth, service, callPing, opened} = await setupSignedIn({
+      rotateRefreshTokens: true,
+    });
+
+    oauth.expireAccessToken();
+    oauth.failRefresh = failure;
+    await assert.rejects(
+      Promise.all([callPing(1), callPing(2)]),
+      /couldn't be refreshed/,
+    );
+
+    assert.equal(service.server('gated')?.state, 'connected');
+    assert.equal(isSignedIn(auth, authKey(oauth.url)), true);
+
+    oauth.failRefresh = undefined;
+    assert.match((await callPing(3)).output, /pong:access-2:3/);
+    assert.equal(opened.length, 1);
+  });
+
+test('a refresh refused for good asks for a sign-in, whatever its HTTP status', async () => {
+  const {oauth, auth, service, callPing} = await setupSignedIn();
+  oauth.expireAccessToken();
+  oauth.failRefresh = 500;
+  oauth.refreshError = JSON.stringify({error: 'invalid_grant'});
+
+  assert.equal((await callPing(1)).ok, false);
+  assert.equal(service.server('gated')?.state, 'needs-auth');
+  assert.equal(isSignedIn(auth, authKey(oauth.url)), false);
+});
+
+test('a server whose refresh failed while connecting is tried again by the next session', async () => {
+  const {oauth, service, callPing} = await setupSignedIn({
+    rotateRefreshTokens: true,
+  });
+
+  oauth.expireAccessToken();
+  oauth.failRefresh = 503;
+  await service.handle({type: 'mcp.restart', name: 'gated'});
+  await service.connections();
+  assert.equal(service.server('gated')?.state, 'error');
+  assert.match(service.server('gated')?.error ?? '', /HTTP 503/);
+
+  oauth.failRefresh = undefined;
+  assert.match((await callPing(1)).output, /pong:access-2:1/);
+});
+
+test('signing in still opens the browser when the token server is down', async () => {
+  const {oauth, service, opened} = await setupSignedIn();
+  oauth.expireAccessToken();
+  oauth.failRefresh = 503;
+  const signIn = service.signIn('gated');
+  await Promise.race([signIn, until(() => opened.length === 2)]);
+  await finishAuthorization(new URL(opened[1]!).searchParams, 'code-2');
+  await signIn;
+  assert.equal(service.server('gated')?.state, 'connected');
+});
+
 test('two OAuthProviders sharing the same AuthStore and key coalesce concurrent refresh_token POSTs', async () => {
   const base = mkdtempSync(path.join(tmpdir(), 'loop-mcp-shared-refresh-'));
   after(() => rmSync(base, {recursive: true, force: true}));

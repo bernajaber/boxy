@@ -4,6 +4,8 @@ import {
   type OAuthClientProvider,
   ProtocolError,
   ProtocolErrorCode,
+  SdkError,
+  SdkErrorCode,
   SdkHttpError,
   SSEClientTransport,
   StreamableHTTPClientTransport,
@@ -34,6 +36,7 @@ import {signInClientFor} from './clients.ts';
 import {callWithGoogleApproval} from './google-approval.ts';
 import {
   OAuthProvider,
+  reportFailedRefresh,
   singleFlightRefreshFetch,
   tokenProxyFetch,
 } from './oauth.ts';
@@ -48,7 +51,7 @@ import {
   SKILLS_EXTENSION_ID,
   supportsSkillsExtension,
 } from './skills.ts';
-import {ToolClient} from './tool-client.ts';
+import {HttpTransport, ToolClient, UNANSWERED} from './tool-client.ts';
 
 const CONNECT_TIMEOUT_MS = 60_000;
 const CALL_TIMEOUT_MS = 10 * 60_000;
@@ -131,6 +134,8 @@ export class McpManager {
     string,
     Promise<{client?: Client; note?: string; aborted?: boolean}>
   >();
+  /** Replaced clients whose own calls are still running. */
+  private readonly retired = new Set<Client>();
 
   constructor(
     private readonly onChange: () => void = () => {},
@@ -189,7 +194,7 @@ export class McpManager {
       conn.lostSignIn = () => {
         if (this.connections.get(key) !== conn) return;
         conn.state = 'needs-auth';
-        void conn.client?.close().catch(() => {});
+        if (conn.client) void this.retire(conn.client);
         conn.client = undefined;
         conn.refreshTools = undefined;
         conn.events = undefined;
@@ -278,15 +283,12 @@ export class McpManager {
         }
 
         conn.reconnecting ??= (async () => {
-          staleClient.onclose = undefined;
-
           if (conn.client === staleClient) {
             conn.client = undefined;
             conn.refreshTools = undefined;
           }
 
-          await staleClient.close().catch(() => {});
-          if (this.connections.get(key) !== conn) return undefined;
+          void this.retire(staleClient);
           await this.start(key, conn, launch, authProvider);
 
           return conn.state === 'connected' ? conn.client : undefined;
@@ -313,8 +315,20 @@ export class McpManager {
     await conn.client?.close().catch(() => {});
   }
 
+  /** Stops using `client`, but lets the calls already sent on it finish: cut off, a write may have run or not. */
+  private async retire(client: Client): Promise<void> {
+    client.onclose = undefined;
+    this.retired.add(client);
+    await Promise.allSettled(running.get(client) ?? []);
+    this.retired.delete(client);
+    await client.close().catch(() => {});
+  }
+
   async closeAll(): Promise<void> {
-    await Promise.all(this.keys().map(key => this.close(key)));
+    await Promise.all([
+      ...this.keys().map(key => this.close(key)),
+      ...[...this.retired].map(client => client.close().catch(() => {})),
+    ]);
   }
 
   private async start(
@@ -372,14 +386,16 @@ export class McpManager {
           authProvider,
           fetch:
             authProvider instanceof OAuthProvider
-              ? singleFlightRefreshFetch(authProvider, proxied)
+              ? reportFailedRefresh(
+                  singleFlightRefreshFetch(authProvider, proxied),
+                )
               : proxied,
         };
 
         conn.events = undefined;
 
         try {
-          const transport = new StreamableHTTPClientTransport(url, opts);
+          const transport = new HttpTransport(url, opts);
 
           if (conn.active) {
             const {eventExtension} = await import('./events.ts');
@@ -668,6 +684,30 @@ const isUnauthorized = (err: unknown) =>
 const isSessionExpired = (err: unknown) =>
   err instanceof SdkHttpError && err.status === 404;
 
+/** Whether a failed call can be sent again without running twice: the server refused it, or the tool only reads. */
+function canResend(conn: Connection, name: string, err: unknown): boolean {
+  const info = conn.tools.find(t => t.name === name);
+
+  return (
+    isSessionExpired(err) ||
+    isUnauthorized(err) ||
+    Boolean(info && isReadableTool(conn, info))
+  );
+}
+
+/** Tool calls waiting for an answer, by the client they were sent with. */
+const running = new WeakMap<Client, Set<Promise<unknown>>>();
+
+/** Runs a call on `client`, which stays open until the call settles even when the connection gets a new one. */
+function runOn<T>(client: Client, send: () => Promise<T>): Promise<T> {
+  const calls = running.get(client) ?? new Set();
+  running.set(client, calls);
+  const call = send().finally(() => calls.delete(call));
+  calls.add(call);
+
+  return call;
+}
+
 const IMAGE_MEDIA_TYPES = new Set([
   'image/png',
   'image/jpeg',
@@ -847,6 +887,8 @@ async function invokeTool(
   } catch (err) {
     if (schemaError(err) && active.client === client && !signal?.aborted)
       await active.refreshTools?.(true);
+    if (err instanceof SdkError && err.code === SdkErrorCode.ConnectionClosed)
+      throw new Error(UNANSWERED, {cause: err});
     throw err;
   }
 }
@@ -1192,13 +1234,15 @@ export async function callTool(
 
   const label = `${active.server} › ${tool}`;
   const invoke = (c: Client) =>
-    invokeTool(active, c, tool, input, signal, {
-      approvedAsRead,
-      pinned,
-      label,
-      askApproval,
-      meta,
-    });
+    runOn(c, () =>
+      invokeTool(active, c, tool, input, signal, {
+        approvedAsRead,
+        pinned,
+        label,
+        askApproval,
+        meta,
+      }),
+    );
 
   type CallOutcome =
     | {ok: true; result: CallToolResult}
@@ -1277,7 +1321,8 @@ export async function callTool(
       pinned ||
       err instanceof TemporaryToolError ||
       schemaError(err) ||
-      signal.aborted
+      signal.aborted ||
+      !canResend(active, tool, err)
     )
       throw err;
     const outcome = await recover(err);
@@ -1338,13 +1383,15 @@ export async function callToolRaw(
   }
 
   const invoke = (c: Client) =>
-    invokeTool(
-      active,
-      c,
-      tool,
-      input,
-      signal,
-      opts?.readOnlyOnly ? {readOnlyOnly: true} : undefined,
+    runOn(c, () =>
+      invokeTool(
+        active,
+        c,
+        tool,
+        input,
+        signal,
+        opts?.readOnlyOnly ? {readOnlyOnly: true} : undefined,
+      ),
     );
 
   let result: CallToolResult;
@@ -1356,7 +1403,8 @@ export async function callToolRaw(
       err instanceof ReadOnlyToolError ||
       err instanceof TemporaryToolError ||
       schemaError(err) ||
-      signal?.aborted
+      signal?.aborted ||
+      !canResend(active, tool, err)
     ) {
       return {
         ok: false,
