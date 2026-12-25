@@ -1,4 +1,4 @@
-import {readdir, realpath, rm, stat} from 'node:fs/promises';
+import {lstat, readdir, realpath, rm, rmdir, stat} from 'node:fs/promises';
 import {join, resolve, sep} from 'node:path';
 
 import {DEFAULT_ARCHIVE_RETENTION_DAYS} from '@n8n-werk/protocol';
@@ -348,6 +348,27 @@ async function sweepOrphanThreadFiles(
   return removed;
 }
 
+/** Whether there's anything but folders in `dir`, at any depth. A link is something, and never followed. */
+async function holdsFiles(dir: string): Promise<boolean> {
+  if (!(await lstat(dir)).isDirectory()) return true;
+  const entries = await readdir(dir, {withFileTypes: true});
+  if (entries.some(e => !e.isDirectory())) return true;
+  for (const e of entries) if (await holdsFiles(join(dir, e.name))) return true;
+
+  return false;
+}
+
+/** Deletes a tree of empty folders. `rmdir` refuses one that got a file in the meantime, which `rm` would delete. */
+async function removeEmptyTree(dir: string): Promise<void> {
+  for (const e of await readdir(dir, {withFileTypes: true}))
+    if (e.isDirectory()) await removeEmptyTree(join(dir, e.name));
+  await rmdir(dir);
+}
+
+/**
+ * Clears what closed worktrees leave in the data folder. A folder with files in it stays, record or not: the record can
+ * be what was lost (a save that failed on a full disk), and git can't tell for sure that nothing in it matters.
+ */
 async function sweepOrphanWorktreeDirs(
   ctx: AppContext,
   liveProjects: Set<string>,
@@ -358,7 +379,9 @@ async function sweepOrphanWorktreeDirs(
   let removed = 0;
 
   try {
-    for (const projectId of await readdir(worktreesRoot)) {
+    for (const project of await readdir(worktreesRoot, {withFileTypes: true})) {
+      if (!project.isDirectory()) continue;
+      const projectId = project.name;
       const projectDir = join(worktreesRoot, projectId);
       let entries: string[];
 
@@ -373,17 +396,21 @@ async function sweepOrphanWorktreeDirs(
         if (liveWorktrees.has(`${projectId}/${wtId}`)) continue;
         const wtDir = join(projectDir, wtId);
         if (!(await isOlderThan(wtDir, orphanCutoff))) continue;
-        await rm(wtDir, {recursive: true, force: true});
-        removed++;
+
+        try {
+          if (await holdsFiles(wtDir)) continue;
+          await removeEmptyTree(wtDir);
+          removed++;
+        } catch {
+          // Unreadable, or in use again.
+        }
       }
 
       if (!liveProjects.has(projectId)) {
         try {
-          if ((await readdir(projectDir)).length === 0) {
-            await rm(projectDir, {recursive: true, force: true});
-          }
+          await rmdir(projectDir);
         } catch {
-          // Ignore if already removed.
+          // Still holds a worktree, or already removed.
         }
       }
     }

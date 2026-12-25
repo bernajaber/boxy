@@ -5,6 +5,7 @@ export {
   type SandboxFactory,
   type SandboxRequest,
 } from './factory.ts';
+export {killTree} from './kill-tree.ts';
 export {LocalSandbox} from './local-sandbox.ts';
 export {
   ensureWindowsSandboxHelper,
