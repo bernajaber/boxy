@@ -2564,7 +2564,7 @@ export function App() {
               thread.title,
               ...(thread.formerBranch
                 ? [
-                    `Its worktree (${thread.formerBranch}) was removed, so it works in Local now.`,
+                    `Its worktree (${thread.formerBranch}) is no longer in Boxy, so it works in ${thread.placement === 'cloud' ? 'Cloud' : 'Local'} now.`,
                   ]
                 : []),
             ],

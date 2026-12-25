@@ -270,6 +270,7 @@ export class ThreadIndex {
       const t = this.get(id);
       if (!t) continue;
       if (worktreeId) delete t.workspaceGroupId;
+      delete t.formerBranch;
       t.worktreeId = worktreeId;
     }
 

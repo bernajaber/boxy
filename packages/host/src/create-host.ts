@@ -365,7 +365,11 @@ export async function createHost({
 
   // Frees the worktrees of archived threads, and deletes the threads themselves when the user set a time for that.
   const archivePurger = new ArchivePurger(context, {
-    removeWorktree: handlers.removeWorktree,
+    removeWorktree: (projectId, worktreeId) =>
+      handlers.removeWorktree(projectId, worktreeId, {
+        threads: 'local',
+        force: false,
+      }),
   });
 
   if (!env.ephemeral) {
