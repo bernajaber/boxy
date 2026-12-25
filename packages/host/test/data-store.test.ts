@@ -330,3 +330,83 @@ test('a reload does not lose what a failed write left out', async t => {
 
   store.stopRetrying();
 });
+
+test('a reload keeps unsaved changes while writes still fail, but not over a newer one', async t => {
+  t.mock.method(console, 'error', () => {});
+  const backend = new FailingBackend();
+  const store = await DataStore.open(backend, specs);
+  store
+    .records<Item>('items')
+    .push(
+      {id: 'mine', name: 'M'},
+      {id: 'theirs', name: 'T'},
+      {id: 'gone', name: 'G'},
+    );
+
+  store.commit();
+  await store.flush();
+
+  const changes: string[] = [];
+  store.onChange(c => changes.push(...c.map(x => x.id)));
+  backend.failures = Infinity;
+  const [mine, theirs] = store.records<Item>('items');
+  mine!.name = 'M2';
+  theirs!.name = 'T2';
+  store.replace('items', [{id: 'new', name: 'N'}, mine, theirs]);
+  store.commit();
+  await store.flush();
+
+  // Another host saves the same record meanwhile.
+  await MemoryBackend.prototype.write.call(backend, {
+    items: {put: [{id: 'theirs', name: 'T3', rev: 2}], delete: []},
+  });
+
+  await store.reload('items');
+  const names = () => store.records<Item>('items').map(i => i.name);
+  assert.deepEqual(names(), ['N', 'M2', 'T3']);
+  assert.deepEqual(
+    changes,
+    ['new', 'mine', 'theirs', 'gone', 'theirs'],
+    'retries tell nobody anything new',
+  );
+
+  backend.failures = 0;
+  await store.flush();
+  const reopened = await DataStore.open(backend, specs);
+  assert.deepEqual(
+    reopened.records<Item>('items').map(i => [i.name, i.rev]),
+    [
+      ['N', 1],
+      ['M2', 2],
+      ['T3', 2],
+    ],
+  );
+});
+
+test('a record the backend always refuses does not hold up the others', async t => {
+  t.mock.method(console, 'error', () => {});
+
+  class PickyBackend extends MemoryBackend {
+    override async write(batch: Batch): Promise<void> {
+      if (JSON.stringify(batch).includes('refused')) throw new Error('refused');
+      await super.write(batch);
+    }
+  }
+
+  const backend = new PickyBackend();
+  const store = await DataStore.open(backend, specs);
+  store
+    .records<Item>('items')
+    .push({id: 'bad', name: 'refused'}, {id: 'same-batch', name: 'ok'});
+
+  store.commit();
+  store.records<Item>('items').push({id: 'later', name: 'ok'});
+  store.commit();
+  await store.flush();
+  store.stopRetrying();
+
+  assert.deepEqual(
+    ((await backend.load('items')) as Item[]).map(i => i.id).sort(),
+    ['later', 'same-batch'],
+  );
+});
