@@ -140,6 +140,17 @@ test('a new worktree is made from what was last fetched when origin does not ans
   assert.equal(s.head(next.worktreeId!), 'newer');
 });
 
+test('a silent origin asked when the project opens does not hold up a new worktree', async t => {
+  const s = await setup(t);
+  const opening = s.h.checkDefaultBranch(s.projectId, 'local', true);
+  await s.asked();
+  const made = await s.h.createWorktree(s.projectId, {branch: 'feat'});
+
+  assert.equal(s.head(made.worktreeId!), 'init');
+  s.answer();
+  assert.ok((await opening).fetched);
+});
+
 test('no way of making a worktree holds up other git work in the project while origin is asked', async t => {
   const s = await setup(t);
   const {ctx, h, projectId} = s;
