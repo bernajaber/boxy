@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import {
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   realpathSync,
+  renameSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -73,6 +75,57 @@ test('a symlink cannot point a path outside its mount', () => {
     /outside the workspace/,
   );
 });
+
+test('a link to something outside that does not exist yet cannot be written through', async () => {
+  const root = tempDir('loop-link-');
+  const outside = tempDir('loop-outside-');
+  mkdirSync(path.join(root, 'd'));
+  mkdirSync(path.join(outside, 'deep'));
+  symlinkSync(path.join(outside, 'new.txt'), path.join(root, 'plain'));
+  symlinkSync(outside, path.join(root, 'sub'));
+  symlinkSync('sub/new.txt', path.join(root, 'chained'));
+  symlinkSync(path.join(outside, 'deep'), path.join(root, 'deep'));
+  symlinkSync('deep/../new.txt', path.join(root, 'up'));
+  symlinkSync(path.join(outside, 'new'), path.join(root, 'folder'));
+  symlinkSync(
+    path.join('../..', path.basename(outside), 'new.txt'),
+    path.join(root, 'd/relative'),
+  );
+
+  symlinkSync('loop', path.join(root, 'loop'));
+  symlinkSync('d/made.txt', path.join(root, 'inside'));
+  const sandbox = new LocalSandbox({root, isolation: 'none'});
+
+  for (const link of ['plain', 'chained', 'up', 'folder/a.txt', 'd/relative']) {
+    assert.equal(sandbox.outsideFolder(link), outside, link);
+    await assert.rejects(sandbox.writeFile(link, 'x'), /outside the workspace/);
+  }
+
+  await assert.rejects(sandbox.writeFile('loop', 'x'), /Too many links/);
+  assert.deepEqual(readdirSync(outside), ['deep']);
+
+  await sandbox.writeFile('inside', 'x');
+  assert.equal(await sandbox.readFile('d/made.txt'), 'x');
+});
+
+test(
+  'a folder swapped for a link after the check is not written through',
+  {skip: process.platform !== 'darwin'},
+  async () => {
+    const root = tempDir('loop-swap-');
+    const outside = tempDir('loop-outside-');
+    mkdirSync(path.join(root, 'd'));
+    const sandbox = new LocalSandbox({root, isolation: 'none'});
+
+    // The path is checked before `writeFile` returns its promise, and opened after this turn of the event loop.
+    const write = sandbox.writeFile('d/new.txt', 'x');
+    renameSync(path.join(root, 'd'), path.join(root, 'was'));
+    symlinkSync(outside, path.join(root, 'd'));
+
+    await assert.rejects(write, {code: 'ELOOP'});
+    assert.deepEqual(readdirSync(outside), []);
+  },
+);
 
 test('a folder outside the mounts is reachable once allowed', async () => {
   const root = tempDir('loop-in-');
