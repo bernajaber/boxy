@@ -736,12 +736,12 @@ export class ThreadRegistry {
 
     if (!ready()) return false;
     const t = await this.get(threadId);
+    if (t.missesTurn) return false;
     const write = t.writeQueue.then(async () => {
       const savedHistory = await this.ensureHistory(threadId, t);
       const owner = await store.threadLeaseOwner(threadId);
       if (
         (owner && owner !== store.hostId) ||
-        t.missesTurn ||
         this.live.get(threadId) !== t ||
         !ready()
       )
@@ -1377,8 +1377,12 @@ export class ThreadRegistry {
 
       this.tailCache.delete(id);
       this.live.set(id, t);
-      if (!t.missesTurn && this.endLostJobs(id, t.events)) this.persist(id);
-      void this.backfillContextBreakdown(id, t);
+
+      if (!t.missesTurn) {
+        if (this.endLostJobs(id, t.events)) this.persist(id);
+        void this.backfillContextBreakdown(id, t);
+      }
+
       this.evict(id);
 
       return t;
