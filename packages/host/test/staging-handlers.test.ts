@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -53,6 +54,62 @@ async function setup() {
 
   return {host, app, id: thread.id, projectId: project.id};
 }
+
+test("staging for the agent in two folders of one repository takes both folders' files as the thread's", async t => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'loop-staging-two-')));
+  const repo = join(base, 'repo');
+  const folders = ['web', 'api'].map(name => join(repo, name));
+
+  for (const folder of folders) {
+    mkdirSync(folder, {recursive: true});
+    writeFileSync(join(folder, 'a.txt'), 'old\n');
+  }
+
+  writeFileSync(join(repo, 'notes.txt'), 'old\n');
+  sh(repo, 'init', '-q', '-b', 'main');
+  sh(repo, 'config', 'user.email', 't@t');
+  sh(repo, 'config', 'user.name', 't');
+  sh(repo, 'add', '.');
+  sh(repo, 'commit', '-qm', 'init');
+
+  const host = await createHost({
+    env: testEnv(join(base, 'data')),
+    loadCatalog: false,
+  });
+
+  t.after(async () => {
+    await host.dispose(0);
+    rmSync(base, {recursive: true, force: true});
+  });
+
+  const {store} = host.context;
+  const project = store.createProject({
+    name: 'both',
+    sources: folders.map(path => ({kind: 'folder' as const, path})),
+  });
+
+  const {id} = store.createThread(project.id, 't');
+  const paths = ['web/a.txt', 'api/a.txt'];
+  const stage = (others?: 'include' | 'unstage') =>
+    host.handlers.stageForAgent(id, paths, 'own', others);
+
+  const index = () => sh(repo, 'diff', '--cached', '--name-only').split('\n');
+
+  for (const folder of folders) writeFileSync(join(folder, 'a.txt'), 'new\n');
+  writeFileSync(join(repo, 'notes.txt'), 'new\n');
+  sh(repo, 'add', '.');
+
+  // Only the file of neither folder is someone else's.
+  assert.deepEqual(await stage(), {staged: [], otherStaged: ['notes.txt']});
+
+  const kept = await stage('include');
+  assert.deepEqual(kept.staged.sort(), ['api/a.txt', 'notes.txt', 'web/a.txt']);
+  assert.deepEqual(index(), ['api/a.txt', 'notes.txt', 'web/a.txt']);
+
+  const own = await stage('unstage');
+  assert.deepEqual(own.staged.sort(), ['api/a.txt', 'web/a.txt']);
+  assert.deepEqual(index(), ['api/a.txt', 'web/a.txt']);
+});
 
 test('stagePaths stages a changed file and a new one, and a deletion', async () => {
   const {host, app, id} = await setup();

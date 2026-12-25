@@ -729,6 +729,31 @@ export function plan(
   return byRoot;
 }
 
+/**
+ * The files of the folders by the top of their repository, and relative to it: folders of one repository share its
+ * index, where each one's files have to count as the thread's.
+ */
+export async function byRepository(
+  byRoot: Iterable<[string, Planned[]]>,
+): Promise<Map<string, Planned[]>> {
+  const byTop = new Map<string, Planned[]>();
+
+  for (const [root, files] of byRoot) {
+    const top = (await git(root, ['rev-parse', '--show-toplevel'])).replace(
+      /\n$/,
+      '',
+    );
+
+    const prefix = await folderPrefix(root);
+    byTop.set(top, [
+      ...(byTop.get(top) ?? []),
+      ...files.map(f => ({...f, rel: prefix + f.rel})),
+    ]);
+  }
+
+  return byTop;
+}
+
 /** The folder's place in its repository as git gives it: `packages/app/`, or "" at the top. */
 export async function folderPrefix(root: string): Promise<string> {
   // Only the newline goes: a folder's name can start with a space.
