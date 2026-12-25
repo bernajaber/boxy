@@ -519,6 +519,27 @@ describe('remote-storage (Cloud SQL single source of truth RPC)', () => {
     assert.equal(await remote.threadLog.acquireLease!('t', 'me', 1000), true);
     assert.deepEqual((await remote.threadLog.read('t')).history, saved.history);
     assert.notEqual(await remote.threadLog.version('t'), version);
+
+    // Another one, while this host is still reading the thread for something else.
+    const {read} = backing.threadLog;
+
+    let answer = () => {};
+
+    const early = {...(await backing.threadLog.read('t'))};
+    backing.threadLog.read = () =>
+      new Promise(resolve => (answer = () => resolve(early)));
+
+    await remote.threadLog.acquireLease!('t', 'me', 1000);
+    const slow = remote.threadLog.read('t');
+    await new Promise(setImmediate);
+    backing.threadLog.read = read;
+    saved.history.push({role: 'user', content: 'turn 3'});
+    await backing.threadLog.write('t', {...saved, events: []});
+    await remote.threadLog.acquireLease!('t', 'me', 1000);
+    const fresh = remote.threadLog.read('t');
+    answer();
+    await slow;
+    assert.deepEqual((await fresh).history, saved.history);
   });
 
   it('isolates thread load errors in sessionView instead of rejecting', async () => {

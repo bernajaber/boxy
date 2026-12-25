@@ -567,14 +567,16 @@ export function createRemoteStorage(
   const invalidateThreadReadCache = (threadId: string) => {
     const threadNeedle = JSON.stringify(threadId);
 
-    for (const key of cache.keys()) {
-      if (
-        key.startsWith('threadLog.ids:') ||
-        (key.startsWith('threadLog.') && key.includes(threadNeedle))
-      ) {
-        cache.delete(key);
+    // Reads in flight too, so a later one doesn't join them.
+    for (const reads of [cache, inflight])
+      for (const key of reads.keys()) {
+        if (
+          key.startsWith('threadLog.ids:') ||
+          (key.startsWith('threadLog.') && key.includes(threadNeedle))
+        ) {
+          reads.delete(key);
+        }
       }
-    }
   };
 
   const invalidateCache: RemoteStorage['invalidateCache'] = (scope = 'all') => {

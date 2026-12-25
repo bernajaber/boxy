@@ -266,8 +266,7 @@ export class ThreadFiles {
           history: res.history,
           recovered: res.recovered,
           // Not when there was only a stale journal to remove.
-          missesTurn:
-            !res.recovered && (await this.log.writtenElsewhere(id, journal)),
+          missesTurn: !res.recovered && (await this.log.journal(id)).length > 0,
           version: res.version,
           size: res.size,
         };
