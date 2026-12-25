@@ -1214,6 +1214,32 @@ test('stage bot check-in lifecycle: wait, feedback handoff, and thread-owned mov
   assert.equal(card.board.status, 'done');
 });
 
+test('stage bots are asked as soon as the turn reports its end, while the session is still stopping', async () => {
+  const {ctx, threads, savedBots, emitted, runningIds} = makeFakeContext();
+  const svc = boardService(ctx);
+  svc.enableBoard({projectId: 'p1'});
+  const prepareBot = savedBots.find(b => b.name === 'Prepare Challenger');
+  assert.ok(prepareBot);
+
+  const card = await svc.sendToBoard({projectId: 'p1', title: 'Stalled card'});
+
+  // The session reports the end of a turn just before it stops running, and reports it only once.
+  runningIds.add(card.threadId);
+  await svc.onTurnFinished(card.threadId);
+  runningIds.delete(card.threadId);
+
+  assert.deepEqual(threads.get(card.threadId).board.botReview, {
+    phase: 'waiting',
+    pendingBotIds: [prepareBot.id],
+    feedbackBotIds: [],
+  });
+
+  assert.equal(
+    emitted.filter(e => e.type === 'board.stage.finished').length,
+    1,
+  );
+});
+
 test('moving stages mid-turn does not trigger the next stage bots before the next stage runs', async () => {
   const {
     ctx,
@@ -1256,8 +1282,8 @@ test('moving stages mid-turn does not trigger the next stage bots before the nex
   assert.equal(pendingByThread.get(card.threadId)?.length, 1);
 
   // Check-in turn finishes while "[Board: moved to Build]" is still queued -> Build bots must NOT fire yet.
-  runningIds.delete(card.threadId);
   await svc.onTurnFinished(card.threadId);
+  runningIds.delete(card.threadId);
   assert.equal(threads.get(card.threadId).board.botReview, undefined);
   assert.equal(
     emitted.filter(

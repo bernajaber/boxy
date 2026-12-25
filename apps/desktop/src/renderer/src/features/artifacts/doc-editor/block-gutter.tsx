@@ -283,7 +283,11 @@ export function BlockGutter({
           <MenuBtn
             icon={ArrowUpIcon}
             label="Move up"
-            disabled={index === 0}
+            disabled={
+              index === 0 ||
+              (index === 1 &&
+                editor.state.doc.child(0).type.name === 'frontmatter')
+            }
             onClick={() => moveBlock(-1)}
           />
           <MenuBtn

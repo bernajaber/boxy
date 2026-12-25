@@ -462,6 +462,7 @@ export function PlaceTree({
                   onNewWorktree: hasGit
                     ? () => shared.onNewWorktree(pl)
                     : undefined,
+                  actions: projectsOn ? localActions : undefined,
                 })}
               />
             )
@@ -656,6 +657,7 @@ export function PlaceTree({
                   {showPrBadge && pr && (
                     <PrMark
                       pr={pr}
+                      className="in-[.project-tree]:pr-0"
                       onOpen={
                         openPr &&
                         (pl !== 'cloud' ||
@@ -768,6 +770,7 @@ export function PlaceTree({
                 void host.newThread(project.id, w.id).catch(() => {})
               }
               menu={worktreeMenu({
+                actions: projectsOn ? actions : undefined,
                 onSwap: reviewSwap,
                 project,
                 worktree: w,
@@ -1163,8 +1166,7 @@ export function PlaceTree({
           </span>
           <span className="min-w-0 truncate">
             {shared.outsideCount}{' '}
-            {shared.outsideCount === 1 ? 'worktree' : 'worktrees'} outside n8n
-            Werk
+            {shared.outsideCount === 1 ? 'worktree' : 'worktrees'} outside Boxy
           </span>
           <span className="ml-auto flex shrink-0 items-center gap-0.5 text-muted-soft/75 transition-colors duration-(--duration-fast) group-hover:text-ink">
             Manage
