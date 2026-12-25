@@ -5,6 +5,7 @@ import {
   MAX_CONCURRENT_GIT,
   withGitPriority,
   withGitSlot,
+  withOneGitSlot,
 } from '../src/git/git-host.ts';
 
 test('withGitSlot caps concurrency under a synchronous Promise.all burst and waiter handoff', async () => {
@@ -102,4 +103,24 @@ test('withGitPriority(high) bypasses a saturated normal queue via reserved slots
   }
 
   await Promise.all(background);
+});
+
+test('work in one slot runs its git ahead of what waits for a slot', async () => {
+  const order: string[] = [];
+  const holders = Array.from({length: MAX_CONCURRENT_GIT}, (_, i) =>
+    withOneGitSlot(async () => {
+      await new Promise(resolve => setImmediate(resolve));
+      await withGitSlot(async () => {
+        order.push(`own ${i}`);
+      });
+    }),
+  );
+
+  const waiter = withGitSlot(async () => {
+    order.push('waiter');
+  });
+
+  await Promise.all([...holders, waiter]);
+  assert.equal(order.length, MAX_CONCURRENT_GIT + 1);
+  assert.equal(order[0], 'own 0');
 });
