@@ -7,11 +7,14 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
+
+import {GIT_FAILED, hostErrorInfo} from '@n8n-werk/protocol/host-api/errors';
 
 import {sessionTools} from '../src/composition/tools.ts';
 import {createHost} from '../src/index.ts';
@@ -433,6 +436,43 @@ test('a pull whose changes clash with uncommitted work reports the conflicts and
   assert.deepEqual(pulled.conflicts, ['app/a.txt']);
   assert.match(pulled.warnings.join(), /git stash list/);
   assert.equal(git(work, 'show', 'stash@{0}:a.txt'), 'unsaved');
+
+  host.dispose();
+});
+
+test('a switch or pull that git fails at is marked as such, one that Boxy refuses is not', async () => {
+  const {dir, origin, h, projectId, work, host} = await setup();
+  const code = (change: Promise<unknown> | unknown) =>
+    Promise.resolve(change).then(
+      () => assert.fail('it went through'),
+      err => hostErrorInfo(err)?.code,
+    );
+
+  git(work, 'checkout', '-qb', 'side');
+  commit(work, 'a.txt', 'side\n');
+  git(work, 'checkout', '-q', 'main');
+  writeFileSync(join(work, 'a.txt'), 'unsaved\n');
+  assert.equal(await code(h.checkoutLocal(projectId, 'side')), GIT_FAILED);
+  assert.equal(await code(h.checkoutLocal(projectId, 'gone')), undefined);
+  git(work, 'checkout', '-q', 'a.txt');
+
+  const other = join(dir, 'other');
+  git(dir, 'clone', '-q', origin, other);
+  commit(other, 'remote.txt', 'from origin\n');
+  git(other, 'push', '-q');
+
+  // Another git process that holds the ref is waited for, then named: trying again is all it takes.
+  const lock = join(work, '.git', 'refs', 'remotes', 'origin', 'main.lock');
+  writeFileSync(lock, '');
+  const locked = await h.pullCurrent(projectId);
+  assert.match(locked.warnings.join(), /Another git process/);
+  assert.ok(!locked.gitFailed);
+  rmSync(lock);
+
+  git(work, 'remote', 'set-url', 'origin', join(dir, 'gone.git'));
+  const failed = await h.pullCurrent(projectId);
+  assert.match(failed.warnings.join(), /does not appear to be a git repo/);
+  assert.ok(failed.gitFailed);
 
   host.dispose();
 });

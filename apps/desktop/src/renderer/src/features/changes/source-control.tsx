@@ -70,6 +70,7 @@ import {
 } from '@/features/panes';
 import {
   BranchPicker,
+  FETCH_FAILED,
   GitNotice,
   hasConflicts,
   mainActions,
@@ -429,9 +430,7 @@ export const SourceControl = memo(function SourceControl({
 
     try {
       const ok = await host.fetchBranches(place.projectId, place.placement);
-      setNote(
-        ok ? null : "Couldn't fetch: offline, or the remote wants a sign-in.",
-      );
+      setNote(ok ? null : FETCH_FAILED);
 
       if (ok) log?.reload();
     } finally {

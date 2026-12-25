@@ -26,6 +26,7 @@ import {
 import {SourceIcon, sourceDetail} from '@/features/projects';
 import {
   BranchPicker,
+  FETCH_FAILED,
   GitNotice,
   mainActions,
   type Notice,
@@ -35,7 +36,7 @@ import {
 } from '@/features/sidebar';
 import {subscriptionCostNote} from '@/lib/cost';
 import {host} from '@/lib/host';
-import {ipcErrorMessage} from '@/lib/ipc-error';
+import {ipcErrorMessage, isGitFailure} from '@/lib/ipc-error';
 import {parseWslUncDisplay} from '@/lib/paths';
 import {shortcutHint} from '@/lib/shortcuts';
 
@@ -153,6 +154,8 @@ export function WorkspaceLine({
   const mainLabel = currentBranch ?? localName;
 
   const askAgentHere = async (text: string) => {
+    setNotice(null);
+
     try {
       await host.newThread(project.id, undefined, placement);
       await host.sendMessage({text, attachments: []});
@@ -166,15 +169,18 @@ export function WorkspaceLine({
     let problem: string | null = null;
 
     try {
-      await host.checkoutLocal(
+      const result = await host.checkoutLocal(
         project.id,
         target,
         placement,
         undefined,
         create,
       );
+
+      setNotice({result, worktreeId: null, inLocal: false, placement});
     } catch (err) {
-      problem = ipcErrorMessage(err);
+      if (isGitFailure(err)) problem = ipcErrorMessage(err);
+      else setNotice({error: ipcErrorMessage(err), placement});
     } finally {
       await loadStatus();
       setBusy(false);
@@ -198,11 +204,10 @@ export function WorkspaceLine({
 
     try {
       const result = await host.pullCurrent(project.id, placement);
-      const warnings = result.warnings ?? [];
-      if (warnings.length && !result.conflicts?.length)
-        problem = warnings.join('\n\n');
+      if (result.gitFailed) problem = result.warnings.join('\n\n');
+      else setNotice({result, worktreeId: null, inLocal: true, placement});
     } catch (err) {
-      problem = ipcErrorMessage(err);
+      setNotice({error: ipcErrorMessage(err), placement});
     } finally {
       await loadStatus();
       setBusy(false);
@@ -308,15 +313,19 @@ export function WorkspaceLine({
     setBusy(true);
 
     try {
-      await host.fetchBranches(project.id, placement);
+      const ok = await host.fetchBranches(project.id, placement);
       setNotice({
-        result: {
-          message: 'Fetched all remotes.',
-          blocked: null,
-          warnings: [],
-          conflicts: [],
-          worktreeId: null,
-        },
+        ...(ok
+          ? {
+              result: {
+                message: 'Fetched all remotes.',
+                blocked: null,
+                warnings: [],
+                conflicts: [],
+                worktreeId: null,
+              },
+            }
+          : {error: FETCH_FAILED}),
         placement,
       });
     } catch (err) {
