@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -27,6 +28,7 @@ import {
   currentStatus,
   existingBranchWorktrees,
   fetchDefaultBranches,
+  mergeCurrent,
   mergeWorktrees,
   removeWorktrees,
   swapWorktrees,
@@ -36,10 +38,10 @@ import {
 const sh = (cwd: string, ...args: string[]) =>
   execFileSync('git', args, {cwd, encoding: 'utf8'}).trim();
 
-function repo() {
+function repo(...init: string[]) {
   const base = realpathSync(mkdtempSync(path.join(tmpdir(), 'loop-wt-')));
   const root = path.join(base, 'app');
-  execFileSync('git', ['init', '-q', '-b', 'main', root]);
+  execFileSync('git', ['init', '-q', '-b', 'main', ...init, root]);
   sh(root, 'config', 'user.email', 't@t');
   sh(root, 'config', 'user.name', 't');
   writeFileSync(path.join(root, 'a.txt'), 'one\n');
@@ -730,6 +732,369 @@ test('preferRemoteDefault falls back to local default branch when there is no re
 
   assert.equal(r!.baseBranch, 'main');
   assert.equal(await currentBranch(r!.path), 'feat-local');
+});
+
+test('mergeWorktrees keeps a merge the user already resolved in the main checkout', async () => {
+  const {root, dir} = repo();
+  const [a] = await createWorktrees([root], dir('a'), 'feat-a');
+  const [b] = await createWorktrees([root], dir('b'), 'feat-b');
+  commit(a!.path, 'a.txt', 'from a\n');
+  commit(b!.path, 'b.txt', 'from b\n');
+  commit(root, 'a.txt', 'from main\n');
+
+  const options = {commit: false, switchMain: false};
+  const first = await mergeWorktrees([a!], options);
+  assert.deepEqual(first.conflicts, ['app/a.txt']);
+
+  // Resolved and staged, but not committed yet.
+  writeFileSync(path.join(root, 'a.txt'), 'resolved by hand\n');
+  sh(root, 'add', 'a.txt');
+  const mergeHead = sh(root, 'rev-parse', 'MERGE_HEAD');
+
+  const refused = await mergeWorktrees([b!], options).catch(String);
+
+  assert.equal(
+    readFileSync(path.join(root, 'a.txt'), 'utf8'),
+    'resolved by hand\n',
+  );
+
+  assert.equal(sh(root, 'rev-parse', 'MERGE_HEAD'), mergeHead);
+  assert.match(String(refused), /in the middle of a merge/);
+
+  await assert.rejects(
+    localRepos.integrate(root, 'feat-b', 'merge'),
+    /in the middle of a merge/,
+  );
+
+  assert.equal(sh(root, 'rev-parse', 'MERGE_HEAD'), mergeHead);
+});
+
+/** A main checkout on `branch` with a merge that conflicted, and is resolved and staged but not committed. */
+function resolvedMerge(root: string, branch: string) {
+  sh(root, 'checkout', '-qb', branch);
+  sh(root, 'branch', 'incoming');
+  commit(root, 'a.txt', 'ours\n');
+  sh(root, 'checkout', '-q', 'incoming');
+  commit(root, 'a.txt', 'theirs\n');
+  sh(root, 'checkout', '-q', branch);
+  assert.throws(() =>
+    execFileSync('git', ['merge', 'incoming'], {cwd: root, stdio: 'ignore'}),
+  );
+
+  writeFileSync(path.join(root, 'a.txt'), 'resolved by hand\n');
+  sh(root, 'add', 'a.txt');
+
+  return () => {
+    assert.ok(sh(root, 'rev-parse', '--verify', 'MERGE_HEAD'));
+    assert.equal(sh(root, 'branch', '--show-current'), branch);
+    assert.equal(sh(root, 'show', ':a.txt'), 'resolved by hand');
+  };
+}
+
+test('mergeCurrent, swapWorktrees and checkoutLocal leave an unfinished merge in the main checkout alone', async () => {
+  const {root, dir} = repo();
+  const wt = await createWorktrees([root], dir('one'), 'feat');
+  const assertKept = resolvedMerge(root, 'topic');
+
+  await assert.rejects(
+    mergeCurrent([root], {commit: true}),
+    /in the middle of a merge/,
+  );
+
+  assertKept();
+
+  await assert.rejects(swapWorktrees(wt), /in the middle of a merge/);
+  assertKept();
+
+  for (const create of [false, true])
+    await assert.rejects(
+      checkoutLocal([root], create ? 'new' : 'incoming', localRepos, create),
+      /in the middle of a merge/,
+    );
+  assertKept();
+});
+
+test('mergeWorktrees refuses over an unfinished cherry-pick or revert in the main checkout, not a bisect', async () => {
+  const {root, dir} = repo();
+  commit(root, 'a.txt', 'two\n');
+  const wt = await createWorktrees([root], dir('one'), 'feat');
+  commit(wt[0]!.path, 'b.txt', 'b\n');
+  const land = () => mergeWorktrees(wt, {commit: false, switchMain: true});
+  const head = sh(root, 'rev-parse', 'HEAD');
+
+  sh(root, 'revert', '--no-commit', 'HEAD');
+  sh(root, 'update-ref', 'REVERT_HEAD', head);
+  await assert.rejects(land(), /in the middle of a revert/);
+  sh(root, 'revert', '--quit');
+  sh(root, 'reset', '-q', '--hard');
+
+  sh(root, 'update-ref', 'CHERRY_PICK_HEAD', head);
+  await assert.rejects(land(), /in the middle of a cherry-pick/);
+  sh(root, 'cherry-pick', '--quit');
+
+  assert.equal(sh(root, 'rev-parse', 'HEAD'), head);
+
+  // Its log survives a merge, and one forgotten long ago would block every merge.
+  sh(root, 'bisect', 'start');
+  assert.equal((await land()).merged, 1);
+});
+
+test('an unfinished cherry-pick is seen in a repository that keeps its refs in a reftable', async t => {
+  const [, major, minor] = /(\d+)\.(\d+)/.exec(sh('.', '--version'))!;
+  if (Number(major) === 2 && Number(minor) < 45)
+    return t.skip('needs git 2.45');
+  const {root} = repo('--ref-format=reftable');
+  assert.equal(await localRepos.operationInProgress(root), null);
+  sh(root, 'update-ref', 'CHERRY_PICK_HEAD', 'HEAD');
+  assert.equal(await localRepos.operationInProgress(root), 'cherry-pick');
+});
+
+test('mergeWorktrees leaves a rebase paused in the main checkout alone when it may switch branches', async () => {
+  const {root, dir} = repo();
+  const wt = await createWorktrees([root], dir('one'), 'feat');
+  commit(wt[0]!.path, 'b.txt', 'b\n');
+  sh(root, 'checkout', '-q', '-b', 'topic');
+  commit(root, 'a.txt', 'topic\n');
+  sh(root, 'checkout', '-q', 'main');
+  commit(root, 'a.txt', 'main\n');
+  sh(root, 'checkout', '-q', 'topic');
+  assert.throws(() =>
+    execFileSync('git', ['rebase', 'main'], {cwd: root, stdio: 'ignore'}),
+  );
+
+  writeFileSync(path.join(root, 'a.txt'), 'resolved by hand\n');
+  sh(root, 'add', 'a.txt');
+
+  const refused = await mergeWorktrees(wt, {
+    commit: false,
+    switchMain: true,
+  }).catch(String);
+
+  assert.equal(sh(root, 'show', ':a.txt'), 'resolved by hand');
+  assert.equal(await localRepos.integrationInProgress(root), 'rebase');
+  assert.equal(await currentBranch(root), null);
+  assert.match(String(refused), /in the middle of a rebase/);
+});
+
+test('syncWorktrees and swapWorktrees leave an unfinished revert in the worktree alone', async () => {
+  const {root, dir} = repo();
+  const wt = await createWorktrees([root], dir('one'), 'feat');
+  const side = wt[0]!.path;
+  commit(side, 'b.txt', 'b\n');
+  commit(root, 'm.txt', 'main\n');
+  sh(side, 'revert', '--no-commit', 'HEAD');
+  sh(side, 'update-ref', 'REVERT_HEAD', 'HEAD');
+  const before = sh(side, 'status', '--porcelain=v2', '--branch');
+
+  await assert.rejects(syncWorktrees(wt, 'merge'), /git revert --abort/);
+  await assert.rejects(swapWorktrees(wt), /git revert --abort/);
+  assert.equal(sh(side, 'status', '--porcelain=v2', '--branch'), before);
+  assert.ok(sh(side, 'rev-parse', '--verify', 'REVERT_HEAD'));
+});
+
+test('mergeWorktrees ignores an unfinished merge in a repository it has nothing to merge into', async () => {
+  const one = repo();
+  const two = repo();
+  const wt = await createWorktrees([one.root, two.root], one.dir('x'), 'feat');
+  commit(wt[0]!.path, 'b.txt', 'b\n');
+  const assertKept = resolvedMerge(two.root, 'topic');
+  sh(two.root, 'branch', '-f', 'main', 'topic');
+
+  const report = await mergeWorktrees(wt, {commit: false, switchMain: true});
+  assert.equal(report.merged, 1);
+  assertKept();
+});
+
+/** Makes git run `script` as one of the repository's hooks, for its worktrees too. */
+function hook(root: string, event: string, script: string) {
+  const hooks = path.join(root, '.git', 'hooks');
+  mkdirSync(hooks, {recursive: true});
+  sh(root, 'config', 'core.hooksPath', hooks);
+  writeFileSync(path.join(hooks, event), `#!/bin/sh\n${script}\n`, {
+    mode: 0o755,
+  });
+}
+
+const read = (cwd: string, file: string) =>
+  readFileSync(path.join(cwd, file), 'utf8');
+
+for (const at of ['other', null])
+  test(`a merge git refuses puts Local back ${at ? 'on its branch' : 'at its commit'}, with its uncommitted work`, async () => {
+    const {root, dir} = repo();
+    const wt = await createWorktrees([root], dir('one'), 'feat');
+    commit(wt[0]!.path, 'b.txt', 'b\n');
+    sh(root, 'checkout', '-q', '-b', 'other');
+    commit(root, 'o.txt', 'other\n');
+    const head = sh(root, 'rev-parse', 'HEAD');
+    sh(root, 'checkout', '-q', 'main');
+    commit(root, 'm.txt', 'main\n');
+    sh(root, 'checkout', '-q', at ?? head);
+    writeFileSync(path.join(root, 'o.txt'), 'unsaved\n');
+    writeFileSync(path.join(root, 'new.txt'), 'untracked\n');
+    hook(root, 'pre-merge-commit', 'echo refused by hook >&2; exit 1');
+
+    await assert.rejects(
+      mergeWorktrees(wt, {commit: false, switchMain: true}),
+      /refused by hook/,
+    );
+
+    assert.equal(await currentBranch(root), at);
+    assert.equal(sh(root, 'rev-parse', 'HEAD'), head);
+    assert.equal(read(root, 'o.txt'), 'unsaved\n');
+    assert.equal(read(root, 'new.txt'), 'untracked\n');
+    assert.equal(sh(root, 'stash', 'list'), '');
+  });
+
+test('a refused merge says so when the uncommitted work it set aside stays in the stash list', async () => {
+  const {root, dir} = repo();
+  const wt = await createWorktrees([root], dir('one'), 'feat');
+  commit(wt[0]!.path, 'b.txt', 'b\n');
+  commit(root, 'm.txt', 'main\n');
+  sh(root, 'checkout', '-q', '-b', 'other');
+  writeFileSync(path.join(root, 'new.txt'), 'untracked\n');
+  // The hook leaves a file where the untracked one has to go back.
+  hook(root, 'pre-merge-commit', 'echo hook > new.txt; exit 1');
+
+  await assert.rejects(
+    mergeWorktrees(wt, {commit: false, switchMain: true}),
+    /kept in the stash list/,
+  );
+
+  assert.equal(sh(root, 'show', 'stash@{0}^3:new.txt'), 'untracked');
+});
+
+test('a refused merge that cannot leave the target keeps the work it set aside off it, and says so', async () => {
+  const {root, dir} = repo();
+  const wt = await createWorktrees([root], dir('one'), 'feat');
+  commit(wt[0]!.path, 'b.txt', 'b\n');
+  sh(root, 'checkout', '-q', '-b', 'other');
+  commit(root, 'o.txt', 'other\n');
+  sh(root, 'checkout', '-q', 'main');
+  commit(root, 'm.txt', 'main\n');
+  sh(root, 'checkout', '-q', 'other');
+  writeFileSync(path.join(root, 'a.txt'), 'unsaved\n');
+  // The hook leaves a file that git won't overwrite to go back to `other`.
+  hook(root, 'pre-merge-commit', 'echo hook > o.txt; exit 1');
+
+  await assert.rejects(
+    mergeWorktrees(wt, {commit: false, switchMain: true}),
+    /app is on main now, as it couldn't go back to other\. Your uncommitted work stayed in the stash list/,
+  );
+
+  assert.equal(await currentBranch(root), 'main');
+  assert.equal(read(root, 'a.txt'), 'one\n');
+  assert.equal(sh(root, 'show', 'stash@{0}:a.txt'), 'unsaved');
+});
+
+test('a failed swap that cannot go back keeps the work it set aside off the wrong branch, and says so', async () => {
+  const {root, dir} = repo();
+  const wt = await createWorktrees([root], dir('one'), 'feat');
+  commit(root, 'm.txt', 'main\n');
+  writeFileSync(path.join(root, 'a.txt'), 'unsaved in Local\n');
+  writeFileSync(path.join(wt[0]!.path, 'a.txt'), 'unsaved in the worktree\n');
+  // Once Local is on `feat`, the hook leaves a file that git won't overwrite to go back to `main`.
+  hook(
+    root,
+    'post-checkout',
+    `cd '${root}'; [ -e m.txt ] || { echo hook > m.txt; exit 1; }`,
+  );
+
+  await assert.rejects(
+    swapWorktrees(wt),
+    /app is on feat now, as it couldn't go back to main\. The main checkout's changes stayed in the stash list[^]*The worktree's changes stayed in the stash list/,
+  );
+
+  assert.equal(await currentBranch(root), 'feat');
+  assert.equal(read(root, 'a.txt'), 'one\n');
+  assert.equal(sh(root, 'show', 'stash@{1}:a.txt'), 'unsaved in Local');
+  assert.equal(sh(root, 'show', 'stash@{0}:a.txt'), 'unsaved in the worktree');
+});
+
+test('a refused merge still says what the repositories merged before it left in the stash list', async () => {
+  const one = repo();
+  const two = repo();
+  const wt = await createWorktrees([one.root, two.root], one.dir('x'), 'feat');
+  for (const r of wt) commit(r.path, 'b.txt', 'b\n');
+  sh(one.root, 'checkout', '-q', '-b', 'other');
+  writeFileSync(path.join(one.root, 'b.txt'), 'untracked\n');
+  commit(two.root, 'm.txt', 'main\n');
+  hook(two.root, 'pre-merge-commit', 'echo refused by hook >&2; exit 1');
+
+  await assert.rejects(
+    mergeWorktrees(wt, {commit: false, switchMain: true}),
+    /refused by hook[^]*kept in the stash list/,
+  );
+
+  assert.equal(sh(one.root, 'show', 'stash@{0}^3:b.txt'), 'untracked');
+});
+
+test('a refused update says so when the uncommitted work it set aside stays in the stash list', async () => {
+  const {root, dir} = repo();
+  const wt = await createWorktrees([root], dir('one'), 'feat');
+  const side = wt[0]!.path;
+  commit(side, 'b.txt', 'b\n');
+  commit(root, 'm.txt', 'main\n');
+  writeFileSync(path.join(side, 'new.txt'), 'untracked\n');
+  hook(root, 'pre-merge-commit', 'echo hook > new.txt; exit 1');
+
+  await assert.rejects(syncWorktrees(wt, 'merge'), /kept in the stash list/);
+  assert.equal(sh(root, 'show', 'stash@{0}^3:new.txt'), 'untracked');
+});
+
+test('mergeCurrent goes back to the branch it was merging when git refuses the merge', async () => {
+  const {root} = repo();
+  sh(root, 'checkout', '-q', '-b', 'feat');
+  commit(root, 'b.txt', 'b\n');
+  sh(root, 'checkout', '-q', 'main');
+  commit(root, 'm.txt', 'main\n');
+  sh(root, 'checkout', '-q', 'feat');
+  hook(root, 'pre-merge-commit', 'echo refused by hook >&2; exit 1');
+
+  await assert.rejects(
+    mergeCurrent([root], {commit: false}),
+    /refused by hook/,
+  );
+
+  assert.equal(await currentBranch(root), 'feat');
+});
+
+test('a swap that fails puts both sides back with their uncommitted work', async () => {
+  const {root, dir} = repo();
+  const wt = await createWorktrees([root], dir('one'), 'feat');
+  const side = wt[0]!.path;
+  writeFileSync(path.join(root, 'a.txt'), 'unsaved in Local\n');
+  writeFileSync(path.join(side, 'a.txt'), 'unsaved in the worktree\n');
+
+  const assertBack = async () => {
+    assert.equal(await currentBranch(root), 'main');
+    assert.equal(await currentBranch(side), 'feat');
+    assert.equal(read(root, 'a.txt'), 'unsaved in Local\n');
+    assert.equal(read(side, 'a.txt'), 'unsaved in the worktree\n');
+    assert.equal(sh(root, 'stash', 'list'), '');
+  };
+
+  hook(root, 'post-checkout', 'exit 1');
+  await assert.rejects(swapWorktrees(wt));
+  await assertBack();
+  hook(root, 'post-checkout', 'exit 0');
+
+  // Another git process holds the worktree's index: Local's work is set aside by then.
+  const lock = path.join(sh(side, 'rev-parse', '--git-dir'), 'index.lock');
+  writeFileSync(lock, '');
+  await assert.rejects(swapWorktrees(wt), /index\.lock/);
+  unlinkSync(lock);
+  await assertBack();
+});
+
+test('a failed swap says so when uncommitted work it set aside stays in the stash list', async () => {
+  const {root, dir} = repo();
+  const wt = await createWorktrees([root], dir('one'), 'feat');
+  writeFileSync(path.join(root, 'new.txt'), 'untracked\n');
+  // The hook leaves a file where the untracked one has to go back.
+  hook(root, 'post-checkout', `echo hook > '${root}/new.txt'; exit 1`);
+
+  await assert.rejects(swapWorktrees(wt), /kept in the stash list/);
+  assert.equal(sh(root, 'show', 'stash@{0}^3:new.txt'), 'untracked');
 });
 
 test('syncWorktrees and mergeWorktrees fail with a clear message when a rebase is already paused on conflicts', async () => {
