@@ -899,21 +899,21 @@ test('boxy goes on after the user stops the first message before the agent did a
 
 test('boxy goes back to its prompt when the user stops a message before it has started', async () => {
   await script([{say: 'One.'}, {expect: 'third', say: 'Three.'}]);
+  const invoke = booted.client.invoke.bind(booted.client) as (
+    name: string,
+    ...args: unknown[]
+  ) => Promise<unknown>;
+
   let stopped = false;
   const client: HostClient = {
     ...booted.client,
     on: booted.client.on.bind(booted.client),
     invoke: ((name: string, ...args: unknown[]) => {
-      const sent = booted.client.invoke(name as never, ...(args as []));
+      if (name !== 'messageThread' || stopped) return invoke(name, ...args);
+      stopped = true;
 
-      if (name === 'messageThread' && !stopped) {
-        stopped = true;
-        void booted.client.invoke('sendToThread', args[0] as string, {
-          type: 'session.cancel',
-        });
-      }
-
-      return sent;
+      // What the host answers then.
+      return Promise.resolve(false);
     }) as HostClient['invoke'],
   };
 

@@ -190,6 +190,8 @@ function lineCounts(
 export class AgentReviews {
   /** Changed files' line counts at the start of each review, by its thread, to keep findings on real lines. */
   private readonly lines = new Map<string, Map<string, number>>();
+  /** Ends the start of each thread's last review, for a Stop before its turn runs. */
+  private readonly starting = new Map<string, AbortController>();
   /** Reads a thread's diffs; set by the review handlers. */
   diffs: Diffs | undefined;
 
@@ -251,6 +253,12 @@ export class AgentReviews {
         'The agent is still working. Review its changes once it’s done.',
       );
 
+    // A newer review takes the place of one that is still starting.
+    this.starting.get(parentId)?.abort();
+    const start = new AbortController();
+    this.starting.set(parentId, start);
+    const stop = start.signal;
+
     const loaded = await diffs(parentId, paths, scope);
     const counts = lineCounts(paths, loaded);
 
@@ -273,7 +281,6 @@ export class AgentReviews {
     );
 
     this.lines.set(thread.id, counts);
-    const stop = this.ctx.stopSignal(thread.id);
 
     const run: AgentReviewRun = {
       reviewThreadId: thread.id,
@@ -309,10 +316,14 @@ export class AgentReviews {
     ].join('\n\n');
 
     const stopped = {...run, status: 'stopped' as const};
-    if (stop.aborted) return stopped;
 
     try {
-      await this.ctx.startTurn(thread.id, {text, attachments: []});
+      await this.ctx.startTurn(
+        thread.id,
+        {text, attachments: []},
+        undefined,
+        stop,
+      );
     } catch (err) {
       // Its thread went to make place for a newer review.
       if (stop.aborted) return stopped;
@@ -327,17 +338,18 @@ export class AgentReviews {
 
     this.ctx.broadcastWorkspace();
 
-    return run;
+    return stop.aborted ? stopped : run;
   }
 
   /** Stops the parent's running review; what it found stays. */
   async stop(parentId: string): Promise<void> {
+    this.starting.get(parentId)?.abort();
     const review = await readReview(this.dir(parentId));
     const run = review.agentReview;
     if (!run || run.status !== 'running') return;
-    const running = this.ctx.threads.running(run.reviewThreadId);
-    this.ctx.stopTurn(run.reviewThreadId);
-    if (!running)
+    if (this.ctx.threads.running(run.reviewThreadId))
+      await this.ctx.threads.liveSession(run.reviewThreadId)?.cancel();
+    else
       await this.update(parentId, prev =>
         prev.agentReview?.reviewThreadId === run.reviewThreadId
           ? {...prev, agentReview: {...prev.agentReview, status: 'stopped'}}
