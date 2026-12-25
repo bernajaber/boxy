@@ -19,6 +19,7 @@ const MAX_USES = 7_500;
 const DEFAULT_POOL_MAX = 15;
 /** The role migration 9 makes, with rights on `memory_api` only. */
 const READER_ROLE = 'loop_memory_reader';
+const INSUFFICIENT_PRIVILEGE = '42501';
 /** Reader connections open at once; more queries wait their turn. */
 const READER_POOL_MAX = 4;
 
@@ -195,16 +196,28 @@ export class SharedPgPool {
    * when the owner logs in without.
    */
   private async openReaders(): Promise<Pool> {
-    const {host, port, database, ssl, password} = new Client(this.url);
+    const owner = new Client(this.url);
+    const {host, port, database, ssl, password} = owner;
     const readerPassword = createHmac('sha256', password || randomBytes(32))
       .update(READER_ROLE)
       .digest('hex');
 
     // Locked, since Postgres refuses two changes to one role at the same time.
-    await this.pool.query(
-      `select pg_advisory_xact_lock(hashtext('${READER_ROLE}'));
-       alter role ${READER_ROLE} login password '${readerPassword}'`,
-    );
+    await this.pool
+      .query(
+        `select pg_advisory_xact_lock(hashtext('${READER_ROLE}'));
+         alter role ${READER_ROLE} login password '${readerPassword}'`,
+      )
+      .catch((err: Error & {code?: string}) => {
+        if (err.code !== INSUFFICIENT_PRIVILEGE) throw err;
+        const user = owner.escapeIdentifier(owner.user ?? '');
+
+        // `set role` needs no such right, but the text of a query can go back from it to everything the owner can do.
+        throw new Error(
+          `Memory queries need a database user that may let ${READER_ROLE} log in. An administrator of the database can allow it with:\nalter role ${user} createrole; grant ${READER_ROLE} to ${user} with admin option;`,
+          {cause: err},
+        );
+      });
 
     const pool = new Pool({
       host,

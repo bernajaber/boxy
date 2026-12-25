@@ -408,6 +408,49 @@ test('a database from before the reader login gets it at the next start', async 
   }
 });
 
+test("a database whose user may not change roles says what it's missing, and works once it has that", async t => {
+  // As a managed Postgres is set up for migration 9: the administrator made the reader, and the app's user can't.
+  const admin = new ServerSql(localPgUrl()!);
+  await admin.exec("create role loop_app login password 'app'");
+  await admin.exec('create database managed owner loop_app');
+  await admin.exec(`
+    do $$ begin
+      if not exists (select 1 from pg_roles where rolname = 'loop_memory_reader') then
+        create role loop_memory_reader nologin;
+      end if;
+    end $$;
+    grant loop_memory_reader to loop_app`);
+
+  const url = new URL(localPgUrl()!);
+  Object.assign(url, {
+    username: 'loop_app',
+    password: 'app',
+    pathname: '/managed',
+  });
+
+  const sql = new ServerSql(url.href, undefined, 'local');
+
+  t.after(async () => {
+    await sql.close();
+    await admin.exec('drop database managed');
+    await admin.exec('drop role loop_app');
+    await admin.close();
+  });
+
+  await migrate(sql);
+  await addMemory(sql, 'local', 'mine');
+  const read = () => runMemorySql({sql}, 'select id from memories');
+
+  const refused = await read().then(
+    () => assert.fail('the query ran'),
+    (err: Error) => err.message,
+  );
+
+  assert.match(refused, /^Memory queries need/);
+  await admin.exec(refused.slice(refused.indexOf('\n')));
+  assert.match(JSON.stringify(await read()), /mine/);
+});
+
 test('starts on one database do not get in the way of each other', async () => {
   const admin = new ServerSql(localPgUrl()!);
   const url = new URL(localPgUrl()!);
