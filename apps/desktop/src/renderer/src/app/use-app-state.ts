@@ -689,6 +689,7 @@ export function useAppState(callbacks: Callbacks) {
             errorSource: null,
             spend: null,
             events: [],
+            omittedFinishedTurns: undefined,
             queued: [],
             // The thread left behind's guess isn't this one's.
             promptSuggestion: null,

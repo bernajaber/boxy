@@ -2509,9 +2509,10 @@ export function App() {
   const isArchived = archivedAt !== null;
   const canAttach = ready && !showingProjectPage && !chatCovered && !isArchived;
   const hasItems = transcript.items.length > 0;
-  const finishedTurns = isArchived
-    ? transcript.items.filter(item => item.kind === 'turn-end').length
-    : 0;
+  // Of the whole thread: only the end of a long one is loaded.
+  const finishedTurns =
+    transcript.items.filter(item => item.kind === 'turn-end').length +
+    (session.omittedFinishedTurns ?? 0);
 
   const mainKind = ((): MainPageKind => {
     if (showingTodos) return 'todos';
@@ -4237,9 +4238,6 @@ export function App() {
     );
 
     const changesTotal = changes.length + branchChanges.length;
-    const totalTurns = transcript.items.filter(
-      item => item.kind === 'turn-end',
-    ).length;
 
     const tabDetailById = new Map<string, string>();
 
@@ -4417,7 +4415,7 @@ export function App() {
         canOpenTerminal: Boolean(project && shells && explorerKey),
         canExport: Boolean(thread && canExport()),
         canFork: Boolean(
-          thread && !openBotOf && !readOnlyLocal && totalTurns > 0,
+          thread && !openBotOf && !readOnlyLocal && finishedTurns > 0,
         ),
         hasActiveThread: Boolean(session.threadId),
         isArchived,
@@ -4585,22 +4583,18 @@ export function App() {
             };
           }
 
-          const turns = transcript.items.filter(
-            item => item.kind === 'turn-end',
-          ).length;
-
-          if (!thread || openBotOf || readOnlyLocal || turns === 0) {
+          if (!thread || openBotOf || readOnlyLocal || finishedTurns === 0) {
             return {
               ok: false,
               summary: 'Cannot fork this thread',
               detail:
-                turns === 0
+                finishedTurns === 0
                   ? 'Wait until at least one turn finishes before forking.'
                   : 'Forking is only available on regular local threads.',
             };
           }
 
-          const forked = await fork(turns);
+          const forked = await fork(finishedTurns);
 
           if (!forked) {
             return {
