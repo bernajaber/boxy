@@ -28,7 +28,8 @@ export function Mascot({
     expression === 'thinking'
       ? 'mascot-thinking'
       : animated
-        ? 'animate-[mascot-float_3.6s_ease-in-out_infinite]'
+        ? // Bobs twice, then rests: an endless bob redraws an idle window every frame.
+          'animate-[mascot-float_3.6s_ease-in-out_2]'
         : '';
 
   return (
