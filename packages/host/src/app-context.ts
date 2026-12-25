@@ -60,7 +60,7 @@ import {composeMods} from './composition/mods';
 import {composeThreadRoutines} from './composition/thread-routines';
 import {sessionTools} from './composition/tools';
 import {composeUsage, createTelemetryAiObserver} from './composition/usage';
-import {fileStorage} from './data/file-storage';
+import {FileDocuments, fileStorage} from './data/file-storage';
 import {PgOrgEventStore} from './data/pg/pg-org-events';
 import {isPgStorage} from './data/pg/pg-storage';
 import {DocumentScratchpadStorage} from './data/scratchpad-storage';
@@ -478,8 +478,9 @@ export class AppContext {
 
     this.triggers.add(this.loopEvents);
 
-    // A deleted thread's schedules go with it, however it was deleted.
+    // A deleted thread's schedules and waiting messages go with it, however it was deleted.
     store.onDeleted = id => {
+      this.queue.clear(id);
       this.threadRoutines?.removeThread(id);
       this.follows?.removeThread(id);
       this.commitTrackers.delete(id);
@@ -722,6 +723,11 @@ export class AppContext {
               visibility: 'private',
               occurredAt: Date.now(),
               metadata: {projectId},
+            })
+            .then(() => {
+              // Deleted meanwhile, when this summary wasn't there to delete yet.
+              if (!store.thread(threadId))
+                return eventStore.removeSummary(threadId);
             })
             .catch(err => {
               console.warn(
@@ -1106,8 +1112,7 @@ export class AppContext {
     });
 
     this.gitQueue = new GitQueue({
-      busy: place =>
-        this.threadsIn(place).filter(id => this.threads.status(id) !== 'idle'),
+      busy: place => this.busyIn(place),
       placeOf: threadId => {
         const t = store.thread(threadId);
         if (!t) return undefined;
@@ -1126,14 +1131,13 @@ export class AppContext {
         push('gitJobFinished', outcome);
         this.loopEvents.gitFinished(outcome);
       },
-      onReleased: place => {
-        for (const id of this.threadsIn(place)) this.queue.resume(id);
-      },
+      onFree: threadId => this.queue.resume(threadId),
     });
 
     const waitingFrom = new Map<string, string>();
     this.queue = new MessageQueue({
       running: threadId => this.threads.running(threadId),
+      starting: threadId => this.isStartingTurn(threadId),
       held: threadId => this.gitQueue.holds(threadId),
       botHeld: threadId =>
         this.store.thread(threadId)?.board?.botReview?.phase === 'waiting',
@@ -1144,17 +1148,15 @@ export class AppContext {
 
         return !meta || Boolean(meta.archivedAt);
       },
-      start: (threadId, message) => {
-        void this.startTurn(threadId, message).catch(err =>
-          console.error('Session error:', err),
-        );
-      },
+      start: (threadId, message) => this.startTurn(threadId, message),
       steer: (threadId, {text, attachments, intent}) =>
         this.threads.liveSession(threadId)?.steer(text, attachments, intent) ??
         false,
       unsteer: (threadId, index) =>
         this.threads.liveSession(threadId)?.unsteer(index) ?? false,
       cancel: threadId => void this.threads.liveSession(threadId)?.cancel(),
+      // In the data folder even with a shared database: only this host can send them.
+      ...(!env.ephemeral && {documents: new FileDocuments(env.dataDir)}),
       onChanged: (threadId, queued, botQueue) => {
         if (!queued.length) setImmediate(() => this.botEvents?.idle(threadId));
         push('queueChanged', {
@@ -1225,9 +1227,12 @@ export class AppContext {
     await todos.open();
     (ctx as {todos: TodoService}).todos = todos;
     moveOldAutomations(ctx);
-    ctx.bots.start();
     (ctx as {threadRoutines: ThreadRoutines}).threadRoutines =
       await composeThreadRoutines(ctx);
+
+    // Before anything can add to it.
+    await ctx.queue.restore();
+    ctx.bots.start();
 
     if (
       env.mcpEvents &&
@@ -1274,6 +1279,13 @@ export class AppContext {
       .map(t => t.id);
   }
 
+  /** Those of them with a turn running, or about to: preparing one takes a moment before its status says so. */
+  busyIn(place: GitPlace): string[] {
+    return this.threadsIn(place).filter(
+      id => this.threads.status(id) !== 'idle' || this.isStartingTurn(id),
+    );
+  }
+
   /** Where a thread or place runs on this host: a cloud-only host runs every thread in the cloud. */
   effectivePlacement(placement: Placement): Placement {
     return this.env.cloudOnly ? 'cloud' : placement;
@@ -1299,6 +1311,12 @@ export class AppContext {
   /** Whether `startTurn` is currently in async pre-flight for `threadId`. */
   isStartingTurn(threadId: string): boolean {
     return this.startingTurns.has(threadId);
+  }
+
+  /** The turn runs now, or couldn't start: then no end of it sets off a git change that waited for it. */
+  private doneStarting(threadId: string): void {
+    this.startingTurns.delete(threadId);
+    this.gitQueue.check();
   }
 
   /** Starts a turn in the thread with a message whose attachments are already saved with it. */
@@ -1327,6 +1345,11 @@ export class AppContext {
     let session;
 
     try {
+      // The import reads threads' logs, which mustn't have this turn's calls yet: those are recorded as they end.
+      await this.usage.ensureImported().catch(err => {
+        console.warn("Couldn't import usage from before the ledger:", err);
+      });
+
       const acquired = await this.store.acquireThreadLease(
         threadId,
         TURN_LEASE_TTL_MS,
@@ -1358,12 +1381,12 @@ export class AppContext {
         this.broadcastWorkspace();
       }
     } catch (err) {
-      this.startingTurns.delete(threadId);
-
       if (leaseAcquired) {
         await this.store.releaseThreadLease(threadId).catch(() => {});
       }
 
+      // Not before: this would release the lease of a turn started meanwhile.
+      this.doneStarting(threadId);
       throw err;
     }
 
@@ -1439,7 +1462,7 @@ export class AppContext {
           return this.releaseTurnLease(threadId, renewal);
         });
     } finally {
-      this.startingTurns.delete(threadId);
+      this.doneStarting(threadId);
     }
   }
 

@@ -552,7 +552,8 @@ export async function startEmbeddedPostgres(options: {
   databaseDir: string;
   persistent?: boolean;
   onLog?: (line: string) => void;
-  onError?: (err: unknown) => void;
+  /** Called when the cluster quits without `stop()`. Not on Windows, where `pg_ctl` owns the process. */
+  onDeath?: (err: Error) => void;
 }): Promise<{url: string; port: number; stop: () => Promise<void>}> {
   const {databaseDir, persistent = true} = options;
   mkdirSync(databaseDir, {recursive: true, mode: 0o700});
@@ -842,7 +843,7 @@ export async function startEmbeddedPostgres(options: {
         settled = true;
         rejectStart(
           new Error(
-            `postgres exited before ready (code: ${code ?? 'null'}, signal: ${signal ?? 'null'})`,
+            `postgres exited before ready (code: ${code ?? 'null'}, signal: ${signal ?? 'null'}): ${errorLines.slice(-3).join(' | ')}`,
           ),
         );
       });
@@ -851,6 +852,16 @@ export async function startEmbeddedPostgres(options: {
 
   let stopped = false;
   let stopping: Promise<void> | null = null;
+
+  child?.once('exit', (code, signal) => {
+    if (stopping) return;
+    const detail = errorLines.slice(-3).join(' | ');
+    options.onDeath?.(
+      new Error(
+        `The local database stopped (code: ${code ?? 'null'}, signal: ${signal ?? 'null'}). Its last log lines: ${detail}`,
+      ),
+    );
+  });
 
   return {
     url,
@@ -947,8 +958,13 @@ export function assertSupportedCluster(pgDir: string): void {
  *   migrated user data folder), always starts embedded Postgres directly on `dir` so its on-disk data is preserved.
  * - Otherwise starts an embedded native Postgres cluster: persisted in `dir` when provided, or in an ephemeral temp
  *   folder (removed on `close()`) when `dir` is omitted (e.g. unit tests).
+ *
+ * `onDeath` is called when a cluster started here quits by itself; a shared one isn't this process's to watch.
  */
-export async function openLocalPostgres(dir?: string): Promise<Sql> {
+export async function openLocalPostgres(
+  dir?: string,
+  onDeath?: (err: Error) => void,
+): Promise<Sql> {
   const sharedUrl = localPgUrl();
 
   const hasOwnCluster = Boolean(dir && existsSync(join(dir, 'PG_VERSION')));
@@ -966,7 +982,11 @@ export async function openLocalPostgres(dir?: string): Promise<Sql> {
 
   if (persistent) assertSupportedCluster(databaseDir);
 
-  const cluster = await startEmbeddedPostgres({databaseDir, persistent});
+  const cluster = await startEmbeddedPostgres({
+    databaseDir,
+    persistent,
+    onDeath,
+  });
 
   try {
     const inner = new ServerSql(cluster.url, undefined, undefined, {max: 4});

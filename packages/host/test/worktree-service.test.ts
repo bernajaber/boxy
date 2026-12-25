@@ -7,11 +7,14 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
+
+import {GIT_FAILED, hostErrorInfo} from '@n8n-werk/protocol/host-api/errors';
 
 import {sessionTools} from '../src/composition/tools.ts';
 import {createHost} from '../src/index.ts';
@@ -433,6 +436,43 @@ test('a pull whose changes clash with uncommitted work reports the conflicts and
   assert.deepEqual(pulled.conflicts, ['app/a.txt']);
   assert.match(pulled.warnings.join(), /git stash list/);
   assert.equal(git(work, 'show', 'stash@{0}:a.txt'), 'unsaved');
+
+  host.dispose();
+});
+
+test('a switch or pull that git fails at is marked as such, one that Boxy refuses is not', async () => {
+  const {dir, origin, h, projectId, work, host} = await setup();
+  const code = (change: Promise<unknown> | unknown) =>
+    Promise.resolve(change).then(
+      () => assert.fail('it went through'),
+      err => hostErrorInfo(err)?.code,
+    );
+
+  git(work, 'checkout', '-qb', 'side');
+  commit(work, 'a.txt', 'side\n');
+  git(work, 'checkout', '-q', 'main');
+  writeFileSync(join(work, 'a.txt'), 'unsaved\n');
+  assert.equal(await code(h.checkoutLocal(projectId, 'side')), GIT_FAILED);
+  assert.equal(await code(h.checkoutLocal(projectId, 'gone')), undefined);
+  git(work, 'checkout', '-q', 'a.txt');
+
+  const other = join(dir, 'other');
+  git(dir, 'clone', '-q', origin, other);
+  commit(other, 'remote.txt', 'from origin\n');
+  git(other, 'push', '-q');
+
+  // Another git process that holds the ref is waited for, then named: trying again is all it takes.
+  const lock = join(work, '.git', 'refs', 'remotes', 'origin', 'main.lock');
+  writeFileSync(lock, '');
+  const locked = await h.pullCurrent(projectId);
+  assert.match(locked.warnings.join(), /Another git process/);
+  assert.ok(!locked.gitFailed);
+  rmSync(lock);
+
+  git(work, 'remote', 'set-url', 'origin', join(dir, 'gone.git'));
+  const failed = await h.pullCurrent(projectId);
+  assert.match(failed.warnings.join(), /does not appear to be a git repo/);
+  assert.ok(failed.gitFailed);
 
   host.dispose();
 });
@@ -1039,4 +1079,65 @@ test('createForNewThread prefers the suggested slug, avoids local and origin col
   } finally {
     host.dispose();
   }
+});
+
+test('opening a pull request again never moves a branch that has commits of its own', async t => {
+  const {dir, origin, work, h, projectId, stored, host} = await setup();
+  const base = git(work, 'rev-parse', 'main');
+
+  const pushPr = (text: string) => {
+    git(work, 'checkout', '-q', '-b', 'tmp', base);
+    commit(work, 'a.txt', text, `pr ${text}`);
+    git(work, 'push', '-qf', origin, 'HEAD:refs/pull/5/head');
+    git(work, 'checkout', '-q', 'main');
+    git(work, 'branch', '-qD', 'tmp');
+  };
+
+  const open = async () => {
+    const made = await h.createWorktree(projectId, {pr: 5});
+    const {branch, path} = stored(made.worktreeId!)!.repos[0]!;
+
+    return {
+      id: made.worktreeId!,
+      path,
+      at: `${branch}: ${git(path, 'log', '-1', '--format=%s')}`,
+    };
+  };
+
+  const remove = (id: string) =>
+    h.removeWorktree(projectId, id, {force: false, threads: 'local'});
+
+  // `gh` says the pull request's branch is `main`, as from a fork, which Local has.
+  mkdirSync(join(dir, 'bin'));
+  writeFileSync(
+    join(dir, 'bin', 'gh'),
+    '#!/bin/sh\necho \'{"headRefName":"main","baseRefName":"main","title":"t"}\'\n',
+    {mode: 0o755},
+  );
+
+  const {PATH} = process.env;
+  process.env.PATH = `${join(dir, 'bin')}:${PATH}`;
+  t.after(() => {
+    process.env.PATH = PATH;
+    host.dispose();
+  });
+
+  pushPr('one');
+  const first = await open();
+  assert.equal(first.at, 'pr-5: pr one');
+
+  // The branch stays when its worktree goes, as its commit is nowhere else.
+  commit(first.path, 'mine.txt', 'mine\n', 'my commit');
+  await remove(first.id);
+  const again = await open();
+  assert.equal(git(work, 'log', '-1', '--format=%s', 'pr-5'), 'my commit');
+  assert.equal(again.at, 'pr-5-2: pr one');
+  assert.equal((await open()).at, 'pr-5-3: pr one', 'pr-5-2 is checked out');
+
+  // One with nothing of its own moves on with the pull request.
+  await remove(again.id);
+  pushPr('two');
+  git(work, 'branch', '-f', 'pr-5-2', base);
+  assert.equal((await open()).at, 'pr-5-2: pr two');
+  assert.equal(git(work, 'log', '-1', '--format=%s', 'main'), 'init');
 });

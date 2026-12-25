@@ -477,10 +477,12 @@ export async function createHost({
             store.flush(),
             context.bots.flush(),
             context.memoryCalls.flush(),
+            context.queue.flush(),
           ]),
           1_000,
         );
       } finally {
+        store.file.store.stopRetrying();
         await kept.close();
       }
     },

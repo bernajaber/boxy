@@ -176,3 +176,47 @@ test('session turn 1 runs collectNotes and buildContext in parallel and shares g
   assert.ok(second);
   assert.equal(statusCalls, 2);
 });
+
+test('the git status shown to the model names a new file in a folder with unchanged committed files', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'loop-git-tracked-'));
+
+  const put = (...file: string[]) => {
+    mkdirSync(path.join(dir, ...file.slice(0, -1)), {recursive: true});
+    writeFileSync(path.join(dir, ...file), 'x\n');
+  };
+
+  const shown = async (root: string) => {
+    const sandbox = new LocalSandbox({root, isolation: 'none'});
+    const context = await buildContext(
+      {sandbox, policy: 'auto'},
+      {snapshots: true},
+    );
+
+    return JSON.stringify(context).match(/\?\? [^\\"]+/g);
+  };
+
+  git(dir, 'init', '-b', 'main');
+  put('src', 'a.ts');
+  put('pkg', 'src', 'a.ts');
+  put('src', 'new', 'c.ts');
+  // Before the first commit nothing is tracked.
+  assert.deepEqual(await shown(dir), ['?? pkg/', '?? src/']);
+
+  git(dir, 'add', 'src/a.ts', 'pkg');
+  git(dir, 'commit', '-m', 'init');
+  put('src', 'b.ts');
+  put('pkg', 'src', 'b.ts');
+  put('pkg', 'src', 'new', 'c.ts');
+
+  assert.deepEqual(await shown(dir), [
+    '?? pkg/src/b.ts',
+    '?? pkg/src/new/',
+    '?? src/b.ts',
+    '?? src/new/',
+  ]);
+
+  assert.deepEqual(await shown(path.join(dir, 'pkg')), [
+    '?? pkg/src/b.ts',
+    '?? pkg/src/new/',
+  ]);
+});

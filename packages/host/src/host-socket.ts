@@ -226,7 +226,12 @@ export async function connectHostSocket(
   }
 
   socket.on('error', () => {});
-  socket.on('close', () => peer.close());
+  const closed = new Promise<void>(resolve => {
+    socket.on('close', () => {
+      peer.close();
+      resolve();
+    });
+  });
 
   return {
     invoke: (name, ...args) => peer.call(name, args) as never,
@@ -238,5 +243,6 @@ export async function connectHostSocket(
       return () => set.delete(listener as (payload: unknown) => void);
     },
     close: () => socket.destroy(),
+    closed,
   };
 }
