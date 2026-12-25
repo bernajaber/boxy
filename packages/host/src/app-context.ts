@@ -1350,6 +1350,7 @@ export class AppContext {
 
       leaseAcquired = true;
 
+      await this.threads.recoverTurn(threadId);
       await this.ensureCatalogForModel(this.store.thread(threadId)?.modelId);
       session = await this.threads.session(threadId);
 

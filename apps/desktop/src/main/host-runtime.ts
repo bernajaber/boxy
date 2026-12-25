@@ -223,6 +223,7 @@ export class HostRuntime {
     const built = await bootHost({
       // With the host in main, data is always files: if the database was on last time, its data is copied back first.
       storage: 'files',
+      ownsDataDir: true,
       ...(remoteStorage && {
         account: {
           ...remoteStorage,

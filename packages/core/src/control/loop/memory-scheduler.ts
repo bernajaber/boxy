@@ -153,8 +153,6 @@ export class MemoryScheduler {
    * goes on without, so a broken memory model can't hold every step up for the Observer's whole timeout.
    */
   private observeFailures = 0;
-  /** Counts the times turns were taken back, so an observation written meanwhile knows its messages may be gone. */
-  private takenBack = 0;
   /** The retry of a failed observation, scheduled; see `observe`. */
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   /** Until when the Reflector rests after failing, as a time rather than a timer: nothing to clear. See `REFLECT_COOLDOWN_MS`. */
@@ -221,11 +219,6 @@ export class MemoryScheduler {
     return {...policy, model: own, ...(opt === true ? {} : opt)};
   }
 
-  /** A turn was taken back: observations being written of it are dropped. */
-  tookBack(): void {
-    this.takenBack++;
-  }
-
   /** Waits for an in-flight observation to finish, or stops waiting if `signal` aborts. */
   async drain(signal?: AbortSignal): Promise<void> {
     const inFlight = this.observing;
@@ -240,6 +233,13 @@ export class MemoryScheduler {
       signal?.addEventListener('abort', done, {once: true});
       void inFlight.finally(done);
     });
+  }
+
+  /** Has the turn wait for the observation being written, if any. Throws when the turn is stopped; it's still written. */
+  private async observed(): Promise<void> {
+    const signal = this.host.signal();
+    await this.drain(signal);
+    signal?.throwIfAborted();
   }
 
   /** Stops the scheduled retry, if any. */
@@ -334,7 +334,7 @@ export class MemoryScheduler {
     // An observation still being written covers more; resuming from the one before would leave it unused. Merely
     // crowded, the turn doesn't hold up for it: the next turn starts from it.
     if (this.observing && full !== 'crowded') {
-      await this.observing;
+      await this.observed();
       found = latestObservation(messages.slice(0, turnStart)) ?? found;
     }
 
@@ -528,7 +528,7 @@ export class MemoryScheduler {
     }
 
     if (tooFull() && this.observing) {
-      await this.observing;
+      await this.observed();
       await this.continueMidTurn(turnStart);
     }
 
@@ -538,7 +538,7 @@ export class MemoryScheduler {
     if (tooFull()) {
       if (this.worthBlockingMidTurn(turnStart, memory)) {
         this.observe(true, this.midTurnCovers(turnStart), false, true);
-        await this.observing;
+        await this.observed();
         await this.continueMidTurn(turnStart);
       }
     } else if (
@@ -616,7 +616,7 @@ export class MemoryScheduler {
     const {messages} = this.host;
 
     if (this.observing) {
-      await this.observing;
+      await this.observed();
       if (await this.continueMidTurn(turnStart)) return true;
     }
 
@@ -633,7 +633,7 @@ export class MemoryScheduler {
         return false;
 
       this.observe(true, this.midTurnCovers(turnStart, true), false, true);
-      await this.observing;
+      await this.observed();
 
       return this.continueMidTurn(turnStart);
     }
@@ -760,23 +760,20 @@ export class MemoryScheduler {
   }
 
   /**
-   * Waits for observations of everything before `turnStart`, writing them in chunks until `turnStart` is covered,
-   * `signal` aborts, or an observation makes no progress. Returns whether `turnStart` is covered.
+   * Waits for observations of everything before `turnStart`, writing them in chunks until `turnStart` is covered or an
+   * observation makes no progress. Returns whether `turnStart` is covered; throws when the turn is stopped.
    */
-  async condense(turnStart: number, signal?: AbortSignal): Promise<boolean> {
-    if (signal?.aborted) return false;
-    await this.observing;
+  async condense(turnStart: number): Promise<boolean> {
+    await this.observed();
 
     while (true) {
-      if (signal?.aborted) return false;
-
       const covered =
         latestObservation(this.host.messages.slice(0, turnStart))?.observation
           .covers ?? 0;
 
       if (covered >= turnStart) return true;
       this.observe(true, turnStart, false, true);
-      await this.observing;
+      await this.observed();
 
       const after =
         latestObservation(this.host.messages.slice(0, turnStart))?.observation
@@ -797,7 +794,6 @@ export class MemoryScheduler {
   ): Promise<boolean> {
     const {messages, opts} = this.host;
     if (!messages[upTo - 1]) return false;
-    const takenBack = this.takenBack;
     const before = messages.slice(0, upTo);
     // The turn's last call, which the cache's age counts from; the Observer's own calls don't refresh it.
     const lastCallAt = this.host.lastCallAt() ?? Date.now();
@@ -896,12 +892,7 @@ export class MemoryScheduler {
 
     // The turn it covers was taken back meanwhile. Compared by count, not identity: messages are replaced in place
     // (thinking dropped, resume marks) without being taken back.
-    if (
-      turn?.aborted ||
-      this.takenBack !== takenBack ||
-      messages.length < covers
-    )
-      return false;
+    if (turn?.aborted || messages.length < covers) return false;
     const current = messages[covers - 1]!;
     const {
       reflected,
