@@ -10,6 +10,7 @@ import {
 import path from 'node:path';
 import {test, type TestContext} from 'node:test';
 
+import type {RunOptions} from '@n8n-werk/protocol';
 import {LocalSandbox} from '@n8n-werk/sandbox';
 import {MockLanguageModelV4} from 'ai/test';
 
@@ -164,6 +165,22 @@ test('an edit stopped while it waits for its file does nothing, and those behind
   assert.equal(readFileSync(file, 'utf8'), 'text');
 });
 
+test('an edit whose turn was stopped changes nothing, also when no other call holds its file', async t => {
+  const {dir, sandbox} = workspace(t);
+  const file = path.join(dir, 'a.txt');
+  writeFileSync(file, 'text');
+  await assert.rejects(
+    async () =>
+      editFile.run(
+        {path: 'a.txt', old_string: 'text', new_string: 'changed'},
+        toolCtx(sandbox, AbortSignal.abort()),
+      ),
+    {name: 'AbortError'},
+  );
+
+  assert.equal(readFileSync(file, 'utf8'), 'text');
+});
+
 test('a script never reads a file that is half written', async t => {
   const {dir, sandbox} = workspace(t);
   const text = 'line of content\n'.repeat(50_000);
@@ -303,6 +320,27 @@ test('failed edits of a background script reach the model', async t => {
   const {logFile} = JSON.parse(started!.output);
   t.after(() => rmSync(logFile, {force: true}));
   assert.equal(JSON.parse(readFileSync(logFile, 'utf8')).failedEdits.length, 1);
+});
+
+test('failed edits of a background script that is stopped reach the model', async t => {
+  const {dir, sandbox} = workspace(t);
+  writeFileSync(path.join(dir, 'a.txt'), 'text');
+
+  const [started, stopped] = await runScripts(
+    sandbox,
+    {
+      background: true,
+      code: `${FAILED} state.failed = true; while (true) { await fs.read('a.txt'); await new Promise(r => setTimeout(r, 20)); }`,
+    },
+    `while (!state.failed) await new Promise(resolve => setTimeout(resolve, 1));
+    const [{id}] = bg.list();
+    return (await bg.stop(id)).status;`,
+  );
+
+  t.after(() => rmSync(JSON.parse(started!.output).logFile, {force: true}));
+  const parsed = JSON.parse(stopped!.output);
+  assert.equal(parsed.result, 'stopped');
+  assert.equal(parsed.failedEdits?.[0].path, 'a.txt');
 });
 
 test('failed edits of a script that times out or throws reach the model', async t => {
@@ -445,6 +483,24 @@ test('results next to any other problem ripgrep meets are kept, and the problem 
   assert.match(found.output, /Not covered: b\.txt: No such file[^]*needle$/);
 });
 
+test(
+  'results are never passed off as complete when ripgrep does not say what went wrong',
+  {skip: noPermissions},
+  async t => {
+    const sandbox = lockedWorkspace(t);
+    // A user's ripgrep config can hold back its messages.
+    const quiet = Object.create(sandbox, {
+      run: {
+        value: (file: string, args: string[], opts: RunOptions) =>
+          sandbox.run(file, ['--no-messages', ...args], opts),
+      },
+    }) as LocalSandbox;
+
+    const found = await search.run({pattern: 'needle'}, toolCtx(quiet));
+    assert.match(found.output, /^\[Results are incomplete[^]*needle$/);
+  },
+);
+
 test('the line about what is left out names ten paths and counts the rest', () => {
   const paths = Array.from({length: 12}, (_, i) => `p${i}`);
   assert.match(incompleteNote(paths), /: p0; .*; p9; and 2 more\]$/);
@@ -495,7 +551,7 @@ test('without ripgrep, a listing that stops at its cap says so', async t => {
   );
 
   assert.equal(cut.result, 50_000);
-  assert.match(cut.logs[0], /files after the first 50000/);
+  assert.match(cut.logs[0], /only the first 50000 files/);
 });
 
 test('search and list_files still report a request ripgrep cannot run', async t => {

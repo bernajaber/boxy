@@ -22,7 +22,7 @@ const lines = new Map<string, Promise<unknown>>();
 /**
  * Runs `work` once every earlier call on the same file is done. An edit reads a file, changes its copy and writes it
  * back, so of two at once, one would undo the other while both report success; and a read would see a half-written file.
- * A call stopped while it waits does nothing.
+ * A call that is stopped before its turn does nothing.
  */
 export async function withFileLock<T>(
   resolved: string,
@@ -42,7 +42,7 @@ export async function withFileLock<T>(
   });
 
   try {
-    if (before) await unlessAborted(before, signal);
+    await unlessAborted(before, signal);
 
     return await work();
   } finally {
@@ -52,7 +52,7 @@ export async function withFileLock<T>(
 
 /** Waits for a promise that never rejects, or throws as soon as the signal aborts. */
 async function unlessAborted(
-  promise: Promise<unknown>,
+  promise: Promise<unknown> | undefined,
   signal: AbortSignal,
 ): Promise<void> {
   signal.throwIfAborted();

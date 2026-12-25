@@ -132,7 +132,7 @@ function Entries({
   );
 }
 
-/** list_files output is one path per line, optionally followed by a "[N more files not shown]" note. */
+/** list_files output is one path per line, with notes such as "[N more files not shown]" before or after them. */
 export function FileTree({
   output,
   className,
@@ -141,14 +141,21 @@ export function FileTree({
   className?: string;
 }) {
   const lines = output.split('\n').map(l => l.trim());
-  const paths = lines.filter(
-    l => l && !l.startsWith('[') && l !== '(no files)',
-  );
-
-  const note = lines.find(l => l.startsWith('['))?.slice(1, -1);
+  const isNote = (l: string) => l.startsWith('[') && l.endsWith(']');
+  const paths = lines.filter(l => l && !isNote(l) && l !== '(no files)');
+  const notes = lines.filter(isNote).map(l => (
+    <p key={l} className={NOTE}>
+      {l.slice(1, -1)}
+    </p>
+  ));
 
   if (paths.length === 0)
-    return <p className={cn(NOTE, className)}>No files</p>;
+    return (
+      <div className={className}>
+        <p className={NOTE}>No files</p>
+        {notes}
+      </div>
+    );
 
   const root = build(paths);
   root.dirs = new Map([...root.dirs].map(([k, v]) => [k, compact(v)]));
@@ -161,7 +168,7 @@ export function FileTree({
       )}
     >
       <Entries dir={root} depth={0} openAll={paths.length < OPEN_ALL_BELOW} />
-      {note && <p className={NOTE}>{note}</p>}
+      {notes}
     </div>
   );
 }
