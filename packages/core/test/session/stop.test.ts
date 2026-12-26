@@ -443,10 +443,14 @@ const SCRIPT_CALLS = {
   'a question a running tool asks': 'demo.ask({})',
 };
 
-/** One tool that needs approval to run, and one that asks while it runs, as signing in to an MCP server does. */
+/**
+ * One tool that needs approval to run, which `check` can hold, and one that asks while it runs, as signing in to an MCP
+ * server does.
+ */
 function demoNamespace(
   acted: () => void,
   cardOpen: Promise<void>,
+  check = async () => {},
 ): ToolNamespace {
   const action: PendingAction = {
     kind: 'mcp',
@@ -475,7 +479,11 @@ function demoNamespace(
         defineTool({
           description: 'acts',
           schema: z.object({}),
-          approval: async () => ({decision: 'ask', action}),
+          async approval() {
+            await check();
+
+            return {decision: 'ask', action};
+          },
           async run() {
             acted();
 
@@ -604,35 +612,50 @@ test('a background script that returns closes the card it left open, and a late 
   assert.equal(existsSync(path.join(dir, 'a.txt')), false);
 });
 
-test('a script that ends as its call asks leaves no card open, and the call does nothing', async () => {
-  const {dir, events, session} = setup(
+test('a script that ended before its call could ask opens no card', async () => {
+  let checking!: () => void;
+  const checks = new Promise<void>(r => (checking = r));
+  let answer!: () => void;
+  const answered = new Promise<void>(r => (answer = r));
+  let acted = false;
+
+  // The script ends while the check whether its call needs the user still runs.
+  const ns = demoNamespace(
+    () => (acted = true),
+    checks,
+    () => {
+      checking();
+
+      return answered;
+    },
+  );
+
+  const {events, session} = setup(
     [
       callsStep([
         'run_script',
-        {title: 's', code: 'fs.write("a.txt", "a"); return 1;'},
+        {
+          title: 's',
+          code: LEAVES_A_CARD['returns without waiting for it']('demo.act({})'),
+        },
         'c1',
       ]),
       textStep('Done.'),
     ],
     {
       policy: 'ask',
-      loadTools: async () => ({tools: {run_script: runScriptTool()}}),
+      loadTools: async () => ({
+        tools: {run_script: runScriptTool({namespaces: [ns]})},
+        deferred: [ns],
+      }),
     },
   );
 
   await session.handle({type: 'session.message', text: 'go'});
+  answer();
   for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r));
-  // The call and the end come from the script's process one after the other: the card may open between the two.
-  assert.deepEqual(
-    events.flatMap(e =>
-      e.type === 'approval.resolved' ? [[e.requestId, e.approved]] : [],
-    ),
-    events.flatMap(e =>
-      e.type === 'approval.request' ? [[e.requestId, false]] : [],
-    ),
-  );
-
-  assert.equal(existsSync(path.join(dir, 'a.txt')), false);
+  assert.ok(!events.some(e => e.type === 'approval.request'));
+  assert.equal(acted, false);
 });
 
 test("a background script's card stays open after its turn, and closes when the script is stopped", async () => {
