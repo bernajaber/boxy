@@ -13,13 +13,13 @@ const RUNNER = `
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const http = require('node:http');
-const {spawn} = require('node:child_process');
+const {execFileSync, spawn} = require('node:child_process');
 
 const stateFile = process.argv[2];
 const reqFile = process.argv[3];
 const resFile = process.argv[4];
 const req = JSON.parse(fs.readFileSync(reqFile, 'utf8'));
+const profile = path.join(path.dirname(stateFile), 'profile');
 
 function findPlaywrightChromium() {
   const dirs = [
@@ -72,21 +72,27 @@ function writeState(s) {
   fs.writeFileSync(stateFile, JSON.stringify(s));
 }
 
-function httpJson(url) {
-  return new Promise((resolve, reject) => {
-    http.get(url, res => {
-      let data = '';
-      res.on('data', c => data += c);
-      res.on('end', () => {
-        try { resolve(JSON.parse(data)); } catch (e) { reject(e); }
-      });
-    }).on('error', reject);
-  });
+async function httpJson(url) {
+  const res = await fetch(url, {signal: AbortSignal.timeout(5000)});
+  return res.json();
 }
 
-function killPid(pid, signal) {
-  if (!pid) return;
-  try { process.kill(pid, signal); } catch {}
+// Whether the process still is this profile's browser. After the sandbox slept, another process can have its number.
+function isBrowser(pid) {
+  if (!pid) return false;
+  try {
+    const args = fs.existsSync('/proc/self/cmdline')
+      ? fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8')
+      : execFileSync('ps', ['-ww', '-o', 'args=', '-p', String(pid)], {encoding: 'utf8'});
+    return args.includes('--user-data-dir=' + profile);
+  } catch { return false; }
+}
+
+// Ends the browser and what it started, and waits until its profile is free.
+async function endBrowser(pid) {
+  if (!isBrowser(pid)) return;
+  try { process.kill(-pid, 'SIGKILL'); } catch {}
+  for (let i = 0; i < 40 && isBrowser(pid); i++) await new Promise(r => setTimeout(r, 50));
 }
 
 async function ensureBrowser() {
@@ -98,7 +104,7 @@ async function ensureBrowser() {
       if (page) return {port: st.port, wsUrl: page.webSocketDebuggerUrl};
     } catch {}
     // It ended, hangs or never got ready. While it runs, no other browser can use its profile.
-    killPid(st.pid, 'SIGKILL');
+    await endBrowser(st.pid);
   }
 
   const bin = findChromium();
@@ -107,7 +113,6 @@ async function ensureBrowser() {
   }
 
   const port = 19222 + Math.floor(Math.random() * 10000);
-  const profile = path.join(path.dirname(stateFile), 'profile');
   fs.mkdirSync(profile, {recursive: true});
 
   const child = spawn(bin, [
@@ -133,8 +138,8 @@ async function ensureBrowser() {
       const page = targets.find(t => t.type === 'page' && t.webSocketDebuggerUrl);
       if (page) return {port, wsUrl: page.webSocketDebuggerUrl};
     } catch {}
-    const failed = child.exitCode || child.signalCode;
-    if (failed) throw new Error('Headless Chromium ended while it started (' + failed + ').');
+    const ended = child.exitCode ?? child.signalCode;
+    if (ended !== null) throw new Error('Headless Chromium ended while it started (' + ended + ').');
   }
   throw new Error('Headless Chromium did not start in time.');
 }
@@ -252,7 +257,7 @@ function normalizeUrl(raw) {
 (async () => {
   if (req.op === 'close') {
     const st = readState();
-    killPid(st.pid, 'SIGTERM');
+    try { if (isBrowser(st.pid)) process.kill(st.pid, 'SIGTERM'); } catch {}
     try { fs.unlinkSync(stateFile); } catch {}
     const payload = JSON.stringify({closed: true});
     if (resFile) fs.writeFileSync(resFile, payload, 'utf8');

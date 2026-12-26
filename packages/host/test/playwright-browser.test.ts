@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
@@ -12,7 +13,7 @@ import {createServer} from 'node:http';
 import type {AddressInfo} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {after, before, test} from 'node:test';
+import {after, before, test, type TestContext} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {pathToFileURL} from 'node:url';
 
@@ -402,9 +403,11 @@ test('nor does a read by the browser in a cloud sandbox', async t => {
   assert.match(text, /input: Sign in/);
 });
 
-test('a browser that never got ready in a cloud sandbox gives way to the next one', async t => {
-  const id = `stuck-${process.pid}`;
+/** The browser of a cloud sandbox, whose state the test can change. It ends with the test. */
+function cloudBrowser(t: TestContext, name: string) {
+  const id = `${name}-${process.pid}`;
   const dir = `/tmp/loop-browser/${id}`;
+  const state = join(dir, 'state.json');
   // With the name of its machine, as every cloud sandbox has: without one, a call that fails runs twice.
   const cloud = sandboxBrowser(
     Object.assign(new LocalSandbox({root: site, isolation: 'none'}), {
@@ -413,6 +416,28 @@ test('a browser that never got ready in a cloud sandbox gives way to the next on
     id,
   );
 
+  mkdirSync(dir, {recursive: true});
+  t.after(async () => {
+    await cloud.close();
+    rmSync(dir, {recursive: true, force: true, maxRetries: 10});
+  });
+
+  return {
+    cloud,
+    url: pathToFileURL(join(site, 'done.html')).href,
+    keep: (value: object) => writeFileSync(state, JSON.stringify(value)),
+    pid: (): number => {
+      try {
+        return JSON.parse(readFileSync(state, 'utf8')).pid;
+      } catch {
+        return 0;
+      }
+    },
+  };
+}
+
+test('a browser that never got ready in a cloud sandbox gives way to the next one', async t => {
+  const {cloud, url, pid} = cloudBrowser(t, 'stuck');
   const chrome = process.env.CHROME_PATH;
 
   const useOwnChrome = () => {
@@ -420,33 +445,16 @@ test('a browser that never got ready in a cloud sandbox gives way to the next on
     else process.env.CHROME_PATH = chrome;
   };
 
-  t.after(async () => {
-    useOwnChrome();
-    await cloud.close();
-    rmSync(dir, {recursive: true, force: true, maxRetries: 10});
-  });
-
+  t.after(useOwnChrome);
   const stuck = join(dataDir, 'stuck-chromium');
-  const started = join(dataDir, 'stuck.pid');
-  writeFileSync(stuck, `#!/bin/sh\necho $$ > '${started}'\nexec sleep 60\n`, {
-    mode: 0o755,
-  });
-
+  writeFileSync(stuck, '#!/bin/sh\nwhile :; do sleep 1; done\n', {mode: 0o755});
   process.env.CHROME_PATH = stuck;
-  const url = pathToFileURL(join(site, 'done.html')).href;
   const first = cloud.open(url).then(() => 'opened', String);
 
-  const pid = () => {
-    try {
-      return Number(readFileSync(started, 'utf8'));
-    } catch {
-      return 0;
-    }
-  };
-
-  for (const end = Date.now() + 5_000; !pid() && Date.now() < end;)
+  for (const end = Date.now() + 10_000; !pid() && Date.now() < end;)
     await delay(20);
-  assert.ok(pid());
+  const left = pid();
+  assert.ok(left);
   useOwnChrome();
 
   try {
@@ -457,7 +465,31 @@ test('a browser that never got ready in a cloud sandbox gives way to the next on
   }
 
   assert.match(await first, /Headless Chromium ended while it started/);
-  assert.throws(() => process.kill(pid(), 0), {code: 'ESRCH'});
+  assert.throws(() => process.kill(left, 0), {code: 'ESRCH'});
+});
+
+test("another process that has the old browser's number in a cloud sandbox is left alone", async t => {
+  const {cloud, url, keep} = cloudBrowser(t, 'reused');
+  const other = spawn('sleep', ['60'], {detached: true, stdio: 'ignore'});
+  t.after(() => other.kill());
+  const runs = () => other.exitCode === null && other.signalCode === null;
+
+  // As after the sandbox slept: nothing listens on the port, and the number belongs to something else.
+  keep({port: 1, pid: other.pid});
+
+  try {
+    assert.equal((await cloud.open(url)).title, 'Done');
+  } catch (err) {
+    if (/No Chromium binary/.test(String(err))) return t.skip(String(err));
+    throw err;
+  }
+
+  assert.ok(runs());
+  await cloud.close();
+  keep({port: 1, pid: other.pid});
+  await cloud.close();
+  await delay(100);
+  assert.ok(runs());
 });
 
 test('browser_run drives the page through the same script API', async t => {
