@@ -106,16 +106,34 @@ export function ProviderPage({
   const [query, setQuery] = useState('');
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<ModelSummary | null>(null);
+  // Counts the times the page asks for its models. The page stays as the connection's address or key changes, so an
+  // answer to an earlier ask, the effect's or a refresh's, must not replace the current one.
+  const asks = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
+    asks.current += 1;
 
     if (isBifrost || canDiscoverSubscription) {
-      if (isBifrost && (!c.hasKey || !c.baseURL)) return;
+      if (isBifrost && (!c.hasKey || !c.baseURL)) {
+        // Nothing to ask without a key or an address: drop the old one's models and any discovery left running.
+        void Promise.resolve().then(() => {
+          if (cancelled) return;
+          setCatalog([]);
+          setDiscoveryError(null);
+          setDiscovering(false);
+        });
+
+        return () => {
+          cancelled = true;
+        };
+      }
 
       void (async () => {
         await Promise.resolve();
         if (cancelled) return;
+        // The models listed were for the old address or key: show none until the new ones come.
+        setCatalog([]);
         setDiscovering(true);
         setDiscoveryError(null);
 
@@ -157,14 +175,20 @@ export function ProviderPage({
   const refresh = () => {
     if (refreshing || discovering) return;
     setRefreshing(true);
+    const ask = asks.current;
+    const current = () => asks.current === ask;
 
     if (isBifrost || canDiscoverSubscription) {
       setDiscoveryError(null);
       void host
         .discoverCredentialModels(c.id)
         .then(
-          models => setCatalog(models),
-          err => setDiscoveryError(ipcErrorMessage(err)),
+          models => {
+            if (current()) setCatalog(models);
+          },
+          err => {
+            if (current()) setDiscoveryError(ipcErrorMessage(err));
+          },
         )
         .finally(() => setRefreshing(false));
 
@@ -173,9 +197,10 @@ export function ProviderPage({
 
     void host
       .refreshCatalog()
-      .then(all =>
-        setCatalog(all.find(p => p.id === c.providerId)?.models ?? []),
-      )
+      .then(all => {
+        if (current())
+          setCatalog(all.find(p => p.id === c.providerId)?.models ?? []);
+      })
       .finally(() => setRefreshing(false));
   };
 
@@ -789,10 +814,23 @@ function EditableRow({
   const [value, setValue] = useState(initial);
   const [key, setKey] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  // Counts the edits: opening, closing or unmounting starts a new one, so a save answers only the edit that sent it,
+  // never a later one (a save's answer can come after Cancel, when the field has been opened again).
+  const edit = useRef(0);
   const incomplete = !value.trim() || (keyLabel !== undefined && !key.trim());
 
+  useEffect(
+    () => () => {
+      edit.current += 1;
+    },
+    [],
+  );
+
   const close = () => {
+    edit.current += 1;
     setEditing(false);
+    setSaving(false);
     setKey('');
     setError(null);
     if (secret) setValue('');
@@ -800,9 +838,18 @@ function EditableRow({
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (incomplete) return;
-    void onSave(value.trim(), key.trim()).then(close, (err: unknown) =>
-      setError(ipcErrorMessage(err)),
+    if (incomplete || saving) return;
+    const sent = edit.current;
+    setSaving(true);
+    void onSave(value.trim(), key.trim()).then(
+      () => {
+        if (edit.current === sent) close();
+      },
+      (err: unknown) => {
+        if (edit.current !== sent) return;
+        setSaving(false);
+        setError(ipcErrorMessage(err));
+      },
     );
   };
 
@@ -813,8 +860,10 @@ function EditableRow({
           size="sm"
           variant="outline"
           onClick={() => {
+            edit.current += 1;
             setValue(initial);
             setError(null);
+            setSaving(false);
             setEditing(true);
           }}
         >
@@ -867,6 +916,7 @@ function EditableRow({
         <Button type="button" size="sm" variant="ghost" onClick={close}>
           Cancel
         </Button>
+        {/* Not disabled while saving: that would drop the focus out of the form, and Escape with it. */}
         <Button type="submit" size="sm" disabled={incomplete}>
           Save
         </Button>

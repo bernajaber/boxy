@@ -640,8 +640,10 @@ export function ModelsTab({
   if (credential) {
     return (
       <>
+        {/* Keyed by the connection alone: a new address or key, even one saved late, must not throw away a field being
+            typed in, and the page asks for its models again by itself. Another connection gets a page of its own. */}
         <ProviderPage
-          key={`${credential.id}/${credential.baseURL}/${credential.hasKey}`}
+          key={credential.id}
           credential={credential}
           settings={settings}
           onBack={() => setOpen(null)}
