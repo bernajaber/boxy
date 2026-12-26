@@ -47,7 +47,19 @@ export function followTurn(
 
       if (event.type === 'approval.request')
         cards = cards.then(async () => {
-          const answer = await io.answer(event);
+          let answer: CardAnswer | null;
+
+          try {
+            answer = await io.answer(event);
+          } catch (error) {
+            // Say a secret wasn't saved. Refused, so the turn and its next cards go on.
+            console.error("Couldn't answer the card:", error);
+            answer = {
+              decision: 'reject',
+              note: "The terminal couldn't answer this.",
+            };
+          }
+
           if (!answer) return;
           await client
             .invoke('sendToThread', threadId, {

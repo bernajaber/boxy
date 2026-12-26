@@ -45,7 +45,8 @@ test('a stray error in the background is reported and does not end the session',
     if (said.includes('stray')) child.stdin.end();
   }
 
-  await ended;
+  const [code] = await ended;
   assert.match(said, /Unhandled rejection: Error: stray/);
   assert.match(said, /No prompt provided/);
+  assert.equal(code, 2);
 });
