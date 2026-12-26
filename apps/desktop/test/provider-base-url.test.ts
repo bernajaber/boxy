@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 import assert from 'node:assert/strict';
-import {before, test} from 'node:test';
+import {afterEach, before, test} from 'node:test';
 
 import type {CredentialUpdate} from '@n8n-werk/protocol/host-api/inputs';
 import type {
@@ -12,6 +12,14 @@ import {type ComponentType, createElement, useEffect, useState} from 'react';
 import {load, openHost, render, settle, type, until} from './page.ts';
 
 let ModelsTab: ComponentType<Record<string, unknown>>;
+
+// Pages still mounted when a test ends, even one that failed, are unmounted before the next starts.
+const mounted = new Set<() => Promise<void>>();
+
+afterEach(async () => {
+  // Each unmount takes itself out of the set, which iteration allows.
+  for (const unmount of mounted) await unmount();
+});
 
 before(async () => {
   ({ModelsTab} = await load<{ModelsTab: typeof ModelsTab}>(
@@ -31,6 +39,7 @@ interface HeldSave {
 interface HeldDiscovery {
   id: string;
   answer: (models: string[]) => Promise<void>;
+  refuse: (message: string) => Promise<void>;
 }
 
 /**
@@ -76,8 +85,9 @@ async function openConnection({
       get: (api, name: string) =>
         name === 'discoverCredentialModels'
           ? (id: string) =>
-              new Promise<CatalogModelSummary[]>(resolve =>
+              new Promise<CatalogModelSummary[]>((resolve, reject) =>
                 discoveries.push({
+                  refuse: message => settle(() => reject(new Error(message))),
                   id,
                   answer: models =>
                     settle(() =>
@@ -168,8 +178,19 @@ async function openConnection({
       r.textContent?.startsWith(title),
     );
 
+  let gone = false;
+  const unmount = async () => {
+    if (gone) return;
+    gone = true;
+    mounted.delete(unmount);
+    await page.unmount();
+  };
+
+  mounted.add(unmount);
+
   return {
     ...page,
+    unmount,
     saved,
     field,
     held,
@@ -184,6 +205,24 @@ async function openConnection({
     },
     /** Settings in which the gateway has lost its key, as another host's push could bring. */
     dropGatewayKey: () => settle(() => replace(keyless(latest!))),
+    /** Settings in which the gateway has its key again. */
+    restoreGatewayKey: () =>
+      settle(() =>
+        replace({
+          ...latest!,
+          credentials: latest!.credentials.map(c =>
+            c.id === gatewayId ? {...c, hasKey: true} : c,
+          ),
+        }),
+      ),
+    refreshing: () => {
+      const button = page.button('Refresh model catalog');
+
+      return {
+        disabled: button.disabled,
+        spinning: button.querySelector('.animate-spin') !== null,
+      };
+    },
     alert: () => page.find('[role="alert"]')?.textContent ?? null,
     /** Opens the editor of the row titled `title`. */
     edit: (title: string) =>
@@ -457,5 +496,114 @@ test('a refresh for the old address that comes after the new one does not replac
 
   assert.match(page.text(), /new-model/);
   assert.doesNotMatch(page.text(), /old-model/);
+  await page.unmount();
+});
+
+test('a new gateway address is saved with the key given again', async () => {
+  const page = await openConnection({bifrost: true, holdSaves: true});
+  await page.edit('Gateway URL');
+  await type(page.field('Gateway URL')!, 'https://gw-new.test');
+  await type(page.field('Virtual key')!, 'typed-vk');
+  await page.save();
+
+  assert.deepEqual(
+    page.held.map(h => h.update),
+    [{baseURL: 'https://gw-new.test', apiKey: 'typed-vk'}],
+  );
+  await page.unmount();
+});
+
+test('a key typed for a new gateway address is not sent once the gateway has lost its key', async () => {
+  const page = await openConnection({bifrost: true, holdSaves: true});
+  await page.edit('Gateway URL');
+  await type(page.field('Gateway URL')!, 'https://gw-new.test');
+  await type(page.field('Virtual key')!, 'typed-vk');
+
+  await page.dropGatewayKey();
+  assert.equal(page.field('Virtual key'), null, 'no key is asked for');
+  assert.equal(page.field('Gateway URL')?.value, 'https://gw-new.test');
+
+  await page.save();
+  assert.deepEqual(
+    page.held.map(h => h.update),
+    [{baseURL: 'https://gw-new.test'}],
+  );
+  await page.unmount();
+});
+
+test('a key typed before its field was hidden does not come back with the field', async () => {
+  const page = await openConnection({bifrost: true, holdSaves: true});
+  await page.edit('Gateway URL');
+  await type(page.field('Gateway URL')!, 'https://gw-new.test');
+  await type(page.field('Virtual key')!, 'typed-vk');
+
+  await page.dropGatewayKey();
+  await page.restoreGatewayKey();
+
+  assert.equal(page.field('Virtual key')?.value, '');
+  assert.equal(
+    page.button('Save').disabled,
+    true,
+    'the key is asked for again',
+  );
+  await page.save();
+  assert.equal(page.held.length, 0);
+  await page.unmount();
+});
+
+test('a refresh finishes, and the refresh button comes back, when its answer comes', async () => {
+  const page = await openConnection({bifrost: true});
+  await until(() => page.discoveries.length === 1);
+  await page.discoveries[0]!.answer(['old-model']);
+
+  await settle(() => page.button('Refresh model catalog').click());
+  assert.deepEqual(page.refreshing(), {disabled: true, spinning: true});
+  await page.discoveries[1]!.answer(['refreshed-model']);
+
+  assert.deepEqual(page.refreshing(), {disabled: false, spinning: false});
+  assert.match(page.text(), /refreshed-model/);
+  await page.unmount();
+});
+
+test('a refresh on its way when the key goes stops at once, and its late answer changes nothing', async () => {
+  const page = await openConnection({bifrost: true});
+  await until(() => page.discoveries.length === 1);
+  await page.discoveries[0]!.answer(['old-model']);
+  await settle(() => page.button('Refresh model catalog').click());
+
+  await page.dropGatewayKey();
+  assert.deepEqual(page.refreshing(), {disabled: false, spinning: false});
+
+  await page.discoveries[1]!.answer(['late-model']);
+  assert.doesNotMatch(page.text(), /late-model|old-model/);
+  assert.deepEqual(page.refreshing(), {disabled: false, spinning: false});
+  await page.unmount();
+});
+
+test('a refresh on its way when the address changes stops waiting, and its late failure changes nothing', async () => {
+  const page = await openConnection({bifrost: true});
+  await until(() => page.discoveries.length === 1);
+  await page.discoveries[0]!.answer(['old-model']);
+  await settle(() => page.button('Refresh model catalog').click());
+
+  await page.changeOutside(page.gatewayId, {
+    baseURL: 'https://gw-new.test',
+    apiKey: 'new-vk',
+  });
+  await until(() => page.discoveries.length === 3);
+  await page.discoveries[2]!.answer(['new-model']);
+  assert.deepEqual(
+    page.refreshing(),
+    {disabled: false, spinning: false},
+    'the new address’s models are in while the old refresh is still out',
+  );
+
+  await page.discoveries[1]!.refuse('old gateway failed');
+  assert.doesNotMatch(page.text(), /old gateway failed/);
+  assert.match(page.text(), /new-model/);
+  assert.deepEqual(page.refreshing(), {disabled: false, spinning: false});
+
+  await settle(() => page.button('Refresh model catalog').click());
+  assert.equal(page.discoveries.length, 4, 'a new refresh can start');
   await page.unmount();
 });

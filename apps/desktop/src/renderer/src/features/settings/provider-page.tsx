@@ -113,6 +113,10 @@ export function ProviderPage({
   useEffect(() => {
     let cancelled = false;
     asks.current += 1;
+    // A refresh still on its way asked about the old address or key: stop waiting for it now.
+    void Promise.resolve().then(() => {
+      if (!cancelled) setRefreshing(false);
+    });
 
     if (isBifrost || canDiscoverSubscription) {
       if (isBifrost && (!c.hasKey || !c.baseURL)) {
@@ -190,7 +194,9 @@ export function ProviderPage({
             if (current()) setDiscoveryError(ipcErrorMessage(err));
           },
         )
-        .finally(() => setRefreshing(false));
+        .finally(() => {
+          if (current()) setRefreshing(false);
+        });
 
       return;
     }
@@ -201,7 +207,9 @@ export function ProviderPage({
         if (current())
           setCatalog(all.find(p => p.id === c.providerId)?.models ?? []);
       })
-      .finally(() => setRefreshing(false));
+      .finally(() => {
+        if (current()) setRefreshing(false);
+      });
   };
 
   // Several API keys for one provider share its catalog models; subscription plans have their own models.
@@ -813,6 +821,15 @@ function EditableRow({
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(initial);
   const [key, setKey] = useState('');
+  // The key field comes and goes with the connection's key, which can change elsewhere while this one is open: what
+  // was typed in it goes with it, so a hidden key is never sent, nor shown again when the field comes back.
+  const [keyAskedAs, setKeyAskedAs] = useState(keyLabel);
+
+  if (keyAskedAs !== keyLabel) {
+    setKeyAskedAs(keyLabel);
+    setKey('');
+  }
+
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   // Counts the edits: opening, closing or unmounting starts a new one, so a save answers only the edit that sent it,
@@ -841,7 +858,7 @@ function EditableRow({
     if (incomplete || saving) return;
     const sent = edit.current;
     setSaving(true);
-    void onSave(value.trim(), key.trim()).then(
+    void onSave(value.trim(), keyLabel === undefined ? '' : key.trim()).then(
       () => {
         if (edit.current === sent) close();
       },
