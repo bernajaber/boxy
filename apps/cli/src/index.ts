@@ -8,6 +8,11 @@ delete process.env.ELECTRON_RUN_AS_NODE;
 console.info = console.error;
 console.log = console.error;
 
+// A stray error in the background, such as a web page that Playwright loses track of, mustn't end the session.
+process.on('unhandledRejection', err => {
+  console.error('Unhandled rejection:', err);
+});
+
 const controller = new AbortController();
 
 const onSignal = (): void => {

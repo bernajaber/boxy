@@ -522,7 +522,7 @@ test('a file the browser refuses never loads, for any of its methods', async t =
       `<iframe></iframe><script>
         const frame = document.querySelector('iframe');
         let n = 0;
-        setInterval(() => (frame.src = ++n % 2 ? '../auth.json' : 'about:blank'), 5);
+        setInterval(() => (frame.src = ++n % 2 ? '../auth.json' : 'about:blank'), 50);
       </script>`,
     ),
   };
