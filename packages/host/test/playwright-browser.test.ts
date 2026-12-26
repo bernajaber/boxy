@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -399,6 +400,64 @@ test('nor does a read by the browser in a cloud sandbox', async t => {
   assert.doesNotMatch(text, /hunter2/);
   assert.match(text, /input: Repeat password/);
   assert.match(text, /input: Sign in/);
+});
+
+test('a browser that never got ready in a cloud sandbox gives way to the next one', async t => {
+  const id = `stuck-${process.pid}`;
+  const dir = `/tmp/loop-browser/${id}`;
+  // With the name of its machine, as every cloud sandbox has: without one, a call that fails runs twice.
+  const cloud = sandboxBrowser(
+    Object.assign(new LocalSandbox({root: site, isolation: 'none'}), {
+      box: 'machine',
+    }),
+    id,
+  );
+
+  const chrome = process.env.CHROME_PATH;
+
+  const useOwnChrome = () => {
+    if (chrome === undefined) delete process.env.CHROME_PATH;
+    else process.env.CHROME_PATH = chrome;
+  };
+
+  t.after(async () => {
+    useOwnChrome();
+    await cloud.close();
+    rmSync(dir, {recursive: true, force: true, maxRetries: 10});
+  });
+
+  const stuck = join(dataDir, 'stuck-chromium');
+  const started = join(dataDir, 'stuck.pid');
+  writeFileSync(stuck, `#!/bin/sh\necho $$ > '${started}'\nexec sleep 60\n`, {
+    mode: 0o755,
+  });
+
+  process.env.CHROME_PATH = stuck;
+  const url = pathToFileURL(join(site, 'done.html')).href;
+  const first = cloud.open(url).then(() => 'opened', String);
+
+  const pid = () => {
+    try {
+      return Number(readFileSync(started, 'utf8'));
+    } catch {
+      return 0;
+    }
+  };
+
+  for (const end = Date.now() + 5_000; !pid() && Date.now() < end;)
+    await delay(20);
+  assert.ok(pid());
+  useOwnChrome();
+
+  try {
+    assert.equal((await cloud.open(url)).title, 'Done');
+  } catch (err) {
+    if (/No Chromium binary/.test(String(err))) return t.skip(String(err));
+    throw err;
+  }
+
+  assert.match(await first, /Headless Chromium ended while it started/);
+  assert.throws(() => process.kill(pid(), 0), {code: 'ESRCH'});
 });
 
 test('browser_run drives the page through the same script API', async t => {

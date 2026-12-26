@@ -84,9 +84,9 @@ function httpJson(url) {
   });
 }
 
-function killPid(pid) {
+function killPid(pid, signal) {
   if (!pid) return;
-  try { process.kill(pid, 'SIGTERM'); } catch {}
+  try { process.kill(pid, signal); } catch {}
 }
 
 async function ensureBrowser() {
@@ -96,9 +96,9 @@ async function ensureBrowser() {
       const targets = await httpJson('http://127.0.0.1:' + st.port + '/json/list');
       const page = targets.find(t => t.type === 'page' && t.webSocketDebuggerUrl);
       if (page) return {port: st.port, wsUrl: page.webSocketDebuggerUrl};
-    } catch {
-      killPid(st.pid);
-    }
+    } catch {}
+    // It ended, hangs or never got ready. While it runs, no other browser can use its profile.
+    killPid(st.pid, 'SIGKILL');
   }
 
   const bin = findChromium();
@@ -121,17 +121,20 @@ async function ensureBrowser() {
     'about:blank',
   ], {detached: true, stdio: 'ignore'});
   child.unref();
+  // Written before it is ready, so the next call can use or end it if this one gives up.
+  writeState({port, pid: child.pid});
 
-  for (let i = 0; i < 60; i++) {
+  // The first start in a new sandbox can take 10 s and more. The whole call has 30 s.
+  const end = Date.now() + 20000;
+  while (Date.now() < end) {
     await new Promise(r => setTimeout(r, 150));
     try {
       const targets = await httpJson('http://127.0.0.1:' + port + '/json/list');
       const page = targets.find(t => t.type === 'page' && t.webSocketDebuggerUrl);
-      if (page) {
-        writeState({port, pid: child.pid});
-        return {port, wsUrl: page.webSocketDebuggerUrl};
-      }
+      if (page) return {port, wsUrl: page.webSocketDebuggerUrl};
     } catch {}
+    const failed = child.exitCode || child.signalCode;
+    if (failed) throw new Error('Headless Chromium ended while it started (' + failed + ').');
   }
   throw new Error('Headless Chromium did not start in time.');
 }
@@ -249,7 +252,7 @@ function normalizeUrl(raw) {
 (async () => {
   if (req.op === 'close') {
     const st = readState();
-    killPid(st.pid);
+    killPid(st.pid, 'SIGTERM');
     try { fs.unlinkSync(stateFile); } catch {}
     const payload = JSON.stringify({closed: true});
     if (resFile) fs.writeFileSync(resFile, payload, 'utf8');
