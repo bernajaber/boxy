@@ -436,36 +436,54 @@ function cloudBrowser(t: TestContext, name: string) {
   };
 }
 
-test('a browser that never got ready in a cloud sandbox gives way to the next one', async t => {
-  const {cloud, url, pid} = cloudBrowser(t, 'stuck');
+/** Opens a page with a browser that never gets ready and doesn't listen to SIGTERM; resolves once it runs. */
+async function openStuck(
+  t: TestContext,
+  {cloud, url, pid}: ReturnType<typeof cloudBrowser>,
+) {
   const chrome = process.env.CHROME_PATH;
 
-  const useOwnChrome = () => {
+  const restoreChrome = () => {
     if (chrome === undefined) delete process.env.CHROME_PATH;
     else process.env.CHROME_PATH = chrome;
   };
 
-  t.after(useOwnChrome);
+  t.after(restoreChrome);
   const stuck = join(dataDir, 'stuck-chromium');
-  writeFileSync(stuck, '#!/bin/sh\nwhile :; do sleep 1; done\n', {mode: 0o755});
+  writeFileSync(stuck, `#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 1; done\n`, {
+    mode: 0o755,
+  });
+
   process.env.CHROME_PATH = stuck;
-  const first = cloud.open(url).then(() => 'opened', String);
+  const answer = cloud.open(url).then(() => 'opened', String);
 
   for (const end = Date.now() + 10_000; !pid() && Date.now() < end;)
     await delay(20);
-  const left = pid();
-  assert.ok(left);
-  useOwnChrome();
+  restoreChrome();
+  assert.ok(pid());
+
+  return {answer};
+}
+
+test('a browser that never got ready in a cloud sandbox gives way to the next one', async t => {
+  const browser = cloudBrowser(t, 'stuck');
+  const {answer} = await openStuck(t, browser);
 
   try {
-    assert.equal((await cloud.open(url)).title, 'Done');
+    assert.equal((await browser.cloud.open(browser.url)).title, 'Done');
   } catch (err) {
     if (/No Chromium binary/.test(String(err))) return t.skip(String(err));
     throw err;
   }
 
-  assert.match(await first, /Headless Chromium ended while it started/);
-  assert.throws(() => process.kill(left, 0), {code: 'ESRCH'});
+  assert.match(await answer, /ended while it started \(SIGKILL\)/);
+});
+
+test('closing the browser of a cloud sandbox ends one that hangs', async t => {
+  const browser = cloudBrowser(t, 'hangs');
+  const {answer} = await openStuck(t, browser);
+  await browser.cloud.close();
+  assert.match(await answer, /ended while it started \(SIGKILL\)/);
 });
 
 test("another process that has the old browser's number in a cloud sandbox is left alone", async t => {
@@ -485,6 +503,8 @@ test("another process that has the old browser's number in a cloud sandbox is le
   }
 
   assert.ok(runs());
+  await cloud.close();
+  assert.equal((await cloud.open(url)).title, 'Done', 'opens after a close');
   await cloud.close();
   keep({port: 1, pid: other.pid});
   await cloud.close();

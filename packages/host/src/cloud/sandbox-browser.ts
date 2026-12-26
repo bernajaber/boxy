@@ -88,11 +88,13 @@ function isBrowser(pid) {
   } catch { return false; }
 }
 
-// Ends the browser and what it started, and waits until its profile is free.
+// Ends the browser and what it started, by force if it hangs, and waits until its profile is free.
 async function endBrowser(pid) {
-  if (!isBrowser(pid)) return;
-  try { process.kill(-pid, 'SIGKILL'); } catch {}
-  for (let i = 0; i < 40 && isBrowser(pid); i++) await new Promise(r => setTimeout(r, 50));
+  for (const signal of ['SIGTERM', 'SIGKILL']) {
+    if (!isBrowser(pid)) return;
+    try { process.kill(-pid, signal); } catch {}
+    for (let i = 0; i < 40 && isBrowser(pid); i++) await new Promise(r => setTimeout(r, 50));
+  }
 }
 
 async function ensureBrowser() {
@@ -129,7 +131,7 @@ async function ensureBrowser() {
   // Written before it is ready, so the next call can use or end it if this one gives up.
   writeState({port, pid: child.pid});
 
-  // The first start in a new sandbox can take 10 s and more. The whole call has 30 s.
+  // The first start in a new sandbox can take 10 s and more.
   const end = Date.now() + 20000;
   while (Date.now() < end) {
     await new Promise(r => setTimeout(r, 150));
@@ -257,7 +259,7 @@ function normalizeUrl(raw) {
 (async () => {
   if (req.op === 'close') {
     const st = readState();
-    try { if (isBrowser(st.pid)) process.kill(st.pid, 'SIGTERM'); } catch {}
+    await endBrowser(st.pid);
     try { fs.unlinkSync(stateFile); } catch {}
     const payload = JSON.stringify({closed: true});
     if (resFile) fs.writeFileSync(resFile, payload, 'utf8');
@@ -369,6 +371,12 @@ function normalizeUrl(raw) {
 });
 `;
 
+/**
+ * How long one call can take. The most a call waits for: 9 s to end a browser that hangs, 25 s for the next one to start
+ * and 20 s for the page to load.
+ */
+const CALL_MS = 60_000;
+
 type CloudLikeSandbox = Sandbox & {
   readonly box?: string;
   readAbsolute?: (abs: string) => Promise<string>;
@@ -429,7 +437,7 @@ export function sandboxBrowser(
       ? `printf %s ${SH(reqB64)} | base64 -d > ${SH(reqPath)} && rm -f ${SH(resPath)} && node ${SH(runnerPath)} ${SH(statePath)} ${SH(reqPath)} ${SH(resPath)}`
       : `printf %s ${SH(reqB64)} | base64 -d > ${SH(reqPath)} && node ${SH(runnerPath)} ${SH(statePath)} ${SH(reqPath)}`;
 
-    const res = await sandbox.exec(cmd, {timeoutMs: 30_000});
+    const res = await sandbox.exec(cmd, {timeoutMs: CALL_MS});
 
     if (res.exitCode !== 0) {
       // If the box was replaced mid-flight and runner.cjs vanished, re-install once and retry.
@@ -439,7 +447,7 @@ export function sandboxBrowser(
       ) {
         installedForBox = undefined;
         await ensureInstalled();
-        const retry = await sandbox.exec(cmd, {timeoutMs: 30_000});
+        const retry = await sandbox.exec(cmd, {timeoutMs: CALL_MS});
 
         if (retry.exitCode === 0) {
           const jsonText = readAbsolute
