@@ -1,8 +1,6 @@
 import {createHash, randomBytes} from 'node:crypto';
 import {mkdir, writeFile as writeFsFile} from 'node:fs/promises';
-import {stripTypeScriptTypes} from 'node:module';
 import path from 'node:path';
-import {Script, createContext} from 'node:vm';
 
 import {
   CALL_TOOL,
@@ -13,6 +11,7 @@ import {z} from 'zod';
 
 import {withFileLock} from '../../../execution/file-lock.ts';
 import type {Job} from '../../../execution/jobs.ts';
+import {ScriptProcess} from '../../../execution/script-process.ts';
 import {TOOL_OUTPUT_DIR, isToolOutput} from '../../../execution/tool-output.ts';
 import type {NoteCall} from '../../../intelligence/context/notes.ts';
 import {imageType, looksBinaryText} from '../../../shared/file-kind.ts';
@@ -73,6 +72,8 @@ export interface RunScriptOptions {
   namespaces?: readonly ToolNamespace[];
   /** Live lookup for namespaces that connect mid-turn. */
   liveNamespaces?: () => readonly ToolNamespace[];
+  /** Where scripts run, instead of with the thread's. */
+  scripts?: ScriptProcess;
 }
 
 export interface SearchMatch {
@@ -105,6 +106,15 @@ interface BgScriptRecord {
   abort: AbortController;
   done: Promise<void>;
 }
+
+/** Background scripts by the process they run in, as a session that loads its tools again gets a new `run_script`. */
+const bgScriptsOf = new WeakMap<ScriptProcess, Map<string, BgScriptRecord>>();
+
+type Namespaces = () => ReadonlyMap<string, ToolNamespace>;
+const NO_NAMESPACES: Namespaces = () => new Map();
+
+/** What each `run_script` can call, for a script of an earlier one that is still running. */
+const namespacesOf = new WeakMap<Tool, Namespaces>();
 
 const countLines = (s: string) =>
   s === '' ? 0 : s.replace(/\n$/, '').split('\n').length;
@@ -217,23 +227,6 @@ function scriptErrorLocation(err: unknown): string {
   return ` (at line ${line}:${m[2]})`;
 }
 
-/** Compiles a wrapped script as JS, falling back to stripping TypeScript type annotations on SyntaxError. */
-function compileScript(wrapped: string): Script {
-  try {
-    return new Script(wrapped, {filename: 'run_script.js'});
-  } catch (err) {
-    if (!(err instanceof SyntaxError)) throw err;
-
-    try {
-      const stripped = stripTypeScriptTypes(wrapped, {mode: 'strip'});
-
-      return new Script(stripped, {filename: 'run_script.js'});
-    } catch {
-      throw err;
-    }
-  }
-}
-
 function formatScriptOutput(payload: unknown): string {
   const serialized = JSON.stringify(payload);
 
@@ -241,7 +234,7 @@ function formatScriptOutput(payload: unknown): string {
 }
 
 /**
- * Programmatic tool calling (`run_script`): runs an async JavaScript program in an isolated VM
+ * Programmatic tool calling (`run_script`): runs an async JavaScript program in an isolated process
  * with bridged access to workspace files, structured search, edits, shell commands, background
  * script management, and all deferred catalog/MCP namespaces.
  *
@@ -253,10 +246,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
     (options.namespaces ?? []).map(ns => [ns.name, ns]),
   );
 
-  /** Persistent session-scoped heap shared across `run_script` calls so fetched datasets never need re-fetching. */
-  const sessionState: Record<string, unknown> = Object.create(null);
-  /** Background scripts started in this session. */
-  const bgScripts = new Map<string, BgScriptRecord>();
+  const own = options.scripts ?? new ScriptProcess();
 
   const currentByName = () => {
     const live = options.liveNamespaces?.();
@@ -267,10 +257,10 @@ export function runScriptTool(options: RunScriptOptions = {}) {
     return map;
   };
 
-  return toolFromDef({
+  const tool = toolFromDef({
     description:
       'Run an async JavaScript program to execute multi-step coding, search, edit, shell, or MCP workflows in ONE step so large raw payloads never bloat context. ' +
-      'All `fs.*`, `sh`, `call`, and `history.*` helpers are async - always `await` them. Inside the script you have: ' +
+      'All `fs.*`, `sh`, `call`, `bg.*`, and `history.*` helpers are async - always `await` them. Inside the script you have: ' +
       '`fs.list(dir?, glob?)` -> Promise<string[]> (workspace-relative paths, e.g. `fs.list("src")` returns `["src/a.ts"]` - pass directly to `fs.read`/`fs.edit` without prepending `dir`), ' +
       '`fs.read(path, {lineNumbers?, offset?, limit?}?)` -> Promise<string> (whole file by default; 1-based line offset; guard speculative paths with `.catch(() => null)`), ' +
       '`fs.readImage(path)` -> Promise<string> (attaches PNG/JPEG/GIF/WebP to view), ' +
@@ -322,6 +312,12 @@ export function runScriptTool(options: RunScriptOptions = {}) {
       {title, code, timeout_ms = DEFAULT_TIMEOUT_MS, background = false},
       ctx,
     ) {
+      /** Keeps `state` across `run_script` calls, so fetched datasets never need re-fetching. */
+      const scripts = options.scripts ?? ctx.scripts ?? own;
+      const bgScripts =
+        bgScriptsOf.get(scripts) ?? new Map<string, BgScriptRecord>();
+
+      bgScriptsOf.set(scripts, bgScripts);
       const scriptSteps: ScriptStep[] = [];
       let callCount = 0;
       let singleRead:
@@ -450,18 +446,53 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           }
         };
 
-        const {askApproval, authorizeTool} = ctx;
+        const isBackground = deadline === undefined;
+        let {askApproval, authorizeTool} = ctx;
+        let namespaces: Namespaces = currentByName;
+
+        /** A script in the background may do and use what its thread may by now. */
+        const follow = async () => {
+          if (!isBackground || !ctx.now) return;
+          const now = await ctx.now();
+          ({askApproval, authorizeTool} = now);
+          scriptCtx.sandbox = shCtx.sandbox = now.sandbox;
+          namespaces = namespacesOf.get(now.tools.run_script!) ?? NO_NAMESPACES;
+        };
 
         // Only sh() gets the thread's jobs (see shCtx); nested catalog tools run without them.
         const scriptCtx: RunContext = {
           ...ctx,
           signal: scriptSignal,
           // A card closes with the script that asked, which can end before its turn or outlive it.
-          askApproval: askApproval && (gate => askApproval(gate, scriptSignal)),
+          askApproval:
+            askApproval && (gate => askApproval!(gate, scriptSignal)),
           authorizeTool:
             authorizeTool &&
-            ((tool, input, name) =>
-              authorizeTool(tool, input, name, scriptSignal)),
+            (async (tool, input, name) => {
+              await follow();
+              const asked = scriptCtx.sandbox;
+              const shut = (tool.policy.paths?.(input) ?? []).map(path => ({
+                path,
+                folder: asked.outsideFolder?.(path),
+              }));
+
+              const auth = await authorizeTool!(
+                tool,
+                input,
+                name,
+                scriptSignal,
+              );
+
+              // A card can have waited long enough for them to change again.
+              await follow();
+
+              // The folders that the call was let into, and only those, are open where the script runs now too.
+              for (const {path, folder} of shut)
+                if (folder && !asked.outsideFolder?.(path))
+                  scriptCtx.sandbox.allowFolder?.(folder);
+
+              return auth;
+            }),
           jobs: undefined,
           onOutput: onOutput ?? (() => {}),
         };
@@ -476,7 +507,6 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           steered: undefined,
         };
 
-        const isBackground = deadline === undefined;
         // Scale the deadline reserve for short scripts (timeout_ms down to 1s) so they can still start a command,
         // while normal scripts keep the full DEADLINE_MARGIN_MS buffer.
         const deadlineMargin = Math.min(
@@ -582,20 +612,15 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           return call[0].run(input, runCtx);
         };
 
-        const runNamespaceTool = async (
-          namespace: string,
-          toolName: string,
-          args: Record<string, unknown> = {},
-        ): Promise<unknown> => {
-          bumpCalls();
-          const byName = currentByName();
+        const findTool = async (namespace: string, toolName: string) => {
+          const byName = namespaces();
           const ns =
             byName.get(namespace) ??
             [...byName.values()].find(n => n.aliases?.includes(namespace));
 
           if (!ns) {
             throw new Error(
-              `Unknown namespace "${namespace}". Available: ${[...currentByName().keys()].join(', ') || '(none)'}`,
+              `Unknown namespace "${namespace}". Available: ${[...byName.keys()].join(', ') || '(none)'}`,
             );
           }
 
@@ -609,6 +634,18 @@ export function runScriptTool(options: RunScriptOptions = {}) {
                 `Unknown tool "${toolName}" in namespace "${namespace}". Available: ${Object.keys(ns.tools).join(', ')}`,
             );
           }
+
+          return {ns, canonicalTool, tool};
+        };
+
+        const runNamespaceTool = async (
+          namespace: string,
+          toolName: string,
+          args: Record<string, unknown> = {},
+        ): Promise<unknown> => {
+          bumpCalls();
+          await follow();
+          const {ns, canonicalTool, tool} = await findTool(namespace, toolName);
 
           const normalizedArgs =
             args === undefined || args === null
@@ -650,8 +687,10 @@ export function runScriptTool(options: RunScriptOptions = {}) {
             );
           }
 
+          // The thread can have lost it while its card waited.
+          const {tool: now} = await findTool(namespace, toolName);
           const raw = await track(`${namespace}.${toolName}`, () =>
-            tool.run(parsed.input, nestedCtx),
+            now.run(parsed.input, nestedCtx),
           );
 
           if (raw.images?.length) {
@@ -1441,7 +1480,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
               const s = bgScripts.get(id);
               if (!s)
                 throw new Error(
-                  `Unknown background script "${id}" (if it was started before an app restart or settings change, it is no longer running).`,
+                  `Unknown background script "${id}" (if it was started before an app restart, it is no longer running).`,
                 );
               if (s.fileEdits.length) fileEdits.push(...s.fileEdits.splice(0));
               if (s.images.length) images.push(...s.images.splice(0));
@@ -1470,7 +1509,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
                 const s = bgScripts.get(id);
                 if (!s)
                   throw new Error(
-                    `Unknown background script "${id}" (if it was started before an app restart or settings change, it is no longer running).`,
+                    `Unknown background script "${id}" (if it was started before an app restart, it is no longer running).`,
                   );
 
                 // Now too, as this script can end before the wait does.
@@ -1560,7 +1599,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
               const s = bgScripts.get(id);
               if (!s)
                 throw new Error(
-                  `Unknown background script "${id}" (if it was started before an app restart or settings change, it is no longer running).`,
+                  `Unknown background script "${id}" (if it was started before an app restart, it is no longer running).`,
                 );
 
               return guarded(stopBgScript)(s);
@@ -1651,67 +1690,30 @@ export function runScriptTool(options: RunScriptOptions = {}) {
             )
           : undefined;
 
-        const globals: Record<string, unknown> = Object.assign(
-          Object.create(null) as Record<string, unknown>,
-          {
-            call: callNamespaceTool,
-            fs: fsApi,
-            sh: shFn,
-            bg: bgApi,
-            ...(historyApi ? {history: historyApi} : {}),
-            state: sessionState,
-            log: logFn,
-            setTimeout,
-            clearTimeout,
-            atob,
-            btoa,
-            TextEncoder,
-            TextDecoder,
-            URL,
-            URLSearchParams,
-            structuredClone,
-            console: Object.freeze(
-              Object.assign(Object.create(null) as Record<string, unknown>, {
-                log: logFn,
-                warn: logFn,
-                error: logFn,
-              }),
-            ),
-          },
-        );
-
-        const bindNamespaceGlobal = (name: string) => {
-          if (/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(name) && !(name in globals)) {
-            globals[name] = new Proxy(
-              Object.create(null) as Record<string, unknown>,
-              {
-                get(_target, prop) {
-                  if (typeof prop !== 'string') return undefined;
-
-                  return (args?: Record<string, unknown>) =>
-                    callNamespaceTool(name, prop, args ?? {});
-                },
-              },
-            );
-          }
-        };
-
-        for (const ns of currentByName().values()) {
-          bindNamespaceGlobal(ns.name);
-
-          for (const alias of ns.aliases ?? []) {
-            bindNamespaceGlobal(alias);
-          }
-        }
-
-        const vmContext = createContext(globals);
-        const wrapped = `(async () => {\n${code}\n})()`;
         checkAborted();
-        const script = compileScript(wrapped);
+        const loss = scripts.takeLoss();
+        if (loss) logs.push(`\`state\` is empty again: ${loss}`);
 
-        return script.runInContext(vmContext, {
-          timeout: Math.min(timeout_ms, 5_000),
-        }) as Promise<unknown>;
+        return scripts.run(
+          ctx.sandbox,
+          {
+            code,
+            filename: 'run_script.js',
+            api: {
+              call: callNamespaceTool,
+              fs: fsApi,
+              sh: shFn,
+              bg: bgApi,
+              ...(historyApi ? {history: historyApi} : {}),
+              log: logFn,
+            },
+            namespaces: [...currentByName().values()].flatMap(ns => [
+              ns.name,
+              ...(ns.aliases ?? []),
+            ]),
+          },
+          scriptSignal,
+        );
       };
 
       if (background) {
@@ -2023,4 +2025,8 @@ export function runScriptTool(options: RunScriptOptions = {}) {
       }
     },
   });
+
+  namespacesOf.set(tool, currentByName);
+
+  return tool;
 }

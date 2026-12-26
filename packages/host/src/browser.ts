@@ -2,18 +2,20 @@ import {createHash} from 'node:crypto';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import vm from 'node:vm';
 
 import {
   decideMcp,
   type ExtraTools,
   fail,
   ok,
+  type ScriptFunction,
+  ScriptProcess,
   type Tool,
   toolFromDef,
   type ToolImage,
   type ToolNamespace,
 } from '@n8n-werk/core';
+import type {Sandbox} from '@n8n-werk/protocol';
 import {BROWSER_APP} from '@n8n-werk/protocol/host-api/bots';
 import {z} from 'zod';
 
@@ -35,8 +37,6 @@ const WAIT_DEFAULT_MS = 5_000;
 const WAIT_POLL_MS = 100;
 /** Hard wall-clock limit for one `browser_run` script. */
 const RUN_TIMEOUT_MS = 60_000;
-/** Synchronous CPU slice limit when compiling/starting a `browser_run` script. */
-const VM_SYNC_TIMEOUT_MS = 5_000;
 /** Marks the element a `page.clickText` found, for the browser to click; each call has its own number. */
 const CLICK_MARK = 'data-loop-click';
 let clicks = 0;
@@ -223,12 +223,13 @@ const asTarget = (target: string | number): string => {
 };
 
 /**
- * Runs an async browser script in an isolated `node:vm` context with only `page` and safe builtins.
+ * Runs an async browser script in a process of its own, with only `page` and safe builtins.
  * Calls through `BrowserControl` so it works identically on Electron and cloud CDP adapters.
  */
 async function runBrowserScript(
   script: string,
   browser: BrowserControl,
+  sandbox: Sandbox,
   onNavigated: () => void,
   signal?: AbortSignal,
 ): Promise<unknown> {
@@ -272,13 +273,13 @@ async function runBrowserScript(
 
   const evalInTarget = async (
     frame: number | string | undefined,
-    fnOrScript: string | ((...args: unknown[]) => unknown),
+    fnOrScript: string | ScriptFunction,
     ...args: unknown[]
   ): Promise<unknown> => {
     checkActive();
     const code =
-      typeof fnOrScript === 'function'
-        ? `(${fnOrScript.toString()})(...${JSON.stringify(args)})`
+      typeof fnOrScript === 'object'
+        ? `(${fnOrScript.function})(...${JSON.stringify(args)})`
         : String(fnOrScript);
 
     const raw =
@@ -296,7 +297,7 @@ async function runBrowserScript(
   };
 
   const evalInPage = (
-    fnOrScript: string | ((...args: unknown[]) => unknown),
+    fnOrScript: string | ScriptFunction,
     ...args: unknown[]
   ): Promise<unknown> => evalInTarget(undefined, fnOrScript, ...args);
 
@@ -448,7 +449,7 @@ async function runBrowserScript(
       );
     },
     waitForFunction: async (
-      fnOrScript: string | ((...args: unknown[]) => unknown),
+      fnOrScript: string | ScriptFunction,
       timeoutMs?: number,
     ) =>
       pollUntil(
@@ -474,7 +475,7 @@ async function runBrowserScript(
     },
     evalInFrame: (
       frame: number | string,
-      fnOrScript: string | ((...args: unknown[]) => unknown),
+      fnOrScript: string | ScriptFunction,
       ...args: unknown[]
     ) => evalInTarget(frame, fnOrScript, ...args),
     sleep: async (ms: number) => {
@@ -485,42 +486,19 @@ async function runBrowserScript(
 
   checkActive();
 
-  // Null-prototype sandbox: no `process`, `require`, `globalThis` Node escapes, timers or fs.
-  const sandbox = Object.assign(Object.create(null), {
-    page: pageApi,
-    browser: pageApi,
-    URL,
-    URLSearchParams,
-    JSON,
-    Math,
-    Date,
-    RegExp,
-    Array,
-    Object,
-    String,
-    Number,
-    Boolean,
-    Map,
-    Set,
-    Promise,
-    Error,
-    encodeURIComponent,
-    decodeURIComponent,
-  });
-
-  const context = vm.createContext(sandbox, {
-    codeGeneration: {strings: false, wasm: false},
-  });
-
-  const wrapped = `(async () => {\n${script}\n})()`;
-  const compiled = new vm.Script(wrapped, {filename: 'browser_run.js'});
-
+  const scripts = new ScriptProcess();
   let timer: NodeJS.Timeout | undefined;
   let onAbort: (() => void) | undefined;
 
   try {
-    const promise = Promise.resolve(
-      compiled.runInContext(context, {timeout: VM_SYNC_TIMEOUT_MS}),
+    const promise = scripts.run(
+      sandbox,
+      {
+        code: script,
+        filename: 'browser_run.js',
+        api: {page: pageApi, browser: pageApi},
+      },
+      signal,
     );
 
     // Avoid unhandled rejections if the script rejects after a timeout or cancellation.
@@ -547,6 +525,7 @@ async function runBrowserScript(
       }),
     ]);
   } finally {
+    scripts.dispose();
     if (timer) clearTimeout(timer);
     if (signal && onAbort) signal.removeEventListener('abort', onAbort);
   }
@@ -579,7 +558,7 @@ function browserTool<S extends z.ZodType>(
     /** The text for the model, with images for it to look at when there are any. */
     run: (
       input: z.infer<S>,
-      ctx: {callId?: string; signal?: AbortSignal},
+      ctx: {sandbox: Sandbox; callId?: string; signal?: AbortSignal},
     ) => Promise<string | {text: string; images: ToolImage[]}>;
     summary: (input: z.infer<S>) => string;
   },
@@ -596,10 +575,7 @@ function browserTool<S extends z.ZodType>(
     },
     async run(input, ctx) {
       try {
-        const out = await def.run(input, {
-          callId: ctx.callId,
-          signal: ctx.signal,
-        });
+        const out = await def.run(input, ctx);
 
         return typeof out === 'string'
           ? ok(out, def.summary(input))
@@ -708,14 +684,15 @@ export function browserTools({
             'Async JS body using `page`, e.g. `await page.open(url); await page.type("#q", "n8n", {submit: true}); await page.waitFor(".results"); return await page.eval(() => document.title);`.',
           ),
       }),
-      run: async ({script}, {signal}) => {
+      run: async ({script}, ctx) => {
         const result = await runBrowserScript(
           script,
           browser,
+          ctx.sandbox,
           () => {
             lastRead = null;
           },
-          signal,
+          ctx.signal,
         );
 
         if (result === undefined) return readPage(false);

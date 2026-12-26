@@ -8,6 +8,7 @@ import type {LanguageModel, ModelMessage} from 'ai';
 
 import type {Jobs} from '../../execution/jobs.ts';
 import type {Sandbox} from '../../execution/sandbox.ts';
+import type {ScriptProcess} from '../../execution/script-process.ts';
 import type {
   AttachmentReader,
   ImageLimits,
@@ -22,12 +23,13 @@ import type {ThreadHistoryReader} from '../capabilities/history-tool.ts';
 import type {ToolProvider} from '../capabilities/providers.ts';
 import type {ToolImage} from '../capabilities/tools/define-tool.ts';
 import type {Tools} from '../capabilities/tools/registry.ts';
-import type {AskApproval} from '../policy/approval-flow.ts';
+import type {AskApproval, Cards} from '../policy/approval-flow.ts';
 import type {Permissions} from '../policy/permission-rules.ts';
 import type {ReviewProfile} from '../review-profile.ts';
 import type {MemoryMode} from './memory-scheduler.ts';
 import type {Middleware} from './middleware.ts';
 import type {ReadLoopOptions} from './read-loop-guard.ts';
+import type {Session} from './session.ts';
 import type {Checkpoint} from './types.ts';
 
 /** Overrides for a single message, never inherited by later turns or subagents. */
@@ -55,6 +57,15 @@ export interface SessionOptions {
    * get their own child-scoped `Jobs`, stopped when they finish.
    */
   jobs?: Jobs;
+  /** Where the thread's scripts run, kept by the host like `jobs`. Without it they end with the session. */
+  scripts?: ScriptProcess;
+  /** Cards waiting for an answer, kept by the host like `scripts`: one of a script can outlive the session it came from. */
+  cards?: Cards;
+  /**
+   * The thread's session now. A script left running in the background goes by it, as the policy, the network and the
+   * folders can be others since. By default the session that started it.
+   */
+  current?: () => Promise<Session>;
   policy?: ApprovalPolicy;
   /** Ephemeral one-off run (no persistent project id): share prompt caches by workspace prefix hash. */
   ephemeral?: boolean;

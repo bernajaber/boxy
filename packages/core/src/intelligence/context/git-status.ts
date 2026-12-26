@@ -57,11 +57,12 @@ async function runScan(
   dir: string,
 ): Promise<GitStatusScan | undefined> {
   const git = async (args: string[]) => {
-    const r = await sandbox.run('git', ['--no-optional-locks', ...args], {
-      cwd: dir,
-      timeoutMs: GIT_TIMEOUT_MS,
-      maxBuffer: 8 << 20,
-    });
+    const r = await sandbox.run(
+      'git',
+      // As in the host's own git calls: a command can make a folder look like a bare repository.
+      ['--no-optional-locks', '-c', 'safe.bareRepository=explicit', ...args],
+      {cwd: dir, timeoutMs: GIT_TIMEOUT_MS, maxBuffer: 8 << 20},
+    );
 
     if (r.exitCode !== 0)
       throw new Error(r.stderr.trim() || `git exited with code ${r.exitCode}`);
@@ -93,6 +94,8 @@ async function runScan(
               'status',
             ]
           : ['status', '--untracked-files=all']),
+        // Git would run what the config of a repository in here names, which a command can write.
+        '--ignore-submodules=dirty',
         '--porcelain=v1',
         '-z',
         '--branch',

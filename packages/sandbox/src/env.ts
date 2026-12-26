@@ -1,9 +1,31 @@
 /** Model API keys (ANTHROPIC_API_KEY, OPENAI_API_KEY, …) are for n8n Werk, not for the commands the agent runs. */
 const MODEL_KEY = /_API_KEY$/i;
 
+/**
+ * The URLs of Boxy's own database: `N8N_WERK_LOCAL_PG_URL` / `N8N_LOOP_LOCAL_PG_URL` for the local cluster and
+ * `*_DATABASE_URL` for an external one, under the names Boxy reads (the older `N8N_LOOP_`/`ROKURA_` ones included).
+ * They carry the login for Boxy's database, which a command never needs, so they stay out of its environment rather
+ * than letting a command read one and connect. A project's own `DATABASE_URL` is left alone; a command may need it.
+ */
+const DATABASE_KEY =
+  /^(?:N8N_WERK|N8N_LOOP|ROKURA)_(?:LOCAL_PG|DATABASE)_URL$/i;
+
+/**
+ * Drops only the URLs of Boxy's own database. For a child that legitimately keeps the rest of the environment - a
+ * user's workspace script that may need a model API key from their shell - but must never be handed Boxy's own
+ * database login.
+ */
+export function withoutDatabaseUrls(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(env).filter(([name]) => !DATABASE_KEY.test(name)),
+  );
+}
+
 export function commandEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return Object.fromEntries(
-    Object.entries(env).filter(([name]) => !MODEL_KEY.test(name)),
+    Object.entries(env).filter(
+      ([name]) => !MODEL_KEY.test(name) && !DATABASE_KEY.test(name),
+    ),
   );
 }
 

@@ -13,13 +13,13 @@ const RUNNER = `
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const http = require('node:http');
-const {spawn} = require('node:child_process');
+const {execFileSync, spawn} = require('node:child_process');
 
 const stateFile = process.argv[2];
 const reqFile = process.argv[3];
 const resFile = process.argv[4];
 const req = JSON.parse(fs.readFileSync(reqFile, 'utf8'));
+const profile = path.join(path.dirname(stateFile), 'profile');
 
 function findPlaywrightChromium() {
   const dirs = [
@@ -72,21 +72,29 @@ function writeState(s) {
   fs.writeFileSync(stateFile, JSON.stringify(s));
 }
 
-function httpJson(url) {
-  return new Promise((resolve, reject) => {
-    http.get(url, res => {
-      let data = '';
-      res.on('data', c => data += c);
-      res.on('end', () => {
-        try { resolve(JSON.parse(data)); } catch (e) { reject(e); }
-      });
-    }).on('error', reject);
-  });
+async function httpJson(url) {
+  const res = await fetch(url, {signal: AbortSignal.timeout(5000)});
+  return res.json();
 }
 
-function killPid(pid) {
-  if (!pid) return;
-  try { process.kill(pid, 'SIGTERM'); } catch {}
+// Whether the process still is this profile's browser. After the sandbox slept, another process can have its number.
+function isBrowser(pid) {
+  if (!pid) return false;
+  try {
+    const args = fs.existsSync('/proc/self/cmdline')
+      ? fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8')
+      : execFileSync('ps', ['-ww', '-o', 'args=', '-p', String(pid)], {encoding: 'utf8'});
+    return args.includes('--user-data-dir=' + profile);
+  } catch { return false; }
+}
+
+// Ends the browser and what it started, by force if it hangs, and waits until its profile is free.
+async function endBrowser(pid) {
+  for (const signal of ['SIGTERM', 'SIGKILL']) {
+    if (!isBrowser(pid)) return;
+    try { process.kill(-pid, signal); } catch {}
+    for (let i = 0; i < 40 && isBrowser(pid); i++) await new Promise(r => setTimeout(r, 50));
+  }
 }
 
 async function ensureBrowser() {
@@ -96,9 +104,9 @@ async function ensureBrowser() {
       const targets = await httpJson('http://127.0.0.1:' + st.port + '/json/list');
       const page = targets.find(t => t.type === 'page' && t.webSocketDebuggerUrl);
       if (page) return {port: st.port, wsUrl: page.webSocketDebuggerUrl};
-    } catch {
-      killPid(st.pid);
-    }
+    } catch {}
+    // It ended, hangs or never got ready. While it runs, no other browser can use its profile.
+    await endBrowser(st.pid);
   }
 
   const bin = findChromium();
@@ -107,7 +115,6 @@ async function ensureBrowser() {
   }
 
   const port = 19222 + Math.floor(Math.random() * 10000);
-  const profile = path.join(path.dirname(stateFile), 'profile');
   fs.mkdirSync(profile, {recursive: true});
 
   const child = spawn(bin, [
@@ -121,17 +128,20 @@ async function ensureBrowser() {
     'about:blank',
   ], {detached: true, stdio: 'ignore'});
   child.unref();
+  // Written before it is ready, so the next call can use or end it if this one gives up.
+  writeState({port, pid: child.pid});
 
-  for (let i = 0; i < 60; i++) {
+  // The first start in a new sandbox can take 10 s and more.
+  const end = Date.now() + 20000;
+  while (Date.now() < end) {
     await new Promise(r => setTimeout(r, 150));
     try {
       const targets = await httpJson('http://127.0.0.1:' + port + '/json/list');
       const page = targets.find(t => t.type === 'page' && t.webSocketDebuggerUrl);
-      if (page) {
-        writeState({port, pid: child.pid});
-        return {port, wsUrl: page.webSocketDebuggerUrl};
-      }
+      if (page) return {port, wsUrl: page.webSocketDebuggerUrl};
     } catch {}
+    const ended = child.exitCode ?? child.signalCode;
+    if (ended !== null) throw new Error('Headless Chromium ended while it started (' + ended + ').');
   }
   throw new Error('Headless Chromium did not start in time.');
 }
@@ -227,7 +237,7 @@ const READ_JS = [
   '    if (node.matches(interactive)) {',
   '      const ref = String(idx++);',
   '      node.setAttribute("data-loop-ref", ref);',
-  '      const label = (node.innerText || node.getAttribute("aria-label") || node.getAttribute("placeholder") || node.value || tag).replace(/\\\\s+/g, " ").trim().slice(0, 120);',
+  '      const label = (node.innerText || node.getAttribute("aria-label") || node.getAttribute("placeholder") || (node.type !== "password" && node.value) || tag).replace(/\\\\s+/g, " ").trim().slice(0, 120);',
   '      lines.push("[" + ref + "] " + tag + ": " + label);',
   '      return;',
   '    }',
@@ -249,7 +259,7 @@ function normalizeUrl(raw) {
 (async () => {
   if (req.op === 'close') {
     const st = readState();
-    killPid(st.pid);
+    await endBrowser(st.pid);
     try { fs.unlinkSync(stateFile); } catch {}
     const payload = JSON.stringify({closed: true});
     if (resFile) fs.writeFileSync(resFile, payload, 'utf8');
@@ -361,6 +371,12 @@ function normalizeUrl(raw) {
 });
 `;
 
+/**
+ * How long one call can take. The most a call waits for: 9 s to end a browser that hangs, 25 s for the next one to start
+ * and 20 s for the page to load.
+ */
+const CALL_MS = 60_000;
+
 type CloudLikeSandbox = Sandbox & {
   readonly box?: string;
   readAbsolute?: (abs: string) => Promise<string>;
@@ -421,7 +437,7 @@ export function sandboxBrowser(
       ? `printf %s ${SH(reqB64)} | base64 -d > ${SH(reqPath)} && rm -f ${SH(resPath)} && node ${SH(runnerPath)} ${SH(statePath)} ${SH(reqPath)} ${SH(resPath)}`
       : `printf %s ${SH(reqB64)} | base64 -d > ${SH(reqPath)} && node ${SH(runnerPath)} ${SH(statePath)} ${SH(reqPath)}`;
 
-    const res = await sandbox.exec(cmd, {timeoutMs: 30_000});
+    const res = await sandbox.exec(cmd, {timeoutMs: CALL_MS});
 
     if (res.exitCode !== 0) {
       // If the box was replaced mid-flight and runner.cjs vanished, re-install once and retry.
@@ -431,7 +447,7 @@ export function sandboxBrowser(
       ) {
         installedForBox = undefined;
         await ensureInstalled();
-        const retry = await sandbox.exec(cmd, {timeoutMs: 30_000});
+        const retry = await sandbox.exec(cmd, {timeoutMs: CALL_MS});
 
         if (retry.exitCode === 0) {
           const jsonText = readAbsolute

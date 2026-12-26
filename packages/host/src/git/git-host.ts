@@ -13,7 +13,10 @@ import {
 } from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join, posix} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 import {promisify} from 'node:util';
+
+import {commandEnv} from '@n8n-werk/sandbox';
 
 import {osPlatform} from '../platform';
 import {parseWslUncPath, toWslUncPath} from '../wsl/wsl';
@@ -21,10 +24,53 @@ import {getWslGitHost} from '../wsl/wsl-git-host';
 
 const run = promisify(execFile);
 
-const gitArgs = (args: readonly string[]): string[] => [
-  ...osPlatform.gitFlags,
-  ...args,
-];
+/** Where the subcommand is in a list of arguments, past any leading `-c key=value` and other options. */
+export function subcommandAt(args: readonly string[]): number {
+  let at = 0;
+  while (args[at]?.startsWith('-'))
+    at += /^(-c|-C|--git-dir|--work-tree)$/.test(args[at]!) ? 2 : 1;
+
+  return at;
+}
+
+/**
+ * A sandboxed command can leave a repository inside this one, or change a submodule's, and git starts itself in there
+ * to see what changed, which runs the programs that its config, hooks and filters name. So git here never looks inside
+ * one: only the commit it's on counts. A setting isn't enough where there is a flag, as `.gitmodules` overrides it.
+ */
+const STAY_OUT: Record<string, string> = {
+  status: '--ignore-submodules=dirty',
+  diff: '--ignore-submodules=dirty',
+  // It looks inside only to list what's still uncommitted.
+  checkout: '--quiet',
+};
+
+const gitArgs = (args: readonly string[]): string[] => {
+  const at = subcommandAt(args) + 1;
+  const flag = STAY_OUT[args[at - 1] ?? ''];
+
+  return [
+    ...osPlatform.gitFlags,
+    // A sandboxed command can make a folder look like a bare repository, with a config that names programs to run.
+    '-c',
+    'safe.bareRepository=explicit',
+    // The user's own settings can send git into submodules too. Its autostash does as it puts the work back: `git status`
+    // runs at the end, once the marks (`withoutLookingInside`) are gone from what a rebase changed.
+    '-c',
+    'rebase.autoStash=false',
+    '-c',
+    'merge.autoStash=false',
+    '-c',
+    'diff.ignoreSubmodules=dirty',
+    '-c',
+    'submodule.recurse=false',
+    '-c',
+    'diff.submodule=short',
+    ...args.slice(0, at),
+    ...(flag ? [flag] : []),
+    ...args.slice(at),
+  ];
+};
 
 /**
  * Prevents read-only git commands (diff, ls-files, log, rev-parse, etc.) from taking optional locks or rewriting
@@ -35,9 +81,15 @@ const gitEnv = (
   args: readonly string[],
   env?: Record<string, string>,
 ): NodeJS.ProcessEnv =>
+  // Scrub model keys and Boxy's database URLs from the base: a repo's own git config can run programs
+  // (core.fsmonitor, diff.external), and these commands run in the user's checkout. Explicit `env` overrides
+  // (e.g. a token for a push) are applied on top and kept.
   args.includes('core.untrackedCache=true')
-    ? osPlatform.mergeEnv(process.env, env)
-    : osPlatform.mergeEnv(process.env, {GIT_OPTIONAL_LOCKS: '0', ...env});
+    ? osPlatform.mergeEnv(commandEnv(process.env), env)
+    : osPlatform.mergeEnv(commandEnv(process.env), {
+        GIT_OPTIONAL_LOCKS: '0',
+        ...env,
+      });
 
 /** Caps concurrent local `git` child processes so a multi-hook refresh burst cannot saturate CPU/I/O on large repos. */
 export const MAX_CONCURRENT_GIT = 8;
@@ -168,26 +220,102 @@ const READONLY_GIT_TIMEOUT_MS = 60_000;
 const FETCH_TIMEOUT_MS = 10 * 60_000;
 
 export function gitTimeoutMs(args: readonly string[]): number | undefined {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]!;
+  const at = subcommandAt(args);
+  const name = args[at] ?? '';
+  if (name === 'fetch') return FETCH_TIMEOUT_MS;
 
-    if (a === '-c' || a === '-C' || a === '--git-dir' || a === '--work-tree') {
-      i++;
-      continue;
-    }
+  return READONLY_GIT_CMDS.has(name) ||
+    (name === 'worktree' && args[at + 1] === 'list')
+    ? READONLY_GIT_TIMEOUT_MS
+    : undefined;
+}
 
-    if (!a.startsWith('-')) {
-      if (a === 'worktree') {
-        return args[i + 1] === 'list' ? READONLY_GIT_TIMEOUT_MS : undefined;
+/** These look inside nested repositories whatever the flags and settings say. */
+const LOOKS_INSIDE = new Set([
+  'add',
+  'commit',
+  'merge',
+  'pull',
+  'rebase',
+  'stash',
+]);
+
+/**
+ * Runs `work`, the git command `args`, with the nested repositories in the index marked as unchanged where git would
+ * look inside them. `git add` then passes over them, so their new commits are staged first.
+ */
+async function withoutLookingInside<T>(
+  cwd: string,
+  args: readonly string[],
+  env: Record<string, string> | undefined,
+  work: () => Promise<T>,
+): Promise<T> {
+  const at = subcommandAt(args);
+  if (!LOOKS_INSIDE.has(args[at] ?? '')) return work();
+
+  const git = async (...rest: string[]) => {
+    const {stdout} = await run('git', gitArgs(rest), {
+      cwd,
+      env: gitEnv(rest, env),
+      maxBuffer: 256 * 1024 * 1024,
+      windowsHide: true,
+    });
+
+    return stdout;
+  };
+
+  /** The nested repositories in the index: `h` for those marked as unchanged, `H` for the others. */
+  const nested = async (
+    tag: 'H' | 'h',
+    paths = [':/'],
+    options: string[] = [],
+  ) =>
+    (await git(...options, 'ls-files', '-s', '-v', '-z', '--', ...paths))
+      .split('\0')
+      .filter(entry => entry.startsWith(`${tag} 160000 `))
+      .map(entry => entry.slice(entry.indexOf('\t') + 1));
+
+  const mark = async (flag: string, paths: string[]) => {
+    // Another git process, such as an editor refreshing its status, can hold the index for a moment.
+    for (const wait of [200, 600]) {
+      try {
+        return await git('update-index', flag, '--', ...paths);
+      } catch {
+        await delay(wait);
       }
-
-      if (a === 'fetch') return FETCH_TIMEOUT_MS;
-
-      return READONLY_GIT_CMDS.has(a) ? READONLY_GIT_TIMEOUT_MS : undefined;
     }
+
+    return git('update-index', flag, '--', ...paths);
+  };
+
+  if (args[at] === 'add') {
+    const from = args.indexOf('--');
+    const paths =
+      from < 0
+        ? args.slice(at + 1).filter(arg => !arg.startsWith('-'))
+        : args.slice(from + 1);
+
+    const named = await nested(
+      'H',
+      paths.length ? paths : undefined,
+      args.slice(0, at),
+    );
+
+    if (named.length) await git('update-index', '--remove', '--', ...named);
   }
 
-  return undefined;
+  const links = await nested('H');
+  if (!links.length) return work();
+
+  await mark('--assume-unchanged', links);
+
+  try {
+    return await work();
+  } finally {
+    const marked = (await nested('h')).filter(link => links.includes(link));
+
+    if (marked.length) await mark('--no-assume-unchanged', marked);
+  }
 }
 
 function wslHostFor(path: string): GitHost | null {
@@ -202,12 +330,14 @@ export const localGit: GitHost = {
     if (wsl) return wsl.git(cwd, args, env);
 
     return withGitSlot(async () => {
-      const {stdout} = await run('git', gitArgs(['-C', cwd, ...args]), {
-        env: gitEnv(args, env),
-        maxBuffer: 256 * 1024 * 1024,
-        timeout: gitTimeoutMs(args),
-        windowsHide: true,
-      });
+      const {stdout} = await withoutLookingInside(cwd, args, env, () =>
+        run('git', gitArgs(['-C', cwd, ...args]), {
+          env: gitEnv(args, env),
+          maxBuffer: 256 * 1024 * 1024,
+          timeout: gitTimeoutMs(args),
+          windowsHide: true,
+        }),
+      );
 
       return stdout.trim();
     });
@@ -218,13 +348,15 @@ export const localGit: GitHost = {
 
     return withGitSlot(async () => {
       try {
-        const {stdout} = await run('git', gitArgs(args), {
-          cwd,
-          maxBuffer: 20 * 1024 * 1024,
-          env: gitEnv(args, env),
-          timeout: gitTimeoutMs(args),
-          windowsHide: true,
-        });
+        const {stdout} = await withoutLookingInside(cwd, args, env, () =>
+          run('git', gitArgs(args), {
+            cwd,
+            maxBuffer: 20 * 1024 * 1024,
+            env: gitEnv(args, env),
+            timeout: gitTimeoutMs(args),
+            windowsHide: true,
+          }),
+        );
 
         return stdout;
       } catch (err) {

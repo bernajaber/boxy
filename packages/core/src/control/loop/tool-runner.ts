@@ -5,6 +5,7 @@ import type {ToolResultPart} from 'ai';
 
 import {fileKey} from '../../execution/file-lock.ts';
 import type {Jobs} from '../../execution/jobs.ts';
+import type {ScriptProcess} from '../../execution/script-process.ts';
 import {spillLargeOutput} from '../../execution/tool-output.ts';
 import {
   type ModelInputs,
@@ -18,6 +19,7 @@ import type {ToolResultMeta} from '../../shared/tool-result.ts';
 import type {HistoryAccess} from '../capabilities/history-tool.ts';
 import {
   fail,
+  type Gate,
   type SpawnContext,
   type Tool,
   type ToolImage,
@@ -65,6 +67,9 @@ export interface ToolRunnerHost {
   readonly approvals: ApprovalFlow;
   tools(): Tools;
   jobs(): Jobs | undefined;
+  readonly scripts: ScriptProcess;
+  /** The one of the thread's session now. */
+  current(): Promise<ToolRunner>;
   history?(): HistoryAccess | undefined;
   /** Whether the user steered the turn with a message the agent hasn't read yet. */
   steered(): boolean;
@@ -292,6 +297,29 @@ export class ToolRunner {
     };
   }
 
+  /** What the call `callId` may do and use in this session. */
+  private rights(callId: string, signal: AbortSignal) {
+    return {
+      tools: this.host.tools(),
+      sandbox: this.host.opts.sandbox,
+      askApproval: (gate: Gate, own = signal) =>
+        this.host.approvals.request(gate, callId, own),
+      authorizeTool: (
+        def: Tool,
+        input: unknown,
+        toolName: string,
+        own = signal,
+      ) =>
+        this.authorize(def, input, {
+          sessionId: this.host.id,
+          callId,
+          toolName,
+          input,
+          signal: own,
+        }),
+    };
+  }
+
   private async runTool(
     call: PendingCall,
     signal: AbortSignal,
@@ -432,23 +460,15 @@ export class ToolRunner {
     // Approval and running get different contexts: deciding never touches the sandbox's write side, and running never
     // sees the policy.
     const runCtx: SpawnContext = {
-      sandbox: this.host.opts.sandbox,
+      ...this.rights(toolCallId, signal),
+      now: async () => (await this.host.current()).rights(toolCallId, signal),
       reviewProfile: this.host.opts.reviewProfile,
       signal,
       callId: toolCallId,
       ...(jobs && {jobs}),
+      scripts: this.host.scripts,
       ...(history && {history}),
       ...(this.host.approvals.parentPolicy && {subagent: true}),
-      askApproval: (gate, own = signal) =>
-        this.host.approvals.request(gate, toolCallId, own),
-      authorizeTool: (nestedDef, nestedInput, nestedToolName, own = signal) =>
-        this.authorize(nestedDef, nestedInput, {
-          sessionId: this.host.id,
-          callId: toolCallId,
-          toolName: nestedToolName,
-          input: nestedInput,
-          signal: own,
-        }),
       holdForRules: call => this.host.holdForRules(call),
       approvalScope: this.host.opts.approvalScope ?? this.host.id,
       steered: () => this.host.steered(),

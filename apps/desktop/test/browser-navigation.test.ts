@@ -17,11 +17,25 @@ const page = Object.assign(new EventEmitter(), {
   loadURL: () => new Promise<void>(() => {}),
 });
 
+const dataDir = '/data/Boxy';
+type Ask = (
+  request: {url: string},
+  answer: (a: {cancel: boolean}) => void,
+) => void;
+
+/** What the browser's session asks before a request, with the addresses it asks about. */
+let asked: {urls: string[]; ask: Ask} | undefined;
+
 mock.module('electron', {
   namedExports: {
+    app: {getPath: () => dataDir},
     session: {
       fromPartition: () => ({
         setPermissionRequestHandler() {},
+        webRequest: {
+          onBeforeRequest: ({urls}: {urls: string[]}, ask: Ask) =>
+            void (asked = {urls, ask}),
+        },
         getCacheSize: async () => 0,
       }),
     },
@@ -58,6 +72,23 @@ test('navigation timing out is not a failed load, but a main-frame error is', as
   const broken = browser.navigate(id, url);
   page.emit('did-fail-load', {}, -102, 'ERR_CONNECTION_REFUSED', url, true);
   assert.equal((await broken).loadFailed, true);
+});
+
+test("a page cannot load a file that holds the app's keys", async () => {
+  const {AppBrowser} = await import('../src/main/browser.ts');
+  const browser = new AppBrowser({push() {}} as unknown as MainWindow);
+  void browser.navigate(browser.open('files').id, url);
+  assert.deepEqual(asked?.urls, ['file://*/*']);
+
+  const cancelled = (file: string) => {
+    let cancel: boolean | undefined;
+    asked!.ask({url: `file://${file}`}, answer => (cancel = answer.cancel));
+
+    return cancel;
+  };
+
+  assert.equal(cancelled(`${dataDir}/auth.json`), true);
+  assert.equal(cancelled(`${dataDir}/worktrees/p/w/repo/index.html`), false);
 });
 
 test('loopbackOnly blocks non-loopback redirects while allowing loopback redirects', async t => {

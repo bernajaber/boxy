@@ -16,6 +16,7 @@ import {z} from 'zod';
 
 import {Jobs} from '../../../execution/jobs.ts';
 import type {Sandbox} from '../../../execution/sandbox.ts';
+import {ScriptProcess} from '../../../execution/script-process.ts';
 import type {NoteSource} from '../../../intelligence/context/notes.ts';
 import type {AgentRole} from '../../../intelligence/context/system-prompt.ts';
 import {withoutCompaction} from '../../../intelligence/memory/marks.ts';
@@ -825,9 +826,13 @@ async function runAgent(
 
   const childServices = servicesFor(type, opts);
   const childTools = commandTools(type.tools, Boolean(childJobs));
+  const scripts = new ScriptProcess();
   const withScript = opts.scriptMode
     ? {
-        run_script: runScriptTool({namespaces: childServices.deferred ?? []}),
+        run_script: runScriptTool({
+          namespaces: childServices.deferred ?? [],
+          scripts,
+        }),
       }
     : childTools;
 
@@ -931,6 +936,8 @@ async function runAgent(
       child.run(prompt, AbortSignal.any([ctx.signal, timeout])),
     );
   } finally {
+    scripts.dispose();
+
     if (childJobs) {
       const running = childJobs.running();
 

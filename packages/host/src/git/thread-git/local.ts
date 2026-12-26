@@ -199,7 +199,15 @@ export class LocalThreadGit implements ThreadGit {
     return this.state(paths);
   }
 
-  async pull(paths: string[]): Promise<GitState> {
+  pull(paths: string[]): Promise<GitState> {
+    return this.thread.locks.run(
+      this.folders.map(f => GitLocks.repo(f.path)),
+      () => this.pullIn(paths),
+    );
+  }
+
+  /** Pulls in repositories whose locks are held. */
+  private async pullIn(paths: string[]): Promise<GitState> {
     for (const f of this.folders) {
       if (!(await isRepo(f.path)) || !(await hasUpstream(f.path))) continue;
 

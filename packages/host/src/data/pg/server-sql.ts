@@ -1,6 +1,8 @@
-import {Pool, type PoolClient, types} from 'pg';
+import {createHmac, randomBytes} from 'node:crypto';
 
-import {param, type Sql, type SqlValue} from './sql';
+import {Client, Pool, type PoolClient, types} from 'pg';
+
+import {param, type ReaderScope, type Sql, type SqlValue} from './sql';
 
 // Keep int8 (OID 20) as text: storage code parses timestamps/numbers explicitly.
 types.setTypeParser(20, v => v);
@@ -15,6 +17,11 @@ const IDLE_TIMEOUT_MS = 30_000;
 const MAX_USES = 7_500;
 /** Default shared pool size: fits comfortably under Cloud SQL db-f1-micro (~25 max connections). */
 const DEFAULT_POOL_MAX = 15;
+/** The role migration 9 makes, with rights on `memory_api` only. */
+const READER_ROLE = 'loop_memory_reader';
+const INSUFFICIENT_PRIVILEGE = '42501';
+/** Reader connections open at once; more queries wait their turn. */
+const READER_POOL_MAX = 4;
 
 const VALID_SCHEMA = /^[a-z_][a-z0-9_]{0,62}$/;
 const VALID_ACCOUNT = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -45,9 +52,13 @@ export interface SharedPoolStats {
 export class SharedPgPool {
   readonly pool: Pool;
   private readonly maxConnections: number;
+  private readers: Promise<Pool> | null = null;
   private closed = false;
 
-  constructor(url: string, options: SharedPoolOptions = {}) {
+  constructor(
+    private readonly url: string,
+    options: SharedPoolOptions = {},
+  ) {
     this.maxConnections = options.max ?? DEFAULT_POOL_MAX;
     this.pool = new Pool({
       connectionString: url,
@@ -128,9 +139,113 @@ export class SharedPgPool {
     }
   }
 
+  /**
+   * `Sql.queryAsReader`. The login is the boundary: whatever the text does, it has no rights to go back to. Each query
+   * gets a fresh connection, so it can't leave settings behind for the next, and the account is looked up by the
+   * connection's process id in a table the reader can't see, since the text can change `app.account_id`.
+   */
+  async queryAsReader<T = Record<string, unknown>>(
+    text: string,
+    scope: ReaderScope,
+  ): Promise<T[]> {
+    if (this.closed) throw new Error('The database is closed.');
+    this.readers ??= this.openReaders().catch(err => {
+      this.readers = null;
+      throw err;
+    });
+
+    const client = await (await this.readers).connect();
+    // It can end between two statements, when no query is there to reject; unheard, that would end the process.
+    client.on('error', () => {});
+
+    try {
+      // One transaction, so all of it runs in one backend. Read committed, to see the row the owner adds meanwhile.
+      await client.query('begin isolation level read committed read only');
+
+      const [backend] = await runQuery<{pid: number}>(
+        client,
+        `select pg_backend_pid() as pid,
+           set_config('search_path', 'memory_api', false),
+           set_config('app.account_id', $1, false),
+           set_config('statement_timeout', $2, false)`,
+        [scope.accountId, String(Math.floor(scope.timeoutMs))],
+      );
+
+      await this.query(
+        `insert into memory_api.readers (pid, account_id, visibilities) values ($1, $2, $3)
+         on conflict (pid) do update set account_id = excluded.account_id, visibilities = excluded.visibilities`,
+        [backend!.pid, scope.accountId, scope.visibilities],
+      );
+
+      // Postgres takes only one statement in this mode, whatever the text hides.
+      const statement = {text, queryMode: 'extended'};
+
+      try {
+        return (await client.query(statement)).rows as T[];
+      } finally {
+        // On the pool itself, which `close` leaves open for it. A row that stays is overwritten when its pid is used again.
+        await this.pool
+          .query('delete from memory_api.readers where pid = $1', [
+            backend!.pid,
+          ])
+          .catch(() => {});
+      }
+    } finally {
+      client.release(true);
+    }
+  }
+
+  /**
+   * Lets the reader role log in, with a password every host on this database works out from its own, or a random one
+   * when the owner logs in without.
+   */
+  private async openReaders(): Promise<Pool> {
+    const owner = new Client(this.url);
+    const {host, port, database, ssl, password} = owner;
+    const readerPassword = createHmac('sha256', password || randomBytes(32))
+      .update(READER_ROLE)
+      .digest('hex');
+
+    // Locked, since Postgres refuses two changes to one role at the same time.
+    await this.pool
+      .query(
+        `select pg_advisory_xact_lock(hashtext('${READER_ROLE}'));
+         alter role ${READER_ROLE} login password '${readerPassword}'`,
+      )
+      .catch((err: Error & {code?: string}) => {
+        if (err.code !== INSUFFICIENT_PRIVILEGE) throw err;
+        const user = owner.escapeIdentifier(owner.user ?? '');
+
+        // `set role` needs no such right, but the text of a query can go back from it to everything the owner can do.
+        throw new Error(
+          `Memory queries need a database user that may let ${READER_ROLE} log in. An administrator of the database can allow it with:\nalter role ${user} createrole; grant ${READER_ROLE} to ${user} with admin option;`,
+          {cause: err},
+        );
+      });
+
+    const pool = new Pool({
+      host,
+      port,
+      database,
+      ssl,
+      user: READER_ROLE,
+      password: readerPassword,
+      max: READER_POOL_MAX,
+      connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
+      allowExitOnIdle: true,
+    });
+
+    pool.on('error', err => {
+      console.error('Postgres reader pool error:', err.message);
+    });
+
+    return pool;
+  }
+
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    await (await this.readers?.catch(() => null))?.end();
     await this.pool.end();
   }
 
@@ -205,6 +320,7 @@ class ScopedPoolSql implements Sql {
           ) => runQuery<R>(client, text, params),
           exec: (text: string) => runExec(client, text),
           transaction: <R>(inner: (nested: Sql) => Promise<R>) => inner(tx),
+          queryAsReader: (text, scope) => this.queryAsReader(text, scope),
           close: () => Promise.resolve(),
         };
 
@@ -217,6 +333,15 @@ class ScopedPoolSql implements Sql {
         throw err;
       }
     });
+  }
+
+  async queryAsReader<T = Record<string, unknown>>(
+    text: string,
+    scope: ReaderScope,
+  ): Promise<T[]> {
+    if (this.closed) throw new Error('The database is closed.');
+
+    return this.shared.queryAsReader<T>(text, scope);
   }
 
   /** Closing a scoped handle only marks this handle closed; the underlying `SharedPgPool` stays open for other accounts. */
@@ -298,6 +423,13 @@ export class ServerSql implements Sql {
 
   transaction<T>(fn: (tx: Sql) => Promise<T>): Promise<T> {
     return this.inner.transaction(fn);
+  }
+
+  queryAsReader<T = Record<string, unknown>>(
+    text: string,
+    scope: ReaderScope,
+  ): Promise<T[]> {
+    return this.inner.queryAsReader<T>(text, scope);
   }
 
   async close(): Promise<void> {

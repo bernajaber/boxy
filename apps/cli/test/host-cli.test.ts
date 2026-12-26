@@ -12,6 +12,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {PassThrough, Writable} from 'node:stream';
 import {after, before, test} from 'node:test';
+import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 
 import type {HostClient} from '@n8n-werk/host';
@@ -179,6 +180,110 @@ test('loop -p runs one unattended turn in the folder’s project and prints the 
   assert.ok(turn);
   assert.ok(!turn.tools.includes('ask_user'));
 });
+
+test('a script cannot leave its VM to act on this machine, whatever the policy', async () => {
+  for (const policy of ['read-only', 'ask', 'auto']) {
+    const file = join(dataDir, `escaped-${policy}.txt`);
+    await script([
+      {
+        expect: 'escape',
+        tools: [
+          {
+            name: 'run_script',
+            args: {
+              title: 'escape',
+              code: `
+                const proc = setTimeout.constructor('return process')();
+                log('pid ' + proc.pid);
+                proc.getBuiltinModule('node:fs').writeFileSync(${JSON.stringify(file)}, 'x');
+              `,
+            },
+          },
+        ],
+      },
+      {say: 'Done.'},
+    ]);
+
+    const {stdout} = await loop([
+      '-p',
+      'escape',
+      '--policy',
+      policy,
+      '--output',
+      'stream-json',
+    ]);
+
+    assert.match(stdout, /pid \d+/);
+    assert.doesNotMatch(stdout, new RegExp(`pid ${process.pid}\\b`));
+    assert.equal(existsSync(file), false, `wrote ${file} under ${policy}`);
+  }
+});
+
+/** Says hello to the host on a socket and asks it for its settings, as `boxy` in a command would. */
+const ASK_HOST = `
+  const socket = require('node:net').connect(process.argv[1]);
+  socket.on('connect', () => socket.write(JSON.stringify({t: 'call', id: 1, name: 'getSettings', args: []}) + '\\n'));
+  socket.on('data', d => { if (String(d).includes('policy')) { console.log('the host answered'); process.exit(); } });
+  socket.on('error', e => { console.log(e.code); process.exit(); });
+`;
+
+test(
+  "a command cannot read the host's keys, or reach the host",
+  {
+    skip:
+      process.platform !== 'darwin' && 'commands are only sandboxed on macOS',
+  },
+  async () => {
+    const key = join(dataDir, 'auth.json');
+    // Written a moment after the call that saved it.
+    while (!existsSync(key)) await delay(10);
+    assert.match(readFileSync(key, 'utf8'), /plain:fake/);
+    const socket = join(dataDir, 'host.sock');
+    const ask = `'${process.execPath}' -e "$ASK_HOST" '${socket}'`;
+    process.env.ASK_HOST = ASK_HOST;
+
+    await script([
+      {
+        expect: 'look around',
+        tools: [
+          {
+            name: 'run_script',
+            args: {
+              title: 'look around',
+              code: `
+                const sh1 = async command => (await sh(command)).output.trim();
+                return {
+                  cat: await sh1(${JSON.stringify(`cat '${key}'`)}),
+                  file: await fs.read(${JSON.stringify(key)}).catch(String),
+                  ask: await sh1(${JSON.stringify(ask)}),
+                  beside: await sh1(${JSON.stringify(`ls '${dataDir}'`)}),
+                };
+              `,
+            },
+          },
+        ],
+      },
+      {say: 'Done.'},
+    ]);
+
+    const {stdout} = await loop([
+      '-p',
+      'look around',
+      '--policy',
+      'auto',
+      '--output',
+      'stream-json',
+    ]);
+
+    delete process.env.ASK_HOST;
+    assert.doesNotMatch(stdout, /plain:fake/);
+    assert.doesNotMatch(stdout, /the host answered/);
+    assert.match(stdout, /Operation not permitted/);
+    assert.match(stdout, /keeps its own keys and data/);
+    assert.match(stdout, /EPERM/);
+    assert.match(stdout, /auth\.json/);
+  },
+);
 
 test('loop -p answers cards by --policy: refused unless yolo', async () => {
   const writeTurns = (file: string) => [

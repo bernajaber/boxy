@@ -24,9 +24,11 @@ import {tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
+import {machineEnv} from '@n8n-werk/sandbox';
+
 import {osPlatform} from '../../platform';
 import {ServerSql} from './server-sql';
-import type {Sql, SqlValue} from './sql';
+import type {ReaderScope, Sql, SqlValue} from './sql';
 
 /**
  * Env var pointing at an already-running local Postgres cluster (e.g. started by `apps/desktop/scripts/dev.mjs` so
@@ -47,8 +49,16 @@ export function localPgUrl(
   );
 }
 
+/** Postgres runs as long as the app, and any process of the user can read its environment, so no keys go in there. */
+const postgresEnv = () => machineEnv(process.env, {LC_MESSAGES: 'C'});
+
 const PG_USER = 'postgres';
-const PG_PASSWORD = 'loop-local-pg';
+/**
+ * The fixed password Windows still uses. macOS and Linux replace it with a per-start random one through single-user
+ * mode, which Windows cannot run under an elevated token without a restricted-token launcher (not in place yet), so
+ * on Windows the local database is not yet protected against a same-user process. See docs/windows-plan.md.
+ */
+const WINDOWS_PG_PASSWORD = 'loop-local-pg';
 
 /** Stable Postgres schema name for a directory, so profiles stay isolated on a shared local Postgres cluster. */
 export function localPgSchema(dir: string): string {
@@ -458,7 +468,9 @@ export async function clearStalePid(
 
   try {
     const lines = readFileSync(pidFile, 'utf8').split(/\r?\n/);
-    const pid = Number(lines[0]?.trim());
+    // Single-user mode (`postgres --single`) records a negative pid; take the magnitude so a live single-user
+    // backend counts as alive and is handled like any live owner below, rather than having its lock unlinked.
+    const pid = Math.abs(Number(lines[0]?.trim()));
     const recordedDir = lines[1]?.trim();
 
     if (!isProcessAlive(pid)) {
@@ -545,6 +557,71 @@ export async function clearStalePid(
 }
 
 /**
+ * Resets the bundled superuser's password on an already-initialised cluster, using single-user mode: it opens the
+ * data directory directly, with no listener and no password, so it replaces whatever password is on disk (including
+ * the fixed `loop-local-pg` that builds before 0.1.97 baked in). macOS and Linux call it at every start with a fresh
+ * random password kept only in memory, so nothing a same-user process can read - the source, the data folder, the
+ * environment, the process arguments, the logs - lets it log in to the local database. The password is hex, so the
+ * SQL literal needs no escaping.
+ *
+ * It also parks `loop_memory_reader` at `nologin` with no password: an older cluster may have left it able to log in
+ * with a password derived from the former superuser password, and `openReaders()` re-enables it with a fresh one the
+ * moment a memory query needs it.
+ */
+async function resetSuperuserPassword(
+  postgresBin: string,
+  databaseDir: string,
+  password: string,
+  permissionIds: {uid: number; gid: number} | undefined,
+): Promise<void> {
+  await ensureBinaryExecutable(postgresBin);
+
+  await new Promise<void>((resolveReset, rejectReset) => {
+    const child = spawn(
+      postgresBin,
+      ['--single', '-D', databaseDir, '-c', 'exit_on_error=on', PG_USER],
+      {
+        ...permissionIds,
+        windowsHide: true,
+        stdio: ['pipe', 'ignore', 'pipe'],
+        env: postgresEnv(),
+      },
+    );
+
+    // No exit-cleanup registration: single-user mode exits on its own when the parent closes its stdin pipe (which
+    // the OS does on parent exit), and `clearStalePid` recovers a genuinely orphaned one on the next start.
+    let stderrOutput = '';
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderrOutput += chunk.toString('utf8');
+    });
+
+    child.once('error', rejectReset);
+    child.once('close', (code, signal) => {
+      if (code === 0) {
+        resolveReset();
+
+        return;
+      }
+
+      // Keep the generated password out of the error (single-user echoes the failing statement).
+      const detail = stderrOutput.split(password).join('***').trim();
+
+      rejectReset(
+        new Error(
+          `password reset failed (code: ${code ?? 'null'}, signal: ${signal ?? 'null'}): ${detail}`,
+        ),
+      );
+    });
+
+    child.stdin?.end(
+      `alter role "${PG_USER}" password '${password}';\n` +
+        "do $$ begin if exists (select 1 from pg_roles where rolname = 'loop_memory_reader') " +
+        'then alter role loop_memory_reader nologin password null; end if; end $$;\n',
+    );
+  });
+}
+
+/**
  * Starts (initialising if needed) an embedded native Postgres cluster in `pgDir` on a free localhost port.
  * Returns the connection URL and a `stop()` function that shuts the cluster down cleanly.
  */
@@ -569,7 +646,7 @@ export async function startEmbeddedPostgres(options: {
       const child = spawn(bins.pg_ctl, args, {
         windowsHide: true,
         stdio: 'ignore',
-        env: {...process.env, LC_MESSAGES: 'C'},
+        env: postgresEnv(),
       });
 
       child.once('error', rejectCtl);
@@ -660,7 +737,23 @@ export async function startEmbeddedPostgres(options: {
   await ensurePostgresSymlinks(bins.postgres);
   const permissionIds = resolvePosixRootDropIds();
 
-  if (!existsSync(join(databaseDir, 'PG_VERSION'))) {
+  const freshCluster = !existsSync(join(databaseDir, 'PG_VERSION'));
+
+  // On macOS and Linux the cluster's password is random and lives only in memory, so nothing a same-user process can
+  // read lets it log in: a new cluster is initialised with a throwaway password and an existing one is opened as it
+  // is, then single-user mode (below) sets the real password before any listener starts, so the real password never
+  // lands on disk. Windows keeps the former fixed password for now: `postgres --single` refuses to run under the
+  // elevated token CI and some installs use, and dropping that token needs a restricted-token launcher that is not in
+  // place yet. See docs/windows-plan.md.
+  const password = isWin
+    ? WINDOWS_PG_PASSWORD
+    : randomBytes(24).toString('hex');
+
+  const initPassword = isWin
+    ? WINDOWS_PG_PASSWORD
+    : randomBytes(24).toString('hex');
+
+  if (freshCluster) {
     await runPg('initialise', async () => {
       await ensureBinaryExecutable(bins.initdb);
       await ensureBinaryExecutable(bins.postgres);
@@ -670,7 +763,7 @@ export async function startEmbeddedPostgres(options: {
         `n8n-werk-pg-pw-${randomBytes(6).toString('hex')}`,
       );
 
-      await writeFile(passwordFile, `${PG_PASSWORD}\n`, {mode: 0o600});
+      await writeFile(passwordFile, `${initPassword}\n`, {mode: 0o600});
 
       try {
         if (permissionIds) {
@@ -695,7 +788,7 @@ export async function startEmbeddedPostgres(options: {
             {
               ...permissionIds,
               windowsHide: true,
-              env: {...process.env, LC_MESSAGES: 'C'},
+              env: postgresEnv(),
             },
           );
 
@@ -731,7 +824,21 @@ export async function startEmbeddedPostgres(options: {
     });
   }
 
-  const url = `postgres://${PG_USER}:${PG_PASSWORD}@127.0.0.1:${port}/postgres`;
+  // On macOS and Linux, set the real in-memory password through single-user mode: for a fresh cluster initdb only
+  // ever saw the throwaway, and for an existing one this replaces whatever is on disk (including the former fixed
+  // password). Windows keeps what initdb wrote (see above).
+  if (!isWin) {
+    await runPg('secure', () =>
+      resetSuperuserPassword(
+        bins.postgres,
+        databaseDir,
+        password,
+        permissionIds,
+      ),
+    );
+  }
+
+  const url = `postgres://${PG_USER}:${password}@127.0.0.1:${port}/postgres`;
 
   // On Windows, spawn via `pg_ctl.exe` instead of direct `postgres.exe`: `pg_ctl.exe` automatically drops
   // elevated Administrator tokens via CreateRestrictedToken (just like `initdb.exe`), hides the console window,
@@ -812,7 +919,7 @@ export async function startEmbeddedPostgres(options: {
         ['-D', databaseDir, '-p', String(port), ...postgresFlags],
         {
           ...permissionIds,
-          env: {...process.env, LC_MESSAGES: 'C'},
+          env: postgresEnv(),
         },
       );
 
@@ -911,6 +1018,13 @@ class EmbeddedPostgresSql implements Sql {
 
   transaction<T>(fn: (tx: Sql) => Promise<T>): Promise<T> {
     return this.inner.transaction(fn);
+  }
+
+  queryAsReader<T = Record<string, unknown>>(
+    text: string,
+    scope: ReaderScope,
+  ): Promise<T[]> {
+    return this.inner.queryAsReader<T>(text, scope);
   }
 
   async close(): Promise<void> {

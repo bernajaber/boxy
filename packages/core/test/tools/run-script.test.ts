@@ -2752,7 +2752,7 @@ test('bg.wait(jobId) returns immediately when already steered, and bg.wait(unkno
     );
 
     assert.equal(missing.ok, false);
-    assert.match(missing.output, /app restart or settings change/);
+    assert.match(missing.output, /before an app restart/);
   } finally {
     jobs.stopAll();
     rmSync(dir, {recursive: true, force: true});

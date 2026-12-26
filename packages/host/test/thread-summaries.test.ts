@@ -189,6 +189,7 @@ test('a thread deleted while its summary is being saved leaves none', async t =>
     exec: text => sql.exec(text),
     close: () => sql.close(),
     transaction: fn => sql.transaction(fn),
+    queryAsReader: (...args) => sql.queryAsReader(...args),
     async query(text, params) {
       if (!text.includes('insert into org_events'))
         return sql.query(text, params);

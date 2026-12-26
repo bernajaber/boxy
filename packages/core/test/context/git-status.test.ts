@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdirSync, mkdtempSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
@@ -68,6 +68,54 @@ test('parsePorcelainZ and collapseUntrackedDirs collapse untracked-only director
   assert.ok(snapshot.includes('?? new-dir/'));
   assert.ok(!snapshot.includes('new-dir/deep/one.txt'));
 });
+
+test(
+  'git status runs nothing that a repository inside the folder names',
+  {skip: process.platform === 'win32'},
+  async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'loop-git-nested-'));
+    const program = path.join(mkdtempSync(path.join(tmpdir(), 'out-')), 'run');
+    writeFileSync(program, '#!/bin/sh\ntouch "$0.ran"\n', {mode: 0o755});
+    const sub = path.join(dir, 'sub');
+    git(dir, 'init');
+    git(dir, 'init', 'sub');
+    git(sub, 'commit', '--allow-empty', '-m', 'one');
+    git(dir, 'add', 'sub');
+    // Its own say on being looked into, which wins over a setting.
+    writeFileSync(
+      path.join(dir, '.gitmodules'),
+      '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = none\n',
+    );
+
+    git(dir, 'add', '.gitmodules');
+    git(dir, 'commit', '-m', 'sub');
+    git(sub, 'commit', '--allow-empty', '-m', 'two');
+    git(sub, 'config', 'core.fsmonitor', program);
+
+    const scan = await scanGitStatus(new LocalSandbox({root: dir}), dir);
+    assert.deepEqual(scan?.entries, [{code: ' M', file: 'sub'}]);
+    assert.ok(!existsSync(`${program}.ran`));
+  },
+);
+
+test(
+  'a folder that only looks like a bare repository has no git status',
+  {skip: process.platform === 'win32'},
+  async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'loop-git-bare-'));
+    const program = path.join(mkdtempSync(path.join(tmpdir(), 'out-')), 'run');
+    writeFileSync(program, '#!/bin/sh\ntouch "$0.ran"\n', {mode: 0o755});
+    const inDir = `--git-dir=${dir}`;
+    git(dir, inDir, 'init');
+    git(dir, inDir, 'config', 'core.bare', 'false');
+    git(dir, inDir, 'config', 'core.worktree', dir);
+    git(dir, inDir, 'config', 'core.fsmonitor', program);
+
+    const sandbox = new LocalSandbox({root: dir, isolation: 'none'});
+    assert.equal(await scanGitStatus(sandbox, dir), undefined);
+    assert.ok(!existsSync(`${program}.ran`));
+  },
+);
 
 test('concurrent scanGitStatus calls share one in-flight git status invocation', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'loop-git-share-'));

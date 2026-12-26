@@ -203,3 +203,46 @@ test('configured shell, env vars, and startup command are applied on spawn', asy
     terminals.shutdown();
   }
 });
+
+test("a terminal keeps the user's own variables, not the address of Boxy's database", async () => {
+  process.env.HOME = mkdtempSync(join(tmpdir(), 'loop-home-'));
+  process.env.TERMTEST_API_KEY = 'mine';
+  process.env.N8N_WERK_LOCAL_PG_URL = 'postgres://not-real';
+  let out = '';
+  const terminals = new Terminals(
+    {
+      onData: (_id, data) => void (out += data),
+      onExit: () => undefined,
+    },
+    () =>
+      process.platform === 'win32'
+        ? {
+            shell: 'powershell.exe',
+            args: '-NoProfile',
+            startupCommand:
+              'Write-Output "has:${env:TERMTEST_API_KEY}:${env:N8N_WERK_LOCAL_PG_URL}:"',
+            env: [],
+          }
+        : {
+            shell: '/bin/sh',
+            args: '',
+            startupCommand:
+              'echo "has:$TERMTEST_API_KEY:$N8N_WERK_LOCAL_PG_URL:"',
+            env: [],
+          },
+  );
+
+  const id = terminals.start(mkdtempSync(join(tmpdir(), 'loop-term-')));
+  terminals.resize(id, 80, 24);
+
+  try {
+    const deadline = Date.now() + 10_000;
+    while (!out.includes('has:mine:') && Date.now() < deadline)
+      await new Promise(r => setTimeout(r, 50));
+    assert.match(out, /has:mine::/);
+  } finally {
+    terminals.shutdown();
+    delete process.env.TERMTEST_API_KEY;
+    delete process.env.N8N_WERK_LOCAL_PG_URL;
+  }
+});

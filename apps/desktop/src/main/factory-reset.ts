@@ -1,4 +1,3 @@
-import {execFile} from 'node:child_process';
 import {
   existsSync,
   lstatSync,
@@ -13,13 +12,10 @@ import {
 import {rm} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {basename, dirname, join, relative, resolve, sep} from 'node:path';
-import {promisify} from 'node:util';
 
-import {tryLockDataDir} from '@n8n-werk/host/desktop';
+import {localRepos, tryLockDataDir} from '@n8n-werk/host/desktop';
 import {APP_DATA_DIR} from '@n8n-werk/protocol/constants';
 import type {FactoryResetWorktree} from '@n8n-werk/protocol/host-api/ipc';
-
-const run = promisify(execFile);
 
 /** Asks the next launch to wipe the data folder it's in. Removed last, so a wipe cut short starts again. */
 const MARKER = 'factory-reset-pending';
@@ -71,21 +67,21 @@ export async function worktreesAtRisk(
   const worker = async () => {
     for (let path = queue.pop(); path; path = queue.pop()) {
       try {
-        const {stdout} = await run(
-          'git',
-          ['-C', path, 'status', '--porcelain', '--branch'],
-          {timeout: 15_000, maxBuffer: 64 * 1024 * 1024, windowsHide: true},
-        );
+        const status = ['status', '--porcelain', '--branch'];
+        const out = await localRepos.git(path, status);
+        const [head = '', ...files] = out.trimEnd().split('\n');
+        // What's unsaved inside a repository in there isn't known.
+        const unknown =
+          files.length === 0 && (await localRepos.hasNestedRepository(path));
 
-        const [head = '', ...files] = stdout.trimEnd().split('\n');
-        if (files.length === 0) continue;
+        if (files.length === 0 && !unknown) continue;
         const branch = head
           .replace(/^## (No commits yet on )?/, '')
           .replace(/\.\.\..*$/, '');
 
         found.push({
           name: `${basename(path)}/${branch}`,
-          files: files.length,
+          files: unknown ? null : files.length,
         });
       } catch {
         found.push({name: basename(path), files: null});

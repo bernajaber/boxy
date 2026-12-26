@@ -16,6 +16,7 @@ import {
 import type {ModelMessage, ToolResultPart} from 'ai';
 
 import type {Jobs} from '../../execution/jobs.ts';
+import {ScriptProcess} from '../../execution/script-process.ts';
 import {
   DEFAULT_IMAGE_BYTES,
   DEFAULT_MAX_IMAGES,
@@ -194,6 +195,9 @@ export class Session {
    * continues from observations, as one over the window does.
    */
   private overflowed = false;
+  private readonly scripts: ScriptProcess;
+  private loadingTools: Promise<string> | undefined;
+  private disposed = false;
   /** What the running turn's message was for, so its cards can expire when nobody is there to answer them. */
   private turnIntent: MessageIntent | undefined;
   /** The running step's tool results before they join `messages`, so context-window notes include them live. */
@@ -210,6 +214,7 @@ export class Session {
     this.learnedLimits = opts.learnedLimits ?? new Map();
 
     this.opts = {policy: 'ask', maxSteps: 200, ...opts};
+    this.scripts = opts.scripts ?? new ScriptProcess();
     this.historyTool = historyTool(() => this.messages, opts.loadThreadHistory);
 
     this.tools = commandTools(opts.tools ?? builtinTools, Boolean(this.jobs));
@@ -273,6 +278,22 @@ export class Session {
       approvals: this.approvals,
       tools: () => this.tools,
       jobs: () => this.jobs,
+      scripts: this.scripts,
+      current: async () => {
+        let session = this as Session;
+        let last: Session;
+
+        // Again when another took its place while it loaded its tools.
+        do {
+          last = session;
+          session = (await this.opts.current?.()) ?? this;
+          // A turn keeps the tools it has.
+          if (!session.running || !session.systemPrompt)
+            await session.loadTools();
+        } while (session.disposed && session !== last);
+
+        return session.runner;
+      },
       history: () => this.historyAccess(),
       steered: () => this.steers.length > 0,
       emit,
@@ -428,10 +449,12 @@ export class Session {
     await this.memory.observing;
   }
 
-  /** Stops listening to tool providers. The session can still run; it just won't hear about changes. */
+  /** Stops listening to tool providers, and ends the scripts unless the host keeps them. */
   dispose(): void {
+    this.disposed = true;
     this.unwatch?.();
     this.unwatch = undefined;
+    if (!this.opts.scripts) this.scripts.dispose();
     this.memory.dispose();
   }
 
@@ -1316,12 +1339,20 @@ export class Session {
    * Loads the extra tools and builds the system prompt on the first turn and after `reloadTools`; otherwise the turn
    * keeps the ones it has. Returns the system prompt.
    */
-  private async loadTools(): Promise<string> {
+  private loadTools(): Promise<string> {
+    // A turn and a script left running can both need them.
+    return (this.loadingTools ??= this.readTools().finally(
+      () => (this.loadingTools = undefined),
+    ));
+  }
+
+  private async readTools(): Promise<string> {
     if (this.systemPrompt && !this.toolsStale) return this.systemPrompt;
     this.toolsStale = false;
     this.unwatch?.();
     this.extra = await (this.opts.loadTools?.() ?? NO_PROVIDER);
-    this.unwatch = this.extra.onChange?.(() => this.reloadTools());
+    if (!this.disposed)
+      this.unwatch = this.extra.onChange?.(() => this.reloadTools());
     this.tools = assembleTools(
       this.extra,
       commandTools(this.opts.tools ?? builtinTools, Boolean(this.jobs)),

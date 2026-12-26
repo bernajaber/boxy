@@ -15,6 +15,7 @@ import type {
   SearchOptions,
 } from '@n8n-werk/protocol/host-api/inputs';
 import {fileView} from '@n8n-werk/protocol/host-api/preview';
+import {commandEnv} from '@n8n-werk/sandbox';
 
 import type {AppContext} from '../app-context';
 import {locateFile} from '../locate-file';
@@ -316,6 +317,14 @@ function gitIgnored(dir: string, names: string[]): Promise<Set<string>> {
       }
     };
 
+    // The folder may be in a repository that an agent made, whose config names a program here.
+    const checkIgnore = [
+      '-c',
+      'core.fsmonitor=false',
+      'check-ignore',
+      '--stdin',
+    ];
+
     const wsl = process.platform === 'win32' ? parseWslUncPath(dir) : null;
     const git = spawn(
       wsl ? 'wsl.exe' : 'git',
@@ -327,14 +336,15 @@ function gitIgnored(dir: string, names: string[]): Promise<Set<string>> {
             'git',
             '-C',
             wsl.linuxPath,
-            'check-ignore',
-            '--stdin',
+            ...checkIgnore,
           ]
-        : ['check-ignore', '--stdin'],
+        : checkIgnore,
       {
         ...(wsl ? {} : {cwd: dir}),
         stdio: ['pipe', 'pipe', 'ignore'],
         windowsHide: true,
+        // The checkout's git config can run a program; keep Boxy's secrets out of its environment.
+        env: commandEnv(process.env),
       },
     );
 

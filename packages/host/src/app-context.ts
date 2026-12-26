@@ -92,6 +92,7 @@ import {
 import type {SkillWatch} from './memory/skill-watch';
 import {modelPrice} from './model-price';
 import type {ModManager} from './mods/mod-manager';
+import {privatePaths} from './private-paths';
 import {resolveRuntime} from './runtime';
 import {threadEffort} from './runtime';
 import {ScriptRunner} from './scripts/script-runner';
@@ -1358,7 +1359,7 @@ export class AppContext {
   stopTurn(threadId: string | null): void {
     this.stops.get(threadId)?.abort();
     this.stops.delete(threadId);
-    if (threadId) this.threads.liveSession(threadId)?.cancel();
+    if (threadId) this.threads.cancel(threadId);
   }
 
   /** The turn runs now, or couldn't start: then no end of it sets off a git change that waited for it. */
@@ -1594,7 +1595,12 @@ export class AppContext {
       this.settings,
       this.store,
       this.catalog,
-      request => this.env.sandboxes({...request, toolOutputFiles}),
+      request =>
+        this.env.sandboxes({
+          ...request,
+          toolOutputFiles,
+          privatePaths: privatePaths(this.env.dataDir),
+        }),
       projectId,
       threadId,
       this.cloud,

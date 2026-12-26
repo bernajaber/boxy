@@ -46,9 +46,11 @@ const DETACHES = /\bnohup\b|&\s*(?:$|;|disown)|\bsetsid\b/m;
 
 /** Told to the model when a sandboxed command failed and its output looks like the sandbox refused it. */
 const DENIED_HINT =
-  '[The sandbox may have blocked this: commands can only write inside the workspace and temp folders. ' +
-  'If the command needs to write elsewhere (a CLI writing its logs, config or sign-in under your home folder), ' +
-  'run it again with outside_sandbox: true and a justification.]';
+  '[The sandbox may have blocked this: commands can only write inside the workspace and temp folders, and never to ' +
+  "git's config, hooks and worktree list (make a branch from a remote one with --no-track), nor on Linux to anything " +
+  "in .git. They can't reach Boxy's own keys, database and running app (as the boxy command does) either. If the " +
+  'command needs to write elsewhere (a CLI writing its logs, config or sign-in under your home folder) or to change ' +
+  'those, run it again with outside_sandbox: true and a justification.]';
 
 /** For every tool that runs commands: a change made in the shell skips the diff the user reviews. */
 export const NO_SHELL_EDITS =
@@ -166,6 +168,9 @@ export function runCommandTool({
           kind: 'exec',
           command,
           ...(summary && {summary}),
+          // Unasked under these policies means it was judged to only read; "auto" lets it write to the workspace.
+          ...(decision === 'allow' &&
+            (policy === 'read-only' || policy === 'ask') && {readOnly: true}),
         },
         ...(decision === 'deny' && {refusal: execRefusal(command)}),
       };
@@ -186,6 +191,8 @@ export function runCommandTool({
         (outside_sandbox || promoted) && sandbox.canEscalate,
       );
 
+      const readOnly = approved?.kind === 'exec' && approved.readOnly;
+
       const hint =
         DETACHES.test(command) && jobs
           ? `\n${scriptMode ? SCRIPT_DETACH_HINT : DETACH_HINT}`
@@ -197,6 +204,7 @@ export function runCommandTool({
           command,
           cwd,
           unsandboxed,
+          readOnly,
           background: Boolean(runInBackground),
           scriptMode,
           onOutput,
@@ -327,6 +335,7 @@ export function runCommandTool({
         signal,
         onChunk,
         ...(unsandboxed && {unsandboxed}),
+        ...(readOnly && {readOnly}),
       });
 
       const status = r.timedOut ? 'timed out' : `exit code ${r.exitCode}`;

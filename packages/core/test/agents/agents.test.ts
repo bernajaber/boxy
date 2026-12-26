@@ -36,6 +36,7 @@ import {
 import {
   callChunks,
   callsStep,
+  gone,
   tempSandbox,
   textChunks,
   textStep,
@@ -1745,3 +1746,32 @@ test('a finished subagent reports the model and effort it actually ran on, throu
 
   assert.deepEqual(finished, [{modelName: 'Chosen Model', effort: 'high'}]);
 });
+
+test(
+  'a subagent takes its script process with it when it ends',
+  {timeout: 30_000},
+  async () => {
+    const {dir, session} = setup(
+      [
+        spawn('call-1', {description: 'Keep state', task: 'Keep state'}),
+        callsStep([
+          'run_script',
+          {
+            title: 'keep',
+            code: `state.kept = true;
+await fs.write('pid.txt', String(setTimeout.constructor('return process')().pid));`,
+          },
+          'sub-1',
+        ]),
+        textStep('Kept.'),
+        textStep('Done.'),
+      ],
+      undefined,
+      undefined,
+      {fullAgents: true, policy: 'yolo', scriptMode: true},
+    );
+
+    await session.handle({type: 'session.message', text: 'go'});
+    await gone(Number(readFileSync(path.join(dir, 'pid.txt'), 'utf8')));
+  },
+);

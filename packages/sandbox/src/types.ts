@@ -4,6 +4,8 @@ export type {
   ExecOptions,
   ExecResult,
   FileStat,
+  IsolatedProgram,
+  IsolatedProgramEvents,
   Location,
   Mount,
   Platform,
@@ -29,6 +31,11 @@ export interface LocalSandboxOptions {
   maxOutputBytes?: number;
   /** Extra folders mounted read-only inside the Linux sandbox (e.g. learned skill directories). */
   readOnly?: readonly string[];
+  /**
+   * What neither commands nor file tools may reach, wherever the project is: the app's own keys, database and socket.
+   * Each is how a path starts, since copies and half-written files have longer names.
+   */
+  privatePaths?: readonly string[];
   /** Saved outputs and job logs belonging to this thread, shared across its Bubblewrap sessions. */
   toolOutputFiles?: Set<string>;
 }

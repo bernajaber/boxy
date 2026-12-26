@@ -1,7 +1,8 @@
-import {existsSync, readFileSync, realpathSync, statSync} from 'node:fs';
+import {existsSync, readFileSync, realpathSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 
+import {worktreeMetadata} from './bubblewrap.ts';
 import type {Mount} from './types.ts';
 
 export const SEATBELT_BIN = '/usr/bin/sandbox-exec';
@@ -10,15 +11,59 @@ export function seatbeltAvailable(): boolean {
   return process.platform === 'darwin' && existsSync(SEATBELT_BIN);
 }
 
-/** Arguments for `sandbox-exec` that run `shell -c command` under a write-limited profile. */
+/**
+ * Arguments for `sandbox-exec` that run `shell -c command` under a write-limited profile. `readOnly` leaves only the
+ * temp folders writable, and not the parts of them that are in a mount.
+ */
 export function seatbeltArgs(
   shell: string,
   command: string,
   mounts: readonly Mount[],
   network: NetworkMode,
+  readOnly = false,
+  privatePaths: readonly string[] = [],
 ): string[] {
-  return ['-p', seatbeltProfile(mounts, network), shell, '-c', command];
+  return [
+    '-p',
+    [
+      seatbeltProfile(mounts, network, readOnly),
+      ...privateRules(privatePaths),
+    ].join('\n'),
+    shell,
+    '-c',
+    command,
+  ];
 }
+
+/**
+ * A profile for running only the Node (or Electron) program at `node`. Unlike the profile for commands, it denies
+ * whatever it doesn't allow: the program may read itself, its libraries and what the system's own `system.sb` lists.
+ */
+export function isolatedProfile(node: string): string {
+  const app = /^.*?\.app(?=\/)/.exec(node)?.[0];
+  // Where package managers keep the libraries a Node of theirs loads.
+  const libraries = [
+    '/opt/homebrew/opt',
+    '/opt/homebrew/Cellar',
+    '/usr/local/opt',
+    '/usr/local/Cellar',
+    '/opt/local/lib',
+    '/nix/store',
+  ];
+
+  return [
+    '(version 1)',
+    '(deny default)',
+    '(import "system.sb")',
+    '(allow sysctl-read)',
+    `(allow process-exec (literal ${quote(node)}))`,
+    `(allow file-read-metadata (path-ancestors ${quote(node)}))`,
+    `(allow file-read* ${[app ?? node, ...libraries].map(p => `(subpath ${quote(p)})`).join(' ')})`,
+  ].join('\n');
+}
+
+const quote = (s: string) =>
+  `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 
 export type NetworkMode = 'off' | 'git' | 'full';
 
@@ -42,36 +87,6 @@ function networkRules(network: NetworkMode): string[] {
   return rules;
 }
 
-/**
- * Git directories a mount keeps outside itself. In a worktree (or a checkout made with
- * --separate-git-dir), `.git` is a file pointing at the real git dir, and a worktree's git dir
- * names the shared repository dir in `commondir`. Commits write to both, so without them git
- * can't even take `index.lock`. A regular checkout returns nothing: its `.git/` is in the mount.
- */
-export function externalGitDirs(mountPath: string): string[] {
-  const dotGit = path.join(mountPath, '.git');
-
-  try {
-    if (!statSync(dotGit).isFile()) return [];
-    const match = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, 'utf8'));
-    if (!match) return [];
-    const gitDir = realpathSync(path.resolve(mountPath, match[1]!));
-    const dirs = [gitDir];
-    const commondirFile = path.join(gitDir, 'commondir');
-
-    if (existsSync(commondirFile)) {
-      const common = readFileSync(commondirFile, 'utf8').trim();
-      if (common) dirs.push(realpathSync(path.resolve(gitDir, common)));
-    }
-
-    return dirs.filter(
-      d => d !== mountPath && !d.startsWith(mountPath + path.sep),
-    );
-  } catch {
-    return [];
-  }
-}
-
 export function resolveRealPath(p: string): string {
   const abs = path.resolve(p);
   let existing = abs;
@@ -89,12 +104,85 @@ export function resolveRealPath(p: string): string {
   }
 }
 
+/** The folder that a `.git` file names, as a submodule's does: it can be in another folder of the project. */
+function namedGitFolder(dotGit: string): string | undefined {
+  try {
+    const name = /^gitdir: (.+)$/m.exec(readFileSync(dotGit, 'utf8'))?.[1];
+
+    return name && resolveRealPath(path.resolve(path.dirname(dotGit), name));
+  } catch {
+    // A folder, or nothing at all.
+    return undefined;
+  }
+}
+
+/**
+ * Keeps commands from choosing what git runs in a folder. The app and the user run git there without the sandbox, and
+ * git starts the programs that its `config` and `hooks` name. `commondir` names the folder that both are read from, and
+ * `gitdir` where a worktree is. A lock file becomes the config when the app changes a setting.
+ */
+function gitRules(folder: string): string[] {
+  const dotGit = path.join(folder, '.git');
+  const dir = worktreeMetadata(folder) ?? namedGitFolder(dotGit) ?? dotGit;
+  const worktrees = `^${dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/worktrees`;
+
+  const fixed = [
+    dotGit,
+    ...[
+      'config',
+      'config.lock',
+      'config.worktree',
+      'config.worktree.lock',
+      'commondir',
+    ].map(name => path.join(dir, name)),
+  ];
+
+  return [
+    `(deny file-write* ${literals(fixed)})`,
+    `(deny file-write* (subpath ${quote(path.join(dir, 'hooks'))}))`,
+    `(deny file-write* (regex ${quote(`${worktrees}(/[^/]+(/(commondir|gitdir|config\\.worktree(\\.lock)?))?)?$`)}))`,
+    `(deny file-write-unlink ${literals(above(fixed))})`,
+  ];
+}
+
+/** The folders above these paths: moving one away would take what is in it out of reach of a rule about its path. */
+function above(paths: readonly string[]): string[] {
+  const dirs = new Set<string>();
+  for (const p of paths)
+    for (let d = path.dirname(p); d !== path.dirname(d); d = path.dirname(d))
+      dirs.add(d);
+
+  return [...dirs];
+}
+
+const literals = (paths: readonly string[]) =>
+  paths.map(p => `(literal ${quote(p)})`).join(' ');
+
+/** Closes what starts with one of these paths, to be read, changed, or connected to when it's a socket. */
+export function privateRules(privatePaths: readonly string[]): string[] {
+  if (!privatePaths.length) return [];
+  const real = privatePaths.map(resolveRealPath);
+  const starts = real.map(p => `(prefix ${quote(p)})`).join(' ');
+
+  return [
+    `(deny file-read-data file-write* network-outbound ${starts})`,
+    `(deny file-write-unlink ${literals(above(real))})`,
+  ];
+}
+
 function seatbeltProfile(
   mounts: readonly Mount[],
   network: NetworkMode,
+  readOnly: boolean,
 ): string {
+  // Commits in a linked worktree write to its repository's `.git`, outside the mount.
+  const workspace = mounts.flatMap(m => [
+    m.path,
+    worktreeMetadata(m.path) ?? m.path,
+  ]);
+
   const writable = new Set<string>([
-    ...mounts.flatMap(m => [m.path, ...externalGitDirs(m.path)]),
+    ...(readOnly ? [] : workspace),
     realpathSync(tmpdir()),
     '/private/tmp',
     '/private/var/folders',
@@ -103,19 +191,22 @@ function seatbeltProfile(
   const home = process.env.HOME;
 
   // Package managers and build tools write to these caches. Include them even when they don't exist yet on disk so a
-  // tool's first run can create its cache directory instead of failing inside Seatbelt.
-  if (home) {
+  // tool's first run can create its cache directory instead of failing inside Seatbelt. Only caches, so a first run
+  // that has to make the folder around one needs approval: the folders of Cargo, pnpm and Yarn also hold programs and
+  // settings that the user's own shell runs.
+  if (home && !readOnly) {
     const dirs = [
       '.cache',
       '.npm',
       '.pnpm-store',
-      '.local/share/pnpm',
-      'Library/pnpm',
+      '.local/share/pnpm/store',
+      'Library/pnpm/store',
       'Library/Caches',
       'Library/Application Support/turborepo',
-      '.yarn',
+      '.yarn/berry',
       '.bun/install/cache',
-      '.cargo',
+      '.cargo/registry',
+      '.cargo/git',
       '.rustup/tmp',
       '.gradle/caches',
       '.m2/repository',
@@ -123,18 +214,26 @@ function seatbeltProfile(
       '.uv',
     ];
 
-    for (const dir of dirs) writable.add(resolveRealPath(path.join(home, dir)));
+    // Not followed when the folder itself is a link: a command can replace it with one to anywhere.
+    for (const dir of dirs) {
+      const abs = path.join(home, dir);
+      writable.add(
+        path.join(resolveRealPath(path.dirname(abs)), path.basename(abs)),
+      );
+    }
   }
 
-  const quote = (s: string) =>
-    `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  const subpaths = (dirs: Iterable<string>) =>
+    [...dirs].map(p => `(subpath ${quote(p)})`).join(' ');
 
   return [
     '(version 1)',
     '(allow default)',
     '(deny file-write*)',
-    `(allow file-write* ${[...writable].map(p => `(subpath ${quote(p)})`).join(' ')})`,
+    `(allow file-write* ${subpaths(writable)})`,
+    ...(readOnly ? [`(deny file-write* ${subpaths(workspace)})`] : []),
     '(allow file-write* (regex #"^/dev/"))',
+    ...mounts.flatMap(m => gitRules(m.path)),
     ...networkRules(network),
   ].join('\n');
 }

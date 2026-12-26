@@ -49,6 +49,9 @@ export interface ApprovalDecision {
   remember?: PermissionRule[];
 }
 
+/** Cards waiting for an answer, by request id. */
+export type Cards = Map<string, (decision: ApprovalDecision) => void>;
+
 /** Asks about a gated call on a session's behalf, e.g. a subagent's parent. */
 export type AskApproval = (
   gate: Gate,
@@ -79,6 +82,7 @@ interface ApprovalOptions {
   middleware?: Middleware[];
   permissions?: Permissions;
   askApproval?: AskApproval;
+  cards?: Cards;
 }
 
 export interface ApprovalHost {
@@ -145,12 +149,13 @@ function rejection(
  * saved permission rules and finally the user, asked through the client (or through the parent session).
  */
 export class ApprovalFlow {
-  /** Questions waiting for the client, by request id. */
-  private readonly waiting = new Map<string, (d: ApprovalDecision) => void>();
+  private readonly waiting: Cards;
   /** This session's own ask_user cards still waiting, by request id: each closes its card unanswered. */
   private readonly questions = new Map<string, () => void>();
 
-  constructor(private readonly host: ApprovalHost) {}
+  constructor(private readonly host: ApprovalHost) {
+    this.waiting = host.opts.cards ?? new Map();
+  }
 
   /** The active approval policy for this session, used for scheduling decisions. */
   get policy(): ApprovalPolicy {

@@ -48,6 +48,10 @@ export {
 } from './control/capabilities/app/worktree-tool.ts';
 export {estimateContextBreakdown} from './control/loop/estimate.ts';
 export {Jobs} from './execution/jobs.ts';
+export {
+  type ScriptFunction,
+  ScriptProcess,
+} from './execution/script-process.ts';
 export {requestPreamble} from './control/request-context.ts';
 export {
   type AdapterId,
@@ -267,7 +271,7 @@ export {
 export {Session, type SessionOptions} from './control/loop/session.ts';
 export {REVIEW_PROFILE} from './control/review-profile.ts';
 export type {AgentRole} from './intelligence/context/system-prompt.ts';
-export type {AskApproval} from './control/policy/approval-flow.ts';
+export type {AskApproval, Cards} from './control/policy/approval-flow.ts';
 export type {Checkpoint} from './control/loop/types.ts';
 export {
   type ExtraTools,

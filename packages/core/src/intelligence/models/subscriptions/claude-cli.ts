@@ -482,6 +482,11 @@ async function resolveClaudeCliAsync(
 
 const CLAUDE_ENV_DENYLIST = new Set([
   'DATABASE_URL',
+  // Boxy's own database URLs, under the names it reads (ROKURA_* is already dropped by prefix).
+  'N8N_WERK_LOCAL_PG_URL',
+  'N8N_LOOP_LOCAL_PG_URL',
+  'N8N_WERK_DATABASE_URL',
+  'N8N_LOOP_DATABASE_URL',
   'ANTHROPIC_BASE_URL',
   'CLAUDE_CODE_USE_BEDROCK',
   'CLAUDE_CODE_USE_VERTEX',

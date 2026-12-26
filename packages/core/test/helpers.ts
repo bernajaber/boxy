@@ -1,6 +1,7 @@
 import {mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 
 import type {LanguageModelV4StreamPart} from '@ai-sdk/provider';
 import {LocalSandbox} from '@n8n-werk/sandbox';
@@ -77,4 +78,17 @@ export function tempSandbox() {
   const dir = mkdtempSync(path.join(tmpdir(), 'loop-test-'));
 
   return {dir, sandbox: new LocalSandbox({root: dir, isolation: 'none'})};
+}
+
+/** Waits for a process to end. */
+export async function gone(pid: number): Promise<void> {
+  for (const end = Date.now() + 20_000; Date.now() < end; await delay(20)) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return;
+    }
+  }
+
+  throw new Error(`Process ${pid} is still running.`);
 }

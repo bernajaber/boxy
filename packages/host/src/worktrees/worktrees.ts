@@ -981,9 +981,17 @@ export async function removeWorktrees(
 
   if (!options.force) {
     for (const r of repos) {
-      if ((await g.exists(r.path)) && (await g.changedFiles(r.path)).length) {
+      if (!(await g.exists(r.path))) continue;
+
+      if ((await g.changedFiles(r.path)).length) {
         throw new Error(
           `${name(r.repoRoot)}'s worktree has uncommitted changes. Commit them or discard them first.`,
+        );
+      }
+
+      if (await g.hasNestedRepository(r.path)) {
+        throw new Error(
+          `${name(r.repoRoot)}'s worktree has a submodule checked out, and Boxy doesn't look for unsaved work inside one. If there is none, delete the folder ${r.path} first.`,
         );
       }
     }
