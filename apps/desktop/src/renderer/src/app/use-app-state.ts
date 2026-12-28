@@ -880,7 +880,6 @@ export function useAppState(callbacks: Callbacks) {
             errorSource: null,
             spend: null,
             events: [],
-            omittedFinishedTurns: undefined,
             queued: [],
             promptSuggestion: null,
           };
