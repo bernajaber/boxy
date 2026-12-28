@@ -4,21 +4,25 @@ import {
   mkdtempSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {after, before, test} from 'node:test';
+import {setTimeout as delay} from 'node:timers/promises';
 import {pathToFileURL} from 'node:url';
 
 import type {Tool} from '@n8n-werk/core';
 import {previewKey, previewUrl} from '@n8n-werk/protocol/host-api/preview';
 import {LocalSandbox} from '@n8n-werk/sandbox';
+import type {BrowserContext} from 'playwright-core';
 
 import {browserTools} from '../src/browser.ts';
 import {previewHandler, stagedDir} from '../src/canvas/preview.ts';
 import {sandboxBrowser} from '../src/cloud/sandbox-browser.ts';
 import {PlaywrightBrowser} from '../src/node/index.ts';
+import {isPrivateUrl} from '../src/private-paths.ts';
 import {threadAttachmentsDir} from '../src/stores/workspace/thread-files.ts';
 
 const dataDir = realpathSync(mkdtempSync(join(tmpdir(), 'loop-pw-')));
@@ -57,6 +61,7 @@ const home = pathToFileURL(join(site, 'index.html')).href;
 const browser = new PlaywrightBrowser({
   profileDir: join(dataDir, 'cli-browser'),
   headless: true,
+  refuses: url => isPrivateUrl(url, dataDir),
   preview: previewHandler(
     id => threadAttachmentsDir(dataDir, id),
     undefined,
@@ -250,6 +255,87 @@ return await page.eval(() => document.getElementById('q').textContent);`,
   const {ok, output} = result as {ok: boolean; output?: string};
   assert.equal(ok, true, output);
   assert.equal(output, 'loop');
+});
+
+test('a file the browser refuses never loads, for any of its methods', async t => {
+  if (missing) return t.skip(missing);
+  const own = join(dataDir, 'auth.json');
+  writeFileSync(own, 'the-key');
+  symlinkSync(own, join(site, 'link.txt'));
+
+  const page = (name: string, html: string) => {
+    writeFileSync(join(site, name), html);
+
+    return pathToFileURL(join(site, name)).href;
+  };
+
+  const tab = browser.forThread('t5');
+  const leads = {
+    'the file itself': pathToFileURL(own).href,
+    'a link to it': pathToFileURL(join(site, 'link.txt')).href,
+    'a script': page('to.html', `<script>location = '../auth.json'</script>`),
+    'a refresh': page(
+      'refresh.html',
+      `<meta http-equiv="refresh" content="0;url=../auth.json">`,
+    ),
+    'a frame in a process of its own': page(
+      'apart.html',
+      `<iframe src="http://127.0.0.1:1/"></iframe><script>
+        setTimeout(() => (document.querySelector('iframe').src = '../auth.json'), 200);
+      </script>`,
+    ),
+    'another window': page(
+      'window.html',
+      `<script>open('../auth.json')</script>`,
+    ),
+    'a page that keeps swapping a frame': page(
+      'swap.html',
+      `<iframe></iframe><script>
+        const frame = document.querySelector('iframe');
+        let n = 0;
+        setInterval(() => (frame.src = ++n % 2 ? '../auth.json' : 'about:blank'), 5);
+      </script>`,
+    ),
+  };
+
+  for (const [how, url] of Object.entries(leads)) {
+    await tab.open(url).catch(() => undefined);
+    await delay(how.includes('process') ? 500 : 0);
+    const got: string[] = [];
+
+    for (let n = 0; n < (how.includes('swapping') ? 8 : 2); n++)
+      for (const [name, method] of Object.entries(tab)) {
+        const args = {
+          open: ['about:blank'],
+          evaluate: ['document.body.innerText', n % 2],
+          read: [],
+          type: ['text=the-key', '', false],
+          go: ['reload'],
+        }[name] ?? ['text=the-key', 1];
+
+        // Going elsewhere would end the look at this page.
+        if (name === 'open' || name === 'go') continue;
+        const answer = await (method as (...a: unknown[]) => Promise<unknown>)(
+          ...args,
+        ).then(
+          value => JSON.stringify(value),
+          () => '',
+        );
+
+        if (answer?.includes('the-key') || (name === 'waitFor' && answer))
+          got.push(name);
+      }
+
+    assert.deepEqual(got, [], how);
+  }
+
+  const {context} = browser as unknown as {context: Promise<BrowserContext>};
+
+  for (const open of (await context).pages())
+    assert.doesNotMatch(await open.content(), /the-key/, open.url());
+
+  await tab.open(home);
+  assert.match((await tab.read()).text, /Welcome/);
 });
 
 test('inspectPage draws a saved page from its preview files, offline, and captures it', async t => {

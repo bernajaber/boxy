@@ -45,7 +45,7 @@ const DENIED_HINT =
   '[The sandbox may have blocked this: commands can only write inside the workspace and temp folders, and never to ' +
   "git's config, hooks and worktree list (make a branch from a remote one with --no-track), nor on Linux to anything " +
   'in .git. If the command needs to write elsewhere (a CLI writing its logs, config or sign-in under your home folder) ' +
-  'or to change those, run it again with outside_sandbox: true and a justification.]';
+  'or to change those, run it again with outside_sandbox: true and a justification. They cannot reach Boxy own keys, database and running app (as the boxy command does) either.]';
 
 const BASE_DESCRIPTION =
   'Run a shell command and return its combined stdout/stderr and exit code. ' +

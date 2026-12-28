@@ -52,6 +52,7 @@ mock.module('electron', {
     session: {
       fromPartition: () => ({
         setPermissionRequestHandler() {},
+        webRequest: {onBeforeRequest() {}},
         getCacheSize: async () => 0,
       }),
     },

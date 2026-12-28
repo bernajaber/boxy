@@ -25,6 +25,7 @@ export {servePort, type PortClient} from './port-server.ts';
 export {serveHostSocket, type HostSocket} from './host-socket.ts';
 export {hostId} from './host-id.ts';
 export {plainCipher} from './key-cipher.ts';
+export {isPrivateUrl} from './private-paths.ts';
 export {adoptLoginShellPath, appendBundledBinToPath} from './platform.ts';
 export {runningWork} from './threads/running-work.ts';
 export {threadAttachmentsDir} from './stores/workspace/thread-files.ts';

@@ -4,6 +4,7 @@ import {join} from 'node:path';
 import {previewHandler, stagedDir} from '../canvas/preview';
 import {DESKTOP_ONLY, type DesktopShell} from '../env';
 import {osPlatform} from '../platform';
+import {isPrivateUrl} from '../private-paths';
 import {threadAttachmentsDir} from '../stores/workspace/thread-files';
 import {PlaywrightBrowser} from './playwright-browser';
 
@@ -70,6 +71,7 @@ export function nodeShell({
   const browser = new PlaywrightBrowser({
     profileDir: join(dataDir, 'cli-browser'),
     headless: browserHeadless(env),
+    refuses: url => isPrivateUrl(url, dataDir),
     preview: previewHandler(
       id => threadAttachmentsDir(dataDir, id),
       undefined,
