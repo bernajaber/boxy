@@ -420,13 +420,9 @@ export async function createHost({
     refreshGateways();
   }
 
-  // Automatically remove archived threads past the configured archive window along with their blobs and orphaned worktrees.
+  // Frees the worktrees of archived threads, and deletes the threads themselves when the user set a time for that.
   const archivePurger = new ArchivePurger(context, {
-    removeWorktree: (workspaceId, worktreeId) =>
-      handlers.removeWorktree(workspaceId, worktreeId, {
-        threads: 'local',
-        force: true,
-      }),
+    removeWorktree: handlers.removeWorktree,
   });
 
   if (!env.ephemeral) {

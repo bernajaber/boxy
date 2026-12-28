@@ -1,10 +1,22 @@
-import {isAbsolute, join} from 'node:path';
+import {basename, isAbsolute, join} from 'node:path';
 
 import {type GitHost, localGit} from './git-host';
 import {porcelainCounts, porcelainV2Summary, UNMERGED_CODES} from './parse';
 import {byRefs, readLocalBranch, readLocalIntegration} from './ref-cache';
 
 export type Strategy = 'merge' | 'rebase';
+
+export type Operation = Strategy | 'cherry-pick' | 'revert';
+
+/** Why nothing else can start in a checkout. The app has no way to finish a cherry-pick or revert, so it names git's. */
+export function unfinishedMessage(where: string, operation: Operation): string {
+  const way =
+    operation === 'merge' || operation === 'rebase'
+      ? 'Finish or abort it first.'
+      : `Run "git ${operation} --continue" or "git ${operation} --abort" there first.`;
+
+  return `${where} is in the middle of a ${operation}. ${way}`;
+}
 
 /**
  * `git status` listing every untracked file, with git's untracked cache on. Finding untracked files is most of what
@@ -570,9 +582,7 @@ export class Git {
     // Git refuses to start over an unfinished merge, and the abort below would then throw away the user's resolution.
     const unfinished = await this.integrationInProgress(cwd);
     if (unfinished)
-      throw new Error(
-        `This checkout has an unfinished ${unfinished}. Finish or abort it first.`,
-      );
+      throw new Error(unfinishedMessage(basename(cwd), unfinished));
 
     try {
       await this.git(
@@ -636,6 +646,23 @@ export class Git {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Any operation waiting to be finished in a checkout. Wider than `integrationInProgress`, which only names what the app
+   * can finish itself: switching branches, stashing or merging loses the state of all of these. A bisect isn't one, as
+   * its log survives them.
+   */
+  async operationInProgress(cwd: string): Promise<Operation | null> {
+    // A rebase stopped on a conflict can have a CHERRY_PICK_HEAD too, so it comes first.
+    const integration = await this.integrationInProgress(cwd);
+    if (integration) return integration;
+    const has = (ref: string) =>
+      this.ok(cwd, ['rev-parse', '--quiet', '--verify', ref]);
+
+    if (await has('CHERRY_PICK_HEAD')) return 'cherry-pick';
+
+    return (await has('REVERT_HEAD')) ? 'revert' : null;
   }
 
   /**
