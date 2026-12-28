@@ -6,6 +6,7 @@ import type {
   PostPrReviewResult,
   PullRequestChoice,
 } from '@n8n-werk/protocol/host-api/types';
+import {commandEnv} from '@n8n-werk/sandbox';
 
 import {git} from './git';
 
@@ -105,7 +106,7 @@ function runGhPr(
     execFile(
       'gh',
       ['pr', 'view', branch, '--json', fields],
-      {cwd: root, timeout: GH_TIMEOUT_MS},
+      {cwd: root, timeout: GH_TIMEOUT_MS, env: commandEnv(process.env)},
       (error, stdout, stderr) =>
         done(
           error
@@ -532,6 +533,7 @@ function runGh(
     const child = spawn('gh', args, {
       cwd: root,
       stdio: ['pipe', 'pipe', 'pipe'],
+      env: commandEnv(process.env),
     });
 
     let stdout = '';

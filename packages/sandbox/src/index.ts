@@ -1,10 +1,11 @@
 export * from './cloud/index.ts';
-export {commandEnv, machineEnv} from './env.ts';
+export {commandEnv, machineEnv, withoutDatabaseUrls} from './env.ts';
 export {
   localSandboxes,
   type SandboxFactory,
   type SandboxRequest,
 } from './factory.ts';
+export {killTree} from './kill-tree.ts';
 export {LocalSandbox} from './local-sandbox.ts';
 export {
   ensureWindowsSandboxHelper,

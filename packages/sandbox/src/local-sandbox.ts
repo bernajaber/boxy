@@ -13,6 +13,7 @@ import path from 'node:path';
 import {LINUX_HELP, spawnBubblewrap} from './bubblewrap.ts';
 import {CappedBuffer} from './capped-buffer.ts';
 import {commandEnv} from './env.ts';
+import {killTree} from './kill-tree.ts';
 import {
   type NetworkMode,
   SEATBELT_BIN,
@@ -138,9 +139,9 @@ export class LocalSandbox implements Sandbox {
         off: 'blocked',
       }[this.network];
 
-      this.description = `Linux Bubblewrap required: workspace and approved folders writable, private home and temp dirs, network ${network}`;
+      this.description = `Linux Bubblewrap required: workspace and approved folders writable (except .git), private home and temp dirs, network ${network}`;
     } else if (this.backend === 'seatbelt') {
-      this.description = `macOS seatbelt: writes limited to workspace and temp dirs, network ${{off: 'blocked', git: 'limited to SSH, HTTP(S) and git ports', full: 'allowed'}[this.network]}`;
+      this.description = `macOS seatbelt: writes limited to workspace (except git config and hooks) and temp dirs, network ${{off: 'blocked', git: 'limited to SSH, HTTP(S) and git ports', full: 'allowed'}[this.network]}`;
     } else if (this.backend === 'windows') {
       this.description =
         'Windows restricted sandbox: privileges dropped, job-object process containment, low-integrity read-only mode (writable mode does not isolate filesystem or network)';
@@ -199,7 +200,17 @@ export class LocalSandbox implements Sandbox {
   }
 
   async writeFile(workspacePath: string, data: string): Promise<void> {
-    const abs = this.resolve(workspacePath);
+    const {mount, abs} = this.locateOne(workspacePath);
+
+    // This runs outside the OS sandbox, which keeps commands from choosing what git runs.
+    if (
+      this.canEscalate &&
+      /(^|[\\/])\.git([\\/]|$)/i.test(path.relative(mount.path, abs))
+    )
+      throw new Error(
+        `File tools can't write in .git: ${workspacePath}. Use a git command.`,
+      );
+
     await mkdir(path.dirname(abs), {recursive: true});
     await writeFile(abs, data, {encoding: 'utf8', flag: WRITE_FLAGS});
   }
@@ -223,6 +234,9 @@ export class LocalSandbox implements Sandbox {
           timeout: opts.timeoutMs,
           maxBuffer: opts.maxBuffer ?? 16 * 1024 * 1024,
           encoding: 'utf8',
+          // Same scrubbed env as `exec`: a repo's git config can run programs (fsmonitor, diff.external), so keep
+          // model keys and Boxy's database URLs out of their environment too.
+          env: commandEnv(process.env),
         },
         (err, stdout, stderr) => {
           signal?.removeEventListener('abort', onAbort);
@@ -372,6 +386,7 @@ export class LocalSandbox implements Sandbox {
           {
             mounts: this.mounts.map(m => m.path),
             allowed: [...this.allowed],
+            noWrites: opts.readOnly,
             readOnly: this.readOnly,
             readOnlyFiles: [...(this.toolOutputFiles ?? [])],
           },
@@ -424,6 +439,7 @@ export class LocalSandbox implements Sandbox {
               const [file, args, env] = this.buildCommand(
                 command,
                 sandboxed && this.backend === 'seatbelt',
+                opts.readOnly,
               );
 
               return spawn(file, args, {
@@ -438,33 +454,7 @@ export class LocalSandbox implements Sandbox {
     const output = new CappedBuffer(this.maxOutputBytes);
     let timedOut = false;
 
-    const kill = () => {
-      if (child.exitCode !== null) return;
-
-      if (child.pid) {
-        if (process.platform === 'win32') {
-          try {
-            spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
-              stdio: 'ignore',
-              windowsHide: true,
-            })
-              .on('error', () => {})
-              .unref();
-
-            return;
-          } catch {}
-        } else {
-          try {
-            process.kill(-child.pid, 'SIGKILL');
-
-            return;
-          } catch {}
-        }
-      }
-
-      child.kill('SIGKILL');
-    };
-
+    const kill = () => killTree(child);
     const limit = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const timer =
       limit > 0
@@ -476,18 +466,18 @@ export class LocalSandbox implements Sandbox {
 
     opts.signal?.addEventListener('abort', kill, {once: true});
 
-    const onData = (buf: Buffer) => {
-      const text = buf.toString('utf8');
+    const onData = (text: string) => {
       output.append(text);
       opts.onChunk?.(text);
     };
 
-    child.stdout?.on('data', onData);
-    child.stderr?.on('data', onData);
+    child.stdout?.setEncoding('utf8').on('data', onData);
+    child.stderr?.setEncoding('utf8').on('data', onData);
 
     return new Promise((resolve, reject) => {
       child.on('error', err => {
         clearTimeout(timer);
+        opts.signal?.removeEventListener('abort', kill);
         reject(err);
       });
 
@@ -510,9 +500,12 @@ export class LocalSandbox implements Sandbox {
             (isSandboxDenied(code, signal, text) ||
               (linux &&
                 code !== 0 &&
-                /Permission denied|EACCES|Network is unreachable/i.test(
+                (/Permission denied|EACCES|Network is unreachable|Device or resource busy|EBUSY/i.test(
                   text,
-                ))) && {sandboxDenied: true}),
+                ) ||
+                  (!text && runsGitStash(command))))) && {
+              sandboxDenied: true,
+            }),
         });
       });
     });
@@ -521,6 +514,7 @@ export class LocalSandbox implements Sandbox {
   private buildCommand(
     command: string,
     sandboxed: boolean,
+    readOnly?: boolean,
   ): [string, string[], NodeJS.ProcessEnv] {
     const env = commandEnv(process.env);
 
@@ -551,18 +545,34 @@ export class LocalSandbox implements Sandbox {
         command,
         [...this.mounts, ...[...this.allowed].map(d => ({name: d, path: d}))],
         this.network,
+        readOnly,
       ),
       env,
     ];
   }
 }
 
-/** How a write or nested-sandbox restriction refused by Seatbelt shows up in a command's output. */
+/** How a write or nested-sandbox restriction refused by Seatbelt shows up in a command's output (git's own words too). */
 const DENIED =
-  /operation not permitted|\bEPERM\b|read-only file system|\bEROFS\b|sandbox-exec|sandbox_init|cannot apply sandbox|deny\(\d+\)|Bootstrap look up|kCGErrorFailure|mach_port|Seatbelt/i;
+  /operation not permitted|\bEPERM\b|read-only file system|\bEROFS\b|sandbox-exec|sandbox_init|could not lock config file|cannot apply sandbox|deny\(\d+\)|Bootstrap look up|kCGErrorFailure|mach_port|Seatbelt/i;
 
 /** Signals commonly raised when Chromium/Electron or another nested sandbox crashes inside macOS Seatbelt. */
 const NESTED_SANDBOX_SIGNALS = new Set<NodeJS.Signals>(['SIGTRAP', 'SIGABRT']);
+
+/** Older versions of `git stash` say nothing when they can't write. A listing, or a search for the word, writes nothing. */
+function runsGitStash(command: string): boolean {
+  return command.split(/[|;&\n]/).some(part => {
+    const words = part.split(/\s+/);
+    const next = words[words.indexOf('stash') + 1] ?? '';
+
+    return (
+      words.includes('git') &&
+      words.includes('stash') &&
+      !words.includes('grep') &&
+      !['list', 'show'].includes(next)
+    );
+  });
+}
 
 export function isSandboxDenied(
   exitCode: number | null,

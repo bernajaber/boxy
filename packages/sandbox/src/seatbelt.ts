@@ -11,14 +11,24 @@ export function seatbeltAvailable(): boolean {
   return process.platform === 'darwin' && existsSync(SEATBELT_BIN);
 }
 
-/** Arguments for `sandbox-exec` that run `shell -c command` under a write-limited profile. */
+/**
+ * Arguments for `sandbox-exec` that run `shell -c command` under a write-limited profile. `readOnly` leaves only the
+ * temp folders writable, and not the parts of them that are in a mount.
+ */
 export function seatbeltArgs(
   shell: string,
   command: string,
   mounts: readonly Mount[],
   network: NetworkMode,
+  readOnly = false,
 ): string[] {
-  return ['-p', seatbeltProfile(mounts, network), shell, '-c', command];
+  return [
+    '-p',
+    seatbeltProfile(mounts, network, readOnly),
+    shell,
+    '-c',
+    command,
+  ];
 }
 
 export type NetworkMode = 'off' | 'git' | 'full';
@@ -60,13 +70,60 @@ export function resolveRealPath(p: string): string {
   }
 }
 
+const quote = (s: string) =>
+  `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+
+/**
+ * Keeps commands from choosing what git runs in a folder. The app and the user run git there without the sandbox, and
+ * git starts the programs that its `config` and `hooks` name. `commondir` names the folder that both are read from, and
+ * `gitdir` where a worktree is. A lock file becomes the config when the app changes a setting.
+ */
+function gitRules(folder: string): string[] {
+  const dotGit = path.join(folder, '.git');
+  const dir = worktreeMetadata(folder) ?? dotGit;
+  const worktrees = `^${dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/worktrees`;
+
+  const fixed = [
+    dotGit,
+    ...[
+      'config',
+      'config.lock',
+      'config.worktree',
+      'config.worktree.lock',
+      'commondir',
+    ].map(name => path.join(dir, name)),
+  ];
+
+  // Moving a folder above these away would let a command put its own in that place.
+  const above = new Set<string>();
+  for (const p of fixed)
+    for (let d = path.dirname(p); d !== path.dirname(d); d = path.dirname(d))
+      above.add(d);
+
+  const literals = (paths: Iterable<string>) =>
+    [...paths].map(p => `(literal ${quote(p)})`).join(' ');
+
+  return [
+    `(deny file-write* ${literals(fixed)})`,
+    `(deny file-write* (subpath ${quote(path.join(dir, 'hooks'))}))`,
+    `(deny file-write* (regex ${quote(`${worktrees}(/[^/]+(/(commondir|gitdir|config\\.worktree(\\.lock)?))?)?$`)}))`,
+    `(deny file-write-unlink ${literals(above)})`,
+  ];
+}
+
 function seatbeltProfile(
   mounts: readonly Mount[],
   network: NetworkMode,
+  readOnly: boolean,
 ): string {
+  // Commits in a linked worktree write to its repository's `.git`, outside the mount.
+  const workspace = mounts.flatMap(m => [
+    m.path,
+    worktreeMetadata(m.path) ?? m.path,
+  ]);
+
   const writable = new Set<string>([
-    // Commits in a linked worktree write to its repository's `.git`, outside the mount.
-    ...mounts.flatMap(m => [m.path, worktreeMetadata(m.path) ?? m.path]),
+    ...(readOnly ? [] : workspace),
     realpathSync(tmpdir()),
     '/private/tmp',
     '/private/var/folders',
@@ -75,19 +132,22 @@ function seatbeltProfile(
   const home = process.env.HOME;
 
   // Package managers and build tools write to these caches. Include them even when they don't exist yet on disk so a
-  // tool's first run can create its cache directory instead of failing inside Seatbelt.
-  if (home) {
+  // tool's first run can create its cache directory instead of failing inside Seatbelt. Only caches, so a first run
+  // that has to make the folder around one needs approval: the folders of Cargo, pnpm and Yarn also hold programs and
+  // settings that the user's own shell runs.
+  if (home && !readOnly) {
     const dirs = [
       '.cache',
       '.npm',
       '.pnpm-store',
-      '.local/share/pnpm',
-      'Library/pnpm',
+      '.local/share/pnpm/store',
+      'Library/pnpm/store',
       'Library/Caches',
       'Library/Application Support/turborepo',
-      '.yarn',
+      '.yarn/berry',
       '.bun/install/cache',
-      '.cargo',
+      '.cargo/registry',
+      '.cargo/git',
       '.rustup/tmp',
       '.gradle/caches',
       '.m2/repository',
@@ -104,15 +164,17 @@ function seatbeltProfile(
     }
   }
 
-  const quote = (s: string) =>
-    `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  const subpaths = (dirs: Iterable<string>) =>
+    [...dirs].map(p => `(subpath ${quote(p)})`).join(' ');
 
   return [
     '(version 1)',
     '(allow default)',
     '(deny file-write*)',
-    `(allow file-write* ${[...writable].map(p => `(subpath ${quote(p)})`).join(' ')})`,
+    `(allow file-write* ${subpaths(writable)})`,
+    ...(readOnly ? [`(deny file-write* ${subpaths(workspace)})`] : []),
     '(allow file-write* (regex #"^/dev/"))',
+    ...mounts.flatMap(m => gitRules(m.path)),
     ...networkRules(network),
   ].join('\n');
 }
