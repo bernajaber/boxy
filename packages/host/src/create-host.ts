@@ -568,6 +568,7 @@ export async function createHost({
         );
       } finally {
         await processSocket?.close();
+        store.file.store.stopRetrying();
         await kept.close();
       }
     },

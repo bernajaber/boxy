@@ -173,7 +173,7 @@ test("a shared file commits only this thread's edits, leaving the other's unstag
   sh(root, 'add', 'c.txt');
 
   const [r, files] = only(plan(folders, paths, shared, 'own'));
-  assert.ok(await commitFiles(r, files, 'mine'));
+  assert.ok(await commitFiles(r, files, 'mine', sh(r, 'rev-parse', 'HEAD')));
   assert.equal(sh(root, 'show', 'HEAD:a.txt'), 'ONE\ntwo\nthree');
   assert.equal(sh(root, 'show', 'HEAD:b.txt'), 'B');
   // `sh` trims, so a.txt's leading space (unstaged) is gone; c.txt is still staged.
@@ -207,7 +207,7 @@ test("a shared file with changes no thread's edits explain is committed whole, n
   );
 
   const [r, files] = only(plan(folders, ['a.txt'], shared, 'own'));
-  await commitFiles(r, files, 'whole');
+  await commitFiles(r, files, 'whole', sh(r, 'rev-parse', 'HEAD'));
   assert.equal(sh(root, 'show', 'HEAD:a.txt'), 'ONE\nTWO\n3');
 });
 
@@ -234,7 +234,7 @@ test("a file left with only another thread's changes is no longer this thread's"
     ),
   );
 
-  await commitFiles(r, files, 'mine');
+  await commitFiles(r, files, 'mine', sh(r, 'rev-parse', 'HEAD'));
   assert.deepEqual([...(await left())], ['a.txt']);
   assert.equal(
     (await othersOnly(folders, ['a.txt'], mine, () => [])).size,
@@ -296,7 +296,7 @@ test('skip leaves shared files out, all takes everything in them', async () => {
     ['b.txt'],
   );
 
-  await commitFiles(r, skip, 'skip');
+  await commitFiles(r, skip, 'skip', sh(r, 'rev-parse', 'HEAD'));
   const [, all] = only(
     plan(
       folders,
@@ -306,7 +306,7 @@ test('skip leaves shared files out, all takes everything in them', async () => {
     ),
   );
 
-  await commitFiles(r, all, 'all');
+  await commitFiles(r, all, 'all', sh(r, 'rev-parse', 'HEAD'));
   assert.equal(sh(root, 'show', 'HEAD:a.txt'), 'ONE\ntwo\n3');
 });
 
@@ -408,7 +408,7 @@ async function commitsOwnPartIn(prefix: '' | 'pkg/') {
   const name = `${prefix}src/my file.ts`;
   const script = `${prefix}src/run.sh`;
 
-  assert.ok(await commitFiles(r, files, 'mine'));
+  assert.ok(await commitFiles(r, files, 'mine', sh(r, 'rev-parse', 'HEAD')));
   assert.deepEqual(
     sh(top, 'diff-tree', '-r', '-z', '--name-only', 'HEAD~', 'HEAD')
       .split('\0')
