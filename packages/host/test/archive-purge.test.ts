@@ -478,7 +478,7 @@ describe('archived thread auto-purge', () => {
 
     try {
       const {store} = host.context;
-      const project = store.createProject({name: 'Sweep', sources: []});
+      const project = store.createWorkspace({name: 'Sweep', sources: []});
       const now = Date.now();
       const twoHoursAgo = new Date(now - 2 * 60 * 60 * 1000);
       const folder = (id: string) => join(dataDir, 'worktrees', project.id, id);

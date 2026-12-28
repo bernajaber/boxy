@@ -360,7 +360,7 @@ async function isInUse(
   const real = (path: string) => realpath(path).catch(() => resolve(path));
   const root = await real(dir);
 
-  for (const project of ctx.store.projects) {
+  for (const project of ctx.store.workspaces) {
     for (const wt of project.worktrees ?? []) {
       if ((wt.placement ?? 'local') !== 'local') continue;
 

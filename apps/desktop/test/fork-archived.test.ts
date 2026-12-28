@@ -9,8 +9,8 @@ import {pathToFileURL} from 'node:url';
 
 import type {
   AppSettings,
+  AppState,
   SessionInfo,
-  Workspace,
 } from '@n8n-werk/protocol/host-api/types';
 import {type ComponentType, createElement} from 'react';
 
@@ -81,13 +81,13 @@ async function openArchived(t: TestContext) {
 
   const work = join(dataDir, 'work');
   mkdirSync(work);
-  await call('createProject', {
+  await call('createWorkspace', {
     name: 'demo',
     sources: [{kind: 'folder', path: work}],
   });
 
   const session = async () => (await call('getSession')) as SessionInfo;
-  const {projects} = (await call('getWorkspace')) as Workspace;
+  const {workspaces} = (await call('getAppState')) as AppState;
   const sessions = join(dataDir, '.claude', 'projects', 'work');
   mkdirSync(sessions, {recursive: true});
 
@@ -107,7 +107,7 @@ async function openArchived(t: TestContext) {
         .join('\n'),
     );
 
-    await call('importAgentSession', file, 'claude', projects[0]!.id);
+    await call('importAgentSession', file, 'claude', workspaces[0]!.id);
     const id = (await session()).threadId!;
     await call('archiveThreads', [id], true);
 

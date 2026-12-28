@@ -3,7 +3,7 @@ import {chmodSync, mkdirSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {before, test} from 'node:test';
 
-import type {Workspace} from '@n8n-werk/protocol/host-api/types';
+import type {AppState} from '@n8n-werk/protocol/host-api/types';
 import {type ComponentType, createElement} from 'react';
 
 import {load, openHost, render, settle, type, until} from './page.ts';
@@ -79,14 +79,14 @@ async function openPanel() {
     }),
   });
 
-  await call('createProject', {
+  await call('createWorkspace', {
     name: 'p',
     sources: [{kind: 'folder', path: work}],
   });
 
-  const {projects} = (await call('getWorkspace')) as Workspace;
-  const project = projects.find(p => p.name === 'p')!;
-  const place = {projectId: project.id, worktreeId: null};
+  const {workspaces} = (await call('getAppState')) as AppState;
+  const project = workspaces.find(p => p.name === 'p')!;
+  const place = {workspaceId: project.id, worktreeId: null};
 
   const page = await render(
     createElement(AgentSessionsPanel, {place, active: true}),
