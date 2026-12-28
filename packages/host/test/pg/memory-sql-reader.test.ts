@@ -145,7 +145,7 @@ test('a script in a default host cannot get out of a memory query', async t => {
     assert.ok(isPgStorage(storage));
     await addMemory(storage.sql, storage.accountId, 'm1');
 
-    await client.invoke('createProject', {
+    await client.invoke('createWorkspace', {
       name: 'demo',
       sources: [{kind: 'folder', path: work}],
     });

@@ -32,6 +32,18 @@ function bubblewrapPath() {
   return '/usr/bin/bwrap';
 }
 
+/** True where Linux sandboxing can run: Linux, not switched off, with a Bubblewrap binary in place. */
+export function bubblewrapAvailable(): boolean {
+  if (process.platform !== 'linux') return false;
+  if (process.env.LOOP_BWRAP === 'unavailable') return false;
+
+  try {
+    return existsSync(bubblewrapPath());
+  } catch {
+    return false;
+  }
+}
+
 export const LINUX_HELP =
   'Linux sandbox could not start. Check Bash and libcap, or install system Bubblewrap (0.9+). Check that your system permits unprivileged user namespaces. The command was not retried outside the sandbox.';
 

@@ -43,13 +43,13 @@ test(
       process.env[pgKey] = pgSecret;
       process.env[userKey] = userSecret;
 
-      const project = store.createProject({
+      const project = store.createWorkspace({
         name: 'P',
         sources: [{kind: 'folder', path: workDir}],
       });
 
       const place: Place = {
-        projectId: project.id,
+        workspaceId: project.id,
         worktreeId: null,
         placement: 'local',
       };

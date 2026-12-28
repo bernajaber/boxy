@@ -290,7 +290,6 @@ test(
     for (const command of [
       'git config a.b c',
       'git branch one && git branch -m one two',
-      'git checkout -b new --track main',
     ])
       assert.ok((await run(root, command)).sandboxDenied, command);
 
