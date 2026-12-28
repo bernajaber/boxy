@@ -185,7 +185,7 @@ export class Session {
   private lastCallAt: number | undefined;
   /** Scoped image limits cache (shared per host when provided via `opts.learnedLimits`, never process-global). */
   private readonly learnedLimits: Map<string, Partial<ImageLimits>>;
-  /** n8n Werk's tool names by the names the model sees, for tools the model harness renamed. */
+  /** Boxy's tool names by the names the model sees, for tools the model harness renamed. */
   private modelNames: Record<string, string> = {};
   private readonly budget: ContextBudget;
   private readonly memory: MemoryScheduler;
@@ -1820,7 +1820,7 @@ export class Session {
     return Object.hasOwn(this.tools, own) ? this.tools[own] : undefined;
   }
 
-  /** The tools as the model sees them, and n8n Werk's names for the ones its harness renamed. */
+  /** The tools as the model sees them, and Boxy's names for the ones its harness renamed. */
   private nameTools(call: CallInfo) {
     const named = this.harness.tools(modelToolSet(specsOf(this.tools)), call);
     this.modelNames = named.names;

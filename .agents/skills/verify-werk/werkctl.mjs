@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// werkctl: drive this checkout's dev build of n8n Werk on its own data folder, through its UI, and keep proof.
+// werkctl: drive this checkout's dev build of Boxy on its own data folder, through its UI, and keep proof.
 // Every command prints one JSON object ({ok, ...}) and exits 0 or 1. `werkctl help` lists the commands.
 import {readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';

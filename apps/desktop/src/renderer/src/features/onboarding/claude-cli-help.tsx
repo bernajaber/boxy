@@ -35,7 +35,7 @@ function copy(problem: ClaudeCliProblem): {
         title: 'Claude Code isn’t installed',
         description: local()
           ? 'Claude plan sign-in runs through Claude Code on this computer. Run these in a terminal, then try again.'
-          : 'Claude plan sign-in runs through Claude Code where n8n Werk runs. Run these in a terminal on that machine, then try again.',
+          : 'Claude plan sign-in runs through Claude Code where Boxy runs. Run these in a terminal on that machine, then try again.',
         steps: [
           {
             label:
@@ -68,7 +68,7 @@ function copy(problem: ClaudeCliProblem): {
         title: 'Claude Code isn’t signed in',
         description: local()
           ? 'Run this in a terminal to connect it to your Claude plan, then try again.'
-          : 'Run this in a terminal where n8n Werk runs to connect it to your Claude plan, then try again.',
+          : 'Run this in a terminal where Boxy runs to connect it to your Claude plan, then try again.',
         steps: [SIGN_IN],
       };
     case 'login-timed-out':

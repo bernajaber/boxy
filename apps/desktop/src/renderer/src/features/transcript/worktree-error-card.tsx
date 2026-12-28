@@ -11,7 +11,7 @@ import {ipcErrorMessage} from '@/lib/ipc-error';
 const plural = (n: number) => `${n} ${n === 1 ? 'thread' : 'threads'}`;
 
 /**
- * A worktree that can't be used, e.g. its folder was deleted outside n8n Werk, with the ways out. Both delete the
+ * A worktree that can't be used, e.g. its folder was deleted outside Boxy, with the ways out. Both delete the
  * worktree: its threads move to Local, where they carry on in the project's main checkout, or are archived. With no
  * threads there, deleting it is all there is to do.
  *

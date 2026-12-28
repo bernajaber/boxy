@@ -273,7 +273,7 @@ export class AppContext {
     this.bots.onTrigger(event),
   );
 
-  /** n8n Werk's own happenings, fed as they happen, for bots' triggers. */
+  /** Boxy's own happenings, fed as they happen, for bots' triggers. */
   readonly loopEvents: LoopTriggerSource;
   /** Events emitted by active host mods for bots' triggers. */
   readonly modEvents: ModTriggerSource = new ModTriggerSource();

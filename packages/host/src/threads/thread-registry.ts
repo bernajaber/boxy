@@ -1434,7 +1434,7 @@ export class ThreadRegistry {
     const ownRules = () => this.deps.ownRules?.(meta.workspaceId, threadId);
     const middleware = this.deps.middleware?.(meta.workspaceId, threadId);
 
-    // The model, policy, limits, memory and tools every n8n Werk agent runs with, the same as the CLI's.
+    // The model, policy, limits, memory and tools every Boxy agent runs with, the same as the CLI's.
     const harness = harnessSessionOptions({
       model: {
         model,

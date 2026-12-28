@@ -573,7 +573,7 @@ export function ConnectStep({
                         ) : (
                           <>
                             Uses your Claude Pro or Max subscription via Claude
-                            Code where n8n Werk runs. Run{' '}
+                            Code where Boxy runs. Run{' '}
                             <code className="font-mono text-ink">
                               claude auth login
                             </code>{' '}

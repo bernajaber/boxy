@@ -18,7 +18,7 @@ export const DESKTOP_OAUTH_REDIRECT_URI =
 export function mcpClientMetadataForOrigin(origin: string) {
   return {
     client_id: `${origin}${MCP_CLIENT_METADATA_PATH}`,
-    client_name: 'n8n Werk',
+    client_name: 'Boxy',
     client_uri: origin,
     redirect_uris: [
       DESKTOP_OAUTH_REDIRECT_URI,

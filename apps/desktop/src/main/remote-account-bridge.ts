@@ -6,7 +6,7 @@ import {MessageChannelMain} from 'electron';
 import {HOST_PORT_CHANNEL} from '../shared/main-calls';
 
 /**
- * Connects Electron desktop to a remote n8n Werk cloud server (`/api/call` + `/api/events` SSE) when the user is
+ * Connects Electron desktop to a remote Boxy cloud server (`/api/call` + `/api/events` SSE) when the user is
  * signed in to an account.
  *
  * Supports both `MessagePort` (utility-server mode) and direct push forwarding (in-process mode), delegating HTTP/SSE

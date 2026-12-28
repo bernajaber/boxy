@@ -195,7 +195,7 @@ function setup(app) {
       existsSync(
         join(
           app.home,
-          'Library/Application Support/n8n Werk Dev/embedded-pg/PG_VERSION',
+          'Library/Application Support/Boxy Dev/embedded-pg/PG_VERSION',
         ),
       ) ||
       existsSync(

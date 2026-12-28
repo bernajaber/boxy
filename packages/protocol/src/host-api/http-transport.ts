@@ -142,7 +142,7 @@ export async function callRemoteHost<T = unknown>(
 }
 
 /**
- * Shared HTTP + SSE transport for talking to a remote n8n Werk host (`/api/call` + `/api/events`).
+ * Shared HTTP + SSE transport for talking to a remote Boxy host (`/api/call` + `/api/events`).
  * Used by both Electron main (`RemoteAccountBridge`) and the web renderer (`remoteHost`) so version checks,
  * wire encoding, stall detection, reconnect resync, and SSE parsing never drift apart.
  */

@@ -3,7 +3,7 @@ import type {LanguageModel} from 'ai';
 import type {ModelSubscription} from '../model-config.ts';
 
 /**
- * How n8n Werk connects to one family of provider APIs. What to send them (options, caching, tool names) is the
+ * How Boxy connects to one family of provider APIs. What to send them (options, caching, tool names) is the
  * model harness's job; see `harness/`.
  */
 interface AdapterOptions {

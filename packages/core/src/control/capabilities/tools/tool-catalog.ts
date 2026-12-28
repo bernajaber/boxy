@@ -18,7 +18,7 @@ import type {Tools} from './registry.ts';
 
 /**
  * Tools that are loaded only when the model asks for them: the catalog in the context names them, `find_tools` gives
- * their schemas, and `call_tool` runs them. Each MCP server is one namespace; n8n Werk's own deferred tools are another.
+ * their schemas, and `call_tool` runs them. Each MCP server is one namespace; Boxy's own deferred tools are another.
  */
 export interface ToolNamespace extends CatalogEntry {
   /** How to use its tools, given with the first lookup on it rather than in every request. */

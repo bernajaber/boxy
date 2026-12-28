@@ -13,7 +13,7 @@ import type {
  * 1 (absent) stored `folders` on projects; 2 stores `artifacts`; 3 drops the branch each thread was tied to;
  * 4 renames `artifacts` to `sources`; 5 adds the gated Prepare PR stage to existing 3-stage preset boards;
  * 6 upgrades unmodified preset Prepare, Proof, and Prepare PR prompts to require real proof and PR/ticket publishing;
- * 7 updates unmodified preset board stage prompts from `loop_board` / `Loop` to `werk_board` / `n8n Werk`;
+ * 7 updates unmodified preset board stage prompts from `loop_board` / `Loop` to `werk_board` / `Boxy`;
  * 8 deduplicates folder sources on projects that accumulated duplicates across hosts.
  */
 export const WORKSPACE_VERSION = 9;

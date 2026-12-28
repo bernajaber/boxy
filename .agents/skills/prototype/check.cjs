@@ -1,4 +1,4 @@
-// Serves a preview folder through a privileged custom scheme with the same headers as n8n Werk's handlePreviews, in a
+// Serves a preview folder through a privileged custom scheme with the same headers as Boxy's handlePreviews, in a
 // sandboxed iframe, and prints what the frame reported: stylesheets, whether Tailwind's layout utilities apply, the body
 // font and load errors. From apps/desktop:
 //   pnpm exec electron --no-sandbox --user-data-dir=$TMPDIR/preview-check ../../.agents/skills/prototype/check.cjs <out-dir>

@@ -130,7 +130,7 @@ const PERMISSION_META: Record<
   'ui.slots': {
     icon: LayoutGridIcon,
     title: 'App interface',
-    detail: 'Add panels, pages, badges, and commands to n8n Werk',
+    detail: 'Add panels, pages, badges, and commands to Boxy',
     shortLabel: 'add UI panels and commands',
   },
   'browser.open': {
@@ -177,7 +177,7 @@ const PERMISSION_META: Record<
   },
 };
 
-/** Calm, neutral checkbox matching n8n Werk's onboarding picker (no bright accent). */
+/** Calm, neutral checkbox matching Boxy's onboarding picker (no bright accent). */
 function NeutralCheck({
   checked,
   ariaLabel,

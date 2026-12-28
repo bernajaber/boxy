@@ -1,7 +1,7 @@
 /**
  * Privacy-safe classification for tool and MCP telemetry.
  *
- * Only allowlisted built-in n8n Werk tool names and curated public MCP catalog
+ * Only allowlisted built-in Boxy tool names and curated public MCP catalog
  * server IDs are ever emitted. Custom/private MCP servers, user-installed mods,
  * and unknown/hallucinated tool names are bucketed so private org, repo, or
  * service names never leave the device.
@@ -49,7 +49,7 @@ const BUILTIN_NAMESPACES: ReadonlySet<string> = new Set([
   'mem',
 ]);
 
-/** Allowlist of built-in n8n Werk tool names safe to emit verbatim. */
+/** Allowlist of built-in Boxy tool names safe to emit verbatim. */
 export const BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
   // Core filesystem, shell, and history tools
   'read_file',

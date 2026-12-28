@@ -120,7 +120,7 @@ test('lists only the worktrees with uncommitted changes', async t => {
   ]);
 });
 
-test('takes the Boxy home folder along, never the n8n Werk one, and never the real one from a test data folder', () => {
+test('takes the Boxy home folder along, never the Boxy one, and never the real one from a test data folder', () => {
   const home = join('/', 'u');
   const appData = join(home, 'app');
   const standard = resetFolders({

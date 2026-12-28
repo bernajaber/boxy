@@ -360,7 +360,7 @@ export type PostPrReviewInput = z.infer<typeof PostPrReviewInput>;
 
 export const CreateWorktreeInput = z
   .strictObject({
-    /** A new branch to cut. Omitted lets n8n Werk pick one. */
+    /** A new branch to cut. Omitted lets Boxy pick one. */
     branch: BranchName.optional(),
     /** The branch, local or remote, to cut it from; omitted starts from the one Local is on. */
     from: ExistingBranch.optional(),
@@ -373,7 +373,7 @@ export const CreateWorktreeInput = z
     name: z.string().trim().min(1).max(100).optional(),
     /** Where to make it: beside Local on this computer (default), or on the project's cloud machine. */
     placement: Placement.optional(),
-    /** The folder of a worktree made outside n8n Werk, to add to the sidebar as it is instead of making one. */
+    /** The folder of a worktree made outside Boxy, to add to the sidebar as it is instead of making one. */
     adopt: z.string().min(1).max(4096).optional(),
   })
   .refine(

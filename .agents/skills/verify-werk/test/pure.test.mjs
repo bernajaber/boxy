@@ -247,9 +247,9 @@ test('realDataDir resolves macOS, Linux, and Windows user data folders', async (
       platform: 'darwin',
       home: '/Users/dev',
       env: {},
-      exists: p => p.endsWith('n8n Werk'),
+      exists: p => p.endsWith('Boxy'),
     }),
-    join('/Users/dev', 'Library', 'Application Support', 'n8n Werk'),
+    join('/Users/dev', 'Library', 'Application Support', 'Boxy'),
   );
 
   assert.equal(
@@ -267,9 +267,9 @@ test('realDataDir resolves macOS, Linux, and Windows user data folders', async (
       platform: 'linux',
       home: '/home/dev',
       env: {},
-      exists: p => p.endsWith('n8n Werk'),
+      exists: p => p.endsWith('Boxy'),
     }),
-    join('/home/dev', '.config', 'n8n Werk'),
+    join('/home/dev', '.config', 'Boxy'),
   );
 
   assert.equal(
@@ -277,9 +277,9 @@ test('realDataDir resolves macOS, Linux, and Windows user data folders', async (
       platform: 'win32',
       home: '/Users/dev',
       env: {APPDATA: '/Users/dev/AppData/Roaming'},
-      exists: p => p.endsWith('n8n Werk'),
+      exists: p => p.endsWith('Boxy'),
     }),
-    join('/Users/dev/AppData/Roaming', 'n8n Werk'),
+    join('/Users/dev/AppData/Roaming', 'Boxy'),
   );
 });
 
@@ -337,7 +337,7 @@ test('classifyPgProcess verifies PostgreSQL executable and sandbox data dir', as
 
   assert.equal(
     classifyPgProcess({
-      exe: '/Users/dev/Application Support/n8n Werk/node_modules/pg/bin/postgres',
+      exe: '/Users/dev/Application Support/Boxy/node_modules/pg/bin/postgres',
       liveCwd: '/tmp/sandbox/data/embedded-pg',
       pgDir: '/tmp/sandbox/data/embedded-pg',
       platform: 'darwin',

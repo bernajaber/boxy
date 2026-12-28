@@ -15,7 +15,7 @@ const PR_CONCURRENCY = 5;
 const REQUEST_TIMEOUT_MS = 60_000;
 
 const SYSTEM_PROMPT = [
-  'You write concise, plain-English release notes for n8n Werk (a desktop app and CLI).',
+  'You write concise, plain-English release notes for Boxy (a desktop app and CLI).',
   'Your audience is end users reading Settings > Updates or GitHub Releases.',
   '',
   'Output format:',
@@ -165,7 +165,7 @@ function buildUserPrompt(version, commits) {
   }
 
   return [
-    `Write release notes for n8n Werk v${version} based on these ${sections.length} changes:`,
+    `Write release notes for Boxy v${version} based on these ${sections.length} changes:`,
     '',
     '<commits>',
     sections.join('\n\n---\n\n'),

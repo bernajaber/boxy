@@ -1,4 +1,4 @@
-// Loads each built page through a custom scheme (like n8n Werk's previews) and saves a 2x PNG of the window.
+// Loads each built page through a custom scheme (like Boxy's previews) and saves a 2x PNG of the window.
 // From apps/desktop: pnpm exec electron --no-sandbox --user-data-dir=$TMPDIR/shoot <this file> <out dir> <png dir> page...
 const {app, BrowserWindow, protocol} = require('electron');
 const {readFile, writeFile, mkdir} = require('node:fs/promises');

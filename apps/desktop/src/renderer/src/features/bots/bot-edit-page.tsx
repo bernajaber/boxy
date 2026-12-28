@@ -1192,7 +1192,7 @@ export function BotEditPage({
   existing: Bot | undefined;
   /** The other bots, so a new bot starts on a colour and shape they use least. */
   taken: Taken;
-  /** What a new bot starts from: the draft n8n Werk proposed from the user's description. */
+  /** What a new bot starts from: the draft Boxy proposed from the user's description. */
   start?: BotInput;
   onSave: (input: BotInput) => Promise<void>;
   onDelete: (bot: Bot) => void;

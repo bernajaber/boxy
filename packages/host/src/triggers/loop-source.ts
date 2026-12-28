@@ -46,7 +46,7 @@ const STATUS_WORDS: Partial<Record<TurnStatus, string>> = {
 };
 
 /**
- * n8n Werk's own happenings, as trigger events: a thread's turn ending, a thread stopping on a card, a queued git
+ * Boxy's own happenings, as trigger events: a thread's turn ending, a thread stopping on a card, a queued git
  * change finishing. The app feeds it as things happen; it leaves out reviews and bots' own conversations, so a bot's
  * trigger can't set off another bot's in a loop.
  */

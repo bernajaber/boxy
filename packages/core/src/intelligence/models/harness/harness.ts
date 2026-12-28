@@ -79,14 +79,14 @@ export interface ModelUse {
   direct?: boolean;
 }
 
-/** The tools as the model sees them. `names` maps a name the model sees back to n8n Werk's own, for renamed tools. */
+/** The tools as the model sees them. `names` maps a name the model sees back to Boxy's own, for renamed tools. */
 interface ModelTools {
   tools: ToolSet;
   names: Record<string, string>;
 }
 
 /**
- * One layer of how n8n Werk talks to a model: everything that differs by provider, family or model lives here, so the
+ * One layer of how Boxy talks to a model: everything that differs by provider, family or model lives here, so the
  * session never checks which model it runs on. Each hook is optional and gets the previous layer's result.
  */
 export interface ModelHarnessLayer {

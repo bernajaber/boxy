@@ -132,7 +132,7 @@ function StatusBadges({item}: {item: InLoopItem}): ReactNode {
 }
 
 /**
- * Manages worktrees both outside n8n Werk (found on disk) and tracked in n8n Werk, in the command palette's look:
+ * Manages worktrees both outside Boxy (found on disk) and tracked in Boxy, in the command palette's look:
  * Space selects rows in the search field. ⌘A selects all results. Enter adds
  * selected outside worktrees or opens the highlighted in-Loop worktree.
  */

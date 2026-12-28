@@ -67,7 +67,7 @@ export function placeMachine(
 
       return checks.filter((r): r is string => r !== null);
     },
-    // The machine is n8n Werk's own, so its worktrees always go where the rest of its checkouts are.
+    // The machine is Boxy's own, so its worktrees always go where the rest of its checkouts are.
     placeFor: id => posix.join(c.worktreesDir, id),
     copy,
     label: 'Cloud',
@@ -156,7 +156,7 @@ function localPlace(
   };
 }
 
-/** A branch as one folder name: `feat/x` becomes `feat-x`; n8n Werk's own `rokura/` prefix is left off. */
+/** A branch as one folder name: `feat/x` becomes `feat-x`; Boxy's own `rokura/` prefix is left off. */
 function branchFolder(branch: string): string {
   const name = branch
     .replace(/^(?:loop|rokura)\//, '')

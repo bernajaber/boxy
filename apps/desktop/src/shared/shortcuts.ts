@@ -1,5 +1,5 @@
 /**
- * Every keyboard shortcut in n8n Werk, defined once. Main and the page match key presses against this table, and Settings →
+ * Every keyboard shortcut in Boxy, defined once. Main and the page match key presses against this table, and Settings →
  * Keyboard shortcuts lists it, so the page can't miss or misdescribe a shortcut.
  *
  * To add a shortcut:
@@ -96,7 +96,7 @@ export interface ShortcutKeys {
 /** Which key sends a message from the composer: plain Enter, or Cmd/Ctrl+Enter. */
 export type SendKey = 'enter' | 'mod-enter';
 
-/** Where n8n Werk runs and how it's set up, which some shortcuts' keys depend on. */
+/** Where Boxy runs and how it's set up, which some shortcuts' keys depend on. */
 export interface ShortcutContext {
   /** The desktop app (true) or the web build (false). */
   readonly local: boolean;
@@ -781,7 +781,7 @@ export const SHORTCUTS: Readonly<Record<ShortcutId, ShortcutDef>> =
 
 export const SHORTCUT_IDS = Object.keys(SHORTCUTS) as ShortcutId[];
 
-/** A shortcut's keys where n8n Werk runs, or null where it has none. */
+/** A shortcut's keys where Boxy runs, or null where it has none. */
 export function shortcutKeys(
   id: ShortcutId,
   {local = true, sendKey = 'enter'}: Partial<ShortcutContext> = {},

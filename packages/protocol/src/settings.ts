@@ -47,7 +47,7 @@ export const NETWORK_ACCESS: Record<
   full: {label: 'Allowed', detail: 'Anything on the internet.'},
 };
 
-/** The AI SDK adapters n8n Werk can drive a model with. */
+/** The AI SDK adapters Boxy can drive a model with. */
 export const AdapterId = z.enum([
   'anthropic',
   'openai',
@@ -280,7 +280,7 @@ export const DEFAULT_BOT_TEAM_MAX_DEPTH = 4;
 export const MIN_BOT_TEAM_MAX_DEPTH = 1;
 export const MAX_BOT_TEAM_MAX_DEPTH = 10;
 
-/** n8n Werk's settings as every client shows them. Keys never leave the host. */
+/** Boxy's settings as every client shows them. Keys never leave the host. */
 export const SettingsView = z.object({
   policy: ApprovalPolicy,
   /** Saved allow and deny rules, for every project. */

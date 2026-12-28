@@ -283,6 +283,7 @@ test('renderer UI chrome avoids raw 6-digit hex colors outside explicit allowlis
     'components/google-mark.tsx',
     'components/logo.tsx',
     'components/mascot.tsx',
+    'components/mascot-art.tsx',
     'components/model-auth-badge.tsx',
     'components/share-logo.tsx',
     'components/source-icons.tsx',

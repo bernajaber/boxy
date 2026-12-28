@@ -286,7 +286,7 @@ export class SignIn {
 
   private localPage(state: string): string {
     return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>Sign in · n8n Werk</title>
+<title>Sign in · Boxy</title>
 <style>
   :root{color-scheme:light dark;font-family:system-ui,sans-serif}
   body{display:grid;place-items:center;min-height:100vh;margin:0;background:Canvas;color:CanvasText}
@@ -296,7 +296,7 @@ export class SignIn {
   p{color:GrayText;margin:0;font-size:13px}
 </style>
 <form method="post" action="/auth/local">
-  <h2 style="margin:0">Sign in to n8n Werk</h2>
+  <h2 style="margin:0">Sign in to Boxy</h2>
   <p>Local test sign-in. Set GOOGLE_CLIENT_ID to use Google instead.</p>
   <input type="hidden" name="state" value="${escape(state)}">
   <input name="email" type="email" placeholder="you@example.com" required autofocus>

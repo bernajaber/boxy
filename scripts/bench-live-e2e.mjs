@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Exhaustive live E2E + host performance benchmark for n8n Werk across macOS, Linux, and Windows.
+// Exhaustive live E2E + host performance benchmark for Boxy across macOS, Linux, and Windows.
 // Seeds a realistic heavy dataset (large files, many changed files, many turns/thread, many worktrees,
 // deep trees + node_modules, 300 git refs) and drives the REAL built Electron app over CDP while
 // measuring boot time, RSS/heap/DOM memory, idle & active CPU, worktree status, thread switching,

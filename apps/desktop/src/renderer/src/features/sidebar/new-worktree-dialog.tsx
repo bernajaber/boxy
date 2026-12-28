@@ -175,7 +175,7 @@ interface Branch {
   /** Why it can't get a worktree, e.g. "in Local". */
   taken: string | null;
   isDefault: boolean;
-  /** Where it's checked out, when a worktree n8n Werk doesn't track has it: picking it adds that worktree as it is. */
+  /** Where it's checked out, when a worktree Boxy doesn't track has it: picking it adds that worktree as it is. */
   path: string | null;
 }
 

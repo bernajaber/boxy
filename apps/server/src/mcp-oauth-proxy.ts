@@ -216,7 +216,7 @@ async function revokeGithub(
 }
 
 /**
- * Stateless OAuth token-exchange proxy for n8n Werk's built-in MCP providers (Google, Slack, GitHub, HubSpot, Asana).
+ * Stateless OAuth token-exchange proxy for Boxy's built-in MCP providers (Google, Slack, GitHub, HubSpot, Asana).
  * Attaches `client_secret` from server-side Secret Manager so the desktop binary never ships secrets.
  */
 export function createMcpOAuthProxy(opts: McpOAuthProxyOptions): McpOAuthProxy {

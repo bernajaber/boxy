@@ -146,7 +146,7 @@ test('a turn that goes on after a restart knows that what its scripts kept is go
 
     assert.match(
       told,
-      /Ann and Bob|\bstate\b|n8n Werk (closed|restarted)/,
+      /Ann and Bob|\bstate\b|Boxy (closed|restarted)/,
       'the model is not told that `state` is empty',
     );
   } finally {

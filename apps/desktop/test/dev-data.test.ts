@@ -196,7 +196,7 @@ test('default dev startup resolves legacy dev profiles and applies active profil
 
   try {
     const appDataDir = join(root, 'Application Support');
-    const userDataDir = join(appDataDir, 'n8n Werk');
+    const userDataDir = join(appDataDir, 'Boxy');
     const legacyDevDir = join(appDataDir, 'n8n Loop Dev');
     const legacyProfilesDir = join(appDataDir, 'n8n Loop Dev Profiles');
     const activeProfileDir = join(legacyProfilesDir, 'fresh-2026-01-01');

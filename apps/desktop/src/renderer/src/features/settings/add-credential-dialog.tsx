@@ -648,7 +648,7 @@ export function AddCredentialDialog({
                         'Connects through your local Claude Code CLI using your Claude Pro or Max plan. If you already have an Anthropic API key, existing models stay on that key until you switch them in Settings.'
                       ) : (
                         <>
-                          Connects through Claude Code where n8n Werk runs using
+                          Connects through Claude Code where Boxy runs using
                           your Claude Pro or Max plan (run{' '}
                           <code className="font-mono">claude auth login</code>{' '}
                           there first). If you already have an Anthropic API

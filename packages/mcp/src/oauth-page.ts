@@ -1,6 +1,6 @@
 /**
- * Self-contained HTML page shown in the browser tab when an OAuth redirect returns to n8n Werk
- * (local loopback for desktop/CLI or the cloud host callback). Uses n8n Werk's light/dark palette,
+ * Self-contained HTML page shown in the browser tab when an OAuth redirect returns to Boxy
+ * (local loopback for desktop/CLI or the cloud host callback). Uses Boxy's light/dark palette,
  * strips query params from the address bar so authorization codes aren't left in browser history,
  * and requires no external assets.
  */
@@ -8,13 +8,13 @@
 export interface OAuthCallbackPageOptions {
   /** Whether sign-in succeeded. */
   ok: boolean;
-  /** Name of the service just signed in to (e.g. "Gmail", "Linear"); omitted for n8n Werk account sign-in. */
+  /** Name of the service just signed in to (e.g. "Gmail", "Linear"); omitted for Boxy account sign-in. */
   service?: string;
   /** Optional icon URL (data:image/* or https://) for the service tile. */
   serviceIcon?: string;
   /** Provider error message when `ok` is false, if one came back. */
   error?: string;
-  /** Where the user should return (default: "n8n Werk"). */
+  /** Where the user should return (default: "Boxy"). */
   returnTo?: string;
 }
 

@@ -127,7 +127,7 @@ export interface McpServiceOptions {
   auth?: AuthStore;
   /** Where OAuth sign-in callbacks return; a local loopback server on 127.0.0.1 when absent. */
   oauthCallback?: OAuthCallback;
-  /** Server-side OAuth token-exchange broker URL; defaults to n8n Werk's cloud broker, or `null` to disable. */
+  /** Server-side OAuth token-exchange broker URL; defaults to Boxy's cloud broker, or `null` to disable. */
   oauthBrokerUrl?: string | null;
   /**
    * Whether to allow local stdio (`command`) MCP servers and fall back to `process.env` for `${NAME}` secrets.
@@ -1089,7 +1089,7 @@ export class McpService {
   }
 
   /**
-   * Signs in to a server with OAuth: registers n8n Werk with it if needed, opens the sign-in page, waits
+   * Signs in to a server with OAuth: registers Boxy with it if needed, opens the sign-in page, waits
    * for the browser to come back to a local callback, saves the tokens and reconnects.
    */
   async signIn(

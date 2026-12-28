@@ -304,7 +304,7 @@ export const localGit: GitHost = {
 
 /*
  * The few git calls GitHost's string-in, string-out shape can't carry, all on this computer. With localGit they are
- * the only places n8n Werk starts git, so how it's run (environment, buffers, error wording) is decided here.
+ * the only places Boxy starts git, so how it's run (environment, buffers, error wording) is decided here.
  */
 
 function wslGitExec(

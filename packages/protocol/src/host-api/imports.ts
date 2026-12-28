@@ -1,6 +1,6 @@
 import {z} from 'zod';
 
-/** The other coding agents n8n Werk can bring a setup over from. */
+/** The other coding agents Boxy can bring a setup over from. */
 export const ImportAppId = z.enum([
   'claude-code',
   'claude-desktop',
@@ -38,12 +38,12 @@ export interface ImportItem {
   path?: string;
   /** Unix ms timestamp of the latest local activity, for projects. */
   lastActiveAt?: number;
-  /** n8n Werk already has it: listed so the user sees it was found, never imported again. */
+  /** Boxy already has it: listed so the user sees it was found, never imported again. */
   existing?: true;
 }
 
 /**
- * What the other agents on this computer have. Anything already in n8n Werk (a server of the same name, a folder that
+ * What the other agents on this computer have. Anything already in Boxy (a server of the same name, a folder that
  * is already a project, a skill of the same name) is marked `existing`. Secrets are never part of it.
  */
 export interface ImportScan {

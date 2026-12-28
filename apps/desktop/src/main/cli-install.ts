@@ -212,7 +212,7 @@ export function cliInstall(env: CliInstallEnv): CliInstall {
 
 /**
  * Runs `script` as root through the system's password prompt. AppleScript quotes each argument itself (`quoted
- * form of`), so paths with spaces, like `n8n Werk.app`, pass through whole.
+ * form of`), so paths with spaces, like `Boxy.app`, pass through whole.
  */
 function runAsAdmin(script: string, args: string[]): Promise<void> {
   const apple = [

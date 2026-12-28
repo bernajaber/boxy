@@ -426,7 +426,7 @@ export class ApprovalFlow {
         : {refused: rejection(decision)};
     }
 
-    // Tools that run only what the user approved (n8n Werk settings changes) take a rule's or the user's standing
+    // Tools that run only what the user approved (Boxy settings changes) take a rule's or the user's standing
     // approval (e.g. memory's auto-approve setting) as the user's.
     if (!gate || (gate === gated && gate.decision !== 'allow')) return {};
 

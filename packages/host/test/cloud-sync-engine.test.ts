@@ -340,7 +340,7 @@ describe('CloudSyncEngine', () => {
     const server = createServer((_req, res) => {
       res.writeHead(426, {'content-type': 'application/json'});
       res.end(
-        JSON.stringify({error: 'Please update n8n Werk to sync with Cloud.'}),
+        JSON.stringify({error: 'Please update Boxy to sync with Cloud.'}),
       );
     });
 
@@ -366,10 +366,7 @@ describe('CloudSyncEngine', () => {
         await new Promise(r => setTimeout(r, 20));
       }
 
-      assert.equal(
-        mismatchMessage,
-        'Please update n8n Werk to sync with Cloud.',
-      );
+      assert.equal(mismatchMessage, 'Please update Boxy to sync with Cloud.');
     } finally {
       watcher.stop();
       server.closeAllConnections?.();

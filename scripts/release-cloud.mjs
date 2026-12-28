@@ -1,4 +1,4 @@
-// Releases a new version of the n8n Werk cloud server + web client to GCP.
+// Releases a new version of the Boxy cloud server + web client to GCP.
 //
 // Targets (`--target=<cloud-run|gke>` or `N8N_LOOP_CLOUD_TARGET`, default: `cloud-run`):
 //
@@ -343,7 +343,7 @@ const openInfraSyncPr = (version, digest) => {
     `chore(n8n-loop): bump server image to v${version}`,
     '--body',
     [
-      `Pins \`n8n_loop_image_tag\` to the image deployed live by \`pnpm release\` for n8n Werk \`v${version}\`:`,
+      `Pins \`n8n_loop_image_tag\` to the image deployed live by \`pnpm release\` for Boxy \`v${version}\`:`,
       '',
       `- Image: \`${IMAGE_NAME}:${version}\``,
       `- Digest: \`${digestRef}\``,

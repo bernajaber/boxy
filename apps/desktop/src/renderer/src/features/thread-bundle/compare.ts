@@ -58,7 +58,7 @@ export function compareSettings(
   return rows.map(r => ({...r, same: r.theirs === r.ours}));
 }
 
-/** "macOS · n8n Werk 0.1.4", from what the exporting app recorded. */
+/** "macOS · Boxy 0.1.4", from what the exporting app recorded. */
 export function exporterApp(app: {version: string; os: string}): string {
   const os =
     {darwin: 'macOS', win32: 'Windows', linux: 'Linux'}[app.os] ?? app.os;

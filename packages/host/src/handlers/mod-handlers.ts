@@ -43,7 +43,7 @@ type ModHandlers = Pick<
 >;
 
 const MOD_BUNDLE_FILTER = {
-  name: 'n8n Werk mods',
+  name: 'Boxy mods',
   extensions: [MOD_BUNDLE_EXTENSION],
 };
 

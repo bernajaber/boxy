@@ -17,7 +17,7 @@ import {dirname, join} from 'node:path';
 import EmbeddedPostgres from 'embedded-postgres';
 
 // macOS labels the Dock icon with the bundle name of the running binary, which in dev is
-// node_modules' Electron.app ("Electron"). Rename that bundle so dev shows "n8n Werk" too.
+// node_modules' Electron.app ("Electron"). Rename that bundle so dev shows "Boxy" too.
 if (process.platform === 'darwin') {
   try {
     const binary = createRequire(import.meta.url)('electron');

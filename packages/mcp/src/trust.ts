@@ -14,7 +14,7 @@ export interface TrustStore {
   trust(file: string, hash: string): void;
 }
 
-/** Trust kept in a private JSON file under the n8n Werk home directory. */
+/** Trust kept in a private JSON file under the Boxy home directory. */
 export class FileTrustStore implements TrustStore {
   constructor(
     private readonly file = path.join(loopHome(), 'trusted-mcp.json'),

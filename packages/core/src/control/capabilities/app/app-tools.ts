@@ -13,7 +13,7 @@ import {
 } from './workspace-tool.ts';
 import {type WorktreeHost, worktreeAppTool} from './worktree-tool.ts';
 
-/** The namespace of the tool catalog holding n8n Werk's own deferred tools. */
+/** The namespace of the tool catalog holding Boxy's own deferred tools. */
 const WERK_NAMESPACE = 'werk';
 
 /** Legacy `loop_*` tool names mapped silently to their `werk_*` counterparts for resumed threads and saved prompts. */
@@ -28,7 +28,7 @@ const LEGACY_APP_TOOL_ALIASES: Record<string, string> = {
   loop_mods: 'werk_mods',
 };
 
-/** The domains of n8n Werk's setup a host lets the agent manage, each with what its tool needs. */
+/** The domains of Boxy's setup a host lets the agent manage, each with what its tool needs. */
 export interface AppToolsOptions {
   /** The tool that manages MCP servers, e.g. `mcpAppTool` from @n8n-werk/mcp. Core doesn't know MCP itself. */
   mcp?: Tool;
@@ -47,7 +47,7 @@ export interface AppToolsOptions {
   bots?: Tool;
   /** Sending threads to and moving threads along a workspace's board; provided by the host. */
   board?: Tool;
-  /** Inspecting, reloading on demand, toggling, and testing n8n Werk mods; provided by the host. */
+  /** Inspecting, reloading on demand, toggling, and testing Boxy mods; provided by the host. */
   mods?: Tool;
   /** Opening, moving, and closing tabs in the thread's split panes; provided by the host. */
   panes?: Tool;
@@ -60,7 +60,7 @@ export interface AppToolsOptions {
 }
 
 /**
- * The tools that let the agent manage n8n Werk itself, and what the system prompt says about them. All of them live in
+ * The tools that let the agent manage Boxy itself, and what the system prompt says about them. All of them live in
  * the tool catalog's `loop` namespace so their schemas are only loaded when the agent needs to change app setup.
  */
 export function appTools(opts: AppToolsOptions): ToolProvider {

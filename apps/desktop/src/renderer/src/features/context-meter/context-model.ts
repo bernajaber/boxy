@@ -44,12 +44,12 @@ export function observationsAt(
 
 const OPEN = /^<(context|system_reminder)>\n/;
 
-/** Whether a text part is a block n8n Werk added (the context the conversation starts with, or a reminder). */
+/** Whether a text part is a block Boxy added (the context the conversation starts with, or a reminder). */
 function isBlock(text: string): boolean {
   return OPEN.test(text);
 }
 
-/** What the user typed in a message, without the blocks n8n Werk added. */
+/** What the user typed in a message, without the blocks Boxy added. */
 export function typedText(message: ContextMessage): string {
   if (typeof message.content === 'string')
     return isBlock(message.content) ? '' : message.content;

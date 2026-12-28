@@ -1,8 +1,8 @@
 /*
- * Maps n8n Werk's semantic roles to n8n's current design-system palette.
+ * Maps Boxy's semantic roles to n8n's current design-system palette.
  * Source: n8n/packages/frontend/@n8n/design-system/src/css/{_primitives,_tokens}.scss.
  * Surface = neutral-white, subtle = neutral-100, text = neutral-950/700/600.
- * n8n Werk keeps pink for its CTA role (n8n background--brand, not color--primary).
+ * Boxy keeps pink for its CTA role (n8n background--brand, not color--primary).
  */
 :root[data-theme='n8n']:not([data-color-mode='dark']) {
   color-scheme: light;

@@ -13,7 +13,7 @@ import {SourceIcon} from '@/components/source-icons';
 import {cn} from '@/lib/utils';
 
 const SOURCE_LABELS: Record<TodoSourceId, string> = {
-  local: 'n8n Werk',
+  local: 'Boxy',
   linear: 'Linear',
   plain: 'Plain',
   notion: 'Notion',

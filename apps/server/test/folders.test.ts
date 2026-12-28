@@ -213,5 +213,5 @@ test('createPersonalProject is refused on a server with a folder root', async ()
 
   assert.equal(res.ok, false);
   assert.match(res.error ?? '', /inside/);
-  assert.equal(existsSync(join(dir, 'data', 'n8n Werk', 'Personal')), false);
+  assert.equal(existsSync(join(dir, 'data', 'Boxy', 'Personal')), false);
 });

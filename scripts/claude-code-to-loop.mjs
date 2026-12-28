@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Convert Claude Code session files (`~/.claude/projects/<bucket>/<id>.jsonl`)
- * into `.loopthread` bundles that can be imported directly into n8n Werk via
+ * into `.loopthread` bundles that can be imported directly into Boxy via
  * "Import thread…" (Command Palette or Sidebar project menu).
  *
  * Zero external dependencies - runs with Node.js >= 18.
@@ -709,7 +709,7 @@ function slugify(text, fallback) {
 // ---------------------------------------------------------------------------
 
 function printUsage() {
-  console.log(`Convert Claude Code sessions into n8n Werk .loopthread bundles.
+  console.log(`Convert Claude Code sessions into Boxy .loopthread bundles.
 
 Usage:
   node scripts/claude-code-to-loop.mjs --list [--project <dir>]
@@ -722,12 +722,12 @@ Options:
   --project <dir>            Filter to sessions under a project directory
   --all                      Convert all non-helper Claude Code sessions
   --list                     List discovered Claude Code sessions without converting
-  --no-tools                 Omit tool call events from the n8n Werk transcript
+  --no-tools                 Omit tool call events from the Boxy transcript
   --max-tool-output <chars>  Max chars kept per tool output (default: ${DEFAULT_MAX_TOOL_OUTPUT})
   --claude-dir <dir>         Override ~/.claude/projects directory
   -h, --help                 Show this help
 
-Then open n8n Werk and run "Import thread…" (Command Palette or Sidebar project menu).`);
+Then open Boxy and run "Import thread…" (Command Palette or Sidebar project menu).`);
 }
 
 function parseArgs(argv) {
@@ -896,7 +896,7 @@ function main() {
   }
 
   console.log(
-    `\nDone: ${converted} converted${skipped ? `, ${skipped} skipped` : ''}. Import in n8n Werk via Command Palette → "Import thread…".`,
+    `\nDone: ${converted} converted${skipped ? `, ${skipped} skipped` : ''}. Import in Boxy via Command Palette → "Import thread…".`,
   );
 }
 

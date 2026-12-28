@@ -111,7 +111,7 @@ export function statusKind({name, type}: LinearStatus): StatusKind {
 }
 
 const SOURCE_LABELS: Record<TodoSourceId, string> = {
-  local: 'n8n Werk',
+  local: 'Boxy',
   todoist: 'Todoist',
   reminders: 'Reminders',
   linear: 'Linear',

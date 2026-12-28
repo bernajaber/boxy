@@ -247,7 +247,7 @@ export class RemoteSyncWatcher {
             message =
               typeof payload?.error === 'string' && payload.error.trim()
                 ? payload.error
-                : 'Client or server version mismatch (HTTP 426). Update n8n Werk to continue syncing.';
+                : 'Client or server version mismatch (HTTP 426). Update Boxy to continue syncing.';
           } else {
             void res.body?.cancel();
           }

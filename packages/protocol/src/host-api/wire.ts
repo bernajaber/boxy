@@ -23,7 +23,7 @@ export const OUTDATED_CLIENT_MESSAGE =
 
 /** What a client reports when a remote host is running an older contract version than this client supports. */
 export const OUTDATED_HOST_MESSAGE =
-  'The remote host is running an older version of n8n Werk. Update the host to keep going.';
+  'The remote host is running an older version of Boxy. Update the host to keep going.';
 
 /** Why the host refuses a client's contract version, or null when it serves it. */
 export function refuseClientVersion(

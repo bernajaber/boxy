@@ -2,7 +2,7 @@ import {useSyncExternalStore} from 'react';
 
 /**
  * Which brand the sidebar shows, a dev-build-only switch for screenshots and demos:
- * `default` is n8n Werk, `share` is the old Roku bunny. Release builds always show `default`.
+ * `default` is Boxy, `share` is the old Roku bunny. Release builds always show `default`.
  */
 export type Branding = 'default' | 'share';
 

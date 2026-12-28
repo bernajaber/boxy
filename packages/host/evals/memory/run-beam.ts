@@ -245,7 +245,7 @@ function defaultAppDataDir(): string {
       ? join(home, 'Library', 'Application Support')
       : join(home, '.config');
 
-  const werk = join(base, 'n8n Werk');
+  const werk = join(base, 'Boxy');
 
   return existsSync(werk) ? werk : join(base, 'n8n Loop');
 }

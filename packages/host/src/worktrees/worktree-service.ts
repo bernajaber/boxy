@@ -521,7 +521,7 @@ export function worktreeService(ctx: AppContext) {
     if (w.adopted)
       ctx.scripts.stopPlace({workspaceId, worktreeId, placement: 'local'});
 
-    // One added from disk isn't n8n Werk's to delete: it only leaves the sidebar, its folder and branch stay.
+    // One added from disk isn't Boxy's to delete: it only leaves the sidebar, its folder and branch stay.
     const removed = w.adopted
       ? {warnings: [], conflicts: []}
       : await wt.removeWorktrees(
@@ -974,7 +974,7 @@ export function worktreeService(ctx: AppContext) {
   }
 
   /**
-   * A worktree made outside n8n Werk, as one to track: the checkout git lists at `path`, on the branch it has. Not the
+   * A worktree made outside Boxy, as one to track: the checkout git lists at `path`, on the branch it has. Not the
    * main checkout, which is Local, and not one the sidebar has already.
    */
   async function adoptCheckout(
@@ -1111,7 +1111,7 @@ export function worktreeService(ctx: AppContext) {
 
         if (activate) ctx.activate(workspaceId, null, id, placement);
 
-        // Its setup is whoever made it's business: the hooks are for worktrees n8n Werk makes.
+        // Its setup is whoever made it's business: the hooks are for worktrees Boxy makes.
         if (placement === 'local' && !input.adopt) {
           void ctx.scripts.runHooksForTrigger(
             {workspaceId, worktreeId: id, placement: 'local'},
@@ -1207,7 +1207,7 @@ export function worktreeService(ctx: AppContext) {
     );
 
   /**
-   * Deletes worktrees made outside n8n Werk, folder and all, and their branches when merged. Only ones still outside
+   * Deletes worktrees made outside Boxy, folder and all, and their branches when merged. Only ones still outside
    * the sidebar qualify, so a path from the renderer can never reach the main checkout or one of ours; one with
    * uncommitted changes is kept and says so.
    */
@@ -1399,7 +1399,7 @@ export function worktreeService(ctx: AppContext) {
       ]),
     );
 
-    // Worktrees on this computer that n8n Werk didn't make (or no longer tracks) can be added as they are.
+    // Worktrees on this computer that Boxy didn't make (or no longer tracks) can be added as they are.
     const outside = new Map<string, string>();
 
     if (effective === 'local') {

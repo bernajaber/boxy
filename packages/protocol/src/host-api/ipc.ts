@@ -508,7 +508,7 @@ export const invokes = {
   wslDistros:
     returns<{name: string; default: boolean; rootPath: string}[]>()(none),
   createWorkspace: returns()(z.tuple([WorkspaceInput])),
-  /** Opens the Personal project on ~/n8n Werk/Personal, creating the folder and the project when they don't exist. */
+  /** Opens the Personal project on ~/Boxy/Personal, creating the folder and the project when they don't exist. */
   createPersonalWorkspace: returns()(none),
   updateWorkspace: returns()(z.tuple([Id, WorkspaceInput])),
   moveThreadToGroup: returns()(z.tuple([Id, GroupId, Id])),
@@ -1065,12 +1065,12 @@ export const invokes = {
   ),
   /** Worktrees on this computer git knows for the project's repository but the sidebar doesn't have. */
   listOutsideWorktrees: returns<OutsideWorktree[]>()(z.tuple([Id])),
-  /** Adds worktrees made outside n8n Werk to the sidebar as they are, by folder; nothing opens. */
+  /** Adds worktrees made outside Boxy to the sidebar as they are, by folder; nothing opens. */
   importWorktrees: returns<WorktreeResult>()(
     z.tuple([Id, z.array(z.string().min(1).max(4096)).min(1).max(500)]),
   ),
   /**
-   * Deletes worktrees made outside n8n Werk from disk, by folder; only ones `listOutsideWorktrees` has. One with
+   * Deletes worktrees made outside Boxy from disk, by folder; only ones `listOutsideWorktrees` has. One with
    * uncommitted changes is kept, and so is its branch unless it's merged.
    */
   deleteOutsideWorktrees: returns<WorktreeResult>()(
@@ -1217,7 +1217,7 @@ export const invokes = {
   /** Opens `keymap.json` in the user's editor, made first when it isn't there, with its schema beside it. */
   openKeymap: returns()(none),
   /**
-   * What other coding agents on this computer (Claude Code, Codex, Cursor, opencode) have set up that n8n Werk doesn't
+   * What other coding agents on this computer (Claude Code, Codex, Cursor, opencode) have set up that Boxy doesn't
    * have yet: MCP servers, project folders and skills. Reads their files; changes nothing.
    */
   scanImports: returns<ImportScan>()(none),

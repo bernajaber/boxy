@@ -157,7 +157,7 @@ export function decideOutsideSandbox(policy: ApprovalPolicy): Decision {
 
 /**
  * MCP tools can't be inspected, so only the server's own read-only hint lets them skip a question. That hint is the
- * server's claim, not something n8n Werk checked, so under the "read-only" policy it isn't enough on its own: those calls
+ * server's claim, not something Boxy checked, so under the "read-only" policy it isn't enough on its own: those calls
  * are asked about, and the rest refused. A read-only subagent asks only when its parent would, which for read-only
  * tools is only under a read-only parent.
  */
@@ -178,7 +178,7 @@ export function decideMcp(
 }
 
 /**
- * Changes to n8n Werk itself are asked about under every policy: a server started with a command runs outside the
+ * Changes to Boxy itself are asked about under every policy: a server started with a command runs outside the
  * sandbox. The host lets the user's own "yolo" threads skip the card, unless it's where they enter a key or sign in.
  * They don't touch the workspace, so "read-only" asks too rather than refusing.
  */

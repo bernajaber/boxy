@@ -35,7 +35,7 @@ const CARDS: {
   board: BoardProposalCard,
 };
 
-/** A change to n8n Werk the agent proposed, drawn by its domain's card; it stays in place, live, once answered. */
+/** A change to Boxy the agent proposed, drawn by its domain's card; it stays in place, live, once answered. */
 export function ProposalCard({
   item,
   call,

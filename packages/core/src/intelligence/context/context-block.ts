@@ -322,7 +322,7 @@ function bulletKey(line: string): string | undefined {
   return match?.[1]?.trim() || undefined;
 }
 
-/** Notes from n8n Werk, in the block the system prompt says to heed without mentioning. */
+/** Notes from Boxy, in the block the system prompt says to heed without mentioning. */
 export function renderNotes(notes: readonly string[]): string {
   return `<system_reminder>\n${notes.join('\n\n')}\n</system_reminder>`;
 }

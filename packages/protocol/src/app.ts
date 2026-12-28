@@ -123,7 +123,7 @@ const ThreadPlace = z.object({
 });
 
 /**
- * A change to n8n Werk's own setup that the agent proposes, one kind per domain. Clients show it as a card,
+ * A change to Boxy's own setup that the agent proposes, one kind per domain. Clients show it as a card,
  * the user may adjust it, and approving it applies it on the host with the same request the client's own UI sends.
  */
 function normalizeLegacyThreadPlace(raw: unknown): unknown {
@@ -422,7 +422,7 @@ export type AppProposal = z.infer<typeof AppProposalSchema>;
 export type ThreadPlace = z.infer<typeof ThreadPlace>;
 export type AppDomain = AppProposal['domain'];
 
-/** The names of the tools that change n8n Werk's own setup, by domain. */
+/** The names of the tools that change Boxy's own setup, by domain. */
 export const APP_TOOLS = {
   mcp: 'werk_mcp',
   settings: 'werk_settings',

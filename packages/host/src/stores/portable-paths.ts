@@ -1,7 +1,7 @@
 import {posix, win32} from 'node:path';
 
 /**
- * Paths inside the host's data folder (the worktrees and bot folders n8n Werk keeps) are saved relative to it, as
+ * Paths inside the host's data folder (the worktrees and bot folders Boxy keeps) are saved relative to it, as
  * `$data/…`, so workspace.json doesn't name one machine's folders: another host, or the same data folder moved,
  * resolves them against its own. Paths elsewhere (the user's project folders) are this host's bindings and stay as
  * they are.

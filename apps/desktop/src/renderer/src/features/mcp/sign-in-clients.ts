@@ -28,7 +28,7 @@ export function isN8nOnlyClient(
 }
 
 /**
- * Where the user picks the repositories n8n Werk's GitHub app can use. Signing in alone doesn't give it their private
+ * Where the user picks the repositories Boxy's GitHub app can use. Signing in alone doesn't give it their private
  * ones: GitHub also wants the app installed on the account or organization that owns them.
  */
 export const GITHUB_INSTALL_URL =

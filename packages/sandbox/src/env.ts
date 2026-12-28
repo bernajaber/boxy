@@ -1,4 +1,4 @@
-/** Model API keys (ANTHROPIC_API_KEY, OPENAI_API_KEY, …) are for n8n Werk, not for the commands the agent runs. */
+/** Model API keys (ANTHROPIC_API_KEY, OPENAI_API_KEY, …) are for Boxy, not for the commands the agent runs. */
 const MODEL_KEY = /_API_KEY$/i;
 
 export function commandEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {

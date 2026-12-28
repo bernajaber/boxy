@@ -4,7 +4,7 @@ import type {
 } from '@n8n-werk/protocol/host-api/triggers';
 
 /**
- * Somewhere events come from. Each source turns what happens in its world (n8n Werk's threads today; a webhook or a
+ * Somewhere events come from. Each source turns what happens in its world (Boxy's threads today; a webhook or a
  * connected app's events later) into `TriggerEvent`s and hands them to `emit`; what matches them and where they go is
  * the hub's business, so a new source adds only itself.
  */

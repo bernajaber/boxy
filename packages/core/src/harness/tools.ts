@@ -47,7 +47,7 @@ export interface HarnessToolsOptions {
 }
 
 /**
- * The tools every n8n Werk agent gets, whichever app runs it: subagents (with the harness's limits), skills, the
+ * The tools every Boxy agent gets, whichever app runs it: subagents (with the harness's limits), skills, the
  * connected services, and script mode. Apps add their own (asking the user, pages, the browser, settings) after these.
  */
 export async function harnessTools(

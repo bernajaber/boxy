@@ -20,7 +20,7 @@ import {
 import {APP_DATA_DIR} from '@n8n-werk/protocol/constants';
 
 /**
- * Where Boxy keeps user-wide files: `~/.boxy`. It never reads or moves n8n Werk's `~/.n8n-werk` or `~/.n8n-loop`.
+ * Where Boxy keeps user-wide files: `~/.boxy`. It never reads or moves Boxy's `~/.n8n-werk` or `~/.n8n-loop`.
  * `N8N_WERK_HOME` / `N8N_LOOP_HOME` / `ROKURA_HOME` moves it, e.g. for tests.
  */
 export function loopHome(): string {

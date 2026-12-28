@@ -31,7 +31,7 @@ export function appsWithItems(scan: ImportScan): Set<ImportAppId> {
   );
 }
 
-/** The apps with something n8n Werk doesn't have yet: the ones that can be picked. */
+/** The apps with something Boxy doesn't have yet: the ones that can be picked. */
 export function appsWithNewItems(scan: ImportScan): Set<ImportAppId> {
   return new Set(
     IMPORT_KINDS.flatMap(k => newItems(scan[k.id]).flatMap(item => item.from)),
@@ -116,7 +116,7 @@ export function formatRelativeActivity(
   return `${Math.floor(days / 365)}y ago`;
 }
 
-/** A kind's items found in at least one of the chosen apps: the new ones, then the ones n8n Werk already has. */
+/** A kind's items found in at least one of the chosen apps: the new ones, then the ones Boxy already has. */
 export function shownItems(
   scan: ImportScan,
   kind: ImportKind,
@@ -127,12 +127,12 @@ export function shownItems(
   return [...newItems(items), ...items.filter(item => item.existing)];
 }
 
-/** The items that can be imported: what n8n Werk already has is shown, never brought over again. */
+/** The items that can be imported: what Boxy already has is shown, never brought over again. */
 export function newItems(items: readonly ImportItem[]): ImportItem[] {
   return items.filter(item => !item.existing);
 }
 
-/** Whether a scan found anything n8n Werk doesn't have yet. */
+/** Whether a scan found anything Boxy doesn't have yet. */
 export function hasNewItems(scan: ImportScan): boolean {
   return IMPORT_KINDS.some(k => newItems(scan[k.id]).length > 0);
 }
@@ -170,7 +170,7 @@ const counted = (n: number, kind: ImportKind) => {
 };
 
 /**
- * Short per-app breakdown of new items ("2 connections · 4 workspaces · 1 skill"), or "Already in n8n Werk", and
+ * Short per-app breakdown of new items ("2 connections · 4 workspaces · 1 skill"), or "Already in Boxy", and
  * what of it couldn't be read.
  */
 export function appBreakdown(scan: ImportScan, id: ImportAppId): string {
@@ -240,7 +240,7 @@ export function namesPreview(names: readonly string[], show = 3): string {
     : shown;
 }
 
-/** A kind's line under its title: the chosen names, and how many more n8n Werk already has. */
+/** A kind's line under its title: the chosen names, and how many more Boxy already has. */
 export function kindPreview(
   chosen: readonly string[],
   fresh: number,

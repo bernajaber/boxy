@@ -14,7 +14,7 @@ const SKIP = [
   /^packages\/host\/src\/stores\/workspace\/migrations\.ts$/,
   /^packages\/host\/evals\//,
   /(^|\/)CHANGELOG\.md$/,
-  // These name n8n Werk on purpose: Boxy must leave its data alone.
+  // These name Boxy on purpose: Boxy must leave its data alone.
   /^apps\/cli\/test\/connect\.test\.ts$/,
   /^apps\/desktop\/test\/factory-reset\.test\.ts$/,
 ];
@@ -23,7 +23,7 @@ const COMMENT = /^\s*(\/\/|\/\*|\*|\{\/\*|#(?!!| ))/;
 
 const files = execFileSync(
   'git',
-  ['grep', '-lIE', 'n8n Werk|\\.n8n-werk', '--', 'apps', 'packages', '.agents'],
+  ['grep', '-lIE', 'Boxy|\\.n8n-werk', '--', 'apps', 'packages', '.agents'],
   {encoding: 'utf8'},
 )
   .split('\n')
@@ -41,8 +41,8 @@ for (const file of files) {
       code && COMMENT.test(line)
         ? line
         : line
-            .replace(/\b([Aa])n n8n Werk\b/g, '$1 Boxy')
-            .replaceAll('n8n Werk', 'Boxy')
+            .replace(/\b([Aa])n Boxy\b/g, '$1 Boxy')
+            .replaceAll('Boxy', 'Boxy')
             .replace(
               /(?<![\w@])((?:\\\\)?\.)n8n-werk(?=[\w/'"`\\-]|$)/gm,
               '$1boxy',
@@ -56,8 +56,6 @@ for (const file of files) {
   else writeFileSync(file, after);
 }
 
-console.log(
-  `${changed} files ${check ? 'still say' : 'no longer say'} n8n Werk`,
-);
+console.log(`${changed} files ${check ? 'still say' : 'no longer say'} Boxy`);
 
 if (check && changed) process.exitCode = 1;

@@ -383,7 +383,7 @@ test('the public MCP client ID serves JSON with only Loop/Werk callbacks, withou
   assert.equal(res.headers.get('content-type'), 'application/json');
   assert.deepEqual(await res.json(), {
     client_id: origin + path,
-    client_name: 'n8n Werk',
+    client_name: 'Boxy',
     client_uri: origin,
     redirect_uris: [
       'http://127.0.0.1:33418/oauth/callback',
@@ -404,7 +404,7 @@ test('the public MCP client ID serves JSON with only Loop/Werk callbacks, withou
   assert.equal(werkRes.status, 200);
   assert.deepEqual(await werkRes.json(), {
     client_id: werkOrigin + path,
-    client_name: 'n8n Werk',
+    client_name: 'Boxy',
     client_uri: werkOrigin,
     redirect_uris: [
       'http://127.0.0.1:33418/oauth/callback',

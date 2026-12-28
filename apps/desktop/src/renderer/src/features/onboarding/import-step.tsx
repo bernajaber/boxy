@@ -218,7 +218,7 @@ export interface FinishedImport {
 
 /**
  * Brings over other coding agents' MCP servers, projects and skills. Pick the tools to import from, then toggle or
- * expand any category inline to choose specific items. What n8n Werk already has is listed as added and can't be
+ * expand any category inline to choose specific items. What Boxy already has is listed as added and can't be
  * chosen. Nothing in the other apps changes. Setup, Home and Settings all show this one.
  */
 export function ImportPicker({

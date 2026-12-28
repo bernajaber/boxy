@@ -1,5 +1,5 @@
 /**
- * Shared folder names n8n Werk uses in the user's home directory and inside workspaces.
+ * Shared folder names Boxy uses in the user's home directory and inside workspaces.
  */
 
 /** Hidden directory name for Boxy's user-wide config (`~/.boxy`) and workspace state (`.boxy`). */

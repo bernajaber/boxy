@@ -34,7 +34,7 @@ export function turnsOf(messages: ContextMessage[]): Turn[] {
   return turns;
 }
 
-/** What the user typed in a message, leaving out the context and reminders n8n Werk put before it. */
+/** What the user typed in a message, leaving out the context and reminders Boxy put before it. */
 export function textOf(message: ContextMessage): string {
   return typedText(message);
 }

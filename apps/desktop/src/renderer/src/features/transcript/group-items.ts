@@ -58,7 +58,7 @@ export type Grouped =
       answered?: true;
       reply?: true;
     }
-  /** A change to n8n Werk the agent proposed, with the tool call applying it. */
+  /** A change to Boxy the agent proposed, with the tool call applying it. */
   | {kind: 'proposal'; id: string; approval: ApprovalItem; call?: ToolItem}
   /** Questions the agent asked, standing in for the `ask_user` call; they stay in place once answered. */
   | {kind: 'question'; id: string; approval: ApprovalItem}
@@ -543,9 +543,9 @@ export function progressLabel(tool: string, input?: unknown): string {
 }
 
 /**
- * How reads by the tools that manage n8n Werk are summed up; their changes show as cards instead. Lookups in the tool
+ * How reads by the tools that manage Boxy are summed up; their changes show as cards instead. Lookups in the tool
  * catalog read the same way. (Calls through the catalog arrive named after the tool they ran: an MCP server's shows
- * with its logo, n8n Werk's own as that tool.)
+ * with its logo, Boxy's own as that tool.)
  */
 export const APP_TOOL_LABELS: Record<string, string> = {
   [APP_TOOLS.mcp]: 'checked MCP servers',

@@ -50,14 +50,14 @@ export type ChatGptSignInCompleteResult =
   | {status: 'connected'; settings: AppSettings}
   | {status: 'retry'; sessionId: string; authorizeUrl: string};
 
-/** A provider n8n Werk can connect to, for creating credentials. */
+/** A provider Boxy can connect to, for creating credentials. */
 export interface ProviderSummary {
   id: string;
   name: string;
   adapter: AdapterId;
   baseURL?: string;
   envKey?: string;
-  /** How many of its models n8n Werk can use, from the models.dev catalog. */
+  /** How many of its models Boxy can use, from the models.dev catalog. */
   modelCount: number;
   docUrl?: string;
   /** True for first-class local inference providers (Ollama, LM Studio). */
@@ -241,7 +241,7 @@ export interface Worktree {
   /** Created for or attached to the project's board; shown with a Board badge in the sidebar. */
   boardManaged?: boolean;
   /**
-   * Made outside n8n Werk (by hand or another app) and added from disk. Removing it only takes it out of the sidebar:
+   * Made outside Boxy (by hand or another app) and added from disk. Removing it only takes it out of the sidebar:
    * its folder and branch stay.
    */
   adopted?: boolean;
@@ -753,7 +753,7 @@ export interface BranchChoice {
   /** Why a worktree can't be opened on it, e.g. Local has it checked out; null when it can. */
   taken: string | null;
   isDefault: boolean;
-  /** Where it's checked out, when a worktree n8n Werk doesn't track has it: it can be added to the sidebar as it is. */
+  /** Where it's checked out, when a worktree Boxy doesn't track has it: it can be added to the sidebar as it is. */
   worktreePath?: string;
 }
 
@@ -1012,9 +1012,9 @@ export interface ContextTool {
 
 export interface ThreadContext {
   system: string;
-  /** Sent with every request: n8n Werk's own tools, the built-in ones, and the two that reach the catalog. */
+  /** Sent with every request: Boxy's own tools, the built-in ones, and the two that reach the catalog. */
   tools: (ContextTool & {group: 'built-in' | 'loop' | 'catalog'})[];
-  /** Deferred tools by namespace (each MCP server, and n8n Werk's own), loaded only when the model looks them up. */
+  /** Deferred tools by namespace (each MCP server, and Boxy's own), loaded only when the model looks them up. */
   catalog: {
     name: string;
     summary?: string;

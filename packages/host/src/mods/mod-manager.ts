@@ -1013,7 +1013,7 @@ function wrapModSlotHtml(
       return function() { listeners.delete(fn); };
     }
   };
-  // Legacy alias for mods written before the n8n Loop -> n8n Werk rename.
+  // Legacy alias for mods written before the n8n Loop -> Boxy rename.
   window.n8nLoopMod = window.n8nWerkMod;
   ${MOD_LINK_SCRIPT}
   var reportedErrors = 0;

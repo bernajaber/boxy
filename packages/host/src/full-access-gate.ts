@@ -47,7 +47,7 @@ export function skipsCards(
 }
 
 /**
- * Lets threads with Full access ("yolo") change n8n Werk itself without a card, unless the card needs something only
+ * Lets threads with Full access ("yolo") change Boxy itself without a card, unless the card needs something only
  * the user can give. A bot's work may run while nobody watches, so it keeps asking.
  */
 export function fullAccessGate(
