@@ -138,6 +138,8 @@ export const CreatePullRequestInput = z.strictObject({
   body: z.string().max(65_536),
   /** Omitted uses the repository's default branch. */
   base: z.string().trim().min(1).max(255).optional(),
+  /** The thread the work was done in, whose model the description's footer names. */
+  threadId: z.string().min(1).max(128).optional(),
 });
 export type CreatePullRequestInput = z.infer<typeof CreatePullRequestInput>;
 

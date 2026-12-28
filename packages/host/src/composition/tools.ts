@@ -515,10 +515,24 @@ export function sessionTools(ctx: AppContext): ExtraTools {
         : {}),
     });
 
+    // In the context, not the system prompt, which is the same for every thread and model so it stays cached.
+    const pullRequests: ToolProvider = {
+      tools: {},
+      sections: [
+        {
+          slot: 'app',
+          title: 'Pull request footer',
+          own: true,
+          refreshContext: async () => `---\n${ctx.prFooterFor(threadId)}`,
+        },
+      ],
+    };
+
     // An ephemeral CLI run has no desktop surfaces or thread-specific Pages folder.
     if (headless) {
       return mergeProviders(
         harness,
+        pullRequests,
         ...(attribution
           ? [{tools: {}, notes: attributionNotes} as ToolProvider]
           : []),
@@ -580,6 +594,7 @@ export function sessionTools(ctx: AppContext): ExtraTools {
       harness,
       modThreadProvider,
       layoutProvider,
+      pullRequests,
       ...(attribution
         ? [{tools: {}, notes: attributionNotes} as ToolProvider]
         : []),

@@ -12,7 +12,7 @@ import {
 import {
   appendPrFooter,
   classifyGhError,
-  PR_FOOTER,
+  prFooter,
   deleteCommentArgs,
   editCommentArgs,
   parseChecks,
@@ -379,10 +379,11 @@ test('hasConflicts is false when the pull request can merge', () => {
 });
 
 test('appendPrFooter appends the Boxy footer once and omits the rule on empty bodies', () => {
-  assert.equal(appendPrFooter('Summary'), `Summary\n\n---\n${PR_FOOTER}`);
-  assert.equal(appendPrFooter('Summary\n\n'), `Summary\n\n---\n${PR_FOOTER}`);
-  assert.equal(appendPrFooter(''), PR_FOOTER);
-  assert.equal(appendPrFooter('   \n'), PR_FOOTER);
+  const footer = prFooter();
+  assert.equal(appendPrFooter('Summary'), `Summary\n\n---\n${footer}`);
+  assert.equal(appendPrFooter('Summary\n\n'), `Summary\n\n---\n${footer}`);
+  assert.equal(appendPrFooter(''), footer);
+  assert.equal(appendPrFooter('   \n'), footer);
   const once = appendPrFooter('Summary');
   assert.equal(appendPrFooter(once), once);
 });
@@ -416,7 +417,7 @@ test("deleteCommentArgs builds `gh api -X DELETE` on the comment's REST id", () 
 
 test('appendPrFooter links to the repo and avoids duplicating current, unlinked, or legacy footers', () => {
   assert.ok(
-    PR_FOOTER.includes('[**Boxy**](https://github.com/bernajaber/boxy)'),
+    prFooter().includes('[**Boxy**](https://github.com/bernajaber/boxy)'),
   );
 
   const legacy = 'PR body\n\n---\n<sub>Made with **n8n Loop**</sub>';
@@ -425,4 +426,27 @@ test('appendPrFooter links to the repo and avoids duplicating current, unlinked,
   assert.equal(appendPrFooter(unlinked), unlinked);
   const current = appendPrFooter('PR body');
   assert.equal(appendPrFooter(current), current);
+});
+
+test('prFooter names the provider and model, and a body that names another model keeps its footer', () => {
+  const claude = prFooter({
+    providerName: 'Anthropic',
+    name: 'Claude Opus 5.6 (Bifrost)',
+  });
+
+  assert.equal(
+    claude,
+    '<sub>Made with [**Boxy**](https://github.com/bernajaber/boxy) · Anthropic · Claude Opus 5.6</sub>',
+  );
+
+  const body = appendPrFooter('Summary', claude);
+  assert.equal(body, `Summary\n\n---\n${claude}`);
+  assert.equal(
+    appendPrFooter(body, prFooter({providerName: 'OpenAI', name: 'GPT'})),
+    body,
+  );
+
+  // Mentioning the footer in prose isn't having one.
+  const prose = 'Replaces "Made with **Boxy**".';
+  assert.equal(appendPrFooter(prose, claude), `${prose}\n\n---\n${claude}`);
 });
