@@ -55,6 +55,8 @@ test('cloud changes are read like Local: unquoted names, renames by their new na
   writeFileSync(path.join(root, 'with space.txt'), 'x\n');
   writeFileSync(path.join(root, 'say "hi".txt'), 'x\n');
   writeFileSync(path.join(root, 'café.txt'), 'x\n');
+  // git reads a leading colon as an instruction when a name is taken as a pattern.
+  writeFileSync(path.join(root, ':odd.txt'), 'x\n');
   sh(root, 'mv', 'old name.txt', 'new name.txt');
 
   const files = [
@@ -62,6 +64,7 @@ test('cloud changes are read like Local: unquoted names, renames by their new na
     'with space.txt',
     'say "hi".txt',
     'café.txt',
+    ':odd.txt',
     'new name.txt',
     'plain.txt',
   ];
@@ -84,6 +87,37 @@ test('staging in the cloud reports names with spaces and quotes', async () => {
   const {staged} = await new CloudGit(box(root)).stage([abs]);
 
   assert.deepEqual(staged, [abs]);
+});
+
+test('cloud changes to a name with brackets leave the names it would match alone', async () => {
+  const root = repo();
+  const at = (f: string) => path.posix.join(root, f);
+
+  const change = () => {
+    for (const f of ['[id].tsx', 'i.tsx']) writeFileSync(at(f), 'changed\n');
+  };
+
+  for (const f of ['[id].tsx', 'i.tsx']) writeFileSync(at(f), `${f}\n`);
+  sh(root, 'add', '.');
+  sh(root, 'commit', '-qm', 'both');
+  const cloud = new CloudGit(box(root));
+
+  change();
+  await cloud.stage([at('[id].tsx')]);
+  assert.equal(sh(root, 'diff', '--cached', '--name-only'), '[id].tsx\n');
+  sh(root, 'reset', '-q');
+
+  await cloud.discard([at('[id].tsx')]);
+  assert.equal(sh(root, 'diff', '--name-only'), 'i.tsx\n');
+
+  change();
+  await cloud.commit([at('[id].tsx')], 'one');
+  assert.equal(
+    sh(root, 'show', '--name-only', '--format=', 'HEAD'),
+    '[id].tsx\n',
+  );
+
+  assert.equal(sh(root, 'diff', '--name-only'), 'i.tsx\n');
 });
 
 test("cloud commits wait for a worktree operation on the machine's checkout, and for each other", async () => {
