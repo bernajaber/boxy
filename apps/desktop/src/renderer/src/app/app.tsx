@@ -3129,7 +3129,14 @@ export function App() {
           showNotice({
             tone: 'done',
             title: 'Thread restored',
-            lines: [thread.title],
+            lines: [
+              thread.title,
+              ...(thread.formerBranch
+                ? [
+                    `Its worktree (${thread.formerBranch}) was removed, so it works in Local now.`,
+                  ]
+                : []),
+            ],
           });
         }
       : undefined;
@@ -7574,6 +7581,7 @@ export function App() {
             key={thread.id}
             archivedAt={archivedAt}
             retentionDays={settings.archiveRetentionDays}
+            formerBranch={thread.formerBranch}
             onRestore={restoreArchivedThread}
             onFork={forkArchivedThread}
             onDelete={deleteArchivedThread}

@@ -22,7 +22,6 @@ import {
 import {passthroughImages, type HostEnv} from '../src/env.ts';
 import {plainCipher} from '../src/key-cipher.ts';
 import {
-  ARCHIVE_RETENTION_MS,
   ArchivePurger,
   purgeExpiredArchivedThreads,
   STORAGE_GC_DOC,
@@ -46,8 +45,34 @@ function testEnv(dataDir: string): HostEnv {
   };
 }
 
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
+    cwd,
+    encoding: 'utf8',
+  });
+
+function initRepo(path: string): void {
+  execFileSync('git', ['init', '-q', '-b', 'main', path]);
+  git(path, 'commit', '-q', '--allow-empty', '-m', 'init');
+}
+
+/** The limit these tests set, as archived threads are kept without one. */
+const RETENTION_DAYS = 3;
+const RETENTION_MS = RETENTION_DAYS * 24 * 60 * 60 * 1000;
+
+/** One pass of the purge, removing worktrees the way the host does. */
+const purge = (host: Awaited<ReturnType<typeof createHost>>, now: number) =>
+  purgeExpiredArchivedThreads(host.context, {
+    now,
+    removeWorktree: (workspaceId, worktreeId) =>
+      host.handlers.removeWorktree(workspaceId, worktreeId, {
+        threads: 'local',
+        force: false,
+      }),
+  });
+
 describe('archived thread auto-purge', () => {
-  it('purges threads archived > 3 days along with DB rows, leases, local/legacy files, blobs, pages, drafts, and dirty worktrees', async () => {
+  it('purges threads archived > 3 days along with DB rows, leases, local/legacy files, blobs, pages, drafts, and worktrees', async () => {
     const root = await mkdtemp(join(tmpdir(), 'loop-archive-purge-'));
     const dataDir = join(root, 'data');
     const folderA = join(root, 'repo-a');
@@ -87,10 +112,9 @@ describe('archived thread auto-purge', () => {
 
       const wtExpiredDir = join(dataDir, 'worktrees', project.id, 'wt-expired');
       const wtKeptDir = join(dataDir, 'worktrees', project.id, 'wt-kept');
-      mkdirSync(wtExpiredDir, {recursive: true});
-      mkdirSync(wtKeptDir, {recursive: true});
-      // Dirty uncommitted file inside the worktree to confirm force removal.
-      writeFileSync(join(wtExpiredDir, 'dirty.txt'), 'uncommitted');
+      initRepo(folderA);
+      git(folderA, 'worktree', 'add', '-q', '-b', 'feat/expired', wtExpiredDir);
+      git(folderA, 'worktree', 'add', '-q', '-b', 'feat/kept', wtKeptDir);
 
       store.addWorktree(project.id, {
         id: 'wt-expired',
@@ -119,7 +143,8 @@ describe('archived thread auto-purge', () => {
       });
 
       const now = 1_800_000_000_000;
-      const expiredAt = now - ARCHIVE_RETENTION_MS - 86_400_000;
+      host.context.settings.update({archiveRetentionDays: RETENTION_DAYS});
+      const expiredAt = now - RETENTION_MS - 86_400_000;
       const oneDayAgo = now - 86_400_000;
 
       const expiredMain = store.createThread(project.id, 'Old archived main');
@@ -217,7 +242,7 @@ describe('archived thread auto-purge', () => {
         }),
       );
 
-      const res = await purgeExpiredArchivedThreads(host.context, {now});
+      const res = await purge(host, now);
 
       assert.deepEqual(
         res.deletedThreads.sort(),
@@ -570,7 +595,8 @@ describe('archived thread auto-purge', () => {
       });
 
       const now = Date.now();
-      const oldArchived = now - ARCHIVE_RETENTION_MS - 86_400_000;
+      cloudHost.context.settings.update({archiveRetentionDays: RETENTION_DAYS});
+      const oldArchived = now - RETENTION_MS - 86_400_000;
       const expiredIds: string[] = [];
 
       for (let i = 0; i < 5; i++) {
@@ -597,7 +623,7 @@ describe('archived thread auto-purge', () => {
       }
 
       // Now cloud purges the 5 expired archived threads -> triggers standard VACUUM + records tombstones.
-      const res = await purgeExpiredArchivedThreads(cloudHost.context, {now});
+      const res = await purge(cloudHost, now);
       assert.equal(res.deletedThreads.length, 5);
       assert.deepEqual(compactModes, ['standard']);
 
@@ -665,7 +691,9 @@ describe('archived thread auto-purge', () => {
 
       assert.equal((await threadLogWithIds.ids()).includes(orphanDbId), true);
 
-      const purger = new ArchivePurger(host.context);
+      const purger = new ArchivePurger(host.context, {
+        removeWorktree: host.handlers.removeWorktree,
+      });
 
       // First run after upgrade: triggers one-time standard compaction + sweeps orphaned DB row.
       await purger.runOnce();
@@ -749,7 +777,7 @@ describe('archived thread auto-purge', () => {
     }
   });
 
-  it('respects settings.archiveRetentionDays (including 0 to disable auto-purge)', async () => {
+  it('keeps archived threads by default, and respects settings.archiveRetentionDays (including 0 to disable auto-purge)', async () => {
     const root = await mkdtemp(join(tmpdir(), 'loop-archive-setting-'));
     const dataDir = join(root, 'data');
     mkdirSync(dataDir, {recursive: true});
@@ -774,21 +802,25 @@ describe('archived thread auto-purge', () => {
       const t = store.createThread(project.id, 'Archived 5 days ago');
       store.updateThread(t.id, {archivedAt: fiveDaysAgo});
 
-      // Default is 3 days -> kept if configured to 7 days
+      // Kept however long ago it was archived, until a limit is set
+      let res = await purge(host, now + 10 * 365 * 86_400_000);
+      assert.deepEqual(res.deletedThreads, []);
+      assert.ok(store.thread(t.id));
+
       settings.update({archiveRetentionDays: 7});
-      let res = await purgeExpiredArchivedThreads(host.context, {now});
+      res = await purge(host, now);
       assert.deepEqual(res.deletedThreads, []);
       assert.ok(store.thread(t.id));
 
       // 0 disables auto-purge altogether
       settings.update({archiveRetentionDays: 0});
-      res = await purgeExpiredArchivedThreads(host.context, {now});
+      res = await purge(host, now);
       assert.deepEqual(res.deletedThreads, []);
       assert.ok(store.thread(t.id));
 
       // Switching to 3 days purges the 5-day-old archived thread
       settings.update({archiveRetentionDays: 3});
-      res = await purgeExpiredArchivedThreads(host.context, {now});
+      res = await purge(host, now);
       assert.deepEqual(res.deletedThreads, [t.id]);
       assert.equal(store.thread(t.id), undefined);
     } finally {

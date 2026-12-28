@@ -431,11 +431,20 @@ export class WorkspaceStore {
     this.threadIndex.setBoard(threadId, board);
   }
 
-  /** Forgets a worktree; its threads move to Local. */
+  /** Forgets a worktree; its threads move to Local. Archived ones stay in its workspace and keep its branch's name. */
   removeWorktree(workspaceId: string, worktreeId: string): void {
     this.file.refresh();
+    const group = this.workspace(workspaceId)?.groups?.find(
+      g => g.id !== 'default' && g.worktreeIds.includes(worktreeId),
+    );
+
+    const worktree = this.workspaceRepo.worktree(workspaceId, worktreeId);
     if (!this.workspaceRepo.forgetWorktree(workspaceId, worktreeId)) return;
-    this.threadIndex.leaveWorktree(worktreeId);
+    this.threadIndex.leaveWorktree(worktreeId, {
+      ...(group && {workspaceGroupId: group.id}),
+      formerBranch: worktree?.repos[0]?.branch,
+    });
+
     this.selection.check();
     this.file.save();
   }
