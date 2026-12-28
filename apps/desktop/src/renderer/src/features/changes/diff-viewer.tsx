@@ -11,12 +11,10 @@ import {createRoot, type Root} from 'react-dom/client';
 
 import {Button} from '@/components/ui/button';
 import {CommentPin, QUOTE_TAG} from '@/features/comments/comment-pin';
-import {onPageFind, pageFindOpen} from '@/features/find/editor-find';
 import {
   getActiveEditorSelection,
   setActiveEditorSelection,
 } from '@/features/voice/active-selection';
-import {screenReaderEnabled, subscribeAccessibility} from '@/lib/accessibility';
 import {isShortcut, shortcutHint} from '@/lib/shortcuts';
 import {cn} from '@/lib/utils';
 
@@ -86,8 +84,7 @@ const NO_NOTES: DiffNote[] = [];
 
 /**
  * One file's unified diff in Monaco, in the app's code theme. It grows to fit its content so the page scrolls,
- * not the editor, and review comments sit under the lines they're on. Monaco draws every line its editor has room for,
- * so in a tall diff the editor covers only the part near the view and follows the page's scroll.
+ * not the editor, and review comments sit under the lines they're on.
  */
 export function DiffViewer(props: Props) {
   const {
@@ -327,15 +324,8 @@ export function DiffViewer(props: Props) {
       }
     }
 
-    const editors = diff
-      ? [diff.getOriginalEditor(), diff.getModifiedEditor()]
-      : [side];
-
-    const editorEl = hostEl.firstElementChild as HTMLElement;
     let laidOutWidth = 0;
     let laidOutHeight = 0;
-    /** The part of the diff the editor covers. */
-    let drawn = {top: 0, height: 0};
     // Resized while offscreen: laid out when it comes near instead.
     let stale = false;
 
@@ -346,37 +336,7 @@ export function DiffViewer(props: Props) {
       laidOutWidth = width;
       laidOutHeight = height;
       stale = false;
-      draw(true);
-    };
-
-    const holdScroll = () => {
-      for (const e of editors)
-        if (e.getScrollTop() !== drawn.top)
-          e.setScrollTop(drawn.top, monaco.editor.ScrollType.Immediate);
-    };
-
-    /** Puts the editor over the part of the diff near the view, scrolled to the lines that belong there. */
-    const draw = (
-      resized = false,
-      viewTop = -hostEl.getBoundingClientRect().top,
-    ) => {
-      if (hostEl.clientWidth === 0) return;
-      // Chromium's find and screen readers only reach lines that are drawn.
-      const next =
-        pageFindOpen() || screenReaderEnabled()
-          ? {top: 0, height: laidOutHeight}
-          : drawnSpan(laidOutHeight, viewTop, window.innerHeight);
-
-      const moved = next.top !== drawn.top;
-      const sized = resized || next.height !== drawn.height;
-      if (!moved && !sized) return;
-      drawn = next;
-      editorEl.style.top = `${next.top}px`;
-      if (sized)
-        (diff ?? side).layout({width: laidOutWidth, height: next.height});
-      holdScroll();
-      // Now rather than in Monaco's next frame, so the lines never trail the editor's move.
-      if (moved) for (const e of editors) e.render();
+      (diff ?? side).layout({width, height});
     };
 
     const fit = () => {
@@ -451,66 +411,6 @@ export function DiffViewer(props: Props) {
     side.onDidContentSizeChange(fit);
     orig?.onDidContentSizeChange(fit);
     fit();
-
-    // Only the page scrolls: Monaco would scroll itself to the cursor.
-    for (const e of editors) e.onDidScrollChange(holdScroll);
-
-    const onScroll = (e: Event) => {
-      if ((e.target as Node).contains(hostEl)) draw();
-    };
-
-    window.addEventListener('scroll', onScroll, {capture: true, passive: true});
-    const offPageFind = onPageFind(() => draw());
-    const offAccessibility = subscribeAccessibility(() => draw());
-
-    // The diff also moves without a scroll, as when a file above it folds or the window grows. That changes how much
-    // of the drawn part shows.
-    const shown = new IntersectionObserver(() => draw(), {
-      threshold: Array.from({length: 101}, (_, i) => i / 100),
-    });
-
-    shown.observe(editorEl);
-
-    // What takes the focus or is typed in can be outside the drawn part: a comment card, or the cursor. The browser
-    // can't scroll there, so its place is drawn first.
-    const drawFocused = (e: Event) => {
-      const target = e.target as HTMLElement;
-      const editor = editors.find(x => x.getDomNode()?.contains(target));
-      if (!editor || (e.type === 'focusin' && target === leftWithWindow))
-        return;
-      const zone = target.closest<HTMLElement>('.review-zone');
-      // A click puts the cursor where it is.
-      if (!zone && hostEl.matches(':active')) return;
-      const line = zone
-        ? Number(zone.dataset.line) + 1
-        : editor.getPosition()!.lineNumber;
-
-      const top =
-        line > editor.getModel()!.getLineCount()
-          ? editor.getContentHeight()
-          : editor.getTopForLineNumber(line);
-
-      // A card just added waits for Monaco's next frame.
-      editor.render();
-      const isDrawn = zone
-        ? zone.hasAttribute('monaco-visible-view-zone')
-        : top >= drawn.top && top < drawn.top + drawn.height;
-
-      if (isDrawn) return;
-      draw(false, top);
-      target.scrollIntoView({block: 'center'});
-    };
-
-    // The window takes the focus along when it's left, and gives it back without the page moving.
-    let leftWithWindow: EventTarget | null = null;
-
-    const onFocusOut = (e: FocusEvent) => {
-      leftWithWindow = document.hasFocus() ? null : e.target;
-    };
-
-    hostEl.addEventListener('focusout', onFocusOut);
-    hostEl.addEventListener('focusin', drawFocused);
-    hostEl.addEventListener('beforeinput', drawFocused);
 
     // Whole-file added/deleted views are already "folded" and don't wait on the diff worker; lay out and reveal
     // once Monaco has painted its first frame at real width.
@@ -733,19 +633,31 @@ export function DiffViewer(props: Props) {
     const blockLines = (
       block: Element,
     ): {anchor: number; lines: number[]} | null => {
-      // Monaco adds a block for each change that removed lines, in order.
-      const removing = (diff?.getLineChanges() ?? []).filter(
-        c => c.originalEndLineNumber > 0,
+      if (!diff) return null;
+      const box = block.getBoundingClientRect();
+      const target = side.getTargetAtClientPoint(box.left + 1, box.top + 1);
+
+      if (
+        !target ||
+        (target.type !== monaco.editor.MouseTargetType.CONTENT_VIEW_ZONE &&
+          target.type !== monaco.editor.MouseTargetType.GUTTER_VIEW_ZONE)
+      ) {
+        return null;
+      }
+
+      const anchor = (target.detail as monaco.editor.IMouseTargetViewZoneData)
+        .afterLineNumber;
+
+      // The block for a change sits after the line before it, or after the line a pure deletion followed.
+      const change = (diff.getLineChanges() ?? []).find(
+        c =>
+          c.originalEndLineNumber > 0 &&
+          (c.modifiedEndLineNumber === 0
+            ? c.modifiedStartLineNumber
+            : c.modifiedStartLineNumber - 1) === anchor,
       );
 
-      const change = removing[removedBlocks().indexOf(block)];
       if (!change) return null;
-      // It sits after the line before the change, or after the line a pure deletion followed.
-      const anchor =
-        change.modifiedEndLineNumber === 0
-          ? change.modifiedStartLineNumber
-          : change.modifiedStartLineNumber - 1;
-
       // A wrapped line takes several rows: each removed line uses rows until its text is used up.
       const rows = [...block.children];
       const lines: number[] = [];
@@ -890,13 +802,6 @@ export function DiffViewer(props: Props) {
     return () => {
       disposed = true;
       resizeObserver.disconnect();
-      shown.disconnect();
-      window.removeEventListener('scroll', onScroll, {capture: true});
-      hostEl.removeEventListener('focusout', onFocusOut);
-      hostEl.removeEventListener('focusin', drawFocused);
-      hostEl.removeEventListener('beforeinput', drawFocused);
-      offPageFind();
-      offAccessibility();
       relayout.current = null;
 
       if (!sideBySide) {
@@ -1168,7 +1073,6 @@ function useViewZones(
         if (!z) {
           const dom = document.createElement('div');
           dom.className = 'review-zone';
-          dom.dataset.line = String(item.line);
 
           // Clicks and keys in a card would bubble up to Monaco, which captures the pointer on press and takes keys
           // for its own shortcuts. The card's events stay with the card.
@@ -1190,10 +1094,6 @@ function useViewZones(
             heightInPx: item.initialHeight,
             domNode: dom,
             suppressMouseDown: true,
-            // On a line that is folded away it has no height, and nothing should find or focus it.
-            onComputedHeight: (height: number) => {
-              dom.style.visibility = height === 0 ? 'hidden' : '';
-            },
           };
 
           const id = accessor.addZone(zone);
@@ -1272,24 +1172,6 @@ function noteAnchor(
   }
 
   return note.line + offset;
-}
-
-/**
- * The part of a diff `full` px tall that its editor covers, from the diff's top: the view, which starts at `viewTop`,
- * and at least two views' height either side, so scrolling reaches lines that are already drawn. It moves in half-view
- * steps rather than on every scroll. A diff that fits in that is covered whole.
- */
-function drawnSpan(
-  full: number,
-  viewTop: number,
-  viewHeight: number,
-): {top: number; height: number} {
-  const step = Math.ceil(viewHeight / 2);
-  const height = 11 * step;
-  if (full <= height) return {top: 0, height: full};
-  const top = (Math.floor(viewTop / step) - 4) * step;
-
-  return {top: Math.max(0, Math.min(top, full - height)), height};
 }
 
 /** The nearest ancestor that scrolls vertically. */

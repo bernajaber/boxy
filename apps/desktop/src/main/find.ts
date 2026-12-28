@@ -97,7 +97,6 @@ export class AppFind {
     this.open = true;
     this.target = target;
     this.editor = inEditor;
-    this.tellPage();
     this.place();
     bar.setVisible(true);
     bar.webContents.focus();
@@ -133,7 +132,6 @@ export class AppFind {
       this.editor = false;
     }
 
-    this.tellPage();
     if (this.query) this.find(true, true);
   }
 
@@ -169,7 +167,6 @@ export class AppFind {
 
     // After the window has the focus, so the editor can take it back inside it; it keeps the match selected.
     if (editor) this.window.push('findEditor', {type: 'close', focus: true});
-    this.tellPage();
   }
 
   dispose(): void {
@@ -258,14 +255,6 @@ export class AppFind {
         active: result.activeMatchOrdinal,
         matches: result.matches,
       });
-    });
-  }
-
-  /** Tells the window whether its page is searched: its diffs then draw every line, as Chromium only finds those. */
-  private tellPage(): void {
-    this.window.push('findEditor', {
-      type: 'page',
-      searching: this.open && this.target === null && !this.editor,
     });
   }
 
