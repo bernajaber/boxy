@@ -520,7 +520,8 @@ test('an order saved while a new record is not is saved again once it is', async
   store.commit();
   await store.flush();
 
-  backend.failures = 1;
+  let failures = 1;
+  backend.refuses = () => failures-- > 0;
   store.replace('items', [item('first'), ...store.records<Item>('items')]);
   store.commit();
   store.records<Item>('items').push(item('last'));
