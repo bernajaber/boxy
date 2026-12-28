@@ -11,9 +11,9 @@ import {
 
 import {
   FrontmatterView,
-  HtmlCommentView,
   InlineImageView,
   RawHtmlView,
+  SourceView,
   WorkspaceImageView,
 } from './node-views';
 
@@ -103,7 +103,7 @@ export const HtmlCommentNode = Node.create({
   },
 
   addNodeView() {
-    return ReactNodeViewRenderer(HtmlCommentView);
+    return ReactNodeViewRenderer(SourceView);
   },
 });
 
@@ -130,6 +130,33 @@ export const RawHtmlNode = Node.create({
 
   addNodeView() {
     return ReactNodeViewRenderer(RawHtmlView);
+  },
+});
+
+/** Markdown the editor has no other node for, e.g. link definitions: shown and edited as its source. */
+export const RawMarkdownNode = Node.create({
+  name: 'rawMarkdown',
+  group: 'block',
+  atom: true,
+  draggable: true,
+  selectable: true,
+
+  addAttributes() {
+    return {
+      content: {default: ''},
+    };
+  },
+
+  parseHTML() {
+    return [{tag: 'div[data-raw-markdown]'}];
+  },
+
+  renderHTML({HTMLAttributes}) {
+    return ['div', mergeAttributes(HTMLAttributes, {'data-raw-markdown': ''})];
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(SourceView);
   },
 });
 
@@ -211,6 +238,7 @@ const ATOM_BLOCKS = new Set([
   'image',
   'htmlComment',
   'rawHtml',
+  'rawMarkdown',
   'frontmatter',
 ]);
 

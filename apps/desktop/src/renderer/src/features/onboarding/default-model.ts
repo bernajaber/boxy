@@ -3,9 +3,9 @@ import type {CatalogModelSummary} from '@n8n-werk/protocol/host-api/types';
 /** Providers whose catalog is small and well known, so onboarding picks their model instead of asking. */
 export const MAJOR_PROVIDERS = ['anthropic', 'openai', 'google'] as const;
 
-/** Variants nobody wants as their everyday model: too small, too slow and expensive, or not for chat. */
+/** Variants nobody wants as their everyday model: too small, too slow and expensive, or not for chat. Whole words: "gemini" has "mini" in it. */
 const SIDE_VARIANT =
-  /mini|nano|pro|codex|audio|realtime|image|tts|search|preview|latest|chat|oss|-\d{8}$/i;
+  /\b(?:mini|nano|pro|codex|audio|realtime|image|tts|search|preview|latest|chat|oss)\b|-\d{8}$/i;
 
 /** The family each major provider recommends for everyday coding: capable, but not the slowest or priciest. */
 const PREFERRED: Record<string, RegExp> = {

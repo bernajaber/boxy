@@ -4,7 +4,7 @@ import {
   REDACTED_SECRET,
 } from '@n8n-werk/protocol/host-api/thread-bundle';
 
-import {findPersonalData} from '../pii-scan';
+import {EMAIL, findPersonalData} from '../pii-scan';
 import {redactSecrets} from '../secret-scan';
 import type {Pace} from './pace';
 
@@ -21,8 +21,6 @@ export interface PersonalHit {
   value: string;
   snippet: string;
 }
-
-const BASE64 = /^(?:data:[\w/+.-]+;base64,)?[A-Za-z0-9+/=\s]+$/;
 
 /** A folder, what it's written as in the bundle, and the pattern that finds it as a whole folder (see `folderPattern`). */
 type PathSwap = [from: string, to: string, pattern: RegExp];
@@ -108,9 +106,6 @@ export class Scrubber {
   }
 
   private clean(value: string): Cleaned {
-    // Image data and other base64 blobs hold no paths or readable secrets, and are slow to scan.
-    if (value.length > 4096 && BASE64.test(value))
-      return {text: value, secrets: 0, personal: []};
     let out = value;
     for (const [from, to, pattern] of this.swaps)
       if (out.includes(from)) out = out.replace(pattern, to);
@@ -256,9 +251,6 @@ function folderPattern(from: string): RegExp {
 
   return new RegExp(`${escaped}(?![\\w.-])`, 'g');
 }
-
-const EMAIL =
-  /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/;
 
 const CARD = /\b\d(?:[ -]?\d){12,18}\b/;
 

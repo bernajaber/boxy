@@ -116,7 +116,9 @@ export function TerminalView({
     const offInteraction = installTerminalInteraction(t, el);
 
     const fileLinkDisposable = t.registerLinkProvider(
-      createFileLinkProvider(t, mac, path => openFileRef.current?.(path)),
+      createFileLinkProvider(t, mac, (path, line) =>
+        openFileRef.current?.(path, undefined, line),
+      ),
     );
 
     const oscHandlers = registerTerminalOscHandlers(t, id);

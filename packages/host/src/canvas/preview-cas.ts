@@ -52,29 +52,29 @@ function dataDirFromPreviewRoot(previewRoot: string): string {
   return dirname(dirname(dirname(dirname(previewRoot))));
 }
 
+/** The list `deduplicatePreviewDir` wrote, or `null` for any other JSON: a page can have a `manifest.json` of its own. */
+function parsePreviewManifest(raw: string): PreviewManifest | null {
+  const parsed = JSON.parse(raw) as PreviewManifest | null;
+  const files = Object.values(parsed?.files ?? {});
+
+  return parsed?.version === 1 &&
+    files.length > 0 &&
+    files.every(f => SHA256_RE.test(f?.sha256))
+    ? parsed
+    : null;
+}
+
 /** Reads `<previewRoot>/manifest.json` synchronously when present, or returns `null` for legacy previews. */
 function readPreviewManifestSync(previewRoot: string): PreviewManifest | null {
   const manifestPath = join(previewRoot, PREVIEW_MANIFEST_NAME);
   if (!existsSync(manifestPath)) return null;
 
   try {
-    const parsed = JSON.parse(
-      readFileSync(manifestPath, 'utf8'),
-    ) as PreviewManifest;
-
-    if (
-      parsed &&
-      parsed.version === 1 &&
-      typeof parsed.files === 'object' &&
-      parsed.files !== null
-    ) {
-      return parsed;
-    }
+    return parsePreviewManifest(readFileSync(manifestPath, 'utf8'));
   } catch {
     // Malformed manifest: treat as absent.
+    return null;
   }
-
-  return null;
 }
 
 /** Reads `<previewRoot>/manifest.json` asynchronously when present, or returns `null` for legacy previews. */
@@ -84,22 +84,11 @@ export async function readPreviewManifest(
   const manifestPath = join(previewRoot, PREVIEW_MANIFEST_NAME);
 
   try {
-    const raw = await readFile(manifestPath, 'utf8');
-    const parsed = JSON.parse(raw) as PreviewManifest;
-
-    if (
-      parsed &&
-      parsed.version === 1 &&
-      typeof parsed.files === 'object' &&
-      parsed.files !== null
-    ) {
-      return parsed;
-    }
+    return parsePreviewManifest(await readFile(manifestPath, 'utf8'));
   } catch {
     // Absent or unreadable: legacy preview.
+    return null;
   }
-
-  return null;
 }
 
 /** Checks whether `relPath` exists inside `previewRoot` (supports both CAS manifest and legacy raw directories). */
@@ -180,7 +169,7 @@ export async function deduplicatePreviewDir(
 }
 
 /** Reads a pre-gzipped CAS asset by its SHA-256 hash, optionally hydrating it from a remote `BlobStore` on miss. */
-async function readCasAssetByHash(
+export async function readCasAssetByHash(
   sha256: string,
   dataDir: string,
   ensureBlob?: (key: string) => Promise<boolean>,
@@ -246,6 +235,8 @@ export async function readPreviewFileBytes(
 ): Promise<Buffer | null> {
   const cas = await readPreviewCasAsset(previewRoot, relPath, options);
   if (cas) return gunzipSync(cas.gzipped);
+  // The only file left in the folder is the list itself, which isn't the page's.
+  if (await readPreviewManifest(previewRoot)) return null;
 
   const abs = join(previewRoot, normalize(relPath));
   if (!isInside(previewRoot, abs)) return null;

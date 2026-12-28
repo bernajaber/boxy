@@ -212,9 +212,8 @@ export class ThreadRoutines {
     this.update(data => {
       const r = data.routines.find(x => x.id === id);
       if (!r) return;
-      if (r.schedule.kind === 'once')
+      if (advanceAfterRun(r, now) === 'remove')
         data.routines = data.routines.filter(x => x.id !== id);
-      else r.lastRunAt = now;
     });
 
     this.deps.send(threadId, routineMessage(routine));

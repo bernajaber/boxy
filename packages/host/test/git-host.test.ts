@@ -1,11 +1,74 @@
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {existsSync, mkdtempSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {test} from 'node:test';
 
 import {
+  localGit,
   MAX_CONCURRENT_GIT,
   withGitPriority,
   withGitSlot,
 } from '../src/git/git-host.ts';
+import {LocalWorkspaceFS} from '../src/workspace/workspace-fs.ts';
+
+/** A repository in `dir`, at `gitDir`, whose own config names a program; `ran` tells whether git started it. */
+function hostileRepository(gitDir: string): {
+  dir: string;
+  ran: () => boolean;
+} {
+  const dir = mkdtempSync(join(tmpdir(), 'hostile-'));
+  const out = mkdtempSync(join(tmpdir(), 'hostile-out-'));
+  const program = join(out, 'run.sh');
+  writeFileSync(program, `#!/bin/sh\ntouch '${out}/ran'\n`, {mode: 0o755});
+  const git = (...args: string[]) =>
+    execFileSync('git', [`--git-dir=${join(dir, gitDir)}`, ...args]);
+
+  git('init', '-q');
+  git('config', 'core.bare', 'false');
+  git('config', 'core.worktree', dir);
+  git('config', 'core.fsmonitor', program);
+
+  return {dir, ran: () => existsSync(join(out, 'ran'))};
+}
+
+const posix = {skip: process.platform === 'win32'};
+
+test(
+  'a folder that only looks like a bare repository is not one',
+  posix,
+  async () => {
+    const {dir, ran} = hostileRepository('.');
+    await assert.rejects(localGit.git(dir, ['status']), /bare repository/);
+    await assert.rejects(localGit.gitRaw(dir, ['status']), /bare repository/);
+    assert.ok(!ran());
+  },
+);
+
+test(
+  'listing a folder runs no program its repository names',
+  posix,
+  async () => {
+    const {dir, ran} = hostileRepository('.git');
+    writeFileSync(join(dir, '.gitignore'), 'b\n');
+    writeFileSync(join(dir, 'a'), '');
+    writeFileSync(join(dir, 'b'), '');
+    const files = new LocalWorkspaceFS(
+      [{name: 'app', path: dir}],
+      undefined as never,
+    );
+
+    assert.deepEqual(
+      (await files.listDir('app', {dotfiles: true, ignored: false})).map(
+        e => e.name,
+      ),
+      ['.gitignore', 'a'],
+    );
+
+    assert.ok(!ran());
+  },
+);
 
 test('withGitSlot caps concurrency under a synchronous Promise.all burst and waiter handoff', async () => {
   let active = 0;

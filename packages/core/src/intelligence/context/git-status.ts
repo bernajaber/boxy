@@ -57,11 +57,12 @@ async function runScan(
   dir: string,
 ): Promise<GitStatusScan | undefined> {
   const git = async (args: string[]) => {
-    const r = await sandbox.run('git', ['--no-optional-locks', ...args], {
-      cwd: dir,
-      timeoutMs: GIT_TIMEOUT_MS,
-      maxBuffer: 8 << 20,
-    });
+    const r = await sandbox.run(
+      'git',
+      // As in the host's own git calls: a command can make a folder look like a bare repository.
+      ['--no-optional-locks', '-c', 'safe.bareRepository=explicit', ...args],
+      {cwd: dir, timeoutMs: GIT_TIMEOUT_MS, maxBuffer: 8 << 20},
+    );
 
     if (r.exitCode !== 0)
       throw new Error(r.stderr.trim() || `git exited with code ${r.exitCode}`);
@@ -173,12 +174,14 @@ export function parsePorcelainZ(stdout: string): {
 
 /**
  * Formats porcelain-v1 entries for the context snapshot, collapsing directories that hold only untracked files (no
- * tracked changes under them) into a single `?? dir/` line to match `git status --untracked-files=normal`.
+ * tracked changes under them, and not in `committedDirs`) into a single `?? dir/` line to match
+ * `git status --untracked-files=normal`.
  */
 export function collapseUntrackedDirs(
   entries: readonly GitStatusEntry[],
+  committedDirs: readonly string[] = [],
 ): string[] {
-  const trackedDirs = new Set<string>();
+  const trackedDirs = new Set(committedDirs);
 
   const addParents = (p: string) => {
     let idx = p.indexOf('/');
@@ -237,9 +240,10 @@ export function collapseUntrackedDirs(
 export function formatGitStatusSnapshot(
   scan: GitStatusScan,
   maxLines: number,
+  committedDirs?: readonly string[],
 ): string {
   const head = scan.branch.replace(/^## /, 'Branch: ');
-  const changes = collapseUntrackedDirs(scan.entries);
+  const changes = collapseUntrackedDirs(scan.entries, committedDirs);
   if (changes.length === 0) return `${head}\nNo uncommitted changes.`;
   const shown = changes.slice(0, maxLines);
   const more = changes.length - shown.length;

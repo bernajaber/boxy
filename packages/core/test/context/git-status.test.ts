@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdirSync, mkdtempSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
@@ -68,6 +68,25 @@ test('parsePorcelainZ and collapseUntrackedDirs collapse untracked-only director
   assert.ok(snapshot.includes('?? new-dir/'));
   assert.ok(!snapshot.includes('new-dir/deep/one.txt'));
 });
+
+test(
+  'a folder that only looks like a bare repository has no git status',
+  {skip: process.platform === 'win32'},
+  async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'loop-git-bare-'));
+    const program = path.join(mkdtempSync(path.join(tmpdir(), 'out-')), 'run');
+    writeFileSync(program, '#!/bin/sh\ntouch "$0.ran"\n', {mode: 0o755});
+    const inDir = `--git-dir=${dir}`;
+    git(dir, inDir, 'init');
+    git(dir, inDir, 'config', 'core.bare', 'false');
+    git(dir, inDir, 'config', 'core.worktree', dir);
+    git(dir, inDir, 'config', 'core.fsmonitor', program);
+
+    const sandbox = new LocalSandbox({root: dir, isolation: 'none'});
+    assert.equal(await scanGitStatus(sandbox, dir), undefined);
+    assert.ok(!existsSync(`${program}.ran`));
+  },
+);
 
 test('concurrent scanGitStatus calls share one in-flight git status invocation', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'loop-git-share-'));
@@ -175,4 +194,48 @@ test('session turn 1 runs collectNotes and buildContext in parallel and shares g
   const second = await scanGitStatus(countingSandbox, dir);
   assert.ok(second);
   assert.equal(statusCalls, 2);
+});
+
+test('the git status shown to the model names a new file in a folder with unchanged committed files', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'loop-git-tracked-'));
+
+  const put = (...file: string[]) => {
+    mkdirSync(path.join(dir, ...file.slice(0, -1)), {recursive: true});
+    writeFileSync(path.join(dir, ...file), 'x\n');
+  };
+
+  const shown = async (root: string) => {
+    const sandbox = new LocalSandbox({root, isolation: 'none'});
+    const context = await buildContext(
+      {sandbox, policy: 'auto'},
+      {snapshots: true},
+    );
+
+    return JSON.stringify(context).match(/\?\? [^\\"]+/g);
+  };
+
+  git(dir, 'init', '-b', 'main');
+  put('src', 'a.ts');
+  put('pkg', 'src', 'a.ts');
+  put('src', 'new', 'c.ts');
+  // Before the first commit nothing is tracked.
+  assert.deepEqual(await shown(dir), ['?? pkg/', '?? src/']);
+
+  git(dir, 'add', 'src/a.ts', 'pkg');
+  git(dir, 'commit', '-m', 'init');
+  put('src', 'b.ts');
+  put('pkg', 'src', 'b.ts');
+  put('pkg', 'src', 'new', 'c.ts');
+
+  assert.deepEqual(await shown(dir), [
+    '?? pkg/src/b.ts',
+    '?? pkg/src/new/',
+    '?? src/b.ts',
+    '?? src/new/',
+  ]);
+
+  assert.deepEqual(await shown(path.join(dir, 'pkg')), [
+    '?? pkg/src/b.ts',
+    '?? pkg/src/new/',
+  ]);
 });

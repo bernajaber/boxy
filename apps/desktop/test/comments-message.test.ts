@@ -102,6 +102,14 @@ describe('parseCommentsMessage', () => {
           code: {text: code, lang: 'md'},
           comment: 'Too long.',
         },
+        {
+          kind: 'diff',
+          path: 'README.md',
+          lines: 'lines 1–9',
+          startLine: 1,
+          code: `${code}\n\n### More\ny`,
+          text: 'Reword.',
+        },
         {kind: 'quote', heading: 'On my message', quote: 'hi', comment: 'x'},
       ],
     };
@@ -143,6 +151,57 @@ describe('old review messages', () => {
     const text = formatReviewMessage(review);
     assert.match(text, /^I reviewed your changes and left 2 comments\./);
     assert.deepEqual(parseReviewMessage(text), review);
+  });
+});
+
+describe('parseReviewMessage', () => {
+  const comment = {
+    path: 'README.md',
+    lines: 'lines 1–5',
+    startLine: 1,
+    code: 'x\n```\nnpm i\n```\n\n### y',
+    text: 'Two things.\n\n### First\nReword.',
+  };
+
+  it('reads back code with fences and headings in it, and headings in the summary and the comments', () => {
+    const summary = 'Two things.\n\n### Naming\nRename foo.\n\n### Tests\nAdd.';
+
+    for (const review of [
+      {summary, comments: []},
+      {summary, comments: [comment]},
+      {summary: '', comments: [comment, {...comment, text: 'Again.'}]},
+    ])
+      assert.deepEqual(parseReviewMessage(formatReviewMessage(review)), review);
+  });
+
+  it('is null for a typed message that starts like a review', () => {
+    for (const text of [
+      'I reviewed your changes and they break login. Please revert auth.ts.',
+      'I reviewed your changes',
+      'I reviewed your changes. They break login.',
+      'I reviewed your changes and left 2 comments on the PR.',
+    ])
+      assert.equal(parseReviewMessage(text), null, text);
+  });
+
+  it('still reads a comment sent with the fence older versions wrote', () => {
+    assert.deepEqual(
+      parseReviewMessage(
+        'I reviewed your changes and left a comment. Please address it.\n\n### a.ts, line 3\n```\nx\n```\nRename.',
+      ),
+      {
+        summary: '',
+        comments: [
+          {
+            path: 'a.ts',
+            lines: 'line 3',
+            startLine: 3,
+            code: 'x',
+            text: 'Rename.',
+          },
+        ],
+      },
+    );
   });
 });
 

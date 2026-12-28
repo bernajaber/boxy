@@ -8,7 +8,7 @@ import {
   StrikethroughIcon,
   UnlinkIcon,
 } from 'lucide-react';
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 
 import {keyHint} from '@/lib/shortcut-labels';
 import {cn} from '@/lib/utils';
@@ -23,6 +23,12 @@ export function BubbleBar({
   const [pos, setPos] = useState<{top: number; left: number} | null>(null);
   const [linkMode, setLinkMode] = useState(false);
   const [linkUrl, setLinkUrl] = useState('');
+  const bar = useRef<HTMLDivElement>(null);
+
+  const close = () => {
+    setPos(null);
+    setLinkMode(false);
+  };
 
   useEffect(() => {
     const update = () => {
@@ -63,8 +69,9 @@ export function BubbleBar({
       setPos({top, left});
     };
 
-    const onBlur = () => {
-      if (!linkMode) setPos(null);
+    // The link field takes the focus as it opens
+    const onBlur = ({event}: {event: FocusEvent}) => {
+      if (!bar.current?.contains(event.relatedTarget as Node | null)) close();
     };
 
     editor.on('selectionUpdate', update);
@@ -76,7 +83,7 @@ export function BubbleBar({
       editor.off('transaction', update);
       editor.off('blur', onBlur);
     };
-  }, [editor, containerRef, linkMode]);
+  }, [editor, containerRef]);
 
   if (!pos) return null;
 
@@ -84,8 +91,16 @@ export function BubbleBar({
 
   return (
     <div
+      ref={bar}
+      onBlur={e => {
+        // Going to another app, e.g. to copy the address, leaves the field focused in the page
+        if (e.target === document.activeElement) return;
+        const to = e.relatedTarget;
+        if (editor.view.dom.contains(to)) setLinkMode(false);
+        else if (!bar.current?.contains(to)) close();
+      }}
       onMouseDown={e => {
-        if (!linkMode) e.preventDefault();
+        if (!(e.target instanceof HTMLInputElement)) e.preventDefault();
       }}
       style={{top: pos.top, left: pos.left}}
       className="absolute z-40 flex items-center gap-0.5 rounded-[8px] border border-hairline bg-surface-card px-1 py-1 shadow-(--shadow-md)"

@@ -1,5 +1,11 @@
 import {execFile, spawn} from 'node:child_process';
-import {existsSync, realpathSync, statSync} from 'node:fs';
+import {
+  constants,
+  existsSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
 import {mkdir, readdir, readFile, stat, writeFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,8 +38,26 @@ import {
 } from './windows-sandbox.ts';
 import {prepareWindowsShellCommand} from './windows-shell.ts';
 
+/**
+ * Agents write commands for bash. zsh drops a whole command when one of its globs matches nothing (an unquoted
+ * `--include=*.ts`), and reads startup files that may replace PATH (nix-darwin's /etc/zshenv does). When they lose a
+ * folder of the app's PATH (`:|` lists those not in `path`), it goes back in front. It comes through a variable, not in
+ * the command, so that `pkill -f` and `ps` don't find program names in every shell.
+ */
+const ZSH_START =
+  'setopt no_nomatch; (( ${#${(s.:.)WERK_APP_PATH}:|path} )) && PATH="$WERK_APP_PATH:$PATH"; unset WERK_APP_PATH; ';
+
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_OUTPUT = 64 * 1024;
+
+/**
+ * A command can swap a folder for a link after a path was checked. macOS can refuse a path with a link anywhere in it
+ * (O_NOFOLLOW_ANY, which Node has no name for).
+ */
+const WRITE_FLAGS =
+  process.platform === 'darwin'
+    ? constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | 0x20000000
+    : 'w';
 
 export class LocalSandbox implements Sandbox {
   /** Read live on every call, so `retarget` moves everything that uses the sandbox at once. */
@@ -177,7 +201,7 @@ export class LocalSandbox implements Sandbox {
   async writeFile(workspacePath: string, data: string): Promise<void> {
     const abs = this.resolve(workspacePath);
     await mkdir(path.dirname(abs), {recursive: true});
-    await writeFile(abs, data, 'utf8');
+    await writeFile(abs, data, {encoding: 'utf8', flag: WRITE_FLAGS});
   }
 
   run(
@@ -308,19 +332,7 @@ export class LocalSandbox implements Sandbox {
       abs = path.resolve(mount.path, cut === -1 ? '.' : norm.slice(cut + 1));
     }
 
-    // Resolve symlinks on the deepest existing ancestor so links can't point outside the mount.
-    let existing = abs;
-
-    while (!existsSync(existing)) {
-      const parent = path.dirname(existing);
-      if (parent === existing) break;
-      existing = parent;
-    }
-
-    const real = path.join(
-      realpathSync(existing),
-      path.relative(existing, abs),
-    );
+    const real = followLinks(abs);
 
     const left = this.moved.find(
       m => inside(m.from, real) && !this.mounts.some(n => inside(n.path, real)),
@@ -409,14 +421,14 @@ export class LocalSandbox implements Sandbox {
                 return proc;
               }
 
-              const [file, args] = this.buildCommand(
+              const [file, args, env] = this.buildCommand(
                 command,
                 sandboxed && this.backend === 'seatbelt',
               );
 
               return spawn(file, args, {
                 cwd,
-                env: commandEnv(process.env),
+                env,
                 stdio: ['ignore', 'pipe', 'pipe'],
                 detached: true,
                 windowsHide: true,
@@ -509,11 +521,14 @@ export class LocalSandbox implements Sandbox {
   private buildCommand(
     command: string,
     sandboxed: boolean,
-  ): [string, string[]] {
+  ): [string, string[], NodeJS.ProcessEnv] {
+    const env = commandEnv(process.env);
+
     if (process.platform === 'win32') {
       return [
         process.env.ComSpec ?? 'cmd.exe',
         ['/d', '/s', '/c', `"${command}"`],
+        env,
       ];
     }
 
@@ -522,7 +537,12 @@ export class LocalSandbox implements Sandbox {
         ? process.env.SHELL
         : '/bin/sh';
 
-    if (!sandboxed) return [shell, ['-c', command]];
+    if (path.basename(shell) === 'zsh') {
+      command = ZSH_START + command;
+      env.WERK_APP_PATH = env.PATH;
+    }
+
+    if (!sandboxed) return [shell, ['-c', command], env];
 
     return [
       SEATBELT_BIN,
@@ -532,6 +552,7 @@ export class LocalSandbox implements Sandbox {
         [...this.mounts, ...[...this.allowed].map(d => ({name: d, path: d}))],
         this.network,
       ),
+      env,
     ];
   }
 }
@@ -638,6 +659,39 @@ function folderFor(real: string): string {
   }
 
   return dir;
+}
+
+/**
+ * Where a path really is, one part at a time as the system does it, so links can't point outside the mount. That
+ * includes a link to something that doesn't exist yet: writing through it makes the file there.
+ */
+function followLinks(abs: string): string {
+  let at = path.parse(abs).root;
+  let links = 0;
+  const parts = abs.slice(at.length).split(path.sep);
+
+  while (parts.length > 0) {
+    const next = path.join(at, parts.shift()!);
+    let link: string;
+
+    try {
+      link = readlinkSync(next);
+    } catch {
+      // Not a link, or nothing there.
+      at = next;
+      continue;
+    }
+
+    if (++links > 40) throw new Error(`Too many links in a path: ${abs}`);
+    // On Windows a link may leave out the drive, and use either separator.
+    const {root} = path.parse(link);
+    if (root) at = path.resolve(at, root);
+    parts.unshift(
+      ...link.slice(root.length).split(path.sep === '/' ? '/' : /[\\/]/),
+    );
+  }
+
+  return at;
 }
 
 /** Validated, symlink-resolved folders; throws on an empty list, a bad or repeated name, or a missing folder. */

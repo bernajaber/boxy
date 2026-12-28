@@ -221,6 +221,7 @@ function parseClaudeSessionJsonl(
   const turns: ParsedTurn[] = [];
   let currentTurn: ParsedTurn | null = null;
   const toolById = new Map<string, ParsedToolStep>();
+  const counted = new Set<unknown>();
 
   for (const rec of records) {
     const ts = parseTimestamp(rec.timestamp);
@@ -289,13 +290,16 @@ function parseClaudeSessionJsonl(
       const message = rec.message as
         | {
             content?: unknown;
+            id?: unknown;
             usage?: {input_tokens?: unknown; output_tokens?: unknown};
           }
         | undefined;
 
       const usage = message?.usage;
 
-      if (usage && typeof usage === 'object') {
+      // A message has a record per content block, each with the usage of all of it.
+      if (usage && typeof usage === 'object' && !counted.has(message.id)) {
+        if (message.id) counted.add(message.id);
         if (typeof usage.input_tokens === 'number')
           currentTurn.usage.inputTokens += usage.input_tokens;
         if (typeof usage.output_tokens === 'number')

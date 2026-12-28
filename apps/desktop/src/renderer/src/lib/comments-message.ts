@@ -5,9 +5,11 @@
  * Diff comments keep the section shape of a code review (review-message.ts).
  */
 import {
+  fenceFor,
   parseReviewSection,
   type ReviewMessageComment,
   reviewSection,
+  splitSections,
 } from './review-message';
 
 /** A quote of something in the thread, with what the user said about it. */
@@ -133,13 +135,6 @@ export function quoteLabel(
   return {label: heading.replace(/^On /, '')};
 }
 
-/** A fence longer than any run of backticks starting a line of the code, so the code can't close it early. */
-function fenceFor(code: string): string {
-  const runs = code.match(/^`{3,}/gm) ?? [];
-
-  return '`'.repeat(Math.max(3, ...runs.map(r => r.length + 1)));
-}
-
 const quoted = (text: string) =>
   text
     .trim()
@@ -185,14 +180,6 @@ export function formatCommentsMessage({note, items}: CommentsMessage): string {
   return [intro, note.trim(), ...parts].filter(Boolean).join('\n\n');
 }
 
-/** Whether a section's code block is still open at its end, i.e. the code had a blank line then "### " in it. */
-function fenceOpen(section: string): boolean {
-  const lines = section.split('\n');
-  const open = /^(`{3,})/.exec(lines[1] ?? '')?.[1];
-
-  return open !== undefined && !lines.slice(2).includes(open);
-}
-
 function parseQuote(section: string): CommentsQuote {
   const lines = section.split('\n');
   const heading = lines.shift()!.slice(4);
@@ -222,19 +209,7 @@ function parseQuote(section: string): CommentsQuote {
 /** The comments a message holds, or null when it's an ordinary message. */
 export function parseCommentsMessage(text: string): CommentsMessage | null {
   if (!INTRO.test(text)) return null;
-  const [intro, ...chunks] = text.split(/\n\n(?=### )/);
-  const note = intro!.replace(/^[^\n]*\n*/, '').trim();
-
-  // Code with a blank line then "### " in it was split in two; put it back together.
-  const sections: string[] = [];
-
-  for (const chunk of chunks) {
-    const last = sections.length - 1;
-    if (last >= 0 && fenceOpen(sections[last]!))
-      sections[last] += `\n\n${chunk}`;
-    else sections.push(chunk);
-  }
-
+  const [note, sections] = splitSections(text);
   const items: CommentsEntry[] = [];
 
   for (const section of sections) {

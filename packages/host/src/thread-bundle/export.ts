@@ -1,6 +1,6 @@
 import {existsSync, readdirSync, readFileSync, statSync} from 'node:fs';
 import {readFile} from 'node:fs/promises';
-import {join, relative, sep} from 'node:path';
+import {dirname, join, relative, sep} from 'node:path';
 import {gunzipSync} from 'node:zlib';
 
 import type {Catalog} from '@n8n-werk/core';
@@ -14,6 +14,11 @@ import {
 } from '@n8n-werk/protocol/host-api/thread-bundle';
 import type {ThreadContext} from '@n8n-werk/protocol/host-api/types';
 
+import {
+  PREVIEW_MANIFEST_NAME,
+  readCasAssetByHash,
+  readPreviewManifest,
+} from '../canvas/preview-cas';
 import {threadPagesRoot} from '../canvas/preview-files';
 import {readJsonFile} from '../stores/json-file';
 import type {SettingsStore} from '../stores/settings-store';
@@ -258,7 +263,33 @@ export async function buildThreadExport(
     const nextSuffix = new Map<string, number>();
 
     for (const file of walk(dir)) {
-      const rawRel = relative(dir, file).split(sep);
+      const rel = relative(dir, file).split(sep);
+      const preview =
+        prefix === 'attachments' &&
+        rel.length === 3 &&
+        rel[0] === 'previews' &&
+        rel[2] === PREVIEW_MANIFEST_NAME
+          ? await readPreviewManifest(dirname(file))
+          : null;
+
+      if (!preview) {
+        await addFile(rel, () => readFile(file));
+        continue;
+      }
+
+      // A shown page's folder only lists its files, which are in a store all threads share: they go in as themselves.
+      for (const [path, {sha256}] of Object.entries(preview.files))
+        await addFile([...rel.slice(0, 2), ...path.split('/')], async () => {
+          const gzipped = await readCasAssetByHash(sha256, deps.dataDir);
+
+          return gzipped && gunzipSync(gzipped);
+        });
+    }
+
+    async function addFile(
+      rawRel: string[],
+      read: () => Promise<Buffer | null>,
+    ) {
       const safeRel =
         prefix === 'attachments' || prefix === 'pages'
           ? rawRel.map(seg =>
@@ -273,7 +304,8 @@ export async function buildThreadExport(
       );
 
       try {
-        let raw = await readFile(file);
+        let raw = await read();
+        if (!raw) throw new Error('missing');
 
         if (
           gunzipText &&

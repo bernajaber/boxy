@@ -15,7 +15,7 @@ interface ConverterModule {
     title: string;
     cwd: string | null;
     gitBranch: string | null;
-    turns: unknown[];
+    turns: {usage: {inputTokens: number; outputTokens: number}}[];
   };
   convertSessionToLoopBundle(
     parsed: unknown,
@@ -219,6 +219,36 @@ test('converts a Claude Code session into a .loopthread accepted by readThreadBu
   assert.ok(
     typeof data.history[1]?.content === 'string' &&
       data.history[1].content.includes('[Claude Code tools used: Read:'),
+  );
+});
+
+test('a message saved as several records counts its tokens once', async () => {
+  const {parseClaudeSession} = await loadConverter();
+  const block = (id: string | undefined, text: string) => ({
+    type: 'assistant',
+    message: {
+      ...(id && {id}),
+      usage: {input_tokens: 100, output_tokens: 50},
+      content: [{type: 'text', text}],
+    },
+  });
+
+  const {turns} = parseClaudeSession(
+    [
+      {type: 'user', message: {content: 'Why?'}},
+      block('msg_1', 'one'),
+      block('msg_1', 'two'),
+      block('msg_2', 'three'),
+      block(undefined, 'four'),
+      block(undefined, 'five'),
+    ]
+      .map(r => JSON.stringify(r))
+      .join('\n'),
+  );
+
+  assert.deepEqual(
+    turns.map(t => t.usage),
+    [{inputTokens: 400, outputTokens: 200}],
   );
 });
 

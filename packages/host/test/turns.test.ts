@@ -1,13 +1,21 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 
 import {
   dropSnapshot,
+  type GitHost,
   listTurnSnapshots,
+  localGit,
   rebuildWorkspace,
   snapshotThread,
   turnDiff,
@@ -16,8 +24,7 @@ import {
 const git = (dir: string, ...args: string[]) =>
   execFileSync('git', ['-C', dir, ...args], {encoding: 'utf8'}).trim();
 
-function repo(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'loop-turns-'));
+function repo(dir = mkdtempSync(join(tmpdir(), 'loop-turns-'))): string {
   git(dir, 'init', '--quiet', '-b', 'main');
   git(dir, 'config', 'user.email', 't@t');
   git(dir, 'config', 'user.name', 't');
@@ -122,4 +129,106 @@ test('big files are named, not carried, and a conflicting patch stops the rebuil
   assert.equal(result.applied, 0);
   assert.deepEqual(result.conflicts, ['a.txt']);
   assert.match(readFileSync(join(target, 'a.txt'), 'utf8'), /<<<<<<</);
+});
+
+test('a turn over hundreds of files asks git for their sizes together', async () => {
+  const dir = repo();
+  const base = git(dir, 'rev-parse', 'HEAD');
+  const names = Array.from({length: 250}, (_, i) => `f${i}.txt`);
+  for (const name of names) writeFileSync(join(dir, name), name);
+  // Names git would read as patterns, and a file that's gone after the turn.
+  writeFileSync(join(dir, ':(top)*.txt'), 'x'.repeat(2048));
+  writeFileSync(join(dir, 'né w[1].txt'), 'x'.repeat(2048));
+  rmSync(join(dir, 'a.txt'));
+  const {commit} = await turn(dir, 1);
+
+  let runs = 0;
+  const host: GitHost = {
+    ...localGit,
+    git: (...args) => {
+      runs++;
+
+      return localGit.git(...args);
+    },
+  };
+
+  const d = await turnDiff({
+    root: dir,
+    from: base,
+    to: commit,
+    maxFileBytes: 1024,
+    host,
+  });
+
+  assert.deepEqual(
+    d.files.toSorted(),
+    [...names, ':(top)*.txt', 'a.txt', 'né w[1].txt'].toSorted(),
+  );
+
+  const blob = git(dir, 'hash-object', 'né w[1].txt');
+  assert.deepEqual(
+    d.notCarried.toSorted((a, b) => a.path.localeCompare(b.path)),
+    [':(top)*.txt', 'né w[1].txt']
+      .map(path => ({path, blob, bytes: 2048}))
+      .toSorted((a, b) => a.path.localeCompare(b.path)),
+  );
+
+  assert.ok(runs < 10, `${runs} git commands`);
+});
+
+test('a turn that commits in a submodule is recorded with its other changes', async () => {
+  const dir = repo();
+  const sub = join(dir, 'sub');
+  mkdirSync(sub);
+  repo(sub);
+  git(dir, '-c', 'advice.addEmbeddedRepo=false', 'add', 'sub');
+  git(dir, 'commit', '--quiet', '-m', 'add sub');
+  const from = git(dir, 'rev-parse', 'HEAD');
+  git(sub, 'commit', '--quiet', '--allow-empty', '-m', 'two');
+  writeFileSync(join(dir, 'a.txt'), 'two\n');
+  const {commit} = await turn(dir, 1);
+
+  const d = await turnDiff({root: dir, from, to: commit});
+  assert.deepEqual(d.files, ['a.txt', 'sub']);
+  assert.deepEqual(d.notCarried, []);
+  assert.match(d.patch, /\+two/);
+});
+
+test('a file replaced by a folder keeps its patch, and excluded files in that folder stay out', async () => {
+  const dir = repo();
+  const from = git(dir, 'rev-parse', 'HEAD');
+  rmSync(join(dir, 'a.txt'));
+  mkdirSync(join(dir, 'a.txt'));
+  writeFileSync(join(dir, 'a.txt', 'small.txt'), 'small\n');
+  writeFileSync(join(dir, 'a.txt', '1.bin'), 'x'.repeat(2048));
+  writeFileSync(join(dir, 'a.txt', '2.bin'), 'x'.repeat(2048));
+  const {commit} = await turn(dir, 1);
+
+  const d = await turnDiff({
+    root: dir,
+    from,
+    to: commit,
+    maxFileBytes: 1024,
+    exclude: ['*.bin'],
+  });
+
+  assert.deepEqual(d.files, ['a.txt', 'a.txt/small.txt']);
+  assert.deepEqual(d.notCarried, []);
+  assert.match(d.patch, /\+small/);
+});
+
+test('a big file whose name starts with a space is not carried', async () => {
+  const dir = repo();
+  const from = git(dir, 'rev-parse', 'HEAD');
+  writeFileSync(join(dir, ' big.bin'), 'x'.repeat(2048));
+  const {commit} = await turn(dir, 1);
+
+  const d = await turnDiff({root: dir, from, to: commit, maxFileBytes: 1024});
+  assert.deepEqual(d.files, [' big.bin']);
+  assert.deepEqual(
+    d.notCarried.map(f => f.path),
+    [' big.bin'],
+  );
+
+  assert.equal(d.patch, '');
 });
