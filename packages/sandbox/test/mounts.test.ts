@@ -5,6 +5,7 @@ import {
   readdirSync,
   realpathSync,
   renameSync,
+  rmdirSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -120,7 +121,14 @@ test(
     // The path is checked before `writeFile` returns its promise, and opened after this turn of the event loop.
     const write = sandbox.writeFile('d/new.txt', 'x');
     renameSync(path.join(root, 'd'), path.join(root, 'was'));
-    symlinkSync(outside, path.join(root, 'd'));
+
+    try {
+      symlinkSync(outside, path.join(root, 'd'));
+    } catch {
+      // `writeFile` made the folder again in between, which it does once.
+      rmdirSync(path.join(root, 'd'));
+      symlinkSync(outside, path.join(root, 'd'));
+    }
 
     await assert.rejects(write, {code: 'ELOOP'});
     assert.deepEqual(readdirSync(outside), []);

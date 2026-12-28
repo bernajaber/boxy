@@ -270,6 +270,26 @@ export async function parseCodexSessionFile(
   };
 }
 
+/** Parsed session files by path, each as it was at `mtimeMs`: reading hundreds of them again takes most of a search. */
+const parsedFiles = new Map<
+  string,
+  {mtimeMs: number; session: AgentSession | null}
+>();
+
+async function parseIfChanged(
+  parse: typeof parseClaudeSessionFile,
+  path: string,
+  mtimeMs: number,
+): Promise<AgentSession | null> {
+  const known = parsedFiles.get(path);
+  if (known?.mtimeMs === mtimeMs) return known.session;
+  // Cloned, since a title cut from a long prompt keeps the whole prompt in memory.
+  const session = structuredClone(await parse(path, mtimeMs));
+  parsedFiles.set(path, {mtimeMs, session});
+
+  return session;
+}
+
 async function statMtime(filePath: string): Promise<number> {
   return (await stat(filePath)).mtimeMs;
 }
@@ -304,8 +324,13 @@ async function scanClaudeSessions(
 
   files.sort((a, b) => b.mtimeMs - a.mtimeMs);
   const capped = files.slice(0, MAX_SESSIONS);
+  // One unreadable file is left out rather than failing the rest.
   const parsed = await Promise.all(
-    capped.map(f => parseClaudeSessionFile(f.path, f.mtimeMs)),
+    capped.map(f =>
+      parseIfChanged(parseClaudeSessionFile, f.path, f.mtimeMs).catch(
+        () => null,
+      ),
+    ),
   );
 
   return parsed.filter((s): s is AgentSession => s !== null);
@@ -339,7 +364,11 @@ async function scanCodexSessions(
   // more than MAX_SESSIONS newer out-of-scope ones; upgrade by walking further back when that's reported as an issue.
   const capped = files.slice(0, MAX_SESSIONS);
   const parsed = await Promise.all(
-    capped.map(f => parseCodexSessionFile(f.path, f.mtimeMs)),
+    capped.map(f =>
+      parseIfChanged(parseCodexSessionFile, f.path, f.mtimeMs).catch(
+        () => null,
+      ),
+    ),
   );
 
   const sessions = parsed.filter((s): s is AgentSession => s !== null);
@@ -432,7 +461,12 @@ export async function searchAgentSessions(
 
   for (const session of sessions) {
     if (results.length >= SEARCH_MATCH_CAP) break;
-    const snippet = await searchSessionText(session.filePath, session.agent, q);
+    const snippet = await searchSessionText(
+      session.filePath,
+      session.agent,
+      q,
+    ).catch(() => null);
+
     if (snippet) results.push({id: session.id, agent: session.agent, snippet});
   }
 
