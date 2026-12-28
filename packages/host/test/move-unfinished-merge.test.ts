@@ -54,7 +54,7 @@ test('moving a thread with its changes refuses to drop an unfinished merge', asy
 
   try {
     const {store} = host.context;
-    const project = store.createProject({
+    const project = store.createWorkspace({
       name: 'Move',
       sources: [{kind: 'folder', path: repo}],
     });

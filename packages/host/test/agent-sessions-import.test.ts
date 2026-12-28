@@ -193,7 +193,7 @@ test('a message saved as several records counts its tokens once', async () => {
     );
 
     const store = await WorkspaceStore.open(null, join(dir, 'data'));
-    const project = store.createProject({name: 'p', sources: []});
+    const project = store.createWorkspace({name: 'p', sources: []});
     const meta = await importAgentSession(
       {store, settings: mockSettings},
       sessionFile,

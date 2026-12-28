@@ -51,7 +51,6 @@ async function scriptHost(t: TestContext, scripts: Script[]) {
   const host = await createHost({
     env: {
       ...testEnv(join(dir, 'data')),
-      featureFlags: {scriptMode: true},
     },
     loadCatalog: false,
   });
@@ -141,7 +140,7 @@ async function scriptHost(t: TestContext, scripts: Script[]) {
     model,
   }));
 
-  const project = ctx.store.createProject({
+  const project = ctx.store.createWorkspace({
     name: 'p',
     sources: [{kind: 'folder', path: folder}],
   });

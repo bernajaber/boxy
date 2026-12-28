@@ -199,7 +199,7 @@ test('tidying again before the first suggestions are answered, then accepting al
       : [];
   });
 
-  const workspace: MemoryScope = {kind: 'project', projectId: f.id};
+  const workspace: MemoryScope = {kind: 'workspace', workspaceId: f.id};
   for (const text of ['Run host tests with node', 'All host tests use --test'])
     await f.memory.apply(workspace, add(text), 'user');
   await f.handlers.memoryCleanup(f.id);

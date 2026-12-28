@@ -140,7 +140,7 @@ export async function realHost(t: TestContext) {
   };
 
   const modelId = addModel();
-  const project = ctx.store.createProject({
+  const project = ctx.store.createWorkspace({
     name: 'demo',
     sources: [{kind: 'folder', path: folder}],
   });
