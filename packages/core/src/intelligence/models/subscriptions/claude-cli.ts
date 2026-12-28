@@ -67,8 +67,8 @@ export function claudeInstallHint(
   platform: NodeJS.Platform = process.platform,
 ): string {
   return platform === 'win32'
-    ? 'n8n Werk could not find Claude Code on this computer. Install it in PowerShell with Anthropic’s installer: `irm https://claude.ai/install.ps1 | iex`. Then run `claude auth login` and connect again.'
-    : 'n8n Werk could not find Claude Code on this computer. Install it with Anthropic’s installer: `curl -fsSL https://claude.ai/install.sh | bash`. Then run `claude auth login` and connect again.';
+    ? 'Boxy could not find Claude Code on this computer. Install it in PowerShell with Anthropic’s installer: `irm https://claude.ai/install.ps1 | iex`. Then run `claude auth login` and connect again.'
+    : 'Boxy could not find Claude Code on this computer. Install it with Anthropic’s installer: `curl -fsSL https://claude.ai/install.sh | bash`. Then run `claude auth login` and connect again.';
 }
 
 const LOGIN_HINT =
@@ -865,7 +865,7 @@ function planCredential(
     throw new ClaudeCliError(
       'signed-out',
       remote
-        ? 'Claude Code is not signed in to a Claude plan. Run `claude auth login` where n8n Werk runs, then connect again.'
+        ? 'Claude Code is not signed in to a Claude plan. Run `claude auth login` where Boxy runs, then connect again.'
         : LOGIN_HINT,
     );
   }
@@ -1036,7 +1036,7 @@ export async function claudeSignIn(input: {
     if (!login) {
       throw new ClaudeCliError(
         'login-failed',
-        'Claude Code’s session was rejected. Run `claude auth login` where n8n Werk runs, then connect again.',
+        'Claude Code’s session was rejected. Run `claude auth login` where Boxy runs, then connect again.',
         verified.detail,
       );
     }
@@ -1048,7 +1048,7 @@ export async function claudeSignIn(input: {
 
     throw new ClaudeCliError(
       'no-status',
-      'Claude Code didn’t say whether it’s signed in. Run `claude auth status` where n8n Werk runs, then connect again.',
+      'Claude Code didn’t say whether it’s signed in. Run `claude auth status` where Boxy runs, then connect again.',
     );
   }
 
@@ -2088,7 +2088,7 @@ function startRelay(input: {
               content: [
                 {
                   type: 'text',
-                  text: 'Denied: n8n Werk executes its own tools.',
+                  text: 'Denied: Boxy executes its own tools.',
                 },
               ],
             };

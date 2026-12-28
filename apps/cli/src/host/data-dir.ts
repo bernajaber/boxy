@@ -1,34 +1,6 @@
-import {existsSync, lstatSync, readFileSync} from 'node:fs';
+import {readFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join, resolve} from 'node:path';
-
-import {APP_STATE_MARKERS} from '@n8n-werk/protocol/constants';
-
-function hasAppState(dir: string): boolean {
-  try {
-    if (!lstatSync(dir).isDirectory()) return false;
-  } catch {
-    return false;
-  }
-
-  return APP_STATE_MARKERS.some(m => existsSync(join(dir, m)));
-}
-
-function pickDataDir(werk: string, ...fallbacks: string[]): string {
-  if (hasAppState(werk)) return werk;
-
-  for (const legacy of fallbacks) {
-    if (hasAppState(legacy)) return legacy;
-  }
-
-  if (existsSync(werk)) return werk;
-
-  for (const legacy of fallbacks) {
-    if (existsSync(legacy)) return legacy;
-  }
-
-  return werk;
-}
 
 /**
  * The CLI shares the desktop profile. An explicit --data-dir or WERK_DATA_DIR
@@ -52,26 +24,17 @@ export function resolveDataDir({
 
   if (platform === 'linux') {
     const base = env.XDG_DATA_HOME || join(home, '.local', 'share');
-    const werk = join(base, 'n8n-werk');
-    const loop = join(base, 'n8n-loop');
 
-    return pickDataDir(werk, loop);
+    return join(base, 'boxy');
   }
 
   if (platform === 'win32') {
     const base = env.APPDATA || join(home, 'AppData', 'Roaming');
-    const werk = join(base, 'n8n Werk');
-    const loop = join(base, 'n8n Loop');
 
-    return pickDataDir(werk, loop);
+    return join(base, 'Boxy');
   }
 
-  const appData = join(home, 'Library', 'Application Support');
-  const werk = join(appData, 'n8n Werk');
-  const loop = join(appData, 'n8n Loop');
-  const legacy = join(appData, 'Rokura');
-
-  return pickDataDir(werk, loop, legacy);
+  return join(home, 'Library', 'Application Support', 'Boxy');
 }
 
 interface Session {

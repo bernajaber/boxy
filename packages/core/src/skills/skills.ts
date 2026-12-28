@@ -24,9 +24,9 @@ export interface SkillRoot {
 }
 
 /** What the app's own skills folder is called where the user sees it. */
-const APP_SKILLS_LABEL = 'n8n Werk';
+const APP_SKILLS_LABEL = 'Boxy';
 /** What the folder of the project's learned skills is called where the user sees it. */
-const LEARNED_SKILLS_LABEL = 'Learned by n8n Werk';
+const LEARNED_SKILLS_LABEL = 'Learned by Boxy';
 
 /**
  * Where to look for skills: the ones shipped with the app (`appDir`, when it has any), the home folder's, the ones the

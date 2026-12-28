@@ -35,7 +35,7 @@ export function SignInPage({
     <main className="flex h-full flex-col overflow-y-auto text-body [background:var(--canvas-image),var(--color-canvas)]">
       <div className="mx-auto flex w-full max-w-[400px] flex-1 animate-in flex-col justify-center px-6 py-10 duration-300 fade-in">
         <Logo size={56} />
-        <h1 className="mt-6 type-h1 text-ink">Welcome to n8n Werk</h1>
+        <h1 className="mt-6 type-h1 text-ink">Welcome to Boxy</h1>
         <p className="mt-2 type-body text-muted-ink">
           Sign in to hand over your work and follow it from anywhere.
         </p>

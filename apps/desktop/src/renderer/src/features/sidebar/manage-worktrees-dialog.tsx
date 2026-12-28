@@ -392,7 +392,7 @@ export function ManageWorktreesDialog({
           ? adoptedItems[0]!.label
           : `${adoptedItems.length} worktrees`;
 
-      message = `Remove ${what} from n8n Werk?\n${threadNote}Folders and branches stay on disk.`;
+      message = `Remove ${what} from Boxy?\n${threadNote}Folders and branches stay on disk.`;
     } else if (adoptedItems.length === 0) {
       const what =
         ownedItems.length === 1
@@ -401,7 +401,7 @@ export function ManageWorktreesDialog({
 
       message = `Delete ${what}${placement === 'cloud' ? ' from Cloud' : ''}?\n${threadNote}Branches are deleted too, unless they have unmerged work.`;
     } else {
-      message = `Remove ${adoptedItems.length} external ${adoptedItems.length === 1 ? 'worktree' : 'worktrees'} from n8n Werk and delete ${ownedItems.length} n8n Werk ${ownedItems.length === 1 ? 'worktree' : 'worktrees'}?\n${threadNote}External folders stay on disk; n8n Werk folders and merged branches are deleted.`;
+      message = `Remove ${adoptedItems.length} external ${adoptedItems.length === 1 ? 'worktree' : 'worktrees'} from Boxy and delete ${ownedItems.length} Boxy ${ownedItems.length === 1 ? 'worktree' : 'worktrees'}?\n${threadNote}External folders stay on disk; Boxy folders and merged branches are deleted.`;
     }
 
     if (!confirm(message)) return;
@@ -453,7 +453,7 @@ export function ManageWorktreesDialog({
     if (!pickedInLoop.length) return null;
     const allAdopted = pickedInLoop.every(i => i.adopted);
     const noneAdopted = pickedInLoop.every(i => !i.adopted);
-    if (allAdopted) return `Remove ${pickedInLoop.length} from n8n Werk`;
+    if (allAdopted) return `Remove ${pickedInLoop.length} from Boxy`;
     if (noneAdopted) return `Delete ${pickedInLoop.length}`;
 
     return `Remove / Delete ${pickedInLoop.length}`;
@@ -531,7 +531,7 @@ export function ManageWorktreesDialog({
         <div className="flex items-center justify-between px-3.5 pt-2 text-[11.5px] text-muted-soft">
           <span>
             {tab === 'outside'
-              ? 'Worktrees of this repo created outside n8n Werk'
+              ? 'Worktrees of this repo created outside Boxy'
               : tab === 'hidden'
                 ? 'Worktrees hidden from the sidebar — still on disk'
                 : placement === 'cloud'
@@ -577,14 +577,14 @@ export function ManageWorktreesDialog({
               {tab === 'outside'
                 ? outside.length
                   ? 'No matching external worktrees'
-                  : 'No worktrees found outside n8n Werk'
+                  : 'No worktrees found outside Boxy'
                 : tab === 'hidden'
                   ? hidden.length
                     ? 'No matching hidden worktrees'
                     : 'No hidden worktrees'
                   : inLoop.length
-                    ? 'No matching worktrees in n8n Werk'
-                    : 'No worktrees tracked in n8n Werk yet'}
+                    ? 'No matching worktrees in Boxy'
+                    : 'No worktrees tracked in Boxy yet'}
             </CommandNote>
           )}
           {rows.map((item, i) => {
@@ -662,7 +662,7 @@ export function ManageWorktreesDialog({
                 disabled={!count && !row}
                 onClick={handlePrimary}
               >
-                {count ? `Add ${count} to n8n Werk` : 'Add to n8n Werk'}
+                {count ? `Add ${count} to Boxy` : 'Add to Boxy'}
                 <span className="opacity-60">↵</span>
               </Button>
             ) : tab === 'hidden' ? (

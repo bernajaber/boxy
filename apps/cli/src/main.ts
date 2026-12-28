@@ -7,7 +7,6 @@ import {chat} from './commands/chat.ts';
 import {bots, mcp, settings, threads} from './commands/info.ts';
 import {login, logout} from './commands/login.ts';
 import {runPrint} from './commands/print.ts';
-import {acceptTermsOnFirstRun} from './first-run.ts';
 import type {ConnectOptions, HostConnection} from './host/connect.ts';
 import {resolveDataDir} from './host/data-dir.ts';
 import {terminalNotifier} from './host/notify.ts';
@@ -152,15 +151,6 @@ export async function main(
       options.output,
       'Run options require -p or a piped prompt.',
     );
-
-  if (
-    !options.ephemeral &&
-    io.stdin.isTTY === true &&
-    (options.command === 'chat' || options.command === 'resume')
-  ) {
-    const accepted = await acceptTermsOnFirstRun(dataDir(), io);
-    if (!accepted) return 130;
-  }
 
   if (!options.ephemeral) noticeOldSessions(dataDir(), err);
   const notify = notifierFor(options, io);

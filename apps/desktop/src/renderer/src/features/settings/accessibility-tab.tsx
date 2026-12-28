@@ -289,7 +289,7 @@ function DeviceSetting({
           {
             value: 'always',
             label: 'Always',
-            description: 'Keep this on in n8n Werk.',
+            description: 'Keep this on in Boxy.',
             icon: <CheckIcon size={12} />,
           },
         ]}
@@ -330,7 +330,7 @@ export function AccessibilityTab({blurb}: {blurb: string}): ReactElement {
             descriptionId={wordsId}
             description={
               reduced && isRotatingWords(words)
-                ? 'n8n Werk shows “Thinking…” while reduced motion is on.'
+                ? 'Boxy shows “Thinking…” while reduced motion is on.'
                 : selected.description
             }
           >

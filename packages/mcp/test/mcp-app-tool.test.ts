@@ -299,7 +299,7 @@ test('sending saved credentials somewhere new needs the user', async () => {
   assert.equal(await needsUser({action: 'update', name: 'open', url}), false);
 });
 
-test('reads run without asking, and the prompt tells the agent to manage n8n Werk through the tool', async () => {
+test('reads run without asking, and the prompt tells the agent to manage Boxy through the tool', async () => {
   const {session, events, model} = setup(
     [call({action: 'list'}), done()],
     () => ({decision: 'reject'}),
@@ -310,7 +310,7 @@ test('reads run without asking, and the prompt tells the agent to manage n8n Wer
   assert.match(finished(events)[0]?.output ?? '', /No MCP servers/);
   assert.match(
     JSON.stringify(model.doStreamCalls[0]?.prompt),
-    /n8n Werk's own setup.*werk_mcp.*werk namespace/,
+    /Boxy's own setup.*werk_mcp.*werk namespace/,
   );
 
   // `werk_mcp` lives in the deferred `werk` namespace, not in the direct tool set.

@@ -799,7 +799,7 @@ function readModFiles(folderPath: string): ModFile[] {
   return files;
 }
 
-const MOD_CACHE_PREFIX = '.n8n-werk-mod-cache-';
+const MOD_CACHE_PREFIX = '.boxy-mod-cache-';
 const LEGACY_MOD_CACHE_PREFIX = '.n8n-loop-mod-cache-';
 const MOD_START_TIMEOUT_MS = 15_000;
 const MOD_RELOAD_PARAM = 'werkModV';
@@ -3521,7 +3521,7 @@ export class ModManager {
     scanRoot(this.deps.userDir, 'user');
 
     for (const ws of this.deps.workspaceRoots()) {
-      scanRoot(join(ws.dir, '.n8n-werk', 'mods'), 'workspace', {
+      scanRoot(join(ws.dir, '.boxy', 'mods'), 'workspace', {
         id: ws.workspaceId,
         name: ws.workspaceName,
       });

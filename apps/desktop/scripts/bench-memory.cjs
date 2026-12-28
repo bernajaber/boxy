@@ -14,7 +14,7 @@ const label = process.env.BENCH_LABEL || 'run';
 const count = Number(process.env.BENCH_THREADS || 20);
 const settle = Number(process.env.BENCH_SETTLE_MS || 2000);
 const root = path.resolve(__dirname, '..');
-const werkData = path.join(app.getPath('appData'), 'n8n Werk');
+const werkData = path.join(app.getPath('appData'), 'Boxy');
 const realData = fs.existsSync(werkData)
   ? werkData
   : path.join(app.getPath('appData'), 'n8n Loop');

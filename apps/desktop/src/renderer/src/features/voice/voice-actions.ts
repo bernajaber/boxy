@@ -283,7 +283,7 @@ export async function executeVoiceTool(
     case 'get_app_state': {
       return {
         ok: true,
-        summary: 'Checked n8n Werk state',
+        summary: 'Checked Boxy state',
         data: {
           activeWorkspaceId: snap.activeWorkspaceId,
           activeProject: snap.activeProjectName,

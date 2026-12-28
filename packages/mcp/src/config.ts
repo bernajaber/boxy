@@ -4,9 +4,7 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
-  renameSync,
   statSync,
-  symlinkSync,
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,25 +17,11 @@ import {
   type McpScope,
   n8nInstanceUrl,
 } from '@n8n-werk/protocol';
-import {APP_DATA_DIR, LEGACY_APP_DATA_DIR} from '@n8n-werk/protocol/constants';
-
-let migrated = false;
-
-function isRealDir(p: string): boolean {
-  try {
-    const s = lstatSync(p);
-
-    return s.isDirectory() && !s.isSymbolicLink();
-  } catch {
-    return false;
-  }
-}
+import {APP_DATA_DIR} from '@n8n-werk/protocol/constants';
 
 /**
- * Where n8n Werk keeps user-wide files: `~/.n8n-werk`. An existing `~/.n8n-loop` moves there once and leaves a
- * backward symlink `~/.n8n-loop -> ~/.n8n-werk` so external scripts never break; if the rename fails, `~/.n8n-loop`
- * keeps being used. `N8N_WERK_HOME` / `N8N_LOOP_HOME` / `ROKURA_HOME` moves it, e.g. for tests. A legacy `~/.rokura`
- * folder moves to `~/.n8n-werk` once when neither newer folder exists.
+ * Where Boxy keeps user-wide files: `~/.boxy`. It never reads or moves n8n Werk's `~/.n8n-werk` or `~/.n8n-loop`.
+ * `N8N_WERK_HOME` / `N8N_LOOP_HOME` / `ROKURA_HOME` moves it, e.g. for tests.
  */
 export function loopHome(): string {
   const set =
@@ -46,46 +30,8 @@ export function loopHome(): string {
     process.env.ROKURA_HOME;
 
   if (set) return set;
-  const home = os.homedir();
-  const werkDir = path.join(home, APP_DATA_DIR);
-  if (existsSync(werkDir)) return werkDir;
 
-  const loopDir = path.join(home, LEGACY_APP_DATA_DIR);
-  const rokuraDir = path.join(home, '.rokura');
-
-  if (!migrated) {
-    migrated = true;
-
-    if (isRealDir(loopDir)) {
-      try {
-        renameSync(loopDir, werkDir);
-
-        try {
-          symlinkSync(werkDir, loopDir);
-        } catch {
-          // Best-effort backward symlink.
-        }
-
-        return werkDir;
-      } catch {
-        return loopDir;
-      }
-    }
-
-    if (isRealDir(rokuraDir)) {
-      try {
-        renameSync(rokuraDir, werkDir);
-
-        return werkDir;
-      } catch {
-        return rokuraDir;
-      }
-    }
-  }
-
-  if (existsSync(loopDir)) return loopDir;
-
-  return !existsSync(werkDir) && existsSync(rokuraDir) ? rokuraDir : werkDir;
+  return path.join(os.homedir(), APP_DATA_DIR);
 }
 
 /** A repository's MCP servers live beside its root in this file. */

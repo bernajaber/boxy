@@ -74,7 +74,7 @@ export function describeRule(rule: PermissionRule): string {
             ? 'Remember things about this workspace'
             : 'Change long-term memory';
 
-      return `Change n8n Werk's ${m.domain} settings`;
+      return `Change Boxy's ${m.domain} settings`;
   }
 }
 

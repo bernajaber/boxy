@@ -13,7 +13,7 @@ export function signedMacVersion(app) {
     '--verify',
     '--deep',
     '--strict',
-    '-R=identifier "com.riqwan.rokura" and anchor apple generic and certificate leaf[subject.OU] = "GRHFXT3RL9"',
+    '-R=identifier "com.bernajaber.boxy" and anchor apple generic and certificate leaf[subject.OU] = "GRHFXT3RL9"',
     app,
   ]);
 

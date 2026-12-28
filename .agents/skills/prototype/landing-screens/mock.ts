@@ -600,7 +600,7 @@ const api: Record<string, unknown> = {
   getThreadContext: () =>
     later({
       system:
-        "You are n8n Werk, an agent that gets work done for the user: in their files and code, in the services they've connected, and in the browser.\n\n# How to work\n- Look before you act…",
+        "You are Boxy, an agent that gets work done for the user: in their files and code, in the services they've connected, and in the browser.\n\n# How to work\n- Look before you act…",
       tools: [
         'read_file',
         'search',

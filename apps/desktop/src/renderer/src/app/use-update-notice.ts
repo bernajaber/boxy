@@ -54,7 +54,7 @@ export function useUpdateNotice(
           id: NOTICE,
           sticky: true,
           tone: 'info',
-          title: `n8n Werk ${version} is ready`,
+          title: `Boxy ${version} is ready`,
           lines: [summary],
           actions: [
             {

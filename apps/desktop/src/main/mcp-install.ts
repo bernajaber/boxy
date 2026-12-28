@@ -8,6 +8,7 @@ import type {App} from 'electron';
 const MAX_URL_LENGTH = 2048;
 const MAX_NAME_LENGTH = 40;
 const MCP_INSTALL_PREFIXES = [
+  'boxy://mcp/install',
   `${WERK_SCHEME_PREFIX}mcp/install`,
   `${LOOP_SCHEME_PREFIX}mcp/install`,
 ] as const;

@@ -247,11 +247,10 @@ describe('user interview sign-ups', () => {
       },
     );
 
-    const ctx = {
-      env: {desktop: true, app: {version: '0.12.0'}},
-    } as unknown as AppContext;
+    const receipt = await createInterviewDelivery({
+      WERK_INTERVIEW_URL: DEFAULT_INTERVIEW_URL,
+    }).submit({schemaVersion: 1, ...details});
 
-    const receipt = await feedbackHandlers(ctx, {}).requestInterview(details);
     assert.equal(receipt.status, 'submitted');
     assert.notEqual(DEFAULT_INTERVIEW_URL, DEFAULT_FEEDBACK_URL);
     assert.deepEqual(calls, [
@@ -259,9 +258,27 @@ describe('user interview sign-ups', () => {
     ]);
   });
 
+  it('sends nothing unless a webhook is named', async t => {
+    const fetch = t.mock.method(globalThis, 'fetch', async () =>
+      assert.fail('should not send'),
+    );
+
+    const ctx = {
+      env: {desktop: true, app: {version: '0.12.0'}},
+    } as unknown as AppContext;
+
+    const receipt = await feedbackHandlers(ctx, {}).requestInterview(details);
+    assert.equal(receipt.status, 'rejected');
+    assert.equal(createFeedbackDelivery({}).configured, false);
+    assert.equal(fetch.mock.callCount(), 0);
+  });
+
   it('sends nothing when feedback is disabled', async () => {
     const delivery = createInterviewDelivery(
-      {WERK_FEEDBACK_ENABLED: 'false'},
+      {
+        WERK_INTERVIEW_URL: DEFAULT_INTERVIEW_URL,
+        WERK_FEEDBACK_ENABLED: 'false',
+      },
       () => assert.fail('should not send'),
     );
 
@@ -278,7 +295,11 @@ describe('user interview sign-ups', () => {
       return Response.json({submissionId: SAMPLE_ID, status: 'submitted'});
     }) as typeof fetch;
 
-    const feedbackOnly = {WERK_FEEDBACK_TOKEN: 'feedback-token'};
+    const feedbackOnly = {
+      WERK_INTERVIEW_URL: DEFAULT_INTERVIEW_URL,
+      WERK_FEEDBACK_TOKEN: 'feedback-token',
+    };
+
     const both = {...feedbackOnly, WERK_INTERVIEW_TOKEN: 'interview-token'};
 
     for (const env of [feedbackOnly, both])

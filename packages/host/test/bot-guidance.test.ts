@@ -88,7 +88,7 @@ test("a bot's context says what it can't do, so it doesn't promise it", () => {
   const limits = text.slice(at);
 
   // Routines need the app open, and missed runs fire once.
-  assert.match(limits, /only while n8n Werk is open/);
+  assert.match(limits, /only while Boxy is open/);
   assert.match(limits, /runs once when it next opens/);
   // No channel to the user outside the app, short of a connected app's tools.
   assert.match(limits, /Slack, phone or email/);

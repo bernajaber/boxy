@@ -344,7 +344,7 @@ function shellEnv(
     }
   }
 
-  setKey('TERM_PROGRAM', 'n8n Werk');
+  setKey('TERM_PROGRAM', 'Boxy');
 
   if (forWsl) {
     const keysToForward = ['TERM_PROGRAM', 'COLORTERM'];

@@ -45,7 +45,7 @@ writeFileSync(
       name: '@n8n-werk/cli',
       version,
       private: true,
-      description: 'n8n Werk in the terminal',
+      description: 'Boxy in the terminal',
       type: 'module',
       bin: {werk: 'dist/werk.mjs', loop: 'dist/werk.mjs'},
       engines: {node: '>=24'},

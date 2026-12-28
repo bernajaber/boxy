@@ -666,7 +666,7 @@ export function TerminalKeyBindings(): ReactElement {
                       )}
                       {conflict.scope === 'app' && (
                         <>
-                          Conflicts with n8n Werk&apos;s{' '}
+                          Conflicts with Boxy&apos;s{' '}
                           <strong>{conflict.label}</strong> shortcut. Takes
                           priority only when a terminal is focused.
                         </>

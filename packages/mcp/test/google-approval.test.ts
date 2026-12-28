@@ -21,7 +21,7 @@ const FORM = {
       properties: {
         approval_choice: {
           type: 'string',
-          title: 'Allow n8n Werk to send this?',
+          title: 'Allow Boxy to send this?',
           enum: ['ALLOW_ONCE', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'],
           enumNames: ['Allow once', 'Always allow this tool', "Don't allow"],
         },
@@ -134,7 +134,7 @@ test("Google's approval is shown to the user, and their pick goes back with the 
     questions: [
       {
         type: 'choice',
-        prompt: 'Allow n8n Werk to send this?',
+        prompt: 'Allow Boxy to send this?',
         details: '**gmail › send**\n\nSend **Lunch** to sam@example.com',
         options: [
           {label: 'Allow once'},

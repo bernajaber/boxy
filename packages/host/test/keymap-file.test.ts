@@ -352,8 +352,8 @@ test("a host that serves others reads and makes nobody's file", async t => {
 test('the keymap lives with the config, unless the home was moved', () => {
   const home = join(tmpdir(), 'nobody');
 
-  assert.equal(keymapDir({XDG_CONFIG_HOME: '/x/config'}), '/x/config/loop');
-  assert.match(keymapDir({}), /[/\\]\.config[/\\]loop$/);
+  assert.equal(keymapDir({XDG_CONFIG_HOME: '/x/config'}), '/x/config/boxy');
+  assert.match(keymapDir({}), /[/\\]\.config[/\\]boxy$/);
 
   assert.equal(
     keymapDir({N8N_LOOP_CONFIG_HOME: '/mine', N8N_LOOP_HOME: home}),

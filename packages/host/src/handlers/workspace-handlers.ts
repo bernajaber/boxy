@@ -63,13 +63,13 @@ type ProjectHandlers = Pick<
 >;
 
 /**
- * Where the Personal project lives: `~/n8n Werk/Personal`. An existing `~/n8n Loop/Personal` moves there once and
- * leaves a backward symlink `~/n8n Loop/Personal -> ~/n8n Werk/Personal`; on rename failure it stays in place.
+ * Where the Personal project lives: `~/Boxy/Personal`. An existing `~/Boxy/Personal` moves there once and
+ * leaves a backward symlink `~/Boxy/Personal -> ~/Boxy/Personal`; on rename failure it stays in place.
  */
 const personalFolder = (homeDir: string) => {
-  const werk = path.join(homeDir, 'n8n Werk', 'Personal');
+  const werk = path.join(homeDir, 'Boxy', 'Personal');
   if (existsSync(werk)) return werk;
-  const legacy = path.join(homeDir, 'n8n Loop', 'Personal');
+  const legacy = path.join(homeDir, 'Boxy', 'Personal');
 
   try {
     const stat = lstatSync(legacy);
@@ -336,7 +336,7 @@ export function projectHandlers(ctx: AppContext): ProjectHandlers {
         );
       const folder = personalFolder(ctx.env.homeDir);
       mkdirSync(folder, {recursive: true});
-      const legacyFolder = path.join(ctx.env.homeDir, 'n8n Loop', 'Personal');
+      const legacyFolder = path.join(ctx.env.homeDir, 'Boxy', 'Personal');
       const existing = store.workspaces.find(p =>
         p.sources.some(
           a =>

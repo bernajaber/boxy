@@ -71,7 +71,7 @@ export async function callWithGoogleApproval(
         : undefined;
 
     if (!key || !choice)
-      return notRun('Google asked for something n8n Werk can’t show.');
+      return notRun('Google asked for something Boxy can’t show.');
 
     const action: PendingAction = {
       kind: 'question',

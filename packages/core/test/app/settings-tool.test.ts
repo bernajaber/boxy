@@ -384,12 +384,12 @@ test("reads run without asking and show the thread's model, the policy and the k
   const [system, first] = model.doStreamCalls[0]?.prompt ?? [];
   assert.match(
     JSON.stringify(system),
-    /n8n Werk's own setup.*werk_settings \(in the tool catalog's werk namespace\)/,
+    /Boxy's own setup.*werk_settings \(in the tool catalog's werk namespace\)/,
   );
 
   assert.match(
     JSON.stringify(first),
-    /# Tool catalog\\n- werk \(n8n Werk's settings: .*\): werk_settings/,
+    /# Tool catalog\\n- werk \(Boxy's settings: .*\): werk_settings/,
   );
 
   assert.ok(
@@ -464,7 +464,7 @@ test('show lists the themes; set_theme proposes one by name and applies it once 
   await session.handle({type: 'session.message', text: 'use my paper theme'});
   assert.match(
     finished(events)[0]?.output ?? '',
-    /Theme: n8n\. Available: n8n, Anathem \(anathem\), Warm paper \(warm-paper\)\./,
+    /Theme: Boxy\. Available: Boxy \(n8n\), Anathem \(anathem\), Warm paper \(warm-paper\)\./,
   );
 
   assert.deepEqual(settingsProposal(approvals(events)[0]!.action), {
@@ -485,7 +485,7 @@ test('set_theme refuses a theme that is not there, or the one already picked', a
   const {session, events, handled} = setup(
     [
       call({action: 'set_theme', theme: 'solarized'}, 'c1'),
-      call({action: 'set_theme', theme: 'n8n'}, 'c2'),
+      call({action: 'set_theme', theme: 'Boxy'}, 'c2'),
       done(),
     ],
     () => ({decision: 'approve'}),
@@ -498,7 +498,7 @@ test('set_theme refuses a theme that is not there, or the one already picked', a
     /No theme matches "solarized"/,
   );
 
-  assert.match(finished(events)[1]?.output ?? '', /already n8n/);
+  assert.match(finished(events)[1]?.output ?? '', /already Boxy/);
   assert.deepEqual(handled, []);
 });
 

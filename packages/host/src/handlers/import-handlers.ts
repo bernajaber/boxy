@@ -38,7 +38,7 @@ function scan(ctx: AppContext): FoundSetup {
 function reason(err: unknown): string {
   const code = (err as NodeJS.ErrnoException | undefined)?.code;
   if (code === 'EACCES' || code === 'EPERM')
-    return "n8n Werk isn't allowed to read or copy one of its files";
+    return "Boxy isn't allowed to read or copy one of its files";
   if (code === 'ENOENT') return 'one of its files is missing';
   if (code === 'ENOSPC') return 'the disk is full';
   if (code) return `something went wrong (${code})`;

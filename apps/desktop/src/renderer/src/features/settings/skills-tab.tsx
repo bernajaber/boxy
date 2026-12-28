@@ -1258,8 +1258,8 @@ export function SkillsTab({blurb}: {blurb: string}) {
             <DialogTitle>Remove {removeTarget?.name}?</DialogTitle>
             <DialogDescription>
               {removeTarget?.kind === 'git'
-                ? 'This removes the source and deletes its local clone from n8n Werk. Your remote repository is not affected.'
-                : 'n8n Werk will stop loading skills from this folder. The files on disk will not be deleted.'}
+                ? 'This removes the source and deletes its local clone from Boxy. Your remote repository is not affected.'
+                : 'Boxy will stop loading skills from this folder. The files on disk will not be deleted.'}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

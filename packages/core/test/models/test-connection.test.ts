@@ -166,7 +166,7 @@ test('subscription connection tests show subscription-specific messages on 401/4
   for (const message of [
     'Claude Code 2.1.100 is too old. Run `claude update`, then connect again.',
     'Claude Code is signed in to a different account. Reconnect your Claude subscription in Settings → Models.',
-    'n8n Werk could not find Claude Code on this computer. Install it...',
+    'Boxy could not find Claude Code on this computer. Install it...',
   ]) {
     const model = new MockLanguageModelV4({
       doGenerate: async () => {

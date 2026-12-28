@@ -42,7 +42,7 @@ const option = (name: string) => {
   return i >= 0 ? args[i + 1] : undefined;
 };
 
-const werkDir = join(homedir(), 'Library', 'Application Support', 'n8n Werk');
+const werkDir = join(homedir(), 'Library', 'Application Support', 'Boxy');
 const dataDir =
   option('data') ??
   (existsSync(werkDir)

@@ -24,7 +24,7 @@ const networkOf = (v: NetworkAccess) =>
 export function ApprovalsPicker({
   value,
   onChange,
-  heading = "How should n8n Werk's actions be approved?",
+  heading = "How should Boxy's actions be approved?",
   inherit,
   iconOnly,
   align = 'start',

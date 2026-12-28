@@ -37,15 +37,15 @@ export const SHOWCASE_FEATURES: ShowcaseFeature[] = [
     shortLabel: 'Long-term memory',
     title: 'Remembers how you work across every thread',
     subtitle:
-      'n8n Werk learns your preferences, workspace facts, and tool conventions, and always lets you edit or forget anything.',
+      'Boxy learns your preferences, workspace facts, and tool conventions, and always lets you edit or forget anything.',
     icon: BrainIcon,
   },
   {
     id: 'mods',
     shortLabel: 'Mods',
-    title: 'Extend n8n Werk with mods built to order',
+    title: 'Extend Boxy with mods built to order',
     subtitle:
-      'Ask n8n Werk to build custom sidebar panels, status pills, shortcuts, or bridges right into your workspace - toggle or tweak them anytime.',
+      'Ask Boxy to build custom sidebar panels, status pills, shortcuts, or bridges right into your workspace - toggle or tweak them anytime.',
     icon: BlocksIcon,
   },
   {
@@ -69,7 +69,7 @@ export const SHOWCASE_FEATURES: ShowcaseFeature[] = [
     shortLabel: 'Built-in artifacts',
     title: 'Browser, terminal, and code review built right in',
     subtitle:
-      'Browse with persistent sign-ins, run commands in a live terminal, and review diffs or annotate lines directly so n8n Werk knows what to change.',
+      'Browse with persistent sign-ins, run commands in a live terminal, and review diffs or annotate lines directly so Boxy knows what to change.',
     icon: LayersIcon,
   },
 ];

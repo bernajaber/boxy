@@ -420,13 +420,14 @@ export function createN8nFeedback<
   };
 }
 
-/** Creates feedback delivery from environment variables, defaulting to n8n's internal Werk webhook. */
+/** Creates feedback delivery from environment variables. Boxy sends nothing unless `WERK_FEEDBACK_URL` names a webhook. */
 export function createFeedbackDelivery(
   env: Record<string, string | undefined> = process.env,
   request?: typeof fetch,
 ): FeedbackDelivery {
-  const feedbackUrl = env.WERK_FEEDBACK_URL ?? DEFAULT_FEEDBACK_URL;
-  const feedbackEnabled = env.WERK_FEEDBACK_ENABLED !== 'false';
+  const feedbackUrl = env.WERK_FEEDBACK_URL;
+  const feedbackEnabled =
+    Boolean(feedbackUrl) && env.WERK_FEEDBACK_ENABLED !== 'false';
 
   return createN8nFeedback({
     enabled: feedbackEnabled,
@@ -449,8 +450,9 @@ export function createInterviewDelivery(
   request?: typeof fetch,
 ): FeedbackDelivery<InterviewEnvelope> {
   return createN8nFeedback<InterviewEnvelope>({
-    enabled: env.WERK_FEEDBACK_ENABLED !== 'false',
-    url: env.WERK_INTERVIEW_URL ?? DEFAULT_INTERVIEW_URL,
+    enabled:
+      Boolean(env.WERK_INTERVIEW_URL) && env.WERK_FEEDBACK_ENABLED !== 'false',
+    url: env.WERK_INTERVIEW_URL,
     token: env.WERK_INTERVIEW_TOKEN,
     request,
   });

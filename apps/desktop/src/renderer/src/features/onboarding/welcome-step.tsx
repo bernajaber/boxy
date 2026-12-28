@@ -1,4 +1,3 @@
-import {WERK_PRIVACY_URL, WERK_TERMS_URL} from '@n8n-werk/protocol/constants';
 import {
   ChevronRightIcon,
   CornerDownLeftIcon,
@@ -93,7 +92,7 @@ export function WelcomeStep({onStart}: {onStart: () => void}) {
                 <Logo size={22} animated />
               </div>
               <h1 className="mt-4 text-[21px] font-semibold tracking-[-0.025em] text-ink">
-                n8n Werk
+                Boxy
               </h1>
               <p className="mt-1 text-[13px] leading-relaxed text-muted-soft">
                 Your daily workspace for agentic work
@@ -103,13 +102,13 @@ export function WelcomeStep({onStart}: {onStart: () => void}) {
             <div className="my-3.5 border-t border-hairline-soft" />
 
             <p className="mb-2 px-3 text-[12px] text-muted-soft">
-              Here is what you can do with n8n Werk
+              Here is what you can do with Boxy
             </p>
 
             <div
               role="tablist"
               aria-orientation="vertical"
-              aria-label="n8n Werk features"
+              aria-label="Boxy features"
               className="flex flex-col gap-1"
             >
               {SHOWCASE_FEATURES.map(f => {
@@ -158,27 +157,6 @@ export function WelcomeStep({onStart}: {onStart: () => void}) {
           </div>
 
           <div className="mt-4 flex flex-col gap-2.5">
-            <p className="px-0.5 text-[11px] leading-[1.45] text-muted-soft">
-              By clicking Get started, you agree to the{' '}
-              <a
-                href={WERK_TERMS_URL}
-                target="_blank"
-                rel="noreferrer"
-                className="text-muted-ink underline decoration-hairline underline-offset-2 transition-colors hover:text-ink hover:decoration-current"
-              >
-                n8n Werk Terms of Use
-              </a>
-              . Our{' '}
-              <a
-                href={WERK_PRIVACY_URL}
-                target="_blank"
-                rel="noreferrer"
-                className="text-muted-ink underline decoration-hairline underline-offset-2 transition-colors hover:text-ink hover:decoration-current"
-              >
-                Privacy Policy
-              </a>{' '}
-              explains how Werk uses data.
-            </p>
             <button
               type="button"
               onClick={onStart}
@@ -209,11 +187,6 @@ export function WelcomeStep({onStart}: {onStart: () => void}) {
             <ShowcaseStage id={feature.id} />
           </div>
         </div>
-
-        <p className="mb-2 px-1 text-center text-[11.5px] leading-relaxed text-muted-soft md:col-start-2">
-          Werk shares usage data and crash reports with n8n to improve the app.
-          You can turn this off in Settings.
-        </p>
       </div>
     </div>
   );

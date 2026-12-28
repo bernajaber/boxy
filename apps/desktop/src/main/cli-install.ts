@@ -166,12 +166,12 @@ export function cliInstall(env: CliInstallEnv): CliInstall {
     const before = status();
 
     if (before.state === 'unavailable')
-      throw new Error(`n8n Werk can't install ${target} (${before.reason}).`);
+      throw new Error(`Boxy can't install ${target} (${before.reason}).`);
     if (before.state === 'installed') return before;
 
     if (before.state === 'other') {
       if (lstatSync(target).isDirectory())
-        throw new Error(`${target} is a folder, so n8n Werk won't replace it.`);
+        throw new Error(`${target} is a folder, so Boxy won't replace it.`);
       if (!replace)
         throw new Error(`${target} already exists. Replace it to install.`);
     }
@@ -195,7 +195,7 @@ export function cliInstall(env: CliInstallEnv): CliInstall {
     if (before.state === 'missing' || before.state === 'unavailable')
       return before;
     if (before.state === 'other')
-      throw new Error(`${target} isn't n8n Werk's, so it stays.`);
+      throw new Error(`${target} isn't Boxy's, so it stays.`);
 
     try {
       unlinkSync(target);

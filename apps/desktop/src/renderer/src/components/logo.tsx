@@ -1,35 +1,27 @@
 import {cn} from '@/lib/utils';
 
-/** The n8n symbol, from https://guidelines.n8n.design (logo/symbol/n8n-symbol-accent.svg). */
-const N8N_SYMBOL =
-  'M48 96C52.5 96 54 94.5 54 90V78C54 60 60 54 78 54H90C108 54 114 60 114 78V90C114 94.5 115.5 96 120 96C124.5 96 126 94.5 126 90V78C126 60 132 54 150 54H162C180 54 186 60 186 78V90C186 94.5 187.5 96 192 96C196.5 96 198 94.5 198 90V78C198 60 204 54 222 54H234C238.5 54 240 52.5 240 48C240 43.5 238.5 42 234 42H222C204 42 198 36 198 18V6C198 1.5 196.5 0 192 0C187.5 0 186 1.5 186 6V18C186 36 180 42 162 42H150C132 42 126 36 126 18V6C126 1.5 124.5 0 120 0C115.5 0 114 1.5 114 6V18C114 36 108 42 90 42H78C60 42 54 36 54 18V6C54 1.5 52.5 0 48 0C43.5 0 42 1.5 42 6V18C42 36 36 42 18 42H6C1.5 42 0 43.5 0 48C0 52.5 1.5 54 6 54H18C36 54 42 60 42 78V90C42 94.5 43.5 96 48 96Z';
+import {MascotArt} from './mascot-art';
 
-/**
- * n8n Werk's logo: the n8n symbol on its own in the accent pink, as the brand guidelines ask for
- * app icons (no tile behind it). `size` is the px height of the text it sits beside; the symbol is
- * 1.5× that wide, matching its weight next to the wordmark in the official lockup.
- */
+/** Boxy's logo: the mascot, an open box with a face. `size` is its px height and width. */
 export function Logo({
   size = 28,
   className,
 }: {
   size?: number;
-  /** Kept for callers; the symbol doesn't animate. */
+  /** Kept for callers; the mascot doesn't animate. */
   animated?: boolean;
   className?: string;
 }) {
-  const width = Math.round(size * 1.5);
-
   return (
     <svg
       role="img"
-      aria-label="n8n Werk"
-      viewBox="0 0 240 96"
-      width={width}
-      height={width * 0.4}
+      aria-label="Boxy"
+      viewBox="0 0 64 64"
+      width={size}
+      height={size}
       className={cn('shrink-0', className)}
     >
-      <path d={N8N_SYMBOL} fill="#FF91AC" />
+      <MascotArt />
     </svg>
   );
 }

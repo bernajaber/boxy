@@ -1,17 +1,17 @@
 ---
 name: mod-author
-description: Build, edit, reload, and debug n8n Werk mods (custom sidebar panels, icon-rail pages, status pills, composer banners, thread badges/menus, Cmd+K commands, bot integrations, and automations). Use whenever the user asks to create, customize, or fix an n8n Werk mod or custom UI panel/sidebar.
+description: Build, edit, reload, and debug Boxy mods (custom sidebar panels, icon-rail pages, status pills, composer banners, thread badges/menus, Cmd+K commands, bot integrations, and automations). Use whenever the user asks to create, customize, or fix a Boxy mod or custom UI panel/sidebar.
 ---
 
-A **mod** is a folder containing a `mod.json` manifest and a `host.ts` entrypoint (plus optional HTML files for custom UI). No build step or `package.json` is needed — n8n Werk strips TypeScript types and loads `host.ts` directly on Node.
+A **mod** is a folder containing a `mod.json` manifest and a `host.ts` entrypoint (plus optional HTML files for custom UI). No build step or `package.json` is needed — Boxy strips TypeScript types and loads `host.ts` directly on Node.
 
 ## Workflow (on-demand reload, no file watcher)
 
 1. Call `werk_mods` (in the tool catalog's `werk` namespace) with `action: "list"` first. This gives you the exact `userDir` path on this machine and lists existing mods, their ids, folders, statuses, and errors.
 2. Create or edit files in:
    - **User mod** (personal, active across all workspaces): `<userDir>/<id>/`
-   - **Workspace mod** (shared in a repo): `<workspace>/.n8n-werk/mods/<id>/` (legacy `.n8n-loop/mods/<id>/` is also scanned; stays in `needs-review` until the user approves it in Settings → Mods).
-3. Call `werk_mods` with `action: "reload"` (and optional `id`) right after writing or editing files. n8n Werk rescans disk, hot-reloads changed or previously errored mods, and returns the live status, registered UI slots, and any load/runtime error.
+   - **Workspace mod** (shared in a repo): `<workspace>/.boxy/mods/<id>/` (legacy `.n8n-loop/mods/<id>/` is also scanned; stays in `needs-review` until the user approves it in Settings → Mods).
+3. Call `werk_mods` with `action: "reload"` (and optional `id`) right after writing or editing files. Boxy rescans disk, hot-reloads changed or previously errored mods, and returns the live status, registered UI slots, and any load/runtime error.
 4. If the mod is `disabled`, call `werk_mods` with `action: "enable"` and `id` (optionally pass `workspaceIds: ["<id>", ...]` to scope to specific workspaces, or `null` for all workspaces; workspace mods require user approval in Settings → Mods).
 5. Smoke-test any RPC handler with `werk_mods` `action: "rpc"` (`id`, `method`, `payload`).
 6. Verify any panel, rail page, or artefact tab with `werk_mods` `action: "check"` (`id`, optional `kind: "panel" | "rail" | "artifact"`, `slotId`, `theme: "dark" | "light" | "both"`, and interactive `steps: [{click?, fill?, waitFor?, eval?}]`). It wires a live RPC bridge to your mod's real `ctx.rpc` handlers, waits for initial RPCs to settle, runs any interactive steps, checks for JS/asset errors, and captures dark/light PNG screenshots — never spin up a throwaway localhost server.
@@ -159,24 +159,24 @@ export default {
 
 ## Choosing between ViewSpec and sandboxed HTML
 
-- **Prefer declarative `render(context)` (ViewSpec)** for compact status panels, KPIs, lists, and action buttons — it matches n8n Werk's native chrome automatically. Buttons invoke mod RPC via element-level `on: {press: {action: 'rpc', params: {method: '...', payload: ...}}}`. For a web link, use `on: {press: {action: 'open', params: {url: 'https://...'}}}`: it opens where the user's "Open web links in" setting says (default browser, tab, or side by side with the chat).
+- **Prefer declarative `render(context)` (ViewSpec)** for compact status panels, KPIs, lists, and action buttons — it matches Boxy's native chrome automatically. Buttons invoke mod RPC via element-level `on: {press: {action: 'rpc', params: {method: '...', payload: ...}}}`. For a web link, use `on: {press: {action: 'open', params: {url: 'https://...'}}}`: it opens where the user's "Open web links in" setting says (default browser, tab, or side by side with the chat).
 - **Use `htmlFile: 'panel.html'` or `renderHtml(context)`** when you need custom layouts, dense multi-pane dashboards (like a tmux-style sidebar or interactive controls), or live streaming updates without full re-renders.
   - **Local static assets work out of the box**: relative paths like `<link rel="stylesheet" href="styles.css">`, `<script src="app.js">`, or `<img src="assets/logo.webp">` are served from the mod's folder (relative to `htmlFile`, or the mod root for `renderHtml`). Keep CSS, JS, and images in separate files instead of inlining giant monoliths or base64-encoding images into JSON. (`mod.json`, `.ts`/`.tsx` files, the host entrypoint, dot-files, and `node_modules` are never served to the iframe.)
-  - n8n Werk injects `window.n8nWerkMod` (with `window.n8nLoopMod` kept as a legacy alias) with:
+  - Boxy injects `window.n8nWerkMod` (with `window.n8nLoopMod` kept as a legacy alias) with:
     - `window.n8nWerkMod.context` (`{workspaceId, threadId, workspacePath, branch}` — `projectId` is also mirrored for backwards compatibility)
     - `await window.n8nWerkMod.rpc(method, payload)`
     - `await window.n8nWerkMod.openBrowserTab(url)` requires `browser.open`. Use it on a user action: it opens or focuses a tab in the current local desktop thread using the signed-in browser session without another prompt. Only HTTP(S) URLs on `localhost`, `127.0.0.1` or `[::1]` without credentials are accepted. Feature-detect the method and handle navigation errors.
     - `window.n8nWerkMod.onEvent((event, data) => { ... })`
   - **Web links just work**: write `<a href="https://...">` with no click handler and no `browser.open`. A click or Enter opens it where the user's "Open web links in" setting says, like a link in the chat; a modifier key, middle click or `download` uses their default browser. Only absolute http(s) addresses without credentials open, and only after a real press in your frame: one press opens one link, and `link.click()` from a timer or event is refused (logged in the frame's console). To handle a click yourself, call `event.preventDefault()`. `#anchors` and relative links stay in your frame.
   - **Built-in Werk UI Kit & Lucide icons**: HTML slots automatically include `.werk-btn`, `.werk-btn-primary`, `.werk-btn-ghost`, `.werk-btn-danger`, `.werk-input`, `.werk-select`, `.werk-textarea`, `.werk-card`, `.werk-badge`, `.werk-tabs`, `.werk-tab`, `.werk-modal`, `.werk-empty`, `.werk-skeleton`, `.werk-kbd`, plus `window.n8nWerkMod.icon(name, {size?})` and `<werk-icon name="workflow"></werk-icon>` — no need to bundle giant icon packs or hand-roll basic form chrome.
-  - Style using n8n Werk's injected CSS variables so light and dark themes work automatically: `--color-canvas`, `--color-floor`, `--color-surface`, `--color-surface-soft`, `--color-surface-card`, `--color-surface-strong`, `--color-ink`, `--color-body`, `--color-muted`, `--color-muted-soft`, `--color-hairline`, `--color-hairline-soft`, `--color-hairline-strong`, `--color-primary`, `--color-on-primary`, `--color-attention-ink`, `--color-selected`, `--color-danger`, `--color-success-ink`, `--color-success-soft`, `--color-info-ink`, `--color-info-soft`, `--color-warning-ink`, `--color-warning-soft`, `--color-error-ink`, `--color-error-soft`, `--radius-xs`, `--radius-control`, `--radius-card`, `--radius-pill`, `--font-sans`, `--font-mono`. Never hardcode light-only or dark-only colours.
+  - Style using Boxy's injected CSS variables so light and dark themes work automatically: `--color-canvas`, `--color-floor`, `--color-surface`, `--color-surface-soft`, `--color-surface-card`, `--color-surface-strong`, `--color-ink`, `--color-body`, `--color-muted`, `--color-muted-soft`, `--color-hairline`, `--color-hairline-soft`, `--color-hairline-strong`, `--color-primary`, `--color-on-primary`, `--color-attention-ink`, `--color-selected`, `--color-danger`, `--color-success-ink`, `--color-success-soft`, `--color-info-ink`, `--color-info-soft`, `--color-warning-ink`, `--color-warning-soft`, `--color-error-ink`, `--color-error-soft`, `--radius-xs`, `--radius-control`, `--radius-card`, `--radius-pill`, `--font-sans`, `--font-mono`. Never hardcode light-only or dark-only colours.
 
 ## Runtime & Sandbox Constraints
 
 - **Iframe sandbox & CSP**: HTML slots run inside `<iframe sandbox="allow-scripts allow-forms">` with CSP `default-src werk-preview: data: blob: 'unsafe-inline' 'unsafe-eval'`. Direct `fetch()` calls to external URLs from the HTML iframe are blocked — do all network/API calls in `host.ts` and expose them via `ctx.rpc.handle(...)`.
 - **Storage**: Because the iframe has an opaque origin, `localStorage` and `sessionStorage` are in-memory shims that reset on reload. Persist state in `host.ts` with `ctx.storage`.
 - **Keyboard shortcuts**: Keys work inside a focused HTML iframe as normal DOM events. Global app shortcuts require `ctx.ui.registerCommand` (and optional user bindings in `keymap.json`).
-- **Writing files to `userDir`**: The personal mods folder (`<userDir>`, e.g. `~/Library/Application Support/n8n Werk/mods/`) is outside the workspace shell sandbox, so shell commands like `cp` or `mkdir` into it may be blocked or prompt for approval. Prefer `fs.write` / `fs.edit` to create and update files in `<userDir>/<id>/`.
+- **Writing files to `userDir`**: The personal mods folder (`<userDir>`, e.g. `~/Library/Application Support/Boxy/mods/`) is outside the workspace shell sandbox, so shell commands like `cp` or `mkdir` into it may be blocked or prompt for approval. Prefer `fs.write` / `fs.edit` to create and update files in `<userDir>/<id>/`.
 - **Multi-file reloads**: `werk_mods` `action: "reload"` tracks sibling `.ts`/`.js`/`.json` files in the mod folder and force-restarts the mod when `id` is passed.
 
 ## Good practices

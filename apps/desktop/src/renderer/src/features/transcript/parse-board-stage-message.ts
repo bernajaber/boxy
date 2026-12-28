@@ -132,7 +132,7 @@ function parseLegacyBoardTaskMessage(
       const prompt = s.prompt.trim();
       const legacy = prompt
         .replace(/\bwerk_board\b/g, 'loop_board')
-        .replace(/\boutside n8n Werk\b/g, 'outside Loop');
+        .replace(/\boutside Boxy\b/g, 'outside Loop');
 
       return legacy !== prompt
         ? [

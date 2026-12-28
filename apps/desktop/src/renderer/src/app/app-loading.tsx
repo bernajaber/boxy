@@ -22,7 +22,7 @@ export function AppLoading({error, onRetry, onSkip}: AppLoadingProps) {
           <p className="type-small text-ink">
             {onSkip
               ? "Couldn't open the last thread."
-              : "Couldn't connect to n8n Werk."}
+              : "Couldn't connect to Boxy."}
           </p>
           <p className="type-caption text-muted-ink break-words select-text">
             {error}

@@ -417,8 +417,8 @@ function PendingSave({
 
         {info?.source === 'registry' && (
           <p className="type-caption text-muted-ink">
-            From the public MCP registry; n8n Werk hasn't checked it. Add it
-            only if you trust who published it.
+            From the public MCP registry; Boxy hasn't checked it. Add it only if
+            you trust who published it.
           </p>
         )}
         {draft.config.command && (
@@ -458,7 +458,7 @@ function PendingSave({
               {asks.length === 1
                 ? 'an environment variable'
                 : 'environment variables'}{' '}
-              for n8n Werk first.
+              for Boxy first.
             </p>
           ))}
 
@@ -821,7 +821,7 @@ function PendingSignIn({
         {!view.canSaveSecrets && server?.missingSecrets?.length ? (
           <p className="type-caption text-muted-ink">
             Set {server.missingSecrets.join(', ')} as environment variables for
-            n8n Werk first.
+            Boxy first.
           </p>
         ) : null}
         {error && (

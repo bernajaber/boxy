@@ -847,7 +847,7 @@ test('repeated pullCurrent calls while a thread is working reuse the single queu
   host.dispose();
 });
 
-test('worktrees made outside n8n Werk are listed and imported together, and can be removed without deleting them', async () => {
+test('worktrees made outside Boxy are listed and imported together, and can be removed without deleting them', async () => {
   const {dir, h, work, worktree, host, workspaceId, stored} = await setup();
   await worktree('ours');
   const a = join(work, '.claude', 'worktrees', 'a');
@@ -881,7 +881,7 @@ test('worktrees made outside n8n Werk are listed and imported together, and can 
   host.dispose();
 });
 
-test('worktrees made outside n8n Werk can be deleted from disk, keeping dirty ones and unmerged branches', async () => {
+test('worktrees made outside Boxy can be deleted from disk, keeping dirty ones and unmerged branches', async () => {
   const {dir, h, work, host, workspaceId} = await setup();
   const merged = join(dir, 'out', 'merged');
   const ahead = join(dir, 'out', 'ahead');

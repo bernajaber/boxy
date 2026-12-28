@@ -321,8 +321,8 @@ export function modAppTool(mods: ModManager, opts?: ModAppToolOptions): Tool {
 
   return toolFromDef({
     description: bot
-      ? 'List installed n8n Werk mods and invoke their registered RPC methods.'
-      : 'Inspect, reload on demand, enable/disable, test, check UI, open, and read logs of n8n Werk mods. Call list to find the user mods folder path; call reload right after creating or editing a mod; call check to verify a panel/rail page and capture a screenshot; call logs to inspect ctx.log output and iframe errors.',
+      ? 'List installed Boxy mods and invoke their registered RPC methods.'
+      : 'Inspect, reload on demand, enable/disable, test, check UI, open, and read logs of Boxy mods. Call list to find the user mods folder path; call reload right after creating or editing a mod; call check to verify a panel/rail page and capture a screenshot; call logs to inspect ctx.log output and iframe errors.',
     schema: (bot ? BotModToolInput : ModToolInput) as typeof ModToolInput,
     approval: async (input: Input, {policy}) => {
       if (

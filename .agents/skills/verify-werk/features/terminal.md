@@ -24,7 +24,7 @@ Check that the selected palette persists after reload. Use Reset in the test pro
 Return to the project and select the terminal tab. Check that the output is still
 there and the prompt uses the original colors. Reset also clears shell settings.
 
-To check the n8n Werk colors, set **Terminal theme** to **Automatic**. Then turn off sync.
+To check the Boxy colors, set **Terminal theme** to **Automatic**. Then turn off sync.
 
 ```sh
 pnpm werkctl click button '/^Sync with terminal /' --task my-change
@@ -38,7 +38,7 @@ the text, and the prompt must have different colors. Select **Automatic** in
 
 To test a custom Ghostty profile, set `XDG_CONFIG_HOME` to a temporary directory
 for launch. Put the test settings in `ghostty/config.ghostty` in that directory.
-Use `call terminalAppearance` to check which settings n8n Werk read. On macOS,
+Use `call terminalAppearance` to check which settings Boxy read. On macOS,
 the Ghostty configuration in Application Support can override these values.
 
 To check that a manual choice persists, use a Ghostty profile with `cursor-style = bar`.

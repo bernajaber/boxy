@@ -74,7 +74,7 @@ function checkRelease(release, evidence, notes) {
     'Draft targets a different commit.',
   );
 
-  assert.equal(release.name, `n8n Werk ${evidence.version}`);
+  assert.equal(release.name, `Boxy ${evidence.version}`);
   const proof = receipt(evidence);
 
   if (release.draft) {
@@ -179,7 +179,7 @@ export async function publish({
     release = await api.post('/releases', {
       tag_name: tag,
       target_commitish: evidence.source,
-      name: `n8n Werk ${version}`,
+      name: `Boxy ${version}`,
       body: body(notes, receipt(evidence)),
       draft: true,
       prerelease: false,

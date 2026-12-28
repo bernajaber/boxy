@@ -11,7 +11,7 @@ Fidelity rules:
 - **No demo scaffolding inside the frame.** No raw hex colours, no in-page theme toggles, and no `"Scenario / Option"` header bars. Use `pages: [{file, label, width?}]` on `show_page` for variants, use Tailwind theme tokens, and set `width` on each page entry when previewing a narrow surface (e.g. a sidebar or mobile sheet) so it doesn't float in a `1280×800` void.
 - **Inspect the screenshot `show_page` returns.** If anything looks clipped, misaligned, or unlike the real app, fix it and call `show_page` again with the same `group` (same-turn retries replace the previous one cleanly).
 
-1. Make a folder `.n8n-werk/pages/<thread>/<name>/` and copy `vite.config.mts` from this skill into it.
+1. Make a folder `.boxy/pages/<thread>/<name>/` and copy `vite.config.mts` from this skill into it.
 2. Add `src/index.html` (a `#root` div, `html, body, #root { height: 100% }`, and `<script type="module" src="./main.tsx">`).
 3. Add `src/mock.ts` and `src/main.tsx`:
    - In `mock.ts`, set `window.n8nWerk` to a mock with just the calls the components make (see `src/shared/ipc.ts`
@@ -26,18 +26,18 @@ Fidelity rules:
      the rail or sidebar.
    - Realistic data: a small tsx script can call main-process modules (e.g. `apps/desktop/src/main/github.ts`) and
      write a `fixture.json` next to the config; run it with `pnpm exec tsx <script>` from `apps/desktop`.
-4. Build from `apps/desktop`: `pnpm exec vite build --config ../../.n8n-werk/pages/<thread>/<name>/vite.config.mts`.
+4. Build from `apps/desktop`: `pnpm exec vite build --config ../../.boxy/pages/<thread>/<name>/vite.config.mts`.
 5. show_page loads the page out of sight and reports script errors, missing styles and the rendered text. For a
    closer look before showing it (which classes compute, the body font), from `apps/desktop`:
    `pnpm exec electron --no-sandbox --user-data-dir=$TMPDIR/preview-check ../../.agents/skills/prototype/check.cjs <abs out dir> [page.html]`.
-   It loads the page the way n8n Werk does (custom scheme, same CSP, sandboxed frame) and prints the stylesheets,
+   It loads the page the way Boxy does (custom scheme, same CSP, sandboxed frame) and prints the stylesheets,
    whether `.flex` elements compute to `display: flex`, the body font, and errors. `flex count 0` or `display=block`
    means the Tailwind utilities are missing.
    Vite doesn't typecheck. To check the preview against the real components' props, give it a `tsconfig.json` that
    extends `apps/desktop/tsconfig.web.json` with `baseUrl` at `apps/desktop` and paths for `@/*`, `react`
    (`./node_modules/@types/react`), `@n8n-werk/protocol` (`../../packages/protocol/src/index.ts`) and `*`
    (`./node_modules/*`). Run `npx tsc -p <that tsconfig> | grep pages` from `apps/desktop`.
-6. Call `show_page` (via `call_tool` in the `display` namespace) with `dir` set to `.n8n-werk/pages/<thread>/<name>/out`. A shown card is a snapshot: rebuilding
+6. Call `show_page` (via `call_tool` in the `display` namespace) with `dir` set to `.boxy/pages/<thread>/<name>/out`. A shown card is a snapshot: rebuilding
    afterwards doesn't change it, so show it again.
 
 Whole app: to preview the real `<App />` (window bar, rail, sidebar, transcript), mock `window.n8nWerk` as a `Proxy`:
@@ -74,7 +74,7 @@ Build one preview twice from the same working tree, so no second checkout or Ele
 
 ```sh
 cd apps/desktop
-CFG=../../.n8n-werk/pages/<thread>/<name>/vite.config.mts
+CFG=../../.boxy/pages/<thread>/<name>/vite.config.mts
 pnpm exec vite build --config $CFG                       # after  -> out/
 PREVIEW_OUT=out-before PREVIEW_STRIP='/features/changes/source-control.tsx:^\s*showCounts=\{showLineCounts\}\n' \
   pnpm exec vite build --config $CFG                     # before -> out-before/
@@ -84,7 +84,7 @@ PREVIEW_OUT=out-before PREVIEW_STRIP='/features/changes/source-control.tsx:^\s*s
 `PREVIEW_STRIP=<file suffix>:<regex>` deletes the matching lines from that one real source file, so design the change
 behind a small prop or flag whose call sites the regex can remove (the change's own diff is the guide). When the
 change can't be stripped that way, build "before" in a worktree of `main` instead. Then call `show_page` with
-`dir: '.n8n-werk/pages/<thread>/<name>'` (the preview folder itself, not its `out/`) and
+`dir: '.boxy/pages/<thread>/<name>'` (the preview folder itself, not its `out/`) and
 `pages: [{file: 'out-before/index.html', label: 'Before', width}, {file: 'out/index.html', label: 'After', width}]`.
 
 Self-loading panels: mock the host calls the real component makes, not the component. `examples/source-control/` renders the

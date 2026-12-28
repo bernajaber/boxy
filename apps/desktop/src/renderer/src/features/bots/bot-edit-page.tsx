@@ -1666,7 +1666,7 @@ export function BotEditPage({
           <TabsContent value="automations" keepMounted>
             <SettingsSection
               title="Automations"
-              hint="Runs while n8n Werk is open. When you return, it checks for missed events where the app supports it."
+              hint="Runs while Boxy is open. When you return, it checks for missed events where the app supports it."
               className="border-t-0"
             >
               <SettingsCard>

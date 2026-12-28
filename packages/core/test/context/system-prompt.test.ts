@@ -206,7 +206,7 @@ test("with nothing shared there's nothing to cache, and with nothing else the wh
 test('the system prompt holds fixed guidance in a fixed order, and nothing about the project', () => {
   const prompt = buildSystemPrompt(
     [
-      {slot: 'app', title: "n8n Werk's own setup", body: 'app'},
+      {slot: 'app', title: "Boxy's own setup", body: 'app'},
       {slot: 'mcp', title: 'MCP servers', context: '- fx: connected'},
       {slot: 'bot', title: 'Bots', body: 'bots'},
       {
@@ -230,7 +230,7 @@ test('the system prompt holds fixed guidance in a fixed order, and nothing about
     '# Tool catalog',
     '# Skills',
     '# Bots',
-    "# n8n Werk's own setup",
+    "# Boxy's own setup",
   ]);
 
   assert.doesNotMatch(

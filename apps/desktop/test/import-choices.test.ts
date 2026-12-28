@@ -110,7 +110,7 @@ test('a kind switched off, or an item left out, is not imported', () => {
   });
 });
 
-test('what n8n Werk already has is shown last and never selected', () => {
+test('what Boxy already has is shown last and never selected', () => {
   const mixed: ImportScan = {
     ...scan,
     apps: [...scan.apps, {id: 'codex', name: 'Codex'}],
@@ -152,7 +152,7 @@ test('what n8n Werk already has is shown last and never selected', () => {
   assert.equal(kindPreview(['a', 'b'], 2, 0), 'a, b');
   assert.equal(kindPreview(['a', 'b'], 2, 9), 'a, b · 9 already added');
   assert.equal(kindPreview([], 2, 9), 'None selected · 9 already added');
-  assert.equal(kindPreview([], 0, 9), 'Already in n8n Werk');
+  assert.equal(kindPreview([], 0, 9), 'Already in Boxy');
 });
 
 test('previews and the notice read naturally', () => {
@@ -285,7 +285,7 @@ test('appBreakdown summarizes new items per app and falls back when all are alre
     connections: [{id: 'hex', name: 'hex', from: ['opencode'], existing: true}],
   };
 
-  assert.equal(appBreakdown(alreadyAdded, 'opencode'), 'Already in n8n Werk');
+  assert.equal(appBreakdown(alreadyAdded, 'opencode'), 'Already in Boxy');
 });
 
 test('nextSkippedProjects keeps explicit choices and caps newly exposed projects', () => {

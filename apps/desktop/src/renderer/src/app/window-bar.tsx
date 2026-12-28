@@ -1,9 +1,4 @@
-import {
-  ArrowUpCircleIcon,
-  BugIcon,
-  MicIcon,
-  PanelBottomIcon,
-} from 'lucide-react';
+import {ArrowUpCircleIcon, MicIcon, PanelBottomIcon} from 'lucide-react';
 import {
   type ComponentProps,
   createContext,
@@ -25,7 +20,6 @@ import {
   TooltipShortcut,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import {openFeedback} from '@/features/feedback';
 import {ModStatusPills} from '@/features/mods';
 import {useLatest} from '@/lib/hooks';
 import {local} from '@/lib/host';
@@ -174,7 +168,6 @@ export function WindowBar({
             {updateLabel}
           </Button>
         )}
-        <FeedbackButton />
         {onToggleVoice ? (
           <Tooltip>
             <TooltipTrigger
@@ -275,31 +268,6 @@ export function DesktopDragBar() {
       aria-hidden="true"
       className="hidden h-10 shrink-0 select-none [background:var(--color-floor)] [-webkit-app-region:drag] darwin:block wco:block"
     />
-  );
-}
-
-/** Opens the Send feedback modal directly to report a bug or suggest an idea. */
-function FeedbackButton() {
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => openFeedback('bug')}
-            aria-label="Send feedback"
-            className="mr-1 h-7 gap-1.5 rounded-md border border-hairline bg-surface/90 px-2.5 text-xs font-medium text-ink shadow-2xs hover:border-hairline hover:bg-floor-hover"
-          >
-            <BugIcon size={13} className="shrink-0 text-attention-ink" />
-            <span>Feedback</span>
-          </Button>
-        }
-      />
-      <TooltipContent side="bottom" align="end">
-        Send feedback
-      </TooltipContent>
-    </Tooltip>
   );
 }
 

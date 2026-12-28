@@ -37,7 +37,7 @@ export function ThreadStatusMark({
     return (
       <span
         className={cn('shrink-0', NEED_DOT.interrupted)}
-        title={title('Interrupted when n8n Werk closed. Open it to continue')}
+        title={title('Interrupted when Boxy closed. Open it to continue')}
       />
     );
   if (thread.unread)

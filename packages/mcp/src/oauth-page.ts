@@ -18,11 +18,11 @@ export interface OAuthCallbackPageOptions {
   returnTo?: string;
 }
 
-const N8N_SYMBOL_PATH =
-  'M48 96C52.5 96 54 94.5 54 90V78C54 60 60 54 78 54H90C108 54 114 60 114 78V90C114 94.5 115.5 96 120 96C124.5 96 126 94.5 126 90V78C126 60 132 54 150 54H162C180 54 186 60 186 78V90C186 94.5 187.5 96 192 96C196.5 96 198 94.5 198 90V78C198 60 204 54 222 54H234C238.5 54 240 52.5 240 48C240 43.5 238.5 42 234 42H222C204 42 198 36 198 18V6C198 1.5 196.5 0 192 0C187.5 0 186 1.5 186 6V18C186 36 180 42 162 42H150C132 42 126 36 126 18V6C126 1.5 124.5 0 120 0C115.5 0 114 1.5 114 6V18C114 36 108 42 90 42H78C60 42 54 36 54 18V6C54 1.5 52.5 0 48 0C43.5 0 42 1.5 42 6V18C42 36 36 42 18 42H6C1.5 42 0 43.5 0 48C0 52.5 1.5 54 6 54H18C36 54 42 60 42 78V90C42 94.5 43.5 96 48 96Z';
+const MASCOT =
+  '<g stroke-linejoin="round" stroke-width="3"><path d="M12 24 5 14 24 11 31 23Z" fill="#FDBA74" stroke="#FDBA74"/><path d="M52 24 59 14 40 11 33 23Z" fill="#FDBA74" stroke="#FDBA74"/></g><rect x="9" y="23" width="46" height="34" rx="8" fill="#F97316"/><ellipse cx="24" cy="38" rx="3.4" ry="4.4" fill="#431407"/><ellipse cx="40" cy="38" rx="3.4" ry="4.4" fill="#431407"/><path d="M27.5 46.5Q32 50.5 36.5 46.5" fill="none" stroke="#431407" stroke-width="2.8" stroke-linecap="round"/>';
 
 const FAVICON = `data:image/svg+xml;base64,${Buffer.from(
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><rect x="64" y="64" width="896" height="896" rx="220" fill="#ffffff"/><g transform="translate(182 377) scale(2.75)"><path fill="#EA4B71" d="${N8N_SYMBOL_PATH}"/></g></svg>`,
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">${MASCOT}</svg>`,
 ).toString('base64')}`;
 
 function escapeHtml(text: string): string {
@@ -48,25 +48,25 @@ export function oauthCallbackPage({
   service,
   serviceIcon,
   error,
-  returnTo = 'n8n Werk',
+  returnTo = 'Boxy',
 }: OAuthCallbackPageOptions): string {
   const cleanService = service?.trim() || undefined;
   const cleanIcon = safeIconUrl(serviceIcon);
   const cleanError = error?.trim() || undefined;
   const safeReturnTo = escapeHtml(returnTo);
 
-  let pageTitle = 'Sign-in failed · n8n Werk';
+  let pageTitle = 'Sign-in failed · Boxy';
   let heading = "Sign-in didn't finish";
   let body = `Return to ${safeReturnTo} to try again.`;
 
   if (ok) {
     pageTitle = cleanService
-      ? `Signed in to ${cleanService} · n8n Werk`
-      : 'Signed in · n8n Werk';
+      ? `Signed in to ${cleanService} · Boxy`
+      : 'Signed in · Boxy';
 
     heading = cleanService
       ? `Signed in to ${escapeHtml(cleanService)}`
-      : 'Signed in to n8n Werk';
+      : 'Signed in to Boxy';
 
     body = `You can close this tab and return to ${safeReturnTo}.`;
   } else if (cleanService) {
@@ -80,7 +80,7 @@ export function oauthCallbackPage({
     ? '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 8.4L6.6 11.4L12.5 4.8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
     : '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4.8 4.8L11.2 11.2M11.2 4.8L4.8 11.2" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>';
 
-  const loopGlyph = `<svg class="loop-mark" viewBox="0 0 240 96" aria-hidden="true"><path fill="currentColor" d="${N8N_SYMBOL_PATH}"/></svg>`;
+  const loopGlyph = `<svg class="loop-mark" viewBox="0 0 64 64" aria-hidden="true">${MASCOT}</svg>`;
 
   let visual: string;
 
@@ -91,7 +91,7 @@ export function oauthCallbackPage({
       : `<span class="monogram" aria-hidden="true">${initial}</span>`;
 
     visual = `<div class="pair">
-    <div class="tile tile-loop" title="n8n Werk">${loopGlyph}</div>
+    <div class="tile tile-loop" title="Boxy">${loopGlyph}</div>
     <div class="bridge" aria-hidden="true">
       <span class="line"></span>
       <span class="status-dot">${statusGlyph}</span>
@@ -101,7 +101,7 @@ export function oauthCallbackPage({
   </div>`;
   } else {
     visual = `<div class="solo">
-    <div class="tile tile-loop tile-lg" title="n8n Werk">${loopGlyph}</div>
+    <div class="tile tile-loop tile-lg" title="Boxy">${loopGlyph}</div>
     <span class="status-dot status-corner" aria-hidden="true">${statusGlyph}</span>
   </div>`;
   }

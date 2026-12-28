@@ -331,7 +331,7 @@ test('a skill that fails to copy leaves nothing behind and can be imported again
     assert.deepEqual(failed.problems, [
       {
         name: 'demo',
-        reason: "n8n Werk isn't allowed to read or copy one of its files",
+        reason: "Boxy isn't allowed to read or copy one of its files",
       },
     ]);
 

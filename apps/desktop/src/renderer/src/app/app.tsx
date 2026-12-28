@@ -137,11 +137,7 @@ import {
   windowAt,
 } from '@/features/context-meter';
 import {FEATURE_FLAGS, useFeatureFlag} from '@/features/feature-flags';
-import {
-  FeedbackDialog,
-  openFeedback,
-  useInterviewPrompt,
-} from '@/features/feedback';
+import {useInterviewPrompt} from '@/features/feedback';
 import {useFindShortcut} from '@/features/find/use-find-shortcut';
 import {WebFindBar} from '@/features/find/web-find-bar';
 import {BackdropHostContext} from '@/features/home';
@@ -4649,8 +4645,6 @@ export function App() {
               })
               .then(setSettings)
         : undefined,
-      reportBug: () => openFeedback('bug'),
-      suggestIdea: () => openFeedback('idea'),
       reportProblem:
         thread && canExport() ? () => openExport(thread.id) : undefined,
       importThread: canExport() ? () => void openImport() : undefined,
@@ -7853,7 +7847,7 @@ export function App() {
                       Local thread · Read-only on web
                     </p>
                     <p className="type-micro text-muted-soft">
-                      Open n8n Werk on your Mac to continue this conversation.
+                      Open Boxy on your Mac to continue this conversation.
                     </p>
                   </div>
                 </div>
@@ -8667,11 +8661,6 @@ export function App() {
             />
             {!local && <WebFindBar view={findView} />}
             <ExportDialog />
-            <FeedbackDialog
-              onReportProblem={
-                thread && canExport() ? () => openExport(thread.id) : undefined
-              }
-            />
             <ImportDialog projects={workspace.workspaces} settings={settings} />
             <UnexpectedSignOutDialog />
           </MentionDirectoryContext.Provider>

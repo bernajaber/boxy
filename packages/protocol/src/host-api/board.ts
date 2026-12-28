@@ -138,7 +138,7 @@ export const DEFAULT_BOARD_STAGES: readonly BoardStage[] = [
     id: 'prepare-pr',
     name: 'Prepare PR',
     prompt: [
-      'Prepare the pull request, publish the proof artifacts so reviewers can inspect them outside n8n Werk, and shepherd the PR until CI and reviews are green.',
+      'Prepare the pull request, publish the proof artifacts so reviewers can inspect them outside Boxy, and shepherd the PR until CI and reviews are green.',
       '',
       '- Ticket: create a ticket if one does not already exist for this work, and assign it to yourself.',
       '- Branch and PR: create or rename the branch from the ticket if not already using one, push it, and open the PR.',

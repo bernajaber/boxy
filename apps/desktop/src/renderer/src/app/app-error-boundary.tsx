@@ -61,7 +61,7 @@ export function StartupError({error}: {error: Error}): ReactNode {
       <DesktopDragBar />
       <main className="flex min-h-0 flex-1 items-center justify-center p-6">
         <div className="flex w-full max-w-md flex-col gap-3">
-          <h1 className="type-title text-ink">Couldn&apos;t start n8n Werk</h1>
+          <h1 className="type-title text-ink">Couldn&apos;t start Boxy</h1>
           <p className="type-small text-muted-ink">
             The local server didn&apos;t start in time. Retry to try starting it
             again.

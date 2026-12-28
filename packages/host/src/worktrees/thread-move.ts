@@ -461,10 +461,7 @@ export function threadWorktreeHost(
           for (const c of from) {
             const dest = to.find(d => d.repoRoot === c.repoRoot);
             if (!dest) continue;
-            const sha = await m.g.stash(
-              c.path,
-              `n8n Werk: brought to ${where}`,
-            );
+            const sha = await m.g.stash(c.path, `Boxy: brought to ${where}`);
 
             if (!sha) continue;
             if (await m.g.stashApply(dest.path, sha))

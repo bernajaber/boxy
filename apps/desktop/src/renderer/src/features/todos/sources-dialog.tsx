@@ -88,7 +88,7 @@ function TogglePill({
 function sourceSubtitle(src: TodoSourceStatus): string {
   switch (src.id) {
     case 'local':
-      return 'Stored locally in n8n Werk. Always available.';
+      return 'Stored locally in Boxy. Always available.';
     case 'todoist':
       return 'Two-way sync for tasks, due dates, and completion.';
     case 'reminders':
@@ -102,7 +102,7 @@ function sourceSubtitle(src: TodoSourceStatus): string {
     case 'notion':
       return 'Shows database tasks assigned to you, with their status.';
     case 'gmail':
-      return 'Triage starred threads and save reply drafts from n8n Werk.';
+      return 'Triage starred threads and save reply drafts from Boxy.';
   }
 }
 
@@ -229,7 +229,7 @@ export function SourcesDialog({
         <DialogHeader>
           <DialogTitle>Task sources</DialogTitle>
           <DialogDescription>
-            Choose which apps appear in Tasks and how n8n Werk syncs with them.
+            Choose which apps appear in Tasks and how Boxy syncs with them.
           </DialogDescription>
         </DialogHeader>
 
@@ -329,7 +329,7 @@ export function SourcesDialog({
                       <>
                         <SettingRow
                           label="Issues to include"
-                          hint="Which issues n8n Werk pulls into Tasks"
+                          hint="Which issues Boxy pulls into Tasks"
                         >
                           <Segmented
                             value={src.config.scope ?? 'assigned-to-me'}
@@ -375,7 +375,7 @@ export function SourcesDialog({
                         </SettingRow>
                         <SettingRow
                           label="Thread summaries"
-                          hint="How n8n Werk posts progress back to Todoist"
+                          hint="How Boxy posts progress back to Todoist"
                         >
                           <Segmented
                             value={src.config.commentMode ?? 'manual'}

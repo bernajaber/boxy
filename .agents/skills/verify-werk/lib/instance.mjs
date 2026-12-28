@@ -80,9 +80,9 @@ export function realDataDir({
     appData = env.APPDATA || join(home, 'AppData', 'Roaming');
   else appData = env.XDG_CONFIG_HOME || join(home, '.config');
 
-  const werk = join(appData, 'n8n Werk');
+  const werk = join(appData, 'Boxy');
 
-  return exists(werk) ? werk : join(appData, 'n8n Loop');
+  return exists(werk) ? werk : join(appData, 'Boxy');
 }
 
 export function prependPath(env, dirs, sep = delimiter) {

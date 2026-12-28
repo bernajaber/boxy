@@ -378,7 +378,7 @@ test('hasConflicts is false when the pull request can merge', () => {
   assert.equal(hasConflicts({mergeable: null}), false);
 });
 
-test('appendPrFooter appends the n8n Werk footer once and omits the rule on empty bodies', () => {
+test('appendPrFooter appends the Boxy footer once and omits the rule on empty bodies', () => {
   assert.equal(appendPrFooter('Summary'), `Summary\n\n---\n${PR_FOOTER}`);
   assert.equal(appendPrFooter('Summary\n\n'), `Summary\n\n---\n${PR_FOOTER}`);
   assert.equal(appendPrFooter(''), PR_FOOTER);
@@ -416,18 +416,12 @@ test("deleteCommentArgs builds `gh api -X DELETE` on the comment's REST id", () 
 
 test('appendPrFooter links to the repo and avoids duplicating current, unlinked, or legacy footers', () => {
   assert.ok(
-    PR_FOOTER.includes(
-      '<a href="https://github.com/n8n-io/werk"><img src="https://guidelines.n8n.design/downloads/logo/symbol/n8n-symbol-accent.svg"',
-    ),
-  );
-
-  assert.ok(
-    PR_FOOTER.includes('[**n8n Werk**](https://github.com/n8n-io/werk)'),
+    PR_FOOTER.includes('[**Boxy**](https://github.com/bernajaber/boxy)'),
   );
 
   const legacy = 'PR body\n\n---\n<sub>Made with **n8n Loop**</sub>';
   assert.equal(appendPrFooter(legacy), legacy);
-  const unlinked = 'PR body\n\n---\n<sub>Made with **n8n Werk**</sub>';
+  const unlinked = 'PR body\n\n---\n<sub>Made with **Boxy**</sub>';
   assert.equal(appendPrFooter(unlinked), unlinked);
   const current = appendPrFooter('PR body');
   assert.equal(appendPrFooter(current), current);

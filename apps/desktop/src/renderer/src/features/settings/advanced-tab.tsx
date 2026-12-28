@@ -87,7 +87,7 @@ function ResetDialog({
         showCloseButton={!resetting}
       >
         <DialogHeader>
-          <DialogTitle>Reset n8n Werk to factory settings?</DialogTitle>
+          <DialogTitle>Reset Boxy to factory settings?</DialogTitle>
           <DialogDescription>
             The app restarts and takes you back to setup. You can’t undo this.
           </DialogDescription>
@@ -173,7 +173,7 @@ export function AdvancedTab({blurb}: {blurb: string}) {
             description={
               error
                 ? `Couldn’t check your worktrees: ${error}`
-                : 'Deletes all n8n Werk data on this computer and takes you back to setup.'
+                : 'Deletes all Boxy data on this computer and takes you back to setup.'
             }
           >
             <Button

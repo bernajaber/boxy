@@ -314,7 +314,7 @@ const Input = z.object({
     ),
 });
 
-const DESCRIPTION = `Shows the user's workspaces and their settings, scripts, and hooks, moves this thread to another workspace, registers a new workspace, or updates a workspace's settings, scripts, and hooks in n8n Werk.
+const DESCRIPTION = `Shows the user's workspaces and their settings, scripts, and hooks, moves this thread to another workspace, registers a new workspace, or updates a workspace's settings, scripts, and hooks in Boxy.
 - show: the workspace this thread is in (with its settings, scripts, and hooks), and the user's other workspaces with their folders or repositories. Runs right away.
 - move: moves this thread to another workspace's main checkout. Shown to the user as a card; you get the outcome once they answer.
 - create: registers a new workspace from one or more local folders (dirs) or git repositories (repos), optionally moving this thread into it. Shown to the user as a card where they can review the name and choose whether to add it or also move this thread there; you get the outcome once they answer.

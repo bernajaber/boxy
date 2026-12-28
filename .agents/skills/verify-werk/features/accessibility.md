@@ -19,7 +19,7 @@ pnpm werkctl snapshot --interactive --task my-change
 ```
 
 Check that the selected values persist. **System** shows the current device state.
-If the device requests reduced motion, n8n Werk uses a static label for **Rotating**.
+If the device requests reduced motion, Boxy uses a static label for **Rotating**.
 **Plain** shows “Thinking…” and **Off** shows only the icon during normal work.
 Warnings and input requests stay visible.
 

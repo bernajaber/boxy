@@ -88,7 +88,7 @@ export const VOICE_TOOLS: RealtimeFunctionTool[] = [
     type: 'function',
     name: 'run_terminal_command',
     description:
-      'Type or run a shell command directly in an n8n Werk Terminal tab (NOT in Chat). Reuses the active or open terminal tab, or opens a new terminal tab if none is open. Use this whenever the user asks to type or run a command in the terminal.',
+      'Type or run a shell command directly in an Boxy Terminal tab (NOT in Chat). Reuses the active or open terminal tab, or opens a new terminal tab if none is open. Use this whenever the user asks to type or run a command in the terminal.',
     parameters: {
       type: 'object',
       properties: {
@@ -172,7 +172,7 @@ export const VOICE_TOOLS: RealtimeFunctionTool[] = [
     type: 'function',
     name: 'run_app_script',
     description:
-      'Run a short async JavaScript body using the `app` API to inspect or control n8n Werk (views, tabs, UI layout, threads/worktrees, composer drafts, git, bots, models/settings, or multi-step chains). Always return a compact result object.',
+      'Run a short async JavaScript body using the `app` API to inspect or control Boxy (views, tabs, UI layout, threads/worktrees, composer drafts, git, bots, models/settings, or multi-step chains). Always return a compact result object.',
     parameters: {
       type: 'object',
       properties: {
@@ -436,7 +436,7 @@ export function buildVoiceContextUpdate(snapshot: VoiceAppSnapshot): string {
     .join(', ');
 
   const parts = [
-    `[Active n8n Werk context updated]`,
+    `[Active Boxy context updated]`,
     `view=${viewPart}`,
     `tab=${tabPart}`,
     `thread=${threadPart}`,
@@ -634,13 +634,13 @@ export function buildVoiceInstructions(
   }
 
   return [
-    'You are the fast voice controller built into n8n Werk (a macOS desktop app for AI coding and work agents).',
+    'You are the fast voice controller built into Boxy (a macOS desktop app for AI coding and work agents).',
     '',
     'Your job: execute commands immediately with minimal latency and ultra-concise feedback.',
     '',
     'Speed and style rules:',
     '- Act immediately with tool calls. Never speak or write preamble ("Sure", "Got it", "Alright", "Let me", "I\'ve") before or after calling a tool.',
-    '- Skip unnecessary tool calls: Live n8n Werk state below is already up to date. Answer questions like "what is waiting?", "what model am I on?", or "what failed here?" directly from Live n8n Werk state without calling get_app_state or read_thread unless you need older messages.',
+    '- Skip unnecessary tool calls: Live Boxy state below is already up to date. Answer questions like "what is waiting?", "what model am I on?", or "what failed here?" directly from Live Boxy state without calling get_app_state or read_thread unless you need older messages.',
     spokenReplies
       ? '- Spoken replies are ON: speak briskly and keep replies snappy. Use 2 to 6 words for routine actions ("Switched to Billing.", "Approved.", "Sent.", "Opened changes."), adding a short clause only for an immediate blocker ("Switched to Billing, approval waiting."). Use at most 1 short sentence for summaries or errors. Never repeat the user\'s request, narrate tool calls, use markdown, or ask filler follow-ups ("Anything else?").'
       : '- Spoken replies are OFF (silent HUD mode): do not speak aloud or emit conversational/spoken-style preambles ("Sure", "Got it", "On it", "Alright", "Let me check", "I\'ll do that"). Output only an ultra-brief status confirmation of 2 to 5 words for routine actions ("Switched to Billing.", "Approved.", "Sent."), or 1 short sentence max for summaries or errors. No filler, no markdown.',
@@ -676,7 +676,7 @@ export function buildVoiceInstructions(
       ? '- When the user says stop listening, close voice, or goodbye, call end_voice_session and say only "Bye."'
       : '- When the user says stop listening, close voice, or goodbye, call end_voice_session immediately.',
     '',
-    'Live n8n Werk state (current active context):',
+    'Live Boxy state (current active context):',
     `- Active view/page: ${snapshot.activeView}${snapshot.activeViewDetail ? ` (${snapshot.activeViewDetail})` : ''} (sidebar: ${snapshot.sidebarOpen ? 'open' : 'closed'}, panel: ${snapshot.panelOpen ? `${snapshot.panelTab} (${snapshot.panelDock ?? 'right'})` : 'closed'})`,
     `- Active tab: ${snapshot.activeTab ? formatTabSummary(snapshot.activeTab) : `none (covered by ${snapshot.activeView})`}`,
     ...(snapshot.visibleTabs && snapshot.visibleTabs.length > 1

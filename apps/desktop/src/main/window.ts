@@ -209,7 +209,7 @@ export class MainWindow {
       ...(saved?.bounds ?? {width: 1280, height: 820}),
       minWidth: 800,
       minHeight: 480,
-      title: 'n8n Werk',
+      title: 'Boxy',
       // macOS takes its icon from the dock instead (see index.ts).
       ...(process.platform !== 'darwin' && existsSync(APP_ICON)
         ? {icon: APP_ICON}

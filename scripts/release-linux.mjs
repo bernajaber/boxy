@@ -23,7 +23,7 @@ const {version} = JSON.parse(
   readFileSync(join(desktop, 'package.json'), 'utf8'),
 );
 
-const filename = `n8n-Werk-${version}-linux-x86_64.AppImage`;
+const filename = `Boxy-${version}-linux-x86_64.AppImage`;
 const image = join(desktop, 'dist', filename);
 const info = parse(
   readFileSync(join(desktop, 'dist/latest-linux.yml'), 'utf8'),
@@ -50,8 +50,8 @@ try {
 
   const root = join(cwd, 'squashfs-root');
   await verifyPackagedFeed(join(root, 'resources/app-update.yml'));
-  const entry = readFileSync(join(root, 'n8n-werk.desktop'), 'utf8');
-  assert.match(entry, /^Icon=n8n-werk$/m);
+  const entry = readFileSync(join(root, 'boxy.desktop'), 'utf8');
+  assert.match(entry, /^Icon=boxy$/m);
   assert.match(entry, /^Exec=AppRun %U$/m);
   assert.doesNotMatch(entry, /--no-sandbox/);
 
@@ -97,7 +97,7 @@ try {
 
   stub('id', 'echo 1000');
   stub('unshare', 'exit "$PROBE_STATUS"');
-  stub('n8n-werk', 'printf "%s\\n" "$@"');
+  stub('boxy', 'printf "%s\\n" "$@"');
   const args = ['werk://open/test', 'path with spaces'];
   const env = {APPDIR: '/stale/mount', PATH: cwd + ':/usr/bin:/bin'};
   const launchCopy = join(cwd, 'AppRun');
@@ -128,7 +128,7 @@ try {
 
   stub('system', 'exit "$SYSTEM_STATUS"');
   stub('bundled', 'exit "$BUNDLE_STATUS"');
-  stub('n8n-werk', 'echo "$LOOP_BWRAP"');
+  stub('boxy', 'echo "$LOOP_BWRAP"');
 
   for (const [system, bundled, expected] of [
     ['0', '0', 'system'],
@@ -152,7 +152,7 @@ try {
   // Both the AppImage thumbnail and the desktop launcher use the Mac app artwork.
   const icon = readFileSync(join(desktop, 'resources/icon.png'));
 
-  for (const name of ['.DirIcon', 'n8n-werk.png']) {
+  for (const name of ['.DirIcon', 'boxy.png']) {
     assert.ok(
       readFileSync(join(root, name)).equals(icon),
       name + ' differs from resources/icon.png',
