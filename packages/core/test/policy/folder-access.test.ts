@@ -18,8 +18,14 @@ type Asked = Extract<CoreEventInput, {type: 'approval.request'}>;
 const tempDir = (name: string) =>
   realpathSync(mkdtempSync(path.join(tmpdir(), name)));
 
-/** Lets every call that can go on without an answer get as far as it will. */
-const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+/** Waits for a condition, however slow the machine is, and fails when it never comes. */
+async function until(what: string, done: () => boolean) {
+  for (const end = Date.now() + 10_000; !done();) {
+    assert.ok(Date.now() < end, `Timed out waiting for ${what}`);
+    // Not a timeout: a test can hold those back.
+    await new Promise(resolve => setImmediate(resolve));
+  }
+}
 
 function setup(opts: {expireAfterMs?: number} = {}) {
   const outside = tempDir('werk-outside-');
@@ -60,6 +66,17 @@ function setup(opts: {expireAfterMs?: number} = {}) {
 
   const flow = flowFor(turn);
 
+  // Every call, a subagent's too, asks through here: it either opens a card or joins the one already open.
+  let requests = 0;
+  const request = flow.request.bind(flow);
+
+  flow.request = (...args) => {
+    const answer = request(...args);
+    requests++;
+
+    return answer;
+  };
+
   const read = (
     file: string,
     from = flow,
@@ -84,6 +101,9 @@ function setup(opts: {expireAfterMs?: number} = {}) {
     turn,
     flow,
     read,
+    /** Resolves once this many calls, counted from the start of the test, have asked: no card of theirs is still to come. */
+    requested: (count: number) =>
+      until(`${count} calls to ask`, () => requests >= count),
     /** A subagent's flow: it asks through the parent, with a turn of its own. */
     child: (controller = new AbortController()) =>
       flowFor(controller, (gate, callId, signal) =>
@@ -102,7 +122,7 @@ const refusedReason = (auth: Awaited<ReturnType<ApprovalFlow['authorize']>>) =>
 test('parallel calls into one outside folder share a card, and its approval', async () => {
   const s = setup();
   const reads = Promise.all(['a.txt', 'b.txt', 'c.txt'].map(f => s.read(f)));
-  await settle();
+  await s.requested(3);
   assert.equal(s.asked().length, 1);
 
   s.flow.respond(s.asked()[0]!.requestId, {approved: true});
@@ -118,7 +138,7 @@ test('parallel calls into one outside folder share a card, and its approval', as
 test('"Always allow" on the shared card saves one rule and lets every waiting call run', async () => {
   const s = setup();
   const reads = Promise.all(['a.txt', 'b.txt'].map(f => s.read(f)));
-  await settle();
+  await s.requested(2);
   const [card] = s.asked();
   s.flow.respond(card!.requestId, {approved: true, remember: card!.suggest});
 
@@ -130,7 +150,7 @@ test('"Always allow" on the shared card saves one rule and lets every waiting ca
 test('a rejection, with its note, applies to every call waiting on the folder, but not to later ones', async () => {
   const s = setup();
   const reads = Promise.all(['a.txt', 'b.txt'].map(f => s.read(f)));
-  await settle();
+  await s.requested(2);
   s.flow.respond(s.asked()[0]!.requestId, {approved: false, note: 'private'});
 
   for (const auth of await reads)
@@ -140,17 +160,20 @@ test('a rejection, with its note, applies to every call waiting on the folder, b
   assert.ok(s.sandbox.outsideFolder(path.join(s.outside, 'a.txt')));
 
   const later = s.read('a.txt');
-  await settle();
+  await s.requested(3);
   assert.equal(s.asked().length, 2);
   s.flow.respond(s.asked()[1]!.requestId, {approved: true});
   assert.equal(refusedReason(await later), undefined);
 });
 
-test('an unanswered card expires for every call waiting on it', async () => {
+test('an unanswered card expires for every call waiting on it', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
   const s = setup({expireAfterMs: 30});
-  const reads = await Promise.all(['a.txt', 'b.txt'].map(f => s.read(f)));
+  const reads = Promise.all(['a.txt', 'b.txt'].map(f => s.read(f)));
+  await s.requested(2);
+  t.mock.timers.tick(30);
 
-  for (const auth of reads)
+  for (const auth of await reads)
     assert.match(refusedReason(auth) ?? '', /Nobody answered/);
 
   assert.equal(s.asked().length, 1);
@@ -161,9 +184,9 @@ test('unrelated folders are still asked about at the same time', async () => {
   const other = path.join(tempDir('werk-other-'), 'x.txt');
   writeFileSync(other, 'x');
   const inside = s.read('a.txt');
-  await settle();
+  await s.requested(1);
   const reads = Promise.all([inside, s.read(path.relative(s.outside, other))]);
-  await settle();
+  await s.requested(2);
   assert.equal(s.asked().length, 2);
   s.flow.respond(s.asked()[0]!.requestId, {approved: false});
   s.flow.respond(s.asked()[1]!.requestId, {approved: true});
@@ -181,7 +204,7 @@ test('subagents share the card with each other and the main agent', async () => 
     s.read('c.txt', s.child()),
   ]);
 
-  await settle();
+  await s.requested(3);
   assert.equal(s.asked().length, 1);
   s.flow.respond(s.asked()[0]!.requestId, {approved: true});
   assert.deepEqual((await reads).map(refusedReason), [
@@ -195,9 +218,9 @@ test('a stopped subagent leaves the card it asked for to the others waiting on i
   const s = setup();
   const stopped = new AbortController();
   const first = s.read('a.txt', s.child(stopped));
-  await settle();
+  await s.requested(1);
   const second = s.read('b.txt', s.child());
-  await settle();
+  await s.requested(2);
 
   stopped.abort();
   assert.ok(refusedReason(await first));
@@ -215,13 +238,13 @@ test('the card closes once every subagent waiting on it is stopped, and can be a
     ['a.txt', 'b.txt'].map(f => s.read(f, s.child(stopped))),
   );
 
-  await settle();
+  await s.requested(2);
   stopped.abort();
   for (const auth of await reads) assert.ok(refusedReason(auth));
   assert.deepEqual(s.resolved(), [false]);
 
   const later = s.read('c.txt');
-  await settle();
+  await s.requested(3);
   assert.equal(s.asked().length, 2);
   s.flow.respond(s.asked()[1]!.requestId, {approved: true});
   assert.equal(refusedReason(await later), undefined);
@@ -230,7 +253,7 @@ test('the card closes once every subagent waiting on it is stopped, and can be a
 test('stopping the turn ends every waiting call without another card', async () => {
   const s = setup();
   const reads = Promise.all(['a.txt', 'b.txt', 'c.txt'].map(f => s.read(f)));
-  await settle();
+  await s.requested(3);
   s.turn.abort();
   s.flow.cancelAll();
 
@@ -243,7 +266,7 @@ test('aborting a per-call signal cancels a pending outside-folder card and ignor
   const s = setup();
   const callAbort = new AbortController();
   const pending = s.read('a.txt', s.flow, callAbort.signal);
-  await settle();
+  await s.requested(1);
   assert.equal(s.asked().length, 1);
   const [card] = s.asked();
 
@@ -274,7 +297,7 @@ test('aborting a per-call signal cancels a pending gated tool card and ignores l
     },
   );
 
-  await settle();
+  await s.requested(1);
   assert.equal(s.asked().length, 1);
   const [card] = s.asked();
 
