@@ -1,0 +1,83 @@
+✔ optimizeStorage migrates legacy previews, gzips agents & turns, and is idempotent (25.181542ms)
+✔ ThreadFiles.agentStore writes new logs as .json.gz and reads both legacy .json and .json.gz (26.024542ms)
+✔ optimizeStorage respects limitThreads for safe small-batch runs (8.413875ms)
+✔ sweepOrphanPreviewAssets removes old unreferenced CAS blobs while keeping referenced & recent ones (5.887834ms)
+✔ sweepOrphanPreviewAssets removes nothing while a page's list is missing, and resumes after repair (15.970542ms)
+✔ sweepOrphanPreviewAssets removes nothing while a page's list is empty, and resumes after repair (12.182583ms)
+✔ sweepOrphanPreviewAssets removes nothing while a page's list is truncated, and resumes after repair (8.39075ms)
+✔ sweepOrphanPreviewAssets removes nothing while a page's list is with one bad hash, and resumes after repair (14.100458ms)
+✔ sweepOrphanPreviewAssets removes nothing while a page's list is unreadable, and resumes after repair (7.714334ms)
+✔ sweepOrphanPreviewAssets removes nothing while a page's list is missing from a half-saved page, and resumes after repair (11.949833ms)
+✔ sweepOrphanPreviewAssets removes nothing while a page's list is replaced by the page's own manifest.json, and resumes after repair (11.328416ms)
+✖ optimizeStorage keeps the stored files of a half-saved page until its thread is deleted (8.322708ms)
+✖ optimizeStorage keeps a half-saved page file that a deleted thread also used (14.176ms)
+✖ optimizeStorage moves every plain page in batches, and removes nothing while one may be incomplete (27.914084ms)
+✔ optimizeStorage still removes files of deleted threads after moving all plain pages at once (14.405209ms)
+✔ walkBlobFiles and copyForFork skip local-only browser screenshots and preview thumbs (6.24325ms)
+ℹ tests 16
+ℹ suites 0
+ℹ pass 13
+ℹ fail 3
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 558.5005
+
+✖ failing tests:
+
+test at test/optimize-storage.test.ts:2:7691
+✖ optimizeStorage keeps the stored files of a half-saved page until its thread is deleted (8.322708ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  0 !== 1
+  
+      at <anonymous> (<temp>/half-saved-base/packages/host/test/optimize-storage.test.ts:360:12)
+      at async withTempDir (<temp>/half-saved-base/packages/host/test/optimize-storage.test.ts:37:5)
+      at async TestContext.<anonymous> (<temp>/half-saved-base/packages/host/test/optimize-storage.test.ts:355:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 1,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test/optimize-storage.test.ts:2:8462
+✖ optimizeStorage keeps a half-saved page file that a deleted thread also used (14.176ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  0 !== 1
+  
+      at <anonymous> (<temp>/half-saved-base/packages/host/test/optimize-storage.test.ts:386:12)
+      at async withTempDir (<temp>/half-saved-base/packages/host/test/optimize-storage.test.ts:37:5)
+      at async TestContext.<anonymous> (<temp>/half-saved-base/packages/host/test/optimize-storage.test.ts:379:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 1,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test/optimize-storage.test.ts:2:8856
+✖ optimizeStorage moves every plain page in batches, and removes nothing while one may be incomplete (27.914084ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  1 !== 0
+  
+      at <anonymous> (<temp>/half-saved-base/packages/host/test/optimize-storage.test.ts:410:12)
+      at async withTempDir (<temp>/half-saved-base/packages/host/test/optimize-storage.test.ts:37:5)
+      at async TestContext.<anonymous> (<temp>/half-saved-base/packages/host/test/optimize-storage.test.ts:393:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 1,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

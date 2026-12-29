@@ -1,0 +1,6 @@
+killed mid-save: stored 48 (5 when the kill was sent), plain files left 403, list written: false
+after reopening: stored 48, page folder there: true, list: false
+optimize storage said: {"beforeBytes":25492787,"afterBytes":12573102,"savedBytes":12919685,"previewsMigrated":1,"agentsCompressed":0,"turnsCompressed":0,"previewAssetsRemoved":0,"durationMs":2662}
+stored files of the page after optimize storage: 48 of 48
+conversation folder still there: true
+KEPT

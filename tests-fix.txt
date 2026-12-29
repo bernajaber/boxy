@@ -1,0 +1,24 @@
+✔ optimizeStorage migrates legacy previews, gzips agents & turns, and is idempotent (16.871666ms)
+✔ ThreadFiles.agentStore writes new logs as .json.gz and reads both legacy .json and .json.gz (16.654834ms)
+✔ optimizeStorage respects limitThreads for safe small-batch runs (4.369ms)
+✔ sweepOrphanPreviewAssets removes old unreferenced CAS blobs while keeping referenced & recent ones (3.104042ms)
+✔ sweepOrphanPreviewAssets removes nothing while a page's list is missing, and resumes after repair (5.727583ms)
+✔ sweepOrphanPreviewAssets removes nothing while a page's list is empty, and resumes after repair (4.796ms)
+✔ sweepOrphanPreviewAssets removes nothing while a page's list is truncated, and resumes after repair (5.575209ms)
+✔ sweepOrphanPreviewAssets removes nothing while a page's list is with one bad hash, and resumes after repair (5.471667ms)
+✔ sweepOrphanPreviewAssets removes nothing while a page's list is unreadable, and resumes after repair (4.936083ms)
+✔ sweepOrphanPreviewAssets removes nothing while a page's list is missing from a half-saved page, and resumes after repair (5.555958ms)
+✔ sweepOrphanPreviewAssets removes nothing while a page's list is replaced by the page's own manifest.json, and resumes after repair (4.982709ms)
+✔ optimizeStorage keeps the stored files of a half-saved page until its thread is deleted (5.493917ms)
+✔ optimizeStorage keeps a half-saved page file that a deleted thread also used (6.577417ms)
+✔ optimizeStorage moves every plain page in batches, and removes nothing while one may be incomplete (13.372ms)
+✔ optimizeStorage still removes files of deleted threads after moving all plain pages at once (7.344208ms)
+✔ walkBlobFiles and copyForFork skip local-only browser screenshots and preview thumbs (4.058542ms)
+ℹ tests 16
+ℹ suites 0
+ℹ pass 16
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 357.362166

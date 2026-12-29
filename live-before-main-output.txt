@@ -1,0 +1,6 @@
+killed mid-save: stored 11 (5 when the kill was sent), plain files left 441, list written: false
+after reopening: stored 11, page folder there: true, list: false
+optimize storage said: {"beforeBytes":26742884,"afterBytes":12327492,"savedBytes":14415392,"previewsMigrated":1,"agentsCompressed":0,"turnsCompressed":0,"previewAssetsRemoved":10,"durationMs":1958}
+stored files of the page after optimize storage: 1 of 11
+conversation folder still there: true
+DELETED

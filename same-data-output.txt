@@ -1,0 +1,24 @@
+== main: c525c39b9, changed files: 0
+stored files before: 48
+Optimizing storage in <temp>/tmp.ktfPcBUD1q/main…
+Done in 4.2s
+  Synced blobs: 24.3 MB -> 11.0 MB (saved 13.3 MB)
+  Previews migrated to CAS: 1
+  Subagent logs gzipped:    0
+  Turn patches gzipped:     0
+  Orphan preview assets GC: 48
+original stored files deleted: 48
+original stored files kept:    0
+== fix: c525c39b9, changed files: 4
+stored files before: 48
+Optimizing storage in <temp>/tmp.ktfPcBUD1q/fix…
+Kept all shared page files: manifest.json is unreadable or may be incomplete in threads/45a11842-1a24-4d3a-bf2b-6c353381f401/previews/558aff35785247fb
+Done in 3.6s
+  Synced blobs: 24.3 MB -> 12.3 MB (saved 12.0 MB)
+  Previews migrated to CAS: 1
+  Subagent logs gzipped:    0
+  Turn patches gzipped:     0
+  Orphan preview assets GC: 0
+original stored files deleted: 0
+original stored files kept:    48
+== both versions started from the same stored files
