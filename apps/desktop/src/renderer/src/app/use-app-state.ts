@@ -1254,7 +1254,7 @@ export function useAppState(callbacks: Callbacks) {
 
   /**
    * Queues a message for when the running turn finishes. Pass `mode: 'queue'` to always queue instead of following
-   * `messageWhileRunning`. Resolves whether the host took it.
+   * `messageWhileRunning`. Resolves whether the host took it; if not, one for the open thread is given back as in `send`.
    */
   const queue = useCallback(
     async (
@@ -1279,6 +1279,7 @@ export function useAppState(callbacks: Callbacks) {
         return true;
       } catch (err) {
         dispatch({type: 'error', text: ipcErrorMessage(err)});
+        if (!intent && !threadId) setRestored({text, files: attachments});
 
         return false;
       }

@@ -41,6 +41,8 @@ export interface MessageQueueDeps {
   running(threadId: string): boolean;
   /** A git change is waiting to run in the thread's place: messages wait for it even with the thread idle. */
   held(threadId: string): boolean;
+  /** A turn is being prepared in the thread, which doesn't count as running yet: messages wait for it. */
+  starting?(threadId: string): boolean;
   /** True while bot messages should stay queued without blocking human messages (e.g. board stage bot check-in). */
   botHeld?(threadId: string): boolean;
   /** True when the thread's last turn ended in context-full: automated bot messages wait instead of starting dead turns. */
@@ -82,6 +84,15 @@ interface ThreadQueue {
   saving: Promise<void>;
   /** The message to send once the turn being stopped for it has ended. */
   sendNext?: string;
+  /** A message has left the queue and its turn has yet to start or fail. */
+  sending?: boolean;
+  /**
+   * Messages only a start keeps here: they came while one was under way, or their own failed. They go out without the
+   * user, unlike those a stopped or failed turn left waiting.
+   */
+  due: Set<string>;
+  /** What the user chose for messages sent while a turn was starting, done once that turn can take it. */
+  wanted: Map<string, 'steer' | 'interrupt'>;
   /** User explicitly paused or resumed the bot queue. */
   botManualPaused?: boolean;
   /** User has text/content in the composer input box for this thread. */
@@ -102,7 +113,9 @@ interface ThreadQueue {
  * Messages waiting to go out in a thread.
  *
  * Regular messages (user / thread) go out as the next turn as soon as the running turn completes; one that stopped or
- * failed leaves the rest waiting, so the user decides what happens next.
+ * failed leaves the rest waiting, so the user decides what happens next. While a turn is starting they wait as well; if
+ * it can't start, the first of them is tried once. A message whose own start fails goes back first in line, and is tried
+ * again only with the next message or by the user.
  *
  * Bot messages (`botQueue: true`, added via `addBotMessage`) sit in a special bot queue on the thread:
  * - They never jump ahead of regular user messages.
@@ -187,21 +200,13 @@ export class MessageQueue {
     message: OutgoingMessage,
     opts?: {hold?: boolean; first?: boolean},
   ): string | null {
-    const regularWaiting = this.list(threadId).some(m => !m.botQueue);
+    const q = this.queue(threadId);
+    const first = q.messages.find(m => !m.botQueue);
 
-    if (
+    const goes =
       !opts?.hold &&
       !this.deps.running(threadId) &&
-      !this.deps.held(threadId) &&
-      !regularWaiting
-    ) {
-      this.noteActivity(threadId);
-      void this.deps
-        .start(threadId, message, {fromQueue: false})
-        ?.catch(err => console.error("Couldn't send a message:", err));
-
-      return null;
-    }
+      (!first || q.due.has(first.id));
 
     const id = randomUUID();
     const queued = {
@@ -211,12 +216,19 @@ export class MessageQueue {
       queuedAt: this.now(),
     };
 
-    const {messages} = this.queue(threadId);
-    if (opts?.first) messages.unshift(queued);
-    else messages.push(queued);
-
     this.noteActivity(threadId);
+    if (opts?.first) q.messages.unshift(queued);
+    else q.messages.push(queued);
+
+    if (goes && !first && !this.waits(threadId)) {
+      this.send(threadId, id, {fromQueue: false});
+
+      return null;
+    }
+
+    if (goes) q.due.add(id);
     this.changed(threadId);
+    this.release(threadId);
 
     return id;
   }
@@ -242,21 +254,22 @@ export class MessageQueue {
     q.messages.push(item);
     this.refreshBotPauseState(threadId);
 
-    if (
+    const goes =
       !q.botPaused &&
       !this.deps.running(threadId) &&
-      !this.deps.held(threadId) &&
       !this.deps.botHeld?.(threadId) &&
       !this.deps.contextFull?.(threadId) &&
-      !q.messages.some(m => !m.botQueue) &&
-      q.messages[0]?.id === id
-    ) {
+      !q.messages.some(m => !m.botQueue);
+
+    if (goes && q.messages[0]?.id === id && !this.waits(threadId)) {
       this.send(threadId, id, {fromQueue: false});
 
       return null;
     }
 
+    if (goes) q.due.add(id);
     this.changed(threadId);
+    this.release(threadId);
 
     return id;
   }
@@ -435,21 +448,49 @@ export class MessageQueue {
       return 'interrupt';
     }
 
-    if (!this.deps.held(threadId)) {
+    if (!this.waits(threadId)) {
       this.send(threadId, id);
 
       return 'send';
     }
+
+    if (this.starting(threadId)) q.wanted.set(id, 'interrupt');
 
     return 'queue';
   }
 
   /** Sends the first waiting message once the git change that held the thread's messages has run. */
   resume(threadId: string): void {
-    if (this.deps.running(threadId) || this.deps.held(threadId)) return;
+    if (this.deps.running(threadId)) return;
     const next = this.nextDrainable(threadId);
     if (!next) return;
-    this.send(threadId, next.id);
+    if (this.waits(threadId)) this.queue(threadId).due.add(next.id);
+    else this.send(threadId, next.id);
+  }
+
+  /** Sends the first waiting message if only a start, now over without a turn, kept it here. */
+  release(threadId: string): void {
+    if (this.deps.running(threadId) || this.waits(threadId)) return;
+    const {messages, wanted, due} = this.queue(threadId);
+    // One the user asked to send goes first, whatever else waits.
+    const asked = messages.find(m => wanted.has(m.id));
+    if (asked) return this.send(threadId, asked.id);
+    const next = this.nextDrainable(threadId);
+    if (!next || !due.has(next.id)) return;
+    if (next.botQueue) this.tryDrainBotQueue(threadId);
+    else this.send(threadId, next.id);
+  }
+
+  /** Whether a turn is about to start in the thread, from the moment its message leaves the queue. */
+  starting(threadId: string): boolean {
+    return Boolean(
+      this.threads.get(threadId)?.sending || this.deps.starting?.(threadId),
+    );
+  }
+
+  /** Whether messages have to wait even though no turn is running. */
+  private waits(threadId: string): boolean {
+    return this.starting(threadId) || this.deps.held(threadId);
   }
 
   /** Hands the message to the running turn; with no turn running, it simply goes out. */
@@ -460,8 +501,11 @@ export class MessageQueue {
     const message = this.list(threadId).find(m => m.id === id);
     if (!message || message.steering) return 'queue';
 
-    if (this.deps.held(threadId) && !this.deps.running(threadId))
+    if (this.waits(threadId) && !this.deps.running(threadId)) {
+      if (this.starting(threadId)) this.queue(threadId).wanted.set(id, 'steer');
+
       return 'queue';
+    }
 
     if (!this.deps.running(threadId)) {
       return this.sendNow(threadId, id);
@@ -511,7 +555,7 @@ export class MessageQueue {
         if (this.deps.running(threadId) || this.deps.held(threadId)) return;
         const id = q.sendNext;
         q.sendNext = undefined;
-        if (id) this.send(threadId, id);
+        if (id) this.sendNow(threadId, id);
       });
   }
 
@@ -582,8 +626,14 @@ export class MessageQueue {
           const form = savedForm(m);
           if (q.kept.get(m.id) === form) continue;
           const copy = JSON.parse(form) as QueuedMessage;
-          await keep(threadId, copy);
-          q.kept.set(m.id, form);
+
+          // One that can't be saved doesn't keep the others from it.
+          try {
+            await keep(threadId, copy);
+            q.kept.set(m.id, form);
+          } catch (err) {
+            console.error("Couldn't save a queued message:", err);
+          }
         }
 
         for (const id of q.kept.keys()) {
@@ -593,6 +643,32 @@ export class MessageQueue {
         }
       })
       .catch(err => console.error("Couldn't save the message queue:", err));
+  }
+
+  /**
+   * Resolves whether the thread has the message for good: saved, or already on its way to the agent. One that couldn't
+   * be saved and still waits is taken out, so it's never sent after its sender was told it failed.
+   */
+  async accepted(threadId: string, id: string): Promise<boolean> {
+    const q = this.threads.get(threadId);
+    if (!q || !this.deps.keep) return true;
+    let saved: Promise<void>;
+
+    do {
+      saved = q.saving;
+      await saved;
+    } while (saved !== q.saving);
+
+    const message = q.messages.find(m => m.id === id);
+    if (!message || message.steering || message.interrupting) return true;
+    if (q.kept.has(id)) return true;
+    this.remove(threadId, id);
+    // The save may have gone through all the same.
+    await this.deps
+      .drop?.(threadId, id)
+      .catch(err => console.error("Couldn't drop an unsaved message:", err));
+
+    return false;
   }
 
   /** Resolves once the queues are saved as they are now. */
@@ -623,6 +699,10 @@ export class MessageQueue {
       // Track that this thread is active even before any bot message arrives.
       const queue = this.queue(threadId);
       queue.lastActivityAt = this.now();
+      // From here how the turn ends decides what happens to what waits.
+      queue.due.clear();
+      if (queue.wanted.size)
+        setImmediate(() => this.applyWanted(threadId, 'steer'));
 
       // New turn activity clears a previous manual resume override unless this turn was started by a bot queue drain.
       if (queue.botManualPaused === false && !queue.drainingBot) {
@@ -641,9 +721,33 @@ export class MessageQueue {
 
     if (!q) return;
 
+    // Stopped any earlier, the turn would be taken back as if it was never sent.
+    if (
+      q.wanted.size &&
+      (event.type === 'assistant.delta' ||
+        event.type === 'tool.started' ||
+        event.type === 'approval.request')
+    )
+      setImmediate(() => this.applyWanted(threadId, 'interrupt'));
+
     // The session reports the end of a turn just before it stops running, so the next one starts after.
     if (event.type === 'turn.finished')
       setImmediate(() => this.turnFinished(threadId, event.status));
+  }
+
+  /** Does what the user chose for messages sent while the turn now running was starting. */
+  private applyWanted(threadId: string, mode: 'steer' | 'interrupt'): void {
+    const q = this.threads.get(threadId);
+    if (!q || !this.deps.running(threadId)) return;
+
+    for (const {id} of q.messages) {
+      if (q.wanted.get(id) !== mode) continue;
+      // The turn is already stopping for an earlier message; this one stops the turn that one starts.
+      if (mode === 'interrupt' && q.sendNext) return;
+      q.wanted.delete(id);
+      if (mode === 'steer') this.steer(threadId, id);
+      else this.sendNow(threadId, id);
+    }
   }
 
   private turnFinished(threadId: string, status: TurnStatus): void {
@@ -658,6 +762,7 @@ export class MessageQueue {
     if (q.messages.some(m => m.id === q.sendNext && m.steering)) return;
     const sendNext = q.sendNext;
     q.sendNext = undefined;
+    if (!sendNext) q.wanted.clear();
 
     if (q.messages.some(m => m.botQueue)) {
       this.refreshBotPauseState(threadId);
@@ -670,9 +775,16 @@ export class MessageQueue {
         : undefined;
 
     // A git change waiting for this turn goes first; the message follows once it has run.
-    if (next && !this.deps.running(threadId) && !this.deps.held(threadId))
-      this.send(threadId, next.id);
-    else this.changed(threadId);
+    if (next && !this.deps.running(threadId) && !this.waits(threadId))
+      return this.send(threadId, next.id);
+
+    // Another turn is starting already: this one waits for that as if it had come meanwhile.
+    if (next && this.starting(threadId)) {
+      if (sendNext) q.wanted.set(next.id, 'interrupt');
+      else q.due.add(next.id);
+    }
+
+    this.changed(threadId);
   }
 
   /**
@@ -699,16 +811,14 @@ export class MessageQueue {
       return;
     }
 
-    if (
-      this.deps.running(threadId) ||
-      this.deps.held(threadId) ||
-      this.deps.contextFull?.(threadId)
-    )
+    if (this.deps.running(threadId) || this.deps.contextFull?.(threadId))
       return;
     // Regular user messages take priority.
     if (q.messages.some(m => !m.botQueue)) return;
     const next = q.messages.find(m => m.botQueue);
-    if (next) this.send(threadId, next.id);
+    if (!next) return;
+    if (this.waits(threadId)) q.due.add(next.id);
+    else this.send(threadId, next.id);
   }
 
   /**
@@ -818,6 +928,9 @@ export class MessageQueue {
     if (!message) return;
     const prevManualPaused = q.botManualPaused;
     q.messages = q.messages.filter(m => m.id !== id);
+    q.due.delete(id);
+    q.wanted.delete(id);
+    q.sending = true;
 
     if (!q.messages.some(m => m.botQueue)) {
       this.clearStallTimer(q);
@@ -831,8 +944,12 @@ export class MessageQueue {
 
     const failed = (err: unknown) => {
       q.drainingBot = false;
-      // It stays first in line, for the user to try again.
+      q.sending = false;
+      // It stays first in line, for the user or the next message to try again.
       q.messages.unshift(message);
+      if (!this.deps.running(threadId)) q.due.add(id);
+      // What the user chose for the others was meant for this start, not for whichever turn comes next.
+      q.wanted.clear();
 
       if (message.botQueue) {
         q.botManualPaused = prevManualPaused;
@@ -842,19 +959,26 @@ export class MessageQueue {
       console.error("Couldn't send a queued message:", err);
     };
 
+    const done = () => {
+      q.sending = false;
+      this.release(threadId);
+    };
+
     q.drainingBot = Boolean(message.botQueue);
 
     try {
-      // Only wait for the save when there is one, so a message goes out at once.
-      const started = this.deps.keep
-        ? q.saving.then(() => this.deps.start(threadId, message, opts))
-        : this.deps.start(threadId, message, opts);
+      // Only one that waited may have a save to wait for; any other goes out at once.
+      const started =
+        this.deps.keep && opts?.fromQueue !== false
+          ? q.saving.then(() => this.deps.start(threadId, message, opts))
+          : this.deps.start(threadId, message, opts);
 
       if (started)
-        void started.catch(err => {
+        void started.then(done, err => {
           failed(err);
           this.changed(threadId);
         });
+      else done();
     } catch (err) {
       failed(err);
     }
@@ -866,7 +990,14 @@ export class MessageQueue {
     let q = this.threads.get(threadId);
 
     if (!q) {
-      q = {messages: [], kept: new Map(), saving: Promise.resolve()};
+      q = {
+        messages: [],
+        kept: new Map(),
+        saving: Promise.resolve(),
+        due: new Set(),
+        wanted: new Map(),
+      };
+
       this.threads.set(threadId, q);
     }
 

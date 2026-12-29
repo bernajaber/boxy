@@ -1395,6 +1395,7 @@ export class AppContext {
       running: threadId => this.threads.busy(threadId),
       held: threadId =>
         this.editing.has(threadId) || this.gitQueue.holds(threadId),
+      starting: threadId => this.startingTurns.has(threadId),
       botHeld: threadId =>
         this.store.thread(threadId)?.board?.botReview?.phase === 'waiting',
       contextFull: threadId =>
@@ -1598,9 +1599,9 @@ export class AppContext {
     return localThreadRepos(this.store, threadId);
   }
 
-  /** Whether `startTurn` is currently in async pre-flight for `threadId`. */
+  /** Whether a turn is currently in async pre-flight for `threadId`, or a queued message is on its way to one. */
   isStartingTurn(threadId: string): boolean {
-    return this.startingTurns.has(threadId);
+    return this.queue.starting(threadId);
   }
 
   /** Emits a holistic `message_sent` telemetry event for any message accepted into a thread. */
@@ -1819,6 +1820,7 @@ export class AppContext {
       this.startingTurns.delete(threadId);
       started();
       if (this.againAfter.delete(threadId)) this.goOn(threadId);
+      this.queue.release(threadId);
     }
   }
 

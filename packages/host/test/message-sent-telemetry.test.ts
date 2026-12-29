@@ -329,6 +329,9 @@ describe('host message_sent & thread_created telemetry integration', () => {
         external: {modId: 'slack-bridge'},
       });
 
+      // The next one would wait for this one's start.
+      await new Promise(r => setImmediate(r));
+
       // 7b. Rejected startTurn (e.g. lease held elsewhere) must NOT emit message_sent
       const origStartTurn = host.context.startTurn.bind(host.context);
 
