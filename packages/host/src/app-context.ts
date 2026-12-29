@@ -296,6 +296,8 @@ export class AppContext {
   readonly botNotices: BotNotices;
   /** Threads currently in `startTurn` async pre-flight, guarded synchronously against concurrent starts. */
   private readonly startingTurns = new Map<string, Promise<void>>();
+  /** Threads an edit holds, whose queues wait for it. */
+  private readonly editing = new Set<string>();
   /** Threads that got something while a turn was starting in them. */
   private readonly againAfter = new Set<string>();
   /** Monotonic token for active turn cleanup. */
@@ -1391,7 +1393,8 @@ export class AppContext {
     const waitingFrom = new Map<string, string>();
     this.queue = new MessageQueue({
       running: threadId => this.threads.busy(threadId),
-      held: threadId => this.gitQueue.holds(threadId),
+      held: threadId =>
+        this.editing.has(threadId) || this.gitQueue.holds(threadId),
       botHeld: threadId =>
         this.store.thread(threadId)?.board?.botReview?.phase === 'waiting',
       contextFull: threadId =>
@@ -1643,11 +1646,7 @@ export class AppContext {
     message: OutgoingMessage,
     canStart?: () => boolean,
   ): Promise<void> {
-    await this.run(
-      threadId,
-      messageItem(plain({...message, id: message.id ?? randomUUID()})),
-      canStart,
-    );
+    await this.run(threadId, outgoingItem(message), canStart);
   }
 
   /** Gives an answer or a stop to the turn it's for, wherever that runs. */
@@ -1775,6 +1774,37 @@ export class AppContext {
     if (this.startingTurns.has(threadId) || this.threads.running(threadId))
       throw new Error('The agent is still working.');
 
+    await this.whileStarting(threadId, () =>
+      this.begin(threadId, item, canStart),
+    );
+  }
+
+  /**
+   * Keeps the thread to an edit from here until the edit's own turn has started or the edit has failed. Messages sent
+   * meanwhile wait: the edit cuts the conversation, so a turn starting in between would leave neither. The caller
+   * checks that nothing runs or starts in the thread, in the same tick.
+   */
+  async holdForEdit(
+    threadId: string,
+    edit: (start: (message: OutgoingMessage) => Promise<void>) => Promise<void>,
+  ): Promise<void> {
+    this.editing.add(threadId);
+
+    try {
+      await this.whileStarting(threadId, () =>
+        edit(message => this.begin(threadId, outgoingItem(message))),
+      );
+    } finally {
+      this.editing.delete(threadId);
+      this.queue.resume(threadId);
+    }
+  }
+
+  /** Runs `work` as the one start under way in the thread. */
+  private async whileStarting(
+    threadId: string,
+    work: () => Promise<void>,
+  ): Promise<void> {
     let started!: () => void;
     this.startingTurns.set(
       threadId,
@@ -1784,54 +1814,61 @@ export class AppContext {
     );
 
     try {
-      const waiting = await this.threads.begin(threadId, item);
-      if (!waiting) return;
-
-      try {
-        const open = this.threads.openTurn(threadId);
-        const next = waiting.find(i => !i.held && messageOf(i));
-
-        if (!open && !next) {
-          // Answers and stops for a turn that is over have nothing left to do.
-          this.threads.takeIn(threadId, waiting);
-
-          return await this.threads.settle(threadId);
-        }
-
-        await this.ensureCatalogForModel(this.store.thread(threadId)?.modelId);
-        const session = await this.threads.session(threadId);
-        if (canStart && !canStart())
-          throw new Error('This delivery is no longer ready.');
-
-        // Picking an archived thread back up brings it back.
-        const archived = next && this.store.thread(threadId)?.archivedAt;
-        if (archived)
-          this.store.updateThread(threadId, {archivedAt: undefined});
-        if (this.store.claimThreadOwnership(threadId) || archived)
-          this.broadcastWorkspace();
-
-        if (open) {
-          this.drive(threadId, () => session.resume(open.options));
-
-          return;
-        }
-
-        this.threads.takeIn(threadId, waiting, next);
-        const {firstTurn, telemetrySource, ...message} = messageOf(next!)!;
-        this.drive(
-          threadId,
-          () =>
-            session.handle({type: 'session.message', ...message}, firstTurn),
-          telemetrySource,
-        );
-      } catch (err) {
-        await this.threads.abandon(threadId, item?.messageId);
-        throw err;
-      }
+      await work();
     } finally {
       this.startingTurns.delete(threadId);
       started();
       if (this.againAfter.delete(threadId)) this.goOn(threadId);
+    }
+  }
+
+  /** Takes the thread and drives its next turn; only within `whileStarting`. */
+  private async begin(
+    threadId: string,
+    item?: InboxItem,
+    canStart?: () => boolean,
+  ): Promise<void> {
+    const waiting = await this.threads.begin(threadId, item);
+    if (!waiting) return;
+
+    try {
+      const open = this.threads.openTurn(threadId);
+      const next = waiting.find(i => !i.held && messageOf(i));
+
+      if (!open && !next) {
+        // Answers and stops for a turn that is over have nothing left to do.
+        this.threads.takeIn(threadId, waiting);
+
+        return await this.threads.settle(threadId);
+      }
+
+      await this.ensureCatalogForModel(this.store.thread(threadId)?.modelId);
+      const session = await this.threads.session(threadId);
+      if (canStart && !canStart())
+        throw new Error('This delivery is no longer ready.');
+
+      // Picking an archived thread back up brings it back.
+      const archived = next && this.store.thread(threadId)?.archivedAt;
+      if (archived) this.store.updateThread(threadId, {archivedAt: undefined});
+      if (this.store.claimThreadOwnership(threadId) || archived)
+        this.broadcastWorkspace();
+
+      if (open) {
+        this.drive(threadId, () => session.resume(open.options));
+
+        return;
+      }
+
+      this.threads.takeIn(threadId, waiting, next);
+      const {firstTurn, telemetrySource, ...message} = messageOf(next!)!;
+      this.drive(
+        threadId,
+        () => session.handle({type: 'session.message', ...message}, firstTurn),
+        telemetrySource,
+      );
+    } catch (err) {
+      await this.threads.abandon(threadId, item?.messageId);
+      throw err;
     }
   }
 
@@ -2652,3 +2689,7 @@ const plain = ({
   ...(firstTurn && {firstTurn}),
   ...(telemetrySource && {telemetrySource}),
 });
+
+/** The inbox item for a message, which gets an id when it has none yet. */
+const outgoingItem = (message: OutgoingMessage): InboxItem =>
+  messageItem(plain({...message, id: message.id ?? randomUUID()}));
