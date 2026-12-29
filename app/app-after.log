@@ -1,0 +1,45 @@
+[after +12212ms] $ werkctl launch --fresh
+[after +12544ms] $ werkctl seed project keep
+[after +12890ms] $ werkctl seed project doomed
+[after +13064ms] $ werkctl eval window.confirm=()=>true
+[after +13322ms] $ werkctl click button keep
+[after +13514ms] $ werkctl press Meta+K
+[after +13725ms] $ werkctl click option /^Import thread/
+[after +13870ms] $ werkctl wait-for button Import --timeout 30000
+[after +14116ms] $ werkctl click button /^Workspace/
+[after +14371ms] $ werkctl click menuitemradio /^doomed/
+[after +14505ms] $ werkctl wait-for button /^Workspace doomed/
+[after +14789ms] $ werkctl screenshot after-1-import-ready
+[after +14929ms] $ werkctl click button Import
+[after +15096ms] $ werkctl press Escape
+[after +15293ms] $ werkctl click button doomed --right
+[after +15456ms] $ werkctl click menuitem Delete workspace
+[after +15603ms] $ werkctl eval window.n8nWerk.getAppState().then(s=>JSON.stringify({workspaces:s.workspaces.map(p=>p
+[after +15629ms] STATE right after deleting the workspace: {"workspaces":["keep"],"threads":[],"conversationFiles":5621,"pagesInDoomed":0,"sharedPageFiles":425}
+[after +15803ms] $ werkctl click button Threads
+[after +16101ms] $ werkctl screenshot after-2-workspace-deleted
+[after +23289ms] $ werkctl eval window.n8nWerk.getAppState().then(s=>JSON.stringify({workspaces:s.workspaces.map(p=>p
+[after +23307ms] STATE import settled: {"workspaces":["keep"],"threads":[],"conversationFiles":0,"pagesInDoomed":0,"sharedPageFiles":6000}
+[after +23308ms] IMPORT STILL RUNNING AT DELETE: true (425 -> 6000 shared files)
+[after +23582ms] $ werkctl screenshot after-3-import-settled
+[after +23838ms] $ werkctl quit
+[after +39958ms] $ werkctl launch
+[after +40309ms] $ werkctl click button Threads
+[after +41849ms] $ werkctl wait-settle --timeout 20000
+[after +42154ms] $ werkctl eval window.n8nWerk.getAppState().then(s=>JSON.stringify({workspaces:s.workspaces.map(p=>p
+[after +42186ms] STATE after restart: {"workspaces":["keep"],"threads":[],"conversationFiles":0,"pagesInDoomed":0,"sharedPageFiles":6000}
+[after +42635ms] $ werkctl screenshot after-4-after-restart
+[after +42935ms] $ werkctl press Meta+K
+[after +43339ms] $ werkctl click option /^Import thread/
+[after +43547ms] $ werkctl wait-for button Import --timeout 30000
+[after +43920ms] $ werkctl click button /^Workspace/
+[after +44265ms] $ werkctl click menuitemradio /^keep/
+[after +44551ms] $ werkctl wait-for button /^Workspace keep/
+[after +44861ms] $ werkctl click button Import
+[after +48311ms] $ werkctl wait-for button Import --gone --timeout 60000
+[after +49681ms] $ werkctl wait-settle --timeout 20000
+[after +49938ms] $ werkctl eval window.n8nWerk.getAppState().then(s=>JSON.stringify({workspaces:s.workspaces.map(p=>p
+[after +49963ms] STATE after a normal import into keep: {"workspaces":["keep"],"threads":[{"title":"Orphan probe","workspace":"keep"}],"conversationFiles":3,"pagesInDoomed":0,"sharedPageFiles":6000}
+[after +50435ms] $ werkctl screenshot after-5-normal-import
+[after +51927ms] $ werkctl cleanup
+[after +51928ms] DONE

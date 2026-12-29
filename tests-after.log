@@ -1,0 +1,35 @@
+✔ an export hides folders, redacts secrets, keeps binaries and flags personal data (470.706041ms)
+✔ an export cleans long text with no punctuation, and leaves image data as it is (25.910583ms)
+✔ an import is a new thread of mine, on my folders, with their turns kept out of my usage (28.787792ms)
+✔ a desktop link uses the bundle preview; only confirming imports a new local thread (69.850625ms)
+✔ a damaged, foreign or newer file is refused with a reason, and nothing is left behind (26.550542ms)
+✔ a long thread exports what one JSON.stringify of the cleaned thread gives, letting other work run meanwhile (105.007125ms)
+✔ a zip's size is worked out exactly, whatever its names and contents (0.652792ms)
+✔ the Context page keeps its messages when they aren't the saved conversation (11.7325ms)
+✔ the sliced JSON writer gives the same bytes as JSON.stringify, at every depth (2.389792ms)
+✔ the paced string mapper gives what mapStrings gives, mapping strings in the same order (0.6195ms)
+✔ re-exporting an import keeps where it came from first (28.299084ms)
+✔ restorePaths leaves identifiers like $workspaceName and $threadId untouched while restoring path placeholders (0.160125ms)
+✔ export scrubs secrets from attachment and page filenames, disambiguates collisions, and round-trips on import (24.844ms)
+✔ an exported thread brings its shown pages to another computer, cleaned, and lists files that are gone (47.17475ms)
+✔ an import whose shown page fails to save leaves nothing behind (20.255667ms)
+✔ deleting the project while a thread is imported into it leaves nothing behind (64.351959ms)
+✔ deleting the project while the imported conversation is saved leaves nothing behind (67.725583ms)
+✔ an import that fails after writing its pages removes them from the project (39.53525ms)
+✔ a shown page's own manifest.json is never mixed up with the list of its files (20.200042ms)
+✔ bundle export records canonical origin remote without credentials and openThreadImport matches local workspaces (507.9905ms)
+✔ matchImportProjects handles legacy bundles without remote, unmatched repos, and multi-repo bundles (0.51975ms)
+RESULT build Project not found. listed 0 {"thread_messages":0,"thread_events":0,"thread_logs":0,"thread_runs":0,"thread_journal":0}
+✔ postgres: project deleted during build (1375.070667ms)
+RESULT save The thread was deleted while it was being imported. listed 0 {"thread_messages":0,"thread_events":0,"thread_logs":0,"thread_runs":0,"thread_journal":0}
+✔ postgres: project deleted during save (965.911083ms)
+RESULT never imported listed 1 {"thread_messages":1,"thread_events":0,"thread_logs":1,"thread_runs":0,"thread_journal":0}
+✔ postgres: project deleted during never (1040.739542ms)
+ℹ tests 24
+ℹ suites 0
+ℹ pass 24
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3720.095292

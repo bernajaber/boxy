@@ -1,0 +1,134 @@
+✔ an export hides folders, redacts secrets, keeps binaries and flags personal data (846.111958ms)
+✔ an export cleans long text with no punctuation, and leaves image data as it is (35.060584ms)
+✔ an import is a new thread of mine, on my folders, with their turns kept out of my usage (46.355292ms)
+✔ a desktop link uses the bundle preview; only confirming imports a new local thread (176.775375ms)
+✔ a damaged, foreign or newer file is refused with a reason, and nothing is left behind (51.759875ms)
+✔ a long thread exports what one JSON.stringify of the cleaned thread gives, letting other work run meanwhile (234.5765ms)
+✔ a zip's size is worked out exactly, whatever its names and contents (4.780625ms)
+✔ the Context page keeps its messages when they aren't the saved conversation (25.925083ms)
+✔ the sliced JSON writer gives the same bytes as JSON.stringify, at every depth (2.077583ms)
+✔ the paced string mapper gives what mapStrings gives, mapping strings in the same order (0.462334ms)
+✔ re-exporting an import keeps where it came from first (57.314334ms)
+✔ restorePaths leaves identifiers like $workspaceName and $threadId untouched while restoring path placeholders (0.259125ms)
+✔ export scrubs secrets from attachment and page filenames, disambiguates collisions, and round-trips on import (60.792125ms)
+✔ an exported thread brings its shown pages to another computer, cleaned, and lists files that are gone (99.15725ms)
+✔ an import whose shown page fails to save leaves nothing behind (17.917959ms)
+✖ deleting the project while a thread is imported into it leaves nothing behind (42.230375ms)
+✖ deleting the project while the imported conversation is saved leaves nothing behind (42.196875ms)
+✖ an import that fails after writing its pages removes them from the project (56.963125ms)
+✔ a shown page's own manifest.json is never mixed up with the list of its files (21.061ms)
+✔ bundle export records canonical origin remote without credentials and openThreadImport matches local workspaces (523.182166ms)
+✔ matchImportProjects handles legacy bundles without remote, unmatched repos, and multi-repo bundles (0.566875ms)
+RESULT build imported listed 1 {"thread_messages":1,"thread_events":0,"thread_logs":1,"thread_runs":0,"thread_journal":0}
+✖ postgres: project deleted during build (1927.836417ms)
+RESULT save imported listed 0 {"thread_messages":1,"thread_events":0,"thread_logs":0,"thread_runs":0,"thread_journal":0}
+✖ postgres: project deleted during save (990.298875ms)
+RESULT never imported listed 1 {"thread_messages":1,"thread_events":0,"thread_logs":1,"thread_runs":0,"thread_journal":0}
+✔ postgres: project deleted during never (1809.162875ms)
+ℹ tests 24
+ℹ suites 0
+ℹ pass 19
+ℹ fail 5
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5377.220917
+
+✖ failing tests:
+
+test at test/thread-bundle.test.ts:7:13505
+✖ deleting the project while a thread is imported into it leaves nothing behind (42.230375ms)
+  AssertionError [ERR_ASSERTION]: Missing expected rejection.
+      at async TestContext.<anonymous> (<tmp>/boxy-pr82-baseline/packages/host/test/thread-bundle.test.ts:841:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: /Project not found/,
+    operator: 'rejects',
+    diff: 'simple'
+  }
+
+test at test/thread-bundle.test.ts:7:13779
+✖ deleting the project while the imported conversation is saved leaves nothing behind (42.196875ms)
+  AssertionError [ERR_ASSERTION]: Missing expected rejection.
+      at async TestContext.<anonymous> (<tmp>/boxy-pr82-baseline/packages/host/test/thread-bundle.test.ts:849:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: /deleted while it was being imported/,
+    operator: 'rejects',
+    diff: 'simple'
+  }
+
+test at test/thread-bundle.test.ts:7:14070
+✖ an import that fails after writing its pages removes them from the project (56.963125ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+    [
+      'another',
+  +   'de3d8e04-2c02-4959-abe6-43fa28aba203'
+    ]
+  
+      at Object.assertNothingLeft (<tmp>/boxy-pr82-baseline/packages/host/test/thread-bundle.test.ts:824:14)
+      at async TestContext.<anonymous> (<tmp>/boxy-pr82-baseline/packages/host/test/thread-bundle.test.ts:860:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [ 'another', 'de3d8e04-2c02-4959-abe6-43fa28aba203' ],
+    expected: [ 'another' ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at test/zz-pg.test.ts:1:619
+✖ postgres: project deleted during build (1927.836417ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+    {
+  +   listed: 1,
+  +   total: 2
+  -   listed: 0,
+  -   total: 0
+    }
+  
+      at TestContext.<anonymous> (<tmp>/boxy-pr82-baseline/packages/host/test/zz-pg.test.ts:61:19)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: { listed: 1, total: 2 },
+    expected: { listed: 0, total: 0 },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at test/zz-pg.test.ts:1:619
+✖ postgres: project deleted during save (990.298875ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+    {
+      listed: 0,
+  +   total: 1
+  -   total: 0
+    }
+  
+      at TestContext.<anonymous> (<tmp>/boxy-pr82-baseline/packages/host/test/zz-pg.test.ts:61:19)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: { listed: 0, total: 1 },
+    expected: { listed: 0, total: 0 },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
