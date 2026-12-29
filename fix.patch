@@ -1,0 +1,941 @@
+diff --git a/apps/desktop/src/renderer/src/app/use-app-state.ts b/apps/desktop/src/renderer/src/app/use-app-state.ts
+index 00bea1c8a..65430bd13 100644
+--- a/apps/desktop/src/renderer/src/app/use-app-state.ts
++++ b/apps/desktop/src/renderer/src/app/use-app-state.ts
+@@ -1254,7 +1254,7 @@ export function useAppState(callbacks: Callbacks) {
+ 
+   /**
+    * Queues a message for when the running turn finishes. Pass `mode: 'queue'` to always queue instead of following
+-   * `messageWhileRunning`. Resolves whether the host took it.
++   * `messageWhileRunning`. Resolves whether the host took it; if not, one for the open thread is given back as in `send`.
+    */
+   const queue = useCallback(
+     async (
+@@ -1279,6 +1279,7 @@ export function useAppState(callbacks: Callbacks) {
+         return true;
+       } catch (err) {
+         dispatch({type: 'error', text: ipcErrorMessage(err)});
++        if (!intent && !threadId) setRestored({text, files: attachments});
+ 
+         return false;
+       }
+diff --git a/packages/host/src/app-context.ts b/packages/host/src/app-context.ts
+index 024837ce9..0a0b61d07 100644
+--- a/packages/host/src/app-context.ts
++++ b/packages/host/src/app-context.ts
+@@ -1395,6 +1395,7 @@ export class AppContext {
+       running: threadId => this.threads.busy(threadId),
+       held: threadId =>
+         this.editing.has(threadId) || this.gitQueue.holds(threadId),
++      starting: threadId => this.startingTurns.has(threadId),
+       botHeld: threadId =>
+         this.store.thread(threadId)?.board?.botReview?.phase === 'waiting',
+       contextFull: threadId =>
+@@ -1598,9 +1599,9 @@ export class AppContext {
+     return localThreadRepos(this.store, threadId);
+   }
+ 
+-  /** Whether `startTurn` is currently in async pre-flight for `threadId`. */
++  /** Whether a turn is currently in async pre-flight for `threadId`, or a queued message is on its way to one. */
+   isStartingTurn(threadId: string): boolean {
+-    return this.startingTurns.has(threadId);
++    return this.queue.starting(threadId);
+   }
+ 
+   /** Emits a holistic `message_sent` telemetry event for any message accepted into a thread. */
+@@ -1819,6 +1820,7 @@ export class AppContext {
+       this.startingTurns.delete(threadId);
+       started();
+       if (this.againAfter.delete(threadId)) this.goOn(threadId);
++      this.queue.release(threadId);
+     }
+   }
+ 
+diff --git a/packages/host/src/handlers/thread-handlers.ts b/packages/host/src/handlers/thread-handlers.ts
+index 5aca28c5a..394decb6d 100644
+--- a/packages/host/src/handlers/thread-handlers.ts
++++ b/packages/host/src/handlers/thread-handlers.ts
+@@ -841,6 +841,9 @@ export function threadHandlers(
+           delivery = ctx.queue.sendNow(threadId, id);
+         }
+ 
++        if (!(await ctx.queue.accepted(threadId, id)))
++          throw new Error("Couldn't save the message, so it wasn't sent.");
++
+         ctx.trackMessageSent?.(threadId, {
+           delivery,
+           intent,
+diff --git a/packages/host/src/threads/message-queue.ts b/packages/host/src/threads/message-queue.ts
+index e85e4ba88..a19988c09 100644
+--- a/packages/host/src/threads/message-queue.ts
++++ b/packages/host/src/threads/message-queue.ts
+@@ -41,6 +41,8 @@ export interface MessageQueueDeps {
+   running(threadId: string): boolean;
+   /** A git change is waiting to run in the thread's place: messages wait for it even with the thread idle. */
+   held(threadId: string): boolean;
++  /** A turn is being prepared in the thread, which doesn't count as running yet: messages wait for it. */
++  starting?(threadId: string): boolean;
+   /** True while bot messages should stay queued without blocking human messages (e.g. board stage bot check-in). */
+   botHeld?(threadId: string): boolean;
+   /** True when the thread's last turn ended in context-full: automated bot messages wait instead of starting dead turns. */
+@@ -82,6 +84,15 @@ interface ThreadQueue {
+   saving: Promise<void>;
+   /** The message to send once the turn being stopped for it has ended. */
+   sendNext?: string;
++  /** A message has left the queue and its turn has yet to start or fail. */
++  sending?: boolean;
++  /**
++   * Messages only a start keeps here: they came while one was under way, or their own failed. They go out without the
++   * user, unlike those a stopped or failed turn left waiting.
++   */
++  due: Set<string>;
++  /** What the user chose for messages sent while a turn was starting, done once that turn can take it. */
++  wanted: Map<string, 'steer' | 'interrupt'>;
+   /** User explicitly paused or resumed the bot queue. */
+   botManualPaused?: boolean;
+   /** User has text/content in the composer input box for this thread. */
+@@ -102,7 +113,9 @@ interface ThreadQueue {
+  * Messages waiting to go out in a thread.
+  *
+  * Regular messages (user / thread) go out as the next turn as soon as the running turn completes; one that stopped or
+- * failed leaves the rest waiting, so the user decides what happens next.
++ * failed leaves the rest waiting, so the user decides what happens next. While a turn is starting they wait as well; if
++ * it can't start, the first of them is tried once. A message whose own start fails goes back first in line, and is tried
++ * again only with the next message or by the user.
+  *
+  * Bot messages (`botQueue: true`, added via `addBotMessage`) sit in a special bot queue on the thread:
+  * - They never jump ahead of regular user messages.
+@@ -187,21 +200,13 @@ export class MessageQueue {
+     message: OutgoingMessage,
+     opts?: {hold?: boolean; first?: boolean},
+   ): string | null {
+-    const regularWaiting = this.list(threadId).some(m => !m.botQueue);
++    const q = this.queue(threadId);
++    const first = q.messages.find(m => !m.botQueue);
+ 
+-    if (
++    const goes =
+       !opts?.hold &&
+       !this.deps.running(threadId) &&
+-      !this.deps.held(threadId) &&
+-      !regularWaiting
+-    ) {
+-      this.noteActivity(threadId);
+-      void this.deps
+-        .start(threadId, message, {fromQueue: false})
+-        ?.catch(err => console.error("Couldn't send a message:", err));
+-
+-      return null;
+-    }
++      (!first || q.due.has(first.id));
+ 
+     const id = randomUUID();
+     const queued = {
+@@ -211,12 +216,19 @@ export class MessageQueue {
+       queuedAt: this.now(),
+     };
+ 
+-    const {messages} = this.queue(threadId);
+-    if (opts?.first) messages.unshift(queued);
+-    else messages.push(queued);
+-
+     this.noteActivity(threadId);
++    if (opts?.first) q.messages.unshift(queued);
++    else q.messages.push(queued);
++
++    if (goes && !first && !this.waits(threadId)) {
++      this.send(threadId, id, {fromQueue: false});
++
++      return null;
++    }
++
++    if (goes) q.due.add(id);
+     this.changed(threadId);
++    this.release(threadId);
+ 
+     return id;
+   }
+@@ -242,21 +254,22 @@ export class MessageQueue {
+     q.messages.push(item);
+     this.refreshBotPauseState(threadId);
+ 
+-    if (
++    const goes =
+       !q.botPaused &&
+       !this.deps.running(threadId) &&
+-      !this.deps.held(threadId) &&
+       !this.deps.botHeld?.(threadId) &&
+       !this.deps.contextFull?.(threadId) &&
+-      !q.messages.some(m => !m.botQueue) &&
+-      q.messages[0]?.id === id
+-    ) {
++      !q.messages.some(m => !m.botQueue);
++
++    if (goes && q.messages[0]?.id === id && !this.waits(threadId)) {
+       this.send(threadId, id, {fromQueue: false});
+ 
+       return null;
+     }
+ 
++    if (goes) q.due.add(id);
+     this.changed(threadId);
++    this.release(threadId);
+ 
+     return id;
+   }
+@@ -435,21 +448,49 @@ export class MessageQueue {
+       return 'interrupt';
+     }
+ 
+-    if (!this.deps.held(threadId)) {
++    if (!this.waits(threadId)) {
+       this.send(threadId, id);
+ 
+       return 'send';
+     }
+ 
++    if (this.starting(threadId)) q.wanted.set(id, 'interrupt');
++
+     return 'queue';
+   }
+ 
+   /** Sends the first waiting message once the git change that held the thread's messages has run. */
+   resume(threadId: string): void {
+-    if (this.deps.running(threadId) || this.deps.held(threadId)) return;
++    if (this.deps.running(threadId)) return;
+     const next = this.nextDrainable(threadId);
+     if (!next) return;
+-    this.send(threadId, next.id);
++    if (this.waits(threadId)) this.queue(threadId).due.add(next.id);
++    else this.send(threadId, next.id);
++  }
++
++  /** Sends the first waiting message if only a start, now over without a turn, kept it here. */
++  release(threadId: string): void {
++    if (this.deps.running(threadId) || this.waits(threadId)) return;
++    const {messages, wanted, due} = this.queue(threadId);
++    // One the user asked to send goes first, whatever else waits.
++    const asked = messages.find(m => wanted.has(m.id));
++    if (asked) return this.send(threadId, asked.id);
++    const next = this.nextDrainable(threadId);
++    if (!next || !due.has(next.id)) return;
++    if (next.botQueue) this.tryDrainBotQueue(threadId);
++    else this.send(threadId, next.id);
++  }
++
++  /** Whether a turn is about to start in the thread, from the moment its message leaves the queue. */
++  starting(threadId: string): boolean {
++    return Boolean(
++      this.threads.get(threadId)?.sending || this.deps.starting?.(threadId),
++    );
++  }
++
++  /** Whether messages have to wait even though no turn is running. */
++  private waits(threadId: string): boolean {
++    return this.starting(threadId) || this.deps.held(threadId);
+   }
+ 
+   /** Hands the message to the running turn; with no turn running, it simply goes out. */
+@@ -460,8 +501,11 @@ export class MessageQueue {
+     const message = this.list(threadId).find(m => m.id === id);
+     if (!message || message.steering) return 'queue';
+ 
+-    if (this.deps.held(threadId) && !this.deps.running(threadId))
++    if (this.waits(threadId) && !this.deps.running(threadId)) {
++      if (this.starting(threadId)) this.queue(threadId).wanted.set(id, 'steer');
++
+       return 'queue';
++    }
+ 
+     if (!this.deps.running(threadId)) {
+       return this.sendNow(threadId, id);
+@@ -511,7 +555,7 @@ export class MessageQueue {
+         if (this.deps.running(threadId) || this.deps.held(threadId)) return;
+         const id = q.sendNext;
+         q.sendNext = undefined;
+-        if (id) this.send(threadId, id);
++        if (id) this.sendNow(threadId, id);
+       });
+   }
+ 
+@@ -582,8 +626,14 @@ export class MessageQueue {
+           const form = savedForm(m);
+           if (q.kept.get(m.id) === form) continue;
+           const copy = JSON.parse(form) as QueuedMessage;
+-          await keep(threadId, copy);
+-          q.kept.set(m.id, form);
++
++          // One that can't be saved doesn't keep the others from it.
++          try {
++            await keep(threadId, copy);
++            q.kept.set(m.id, form);
++          } catch (err) {
++            console.error("Couldn't save a queued message:", err);
++          }
+         }
+ 
+         for (const id of q.kept.keys()) {
+@@ -595,6 +645,32 @@ export class MessageQueue {
+       .catch(err => console.error("Couldn't save the message queue:", err));
+   }
+ 
++  /**
++   * Resolves whether the thread has the message for good: saved, or already on its way to the agent. One that couldn't
++   * be saved and still waits is taken out, so it's never sent after its sender was told it failed.
++   */
++  async accepted(threadId: string, id: string): Promise<boolean> {
++    const q = this.threads.get(threadId);
++    if (!q || !this.deps.keep) return true;
++    let saved: Promise<void>;
++
++    do {
++      saved = q.saving;
++      await saved;
++    } while (saved !== q.saving);
++
++    const message = q.messages.find(m => m.id === id);
++    if (!message || message.steering || message.interrupting) return true;
++    if (q.kept.has(id)) return true;
++    this.remove(threadId, id);
++    // The save may have gone through all the same.
++    await this.deps
++      .drop?.(threadId, id)
++      .catch(err => console.error("Couldn't drop an unsaved message:", err));
++
++    return false;
++  }
++
+   /** Resolves once the queues are saved as they are now. */
+   async flush(threadId?: string): Promise<void> {
+     if (threadId !== undefined) {
+@@ -623,6 +699,10 @@ export class MessageQueue {
+       // Track that this thread is active even before any bot message arrives.
+       const queue = this.queue(threadId);
+       queue.lastActivityAt = this.now();
++      // From here how the turn ends decides what happens to what waits.
++      queue.due.clear();
++      if (queue.wanted.size)
++        setImmediate(() => this.applyWanted(threadId, 'steer'));
+ 
+       // New turn activity clears a previous manual resume override unless this turn was started by a bot queue drain.
+       if (queue.botManualPaused === false && !queue.drainingBot) {
+@@ -641,11 +721,35 @@ export class MessageQueue {
+ 
+     if (!q) return;
+ 
++    // Stopped any earlier, the turn would be taken back as if it was never sent.
++    if (
++      q.wanted.size &&
++      (event.type === 'assistant.delta' ||
++        event.type === 'tool.started' ||
++        event.type === 'approval.request')
++    )
++      setImmediate(() => this.applyWanted(threadId, 'interrupt'));
++
+     // The session reports the end of a turn just before it stops running, so the next one starts after.
+     if (event.type === 'turn.finished')
+       setImmediate(() => this.turnFinished(threadId, event.status));
+   }
+ 
++  /** Does what the user chose for messages sent while the turn now running was starting. */
++  private applyWanted(threadId: string, mode: 'steer' | 'interrupt'): void {
++    const q = this.threads.get(threadId);
++    if (!q || !this.deps.running(threadId)) return;
++
++    for (const {id} of q.messages) {
++      if (q.wanted.get(id) !== mode) continue;
++      // The turn is already stopping for an earlier message; this one stops the turn that one starts.
++      if (mode === 'interrupt' && q.sendNext) return;
++      q.wanted.delete(id);
++      if (mode === 'steer') this.steer(threadId, id);
++      else this.sendNow(threadId, id);
++    }
++  }
++
+   private turnFinished(threadId: string, status: TurnStatus): void {
+     const q = this.threads.get(threadId);
+     if (!q) return;
+@@ -658,6 +762,7 @@ export class MessageQueue {
+     if (q.messages.some(m => m.id === q.sendNext && m.steering)) return;
+     const sendNext = q.sendNext;
+     q.sendNext = undefined;
++    if (!sendNext) q.wanted.clear();
+ 
+     if (q.messages.some(m => m.botQueue)) {
+       this.refreshBotPauseState(threadId);
+@@ -670,9 +775,16 @@ export class MessageQueue {
+         : undefined;
+ 
+     // A git change waiting for this turn goes first; the message follows once it has run.
+-    if (next && !this.deps.running(threadId) && !this.deps.held(threadId))
+-      this.send(threadId, next.id);
+-    else this.changed(threadId);
++    if (next && !this.deps.running(threadId) && !this.waits(threadId))
++      return this.send(threadId, next.id);
++
++    // Another turn is starting already: this one waits for that as if it had come meanwhile.
++    if (next && this.starting(threadId)) {
++      if (sendNext) q.wanted.set(next.id, 'interrupt');
++      else q.due.add(next.id);
++    }
++
++    this.changed(threadId);
+   }
+ 
+   /**
+@@ -699,16 +811,14 @@ export class MessageQueue {
+       return;
+     }
+ 
+-    if (
+-      this.deps.running(threadId) ||
+-      this.deps.held(threadId) ||
+-      this.deps.contextFull?.(threadId)
+-    )
++    if (this.deps.running(threadId) || this.deps.contextFull?.(threadId))
+       return;
+     // Regular user messages take priority.
+     if (q.messages.some(m => !m.botQueue)) return;
+     const next = q.messages.find(m => m.botQueue);
+-    if (next) this.send(threadId, next.id);
++    if (!next) return;
++    if (this.waits(threadId)) q.due.add(next.id);
++    else this.send(threadId, next.id);
+   }
+ 
+   /**
+@@ -818,6 +928,9 @@ export class MessageQueue {
+     if (!message) return;
+     const prevManualPaused = q.botManualPaused;
+     q.messages = q.messages.filter(m => m.id !== id);
++    q.due.delete(id);
++    q.wanted.delete(id);
++    q.sending = true;
+ 
+     if (!q.messages.some(m => m.botQueue)) {
+       this.clearStallTimer(q);
+@@ -831,8 +944,12 @@ export class MessageQueue {
+ 
+     const failed = (err: unknown) => {
+       q.drainingBot = false;
+-      // It stays first in line, for the user to try again.
++      q.sending = false;
++      // It stays first in line, for the user or the next message to try again.
+       q.messages.unshift(message);
++      if (!this.deps.running(threadId)) q.due.add(id);
++      // What the user chose for the others was meant for this start, not for whichever turn comes next.
++      q.wanted.clear();
+ 
+       if (message.botQueue) {
+         q.botManualPaused = prevManualPaused;
+@@ -842,19 +959,26 @@ export class MessageQueue {
+       console.error("Couldn't send a queued message:", err);
+     };
+ 
++    const done = () => {
++      q.sending = false;
++      this.release(threadId);
++    };
++
+     q.drainingBot = Boolean(message.botQueue);
+ 
+     try {
+-      // Only wait for the save when there is one, so a message goes out at once.
+-      const started = this.deps.keep
+-        ? q.saving.then(() => this.deps.start(threadId, message, opts))
+-        : this.deps.start(threadId, message, opts);
++      // Only one that waited may have a save to wait for; any other goes out at once.
++      const started =
++        this.deps.keep && opts?.fromQueue !== false
++          ? q.saving.then(() => this.deps.start(threadId, message, opts))
++          : this.deps.start(threadId, message, opts);
+ 
+       if (started)
+-        void started.catch(err => {
++        void started.then(done, err => {
+           failed(err);
+           this.changed(threadId);
+         });
++      else done();
+     } catch (err) {
+       failed(err);
+     }
+@@ -866,7 +990,14 @@ export class MessageQueue {
+     let q = this.threads.get(threadId);
+ 
+     if (!q) {
+-      q = {messages: [], kept: new Map(), saving: Promise.resolve()};
++      q = {
++        messages: [],
++        kept: new Map(),
++        saving: Promise.resolve(),
++        due: new Set(),
++        wanted: new Map(),
++      };
++
+       this.threads.set(threadId, q);
+     }
+ 
+diff --git a/packages/host/test/cloud-threads.test.ts b/packages/host/test/cloud-threads.test.ts
+index 2e6d8254a..f803d44f3 100644
+--- a/packages/host/test/cloud-threads.test.ts
++++ b/packages/host/test/cloud-threads.test.ts
+@@ -528,15 +528,18 @@ test('cloud-only claim clears local-only worktreeId, blocks active remote lease,
+     attachments: [],
+   });
+ 
+-  // With no model set up, a turn ends as soon as it starts.
+-  const idle = async () => {
++  // Neither host is set up to run cloud threads, so the turn can't start: its message is kept, and the thread is free.
++  const kept = async ({context}: typeof cloud, text: string) => {
+     while (
+-      cloud.context.queue.list(thread.id).length > 0 ||
+-      desktop.context.queue.list(thread.id).length > 0 ||
+-      (await store.runs.inbox(thread.id)).length > 0 ||
++      context.isStartingTurn(thread.id) ||
+       (await store.runs.run(thread.id))?.state !== 'idle'
+     )
+       await new Promise(resolve => setTimeout(resolve, 5));
++
++    assert.deepEqual(
++      context.queue.list(thread.id).map(m => m.text),
++      [text],
++    );
+   };
+ 
+   let [waiting] = await store.runs.inbox(thread.id);
+@@ -560,7 +563,7 @@ test('cloud-only claim clears local-only worktreeId, blocks active remote lease,
+   const promoted = cloud.context.store.thread(thread.id)!;
+   assert.equal(promoted.placement, 'cloud');
+   assert.equal(promoted.worktreeId, null);
+-  await idle();
++  await kept(cloud, 'hello from web');
+   await cloud.context.store.saveThread(thread.id, {history: [], events: []});
+ 
+   // 4. Desktop reloads from storage: without reclaiming, desktop cannot write; messaging reclaims ownership cleanly.
+@@ -577,7 +580,7 @@ test('cloud-only claim clears local-only worktreeId, blocks active remote lease,
+     attachments: [],
+   });
+ 
+-  await idle();
++  await kept(desktop, 'hello back from desktop');
+   await desktop.context.store.saveThread(thread.id, {history: [], events: []});
+ 
+   cloud.dispose();
+diff --git a/packages/host/test/message-sent-telemetry.test.ts b/packages/host/test/message-sent-telemetry.test.ts
+index 88fea7cb9..4707cdaec 100644
+--- a/packages/host/test/message-sent-telemetry.test.ts
++++ b/packages/host/test/message-sent-telemetry.test.ts
+@@ -329,6 +329,9 @@ describe('host message_sent & thread_created telemetry integration', () => {
+         external: {modId: 'slack-bridge'},
+       });
+ 
++      // The next one would wait for this one's start.
++      await new Promise(r => setImmediate(r));
++
+       // 7b. Rejected startTurn (e.g. lease held elsewhere) must NOT emit message_sent
+       const origStartTurn = host.context.startTurn.bind(host.context);
+ 
+diff --git a/packages/host/test/queue-starting-turn.test.ts b/packages/host/test/queue-starting-turn.test.ts
+new file mode 100644
+index 000000000..1f7070e5e
+--- /dev/null
++++ b/packages/host/test/queue-starting-turn.test.ts
+@@ -0,0 +1,397 @@
++import assert from 'node:assert/strict';
++import {test, type TestContext} from 'node:test';
++
++import {realHost} from './real-host.ts';
++
++type Host = Awaited<ReturnType<typeof realHost>>;
++
++const queueIn = (
++  s: Host,
++  threadId: string,
++  text: string,
++  mode: 'queue' | 'steer' | 'interrupt' = 'queue',
++) => s.client.invoke('queueMessage', {text, attachments: [], threadId, mode});
++
++const newThread = (s: Host) =>
++  s.ctx.store.createThread(s.project.id, 'Mine', s.modelId).id;
++
++const texts = (s: Host, id: string) => ({
++  started: s.started(id),
++  left: s.ctx.queue.list(id).map(m => m.text),
++});
++
++/** Waits until these messages started turns, in this order, and the last turn is over. */
++async function ran(s: Host, id: string, ...started: string[]) {
++  await s.until(() => s.started(id).length >= started.length && s.quiet(id));
++  await s.ctx.queue.flush(id);
++  assert.deepEqual(texts(s, id), {started, left: []});
++}
++
++/** Makes the next starts in the thread fail once their message is in the inbox. */
++const failStarts = (t: TestContext, s: Host, times: number) =>
++  t.mock.method(
++    s.ctx,
++    'ensureCatalogForModel',
++    async () => {
++      throw new Error('no catalog');
++    },
++    {times},
++  );
++
++/** Makes saving the messages with these texts fail. */
++function failSaves(t: TestContext, s: Host, ...unsaved: string[]) {
++  const {runs} = s.ctx.store;
++  const put = runs.put.bind(runs);
++
++  t.mock.method(runs, 'put', async (...args: Parameters<typeof put>) => {
++    const {queued} = args[1].body as {queued?: {text: string}};
++    if (queued && unsaved.includes(queued.text)) throw new Error('disk full');
++
++    return put(...args);
++  });
++}
++
++/** A thread with a turn running until `s.model.hold` is let go and the turn is stopped. */
++async function runningThread(t: TestContext) {
++  const s = await realHost(t);
++  const id = newThread(s);
++  s.model.hold = true;
++  await s.ctx.startTurn(id, {text: 'first', attachments: []});
++  await s.until(() => s.talking(id));
++
++  return {...s, id};
++}
++
++/** A thread whose turn stays in its preparations until `go` lets it start, or `fail` makes it fail. */
++async function startingThread(t: TestContext, canStart?: () => boolean) {
++  const s = await realHost(t);
++  const {ctx} = s;
++  const id = ctx.store.createThread(s.project.id, 'Mine', s.modelId).id;
++  let go!: () => void;
++  let fail!: (err: Error) => void;
++  let reach!: () => void;
++
++  const preparing = new Promise<void>((resolve, reject) => {
++    go = resolve;
++    fail = reject;
++  });
++
++  const reached = new Promise<void>(resolve => {
++    reach = resolve;
++  });
++
++  t.mock.method(
++    ctx,
++    'ensureCatalogForModel',
++    () => {
++      reach();
++
++      return preparing;
++    },
++    {times: 1},
++  );
++
++  const turn = ctx
++    .startTurn(id, {text: 'first', attachments: []}, canStart)
++    .then(
++      () => undefined,
++      (err: Error) => err,
++    );
++
++  await reached;
++  assert.equal(ctx.isStartingTurn(id), true);
++  assert.equal(ctx.threads.busy(id), false);
++
++  return {
++    ...s,
++    id,
++    go,
++    fail,
++    turn,
++    queued: () => ctx.queue.list(id).map(m => m.text),
++    /** What the app calls when the user queues a message. */
++    queue: (text: string, mode: 'queue' | 'steer' | 'interrupt' = 'queue') =>
++      queueIn(s, id, text, mode),
++  };
++}
++
++test('messages queued while a turn starts wait in order and go out once each', async t => {
++  const s = await startingThread(t);
++  await s.queue('second');
++  await s.queue('third');
++  assert.deepEqual(s.queued(), ['second', 'third']);
++  s.go();
++  assert.equal(await s.turn, undefined);
++  await ran(s, s.id, 'first', 'second', 'third');
++});
++
++test('messages queued while a turn starts go out in order when it cannot start', async t => {
++  const s = await startingThread(t);
++  await s.queue('second');
++  await s.queue('third');
++  s.fail(new Error('no catalog'));
++  assert.match(String(await s.turn), /no catalog/);
++  await ran(s, s.id, 'second', 'third');
++});
++
++test('a start that is refused does not hold up what was queued behind it', async t => {
++  const s = await startingThread(t, () => false);
++  await s.queue('second');
++  s.go();
++  assert.match(String(await s.turn), /no longer ready/);
++  await ran(s, s.id, 'second');
++});
++
++test('when no turn can start, the next message is tried once and all stay in order', async t => {
++  const s = await startingThread(t);
++  await s.queue('second');
++  await s.queue('third');
++  const starts = failStarts(t, s, 100);
++  s.fail(new Error('no catalog'));
++  await s.turn;
++  await s.until(() => s.queued().length === 2 && s.quiet(s.id));
++  await s.ctx.queue.flush(s.id);
++  await new Promise(resolve => setTimeout(resolve, 50));
++  assert.equal(starts.mock.callCount(), 1);
++  assert.deepEqual(texts(s, s.id), {started: [], left: ['second', 'third']});
++
++  // The next message gives the first one another go.
++  starts.mock.restore();
++  await s.queue('fourth');
++  await ran(s, s.id, 'second', 'third', 'fourth');
++});
++
++test('a message for an idle thread is kept when its turn cannot start, and runs once', async t => {
++  const s = await realHost(t);
++  const id = newThread(s);
++  failStarts(t, s, 1);
++  await queueIn(s, id, 'only');
++  await s.until(() => texts(s, id).left.length === 1);
++  const messageId = s.ctx.queue.list(id)[0]!.id;
++  await s.client.invoke('queuedMessage', id, messageId, 'send');
++  await ran(s, id, 'only');
++  assert.deepEqual(await s.ctx.store.runs.inbox(id), []);
++});
++
++test('a message sent while an older one is on its way out goes after it', async t => {
++  const s = await realHost(t);
++  const id = newThread(s);
++  const {runs} = s.ctx.store;
++  const put = runs.put.bind(runs);
++  let saved!: () => void;
++
++  const saving = new Promise<void>(resolve => {
++    saved = resolve;
++  });
++
++  let held = true;
++  t.mock.method(s.ctx.gitQueue, 'holds', () => held);
++
++  t.mock.method(runs, 'put', async (...args: Parameters<typeof put>) => {
++    if (args[1].held) await saving;
++
++    return put(...args);
++  });
++
++  s.ctx.queue.add(id, {text: 'older', attachments: []});
++  held = false;
++  s.ctx.queue.resume(id);
++  s.ctx.queue.add(id, {text: 'newer', attachments: []});
++  saved();
++  await ran(s, id, 'older', 'newer');
++});
++
++test('a message that cannot be saved is refused and never sent, and the others are', async t => {
++  const s = await startingThread(t);
++  failSaves(t, s, 'second');
++  await assert.rejects(s.queue('second'), /Couldn't save the message/);
++  await s.queue('third');
++  assert.deepEqual(s.queued(), ['third']);
++  s.go();
++  await ran(s, s.id, 'first', 'third');
++});
++
++test('a message already sent when its save fails is not reported as failed', async t => {
++  const s = await startingThread(t);
++  const {runs} = s.ctx.store;
++  const put = runs.put.bind(runs);
++  let giveUp!: () => void;
++
++  const saving = new Promise<void>(resolve => {
++    giveUp = resolve;
++  });
++
++  t.mock.method(runs, 'put', async (...args: Parameters<typeof put>) => {
++    if (!args[1].held) return put(...args);
++    await saving;
++    throw new Error('disk full');
++  });
++
++  const answer = s.queue('second');
++  await s.until(() => s.queued().length === 1);
++  s.fail(new Error('no catalog'));
++  await s.turn;
++  assert.deepEqual(s.queued(), []);
++  giveUp();
++  await answer;
++  await ran(s, s.id, 'second');
++});
++
++test('a message steered while a turn starts reaches that turn', async t => {
++  const s = await startingThread(t);
++  await s.queue('second', 'steer');
++  assert.deepEqual(s.queued(), ['second']);
++  s.go();
++  await ran(s, s.id, 'first');
++  const events = await s.ctx.threads.peekEvents(s.id);
++  assert.equal(events.filter(e => e.type === 'turn.steered').length, 1);
++});
++
++test('a message that interrupts a starting turn stops it once the agent has spoken', async t => {
++  const s = await startingThread(t);
++  s.model.hold = true;
++  await s.queue('second', 'interrupt');
++  s.go();
++  await s.until(() => s.started(s.id).length > 0);
++  s.model.hold = false;
++  await ran(s, s.id, 'first', 'second');
++  assert.ok(s.ctx.store.thread(s.id));
++});
++
++test('a message that interrupts a starting turn stops one that begins with a tool', async t => {
++  const s = await startingThread(t);
++  const {doStream} = s.model;
++
++  // The agent's first step is a command, without a word before it.
++  const mocked = t.mock.method(
++    s.model,
++    'doStream',
++    async (...args: Parameters<typeof doStream>) => {
++      mocked.mock.restore();
++      s.model.call = {
++        toolName: 'run_script',
++        input: {
++          title: 'Wait',
++          code: 'await new Promise(() => {})',
++          timeout_ms: 20_000,
++        },
++      };
++
++      const {stream} = await doStream(...args);
++
++      return {
++        stream: stream.pipeThrough(
++          new TransformStream({
++            transform(part: {type: string}, c) {
++              if (!part.type.startsWith('text-')) c.enqueue(part);
++            },
++          }),
++        ),
++      };
++    },
++  );
++
++  await s.queue('second', 'interrupt');
++  s.go();
++  await ran(s, s.id, 'first', 'second');
++  const events = await s.ctx.threads.peekEvents(s.id);
++  const stopped = events.findIndex(e => e.type === 'turn.finished');
++  const before = events.slice(0, stopped).map(e => e.type);
++  assert.ok(!before.includes('assistant.delta'));
++  assert.ok(before.some(e => e === 'tool.started' || e === 'approval.request'));
++});
++
++test('what a stopped turn left waiting stays, even with a new message', async t => {
++  const s = await runningThread(t);
++  await queueIn(s, s.id, 'second');
++  s.ctx.stop(s.id);
++  await s.until(() => s.quiet(s.id));
++  await queueIn(s, s.id, 'third');
++  await s.ctx.queue.flush(s.id);
++  assert.deepEqual(texts(s, s.id), {
++    started: ['first'],
++    left: ['second', 'third'],
++  });
++});
++
++test('a message held for a full conversation stays when a start fails', async t => {
++  const s = await startingThread(t);
++  s.ctx.queue.add(s.id, {text: 'automated', attachments: []}, {hold: true});
++  s.fail(new Error('no catalog'));
++  await s.turn;
++  await s.ctx.queue.flush(s.id);
++  assert.deepEqual(texts(s, s.id), {started: [], left: ['automated']});
++});
++
++test('a waiting message the user sends during a start goes first when that brings no turn', async t => {
++  const s = await startingThread(t, () => false);
++  const {queue} = s.ctx;
++  queue.add(s.id, {text: 'left', attachments: []}, {hold: true});
++  queue.add(s.id, {text: 'chosen', attachments: []}, {hold: true});
++  const chosen = queue.list(s.id)[1]!.id;
++  await s.client.invoke('queuedMessage', s.id, chosen, 'send');
++  s.go();
++  await s.turn;
++  await ran(s, s.id, 'chosen', 'left');
++});
++
++test('a bot message that comes due while a turn starts goes out when it cannot start', async t => {
++  const s = await startingThread(t);
++  s.ctx.queue.addBotMessage(s.id, {text: 'from a bot', attachments: []});
++  assert.deepEqual(s.queued(), ['from a bot']);
++  s.ctx.queue.setBotQueuePaused(s.id, false);
++  s.fail(new Error('no catalog'));
++  await s.turn;
++  await ran(s, s.id, 'from a bot');
++});
++
++for (const mode of ['interrupt', 'steer'] as const)
++  test(`a choice to ${mode} ends with the start it was made for when that fails`, async t => {
++    const s = await realHost(t);
++    const id = newThread(s);
++    let fail!: (err: Error) => void;
++
++    const preparing = new Promise<void>((_, reject) => {
++      fail = reject;
++    });
++
++    const prepare = t.mock.method(
++      s.ctx,
++      'ensureCatalogForModel',
++      () => preparing,
++      {times: 1},
++    );
++
++    await queueIn(s, id, 'failing');
++    await s.until(() => prepare.mock.callCount() === 1);
++    await queueIn(s, id, 'chosen', mode);
++    fail(new Error('no catalog'));
++    await s.until(() => s.quiet(id));
++    assert.deepEqual(texts(s, id), {started: [], left: ['failing', 'chosen']});
++
++    // An unrelated message starts a turn, which has to go on untouched.
++    s.model.hold = true;
++    await s.client.invoke('messageThread', id, {
++      text: 'unrelated',
++      attachments: [],
++    });
++
++    await s.until(() => s.started(id).length > 0 && s.talking(id));
++    // Choices are applied right after the event that allows them.
++    await new Promise(resolve => setImmediate(resolve));
++    await new Promise(resolve => setImmediate(resolve));
++
++    const waiting = s.ctx.queue.list(id).map(m => ({
++      text: m.text,
++      taken: Boolean(m.steering || m.interrupting),
++    }));
++
++    assert.deepEqual(waiting, [
++      {text: 'failing', taken: false},
++      {text: 'chosen', taken: false},
++    ]);
++
++    const events = await s.ctx.threads.peekEvents(id);
++    assert.ok(!events.some(e => e.type === 'turn.finished'));
++    assert.deepEqual(s.started(id), ['unrelated']);
++  });

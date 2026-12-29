@@ -1,0 +1,77 @@
+$ node --import tsx --import ./raw-loader.mjs --test --test-timeout=40000 --test-reporter=spec test/queue-starting-turn.test.ts
+# checkout: this branch
+ M apps/desktop/src/renderer/src/app/use-app-state.ts
+ M packages/host/src/app-context.ts
+ M packages/host/src/handlers/thread-handlers.ts
+ M packages/host/src/threads/message-queue.ts
+ M packages/host/test/cloud-threads.test.ts
+ M packages/host/test/message-sent-telemetry.test.ts
+?? packages/host/test/queue-starting-turn.test.ts
+d83890a6b579143b3a70b95c15cbaa699cbd0fb2
+
+✔ messages queued while a turn starts wait in order and go out once each (1157.046875ms)
+✔ messages queued while a turn starts go out in order when it cannot start (1073.298833ms)
+✔ a start that is refused does not hold up what was queued behind it (650.64325ms)
+Couldn't send a queued message: Error: no catalog
+    at AppContext.t.mock.method.times.times (<checkout>/packages/host/test/queue-starting-turn.test.ts:36:13)
+    at Object.apply (node:internal/test_runner/mock/mock:805:20)
+    at AppContext.begin (<checkout>/packages/host/src/app-context.ts:1847:18)
+    at async AppContext.whileStarting (<checkout>/packages/host/src/app-context.ts:1818:7)
+    at async AppContext.run (<checkout>/packages/host/src/app-context.ts:1778:5)
+    at async AppContext.startTurn (<checkout>/packages/host/src/app-context.ts:1650:5)
+    at async Object.start (<checkout>/packages/host/src/app-context.ts:1409:9)
+✔ when no turn can start, the next message is tried once and all stay in order (1236.531541ms)
+Couldn't send a queued message: Error: no catalog
+    at AppContext.t.mock.method.times.times (<checkout>/packages/host/test/queue-starting-turn.test.ts:36:13)
+    at Object.apply (node:internal/test_runner/mock/mock:805:20)
+    at AppContext.begin (<checkout>/packages/host/src/app-context.ts:1847:18)
+    at async AppContext.whileStarting (<checkout>/packages/host/src/app-context.ts:1818:7)
+    at async AppContext.run (<checkout>/packages/host/src/app-context.ts:1778:5)
+    at async AppContext.startTurn (<checkout>/packages/host/src/app-context.ts:1650:5)
+    at async Object.start (<checkout>/packages/host/src/app-context.ts:1409:9)
+✔ a message for an idle thread is kept when its turn cannot start, and runs once (793.883833ms)
+✔ a message sent while an older one is on its way out goes after it (703.630375ms)
+Couldn't save a queued message: Error: disk full
+    at LocalThreadRuns.<anonymous> (<checkout>/packages/host/test/queue-starting-turn.test.ts:48:56)
+    at Object.apply (node:internal/test_runner/mock/mock:805:20)
+    at keep (<checkout>/packages/host/src/app-context.ts:1424:31)
+    at <anonymous> (<checkout>/packages/host/src/threads/message-queue.ts:632:19)
+    at async MessageQueue.accepted (<checkout>/packages/host/src/threads/message-queue.ts:659:7)
+    at async queueMessage (<checkout>/packages/host/src/handlers/thread-handlers.ts:844:15)
+    at async Dispatcher.call (<checkout>/packages/host/src/dispatcher.ts:67:14)
+    at async Object.invoke (<checkout>/packages/host/src/memory/memory-transport.ts:57:22)
+    at async waitForActual (node:assert:615:5)
+    at async strict.rejects (node:assert:738:25)
+✔ a message that cannot be saved is refused and never sent, and the others are (750.157375ms)
+Couldn't save a queued message: Error: disk full
+    at LocalThreadRuns.<anonymous> (<checkout>/packages/host/test/queue-starting-turn.test.ts:227:11)
+    at async keep (<checkout>/packages/host/src/app-context.ts:1424:9)
+    at async <anonymous> (<checkout>/packages/host/src/threads/message-queue.ts:632:13)
+✔ a message already sent when its save fails is not reported as failed (572.902417ms)
+✔ a message steered while a turn starts reaches that turn (581.275417ms)
+✔ a message that interrupts a starting turn stops it once the agent has spoken (731.521166ms)
+✔ a message that interrupts a starting turn stops one that begins with a tool (784.869917ms)
+✔ what a stopped turn left waiting stays, even with a new message (541.8465ms)
+✔ a message held for a full conversation stays when a start fails (348.879167ms)
+✔ a waiting message the user sends during a start goes first when that brings no turn (1089.573625ms)
+✔ a bot message that comes due while a turn starts goes out when it cannot start (751.299334ms)
+Couldn't send a queued message: Error: no catalog
+    at TestContext.<anonymous> (<checkout>/packages/host/test/queue-starting-turn.test.ts:367:10)
+    at async Test.run (node:internal/test_runner/test:1409:7)
+    at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+✔ a choice to interrupt ends with the start it was made for when that fails (479.6985ms)
+Couldn't send a queued message: Error: no catalog
+    at TestContext.<anonymous> (<checkout>/packages/host/test/queue-starting-turn.test.ts:367:10)
+    at async Test.run (node:internal/test_runner/test:1409:7)
+    at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+✔ a choice to steer ends with the start it was made for when that fails (156.716ms)
+ℹ tests 17
+ℹ suites 0
+ℹ pass 17
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 13590.591125
+
+exit code: 0

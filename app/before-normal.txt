@@ -1,0 +1,11 @@
+Unmodified timing.
+Copy: main d83890a6b, no fix
+model true
+set-up message true true
+commits before: "Initial commit"
+clicked Agent commit 104 ms after Enter {"x":1100,"y":647,"disabled":false}
+recorded commit 41 frames
+conversation: "Chat\nResponse complete.\nwrite a hello file\nWorked for 1s\n\nCreated \nhello.txt.\n\njust now\nwhat does it say?\n\nIt says hello.\n\njust now\nCommitted\n· 1 file\n340abac\n\nAdd hello file\n\nShow 1 file\nWorked for 1s\n\nCommitted.\n\njust now\nJump to latest\nTab\nFake main\nLocal\nApproval policy\nAuto\nNetwork for commands\nAllowed\n\ndemo\nBranches\nmain\n(Local)"
+commits after: "Add hello file\nInitial commit"
+git status: ""
+app log errors: []

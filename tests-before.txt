@@ -1,0 +1,289 @@
+$ node --import tsx --import ./raw-loader.mjs --test --test-timeout=40000 --test-reporter=spec test/queue-starting-turn.test.ts
+# checkout: main d83890a6b plus only the new test file
+?? packages/host/test/queue-starting-turn.test.ts
+d83890a6b579143b3a70b95c15cbaa699cbd0fb2
+
+✖ messages queued while a turn starts wait in order and go out once each (345.824625ms)
+Couldn't send a message: Error: The agent is still working.
+    at AppContext.run (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1775:13)
+    at async AppContext.startTurn (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1649:5)
+    at async Object.start (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1408:9)
+✖ messages queued while a turn starts go out in order when it cannot start (20391.437125ms)
+✔ a start that is refused does not hold up what was queued behind it (156.536416ms)
+Couldn't send a message: Error: no catalog
+    at AppContext.t.mock.method.times.times (<tmp>/boxy-q-before/packages/host/test/queue-starting-turn.test.ts:36:13)
+    at Object.apply (node:internal/test_runner/mock/mock:805:20)
+    at AppContext.begin (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1845:18)
+    at async AppContext.whileStarting (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1817:7)
+    at async AppContext.run (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1777:5)
+    at async AppContext.startTurn (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1649:5)
+    at async Object.start (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1408:9)
+Couldn't send a message: Error: no catalog
+    at AppContext.t.mock.method.times.times (<tmp>/boxy-q-before/packages/host/test/queue-starting-turn.test.ts:36:13)
+    at Object.apply (node:internal/test_runner/mock/mock:805:20)
+    at AppContext.begin (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1845:18)
+    at async AppContext.whileStarting (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1817:7)
+    at async AppContext.run (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1777:5)
+    at async AppContext.startTurn (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1649:5)
+    at async Object.start (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1408:9)
+✖ when no turn can start, the next message is tried once and all stay in order (20078.166875ms)
+Couldn't send a message: Error: no catalog
+    at AppContext.t.mock.method.times.times (<tmp>/boxy-q-before/packages/host/test/queue-starting-turn.test.ts:36:13)
+    at Object.apply (node:internal/test_runner/mock/mock:805:20)
+    at AppContext.begin (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1845:18)
+    at async AppContext.whileStarting (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1817:7)
+    at async AppContext.run (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1777:5)
+    at async AppContext.startTurn (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1649:5)
+    at async Object.start (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1408:9)
+✖ a message for an idle thread is kept when its turn cannot start, and runs once (20016.309208ms)
+Couldn't send a queued message: Error: The agent is still working.
+    at AppContext.run (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1775:13)
+    at async AppContext.startTurn (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1649:5)
+    at async Object.start (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1408:9)
+✖ a message sent while an older one is on its way out goes after it (355.506166ms)
+✖ a message that cannot be saved is refused and never sent, and the others are (55.919959ms)
+✖ a message already sent when its save fails is not reported as failed (20074.860125ms)
+✖ a message steered while a turn starts reaches that turn (73.565ms)
+Couldn't send a message: Error: The agent is still working.
+    at AppContext.run (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1775:13)
+    at async AppContext.startTurn (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1649:5)
+    at async Object.start (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1408:9)
+✖ a message that interrupts a starting turn stops it once the agent has spoken (20079.744083ms)
+Couldn't send a message: Error: The agent is still working.
+    at AppContext.run (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1775:13)
+    at async AppContext.startTurn (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1649:5)
+    at async Object.start (<tmp>/boxy-q-before/packages/host/src/app-context.ts:1408:9)
+✖ a message that interrupts a starting turn stops one that begins with a tool (20242.502958ms)
+✔ what a stopped turn left waiting stays, even with a new message (577.591ms)
+✔ a message held for a full conversation stays when a start fails (328.194916ms)
+✔ a waiting message the user sends during a start goes first when that brings no turn (819.109167ms)
+✖ a bot message that comes due while a turn starts goes out when it cannot start (230.184958ms)
+Couldn't send a message: Error: no catalog
+    at TestContext.<anonymous> (<tmp>/boxy-q-before/packages/host/test/queue-starting-turn.test.ts:367:10)
+    at async Test.run (node:internal/test_runner/test:1409:7)
+    at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+✖ a choice to interrupt ends with the start it was made for when that fails (699.072834ms)
+Couldn't send a message: Error: no catalog
+    at TestContext.<anonymous> (<tmp>/boxy-q-before/packages/host/test/queue-starting-turn.test.ts:367:10)
+    at async Test.run (node:internal/test_runner/test:1409:7)
+    at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+✖ a choice to steer ends with the start it was made for when that fails (573.47525ms)
+ℹ tests 17
+ℹ suites 0
+ℹ pass 4
+ℹ fail 13
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 128075.690959
+
+✖ failing tests:
+
+test at test/queue-starting-turn.test.ts:1:2187
+✖ messages queued while a turn starts wait in order and go out once each (345.824625ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+  + []
+  - [
+  -   'second',
+  -   'third'
+  - ]
+  
+      at TestContext.<anonymous> (<tmp>/boxy-q-before/packages/host/test/queue-starting-turn.test.ts:122:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [],
+    expected: [ 'second', 'third' ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at test/queue-starting-turn.test.ts:1:2488
+✖ messages queued while a turn starts go out in order when it cannot start (20391.437125ms)
+  Error: Never came true: ()=>s.started(id).length>=started.length&&s.quiet(id)
+      at Object.until (<tmp>/boxy-q-before/packages/host/test/real-host.ts:109:15)
+      at async ran (<tmp>/boxy-q-before/packages/host/test/queue-starting-turn.test.ts:25:3)
+      at async TestContext.<anonymous> (<tmp>/boxy-q-before/packages/host/test/queue-starting-turn.test.ts:134:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+
+test at test/queue-starting-turn.test.ts:1:3013
+✖ when no turn can start, the next message is tried once and all stay in order (20078.166875ms)
+  Error: Never came true: ()=>s.queued().length===2&&s.quiet(s.id)
+      at Object.until (<tmp>/boxy-q-before/packages/host/test/real-host.ts:109:15)
+      at async TestContext.<anonymous> (<tmp>/boxy-q-before/packages/host/test/queue-starting-turn.test.ts:152:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+
+test at test/queue-starting-turn.test.ts:1:3602
+✖ a message for an idle thread is kept when its turn cannot start, and runs once (20016.309208ms)
+  Error: Never came true: ()=>texts(s,id).left.length===1
+      at Object.until (<tmp>/boxy-q-before/packages/host/test/real-host.ts:109:15)
+      at async TestContext.<anonymous> (<tmp>/boxy-q-before/packages/host/test/queue-starting-turn.test.ts:169:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+
+test at test/queue-starting-turn.test.ts:1:4019
+✖ a message sent while an older one is on its way out goes after it (355.506166ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+    {
+      left: [],
+      started: [
+  +     'newer',
+        'older',
+  -     'newer'
+      ]
+    }
+  
+      at ran (<tmp>/boxy-q-before/packages/host/test/queue-starting-turn.test.ts:27:10)
+      at async TestContext.<anonymous> (<tmp>/boxy-q-before/packages/host/test/queue-starting-turn.test.ts:201:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: { started: [ 'newer', 'older' ], left: [] },
+    expected: { started: [ 'older', 'newer' ], left: [] },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at test/queue-starting-turn.test.ts:1:4595
+✖ a message that cannot be saved is refused and never sent, and the others are (55.919959ms)
+  AssertionError [ERR_ASSERTION]: Missing expected rejection.
+      at async TestContext.<anonymous> (<tmp>/boxy-q-before/packages/host/test/queue-starting-turn.test.ts:207:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: /Couldn't save the message/,
+    operator: 'rejects',
+    diff: 'simple'
+  }
+
+test at test/queue-starting-turn.test.ts:1:4918
+✖ a message already sent when its save fails is not reported as failed (20074.860125ms)
+  Error: Never came true: ()=>s.queued().length===1
+      at Object.until (<tmp>/boxy-q-before/packages/host/test/real-host.ts:109:15)
+      at async TestContext.<anonymous> (<tmp>/boxy-q-before/packages/host/test/queue-starting-turn.test.ts:231:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+
+test at test/queue-starting-turn.test.ts:1:5476
+✖ a message steered while a turn starts reaches that turn (73.565ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+  + []
+  - [
+  -   'second'
+  - ]
+  
+      at TestContext.<anonymous> (<tmp>/boxy-q-before/packages/host/test/queue-starting-turn.test.ts:243:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [],
+    expected: [ 'second' ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at test/queue-starting-turn.test.ts:1:5803
+✖ a message that interrupts a starting turn stops it once the agent has spoken (20079.744083ms)
+  Error: Never came true: ()=>s.started(id).length>=started.length&&s.quiet(id)
+      at Object.until (<tmp>/boxy-q-before/packages/host/test/real-host.ts:109:15)
+      at async ran (<tmp>/boxy-q-before/packages/host/test/queue-starting-turn.test.ts:25:3)
+      at async TestContext.<anonymous> (<tmp>/boxy-q-before/packages/host/test/queue-starting-turn.test.ts:257:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+
+test at test/queue-starting-turn.test.ts:1:6126
+✖ a message that interrupts a starting turn stops one that begins with a tool (20242.502958ms)
+  Error: Never came true: ()=>s.started(id).length>=started.length&&s.quiet(id)
+      at Object.until (<tmp>/boxy-q-before/packages/host/test/real-host.ts:109:15)
+      at async ran (<tmp>/boxy-q-before/packages/host/test/queue-starting-turn.test.ts:25:3)
+      at async TestContext.<anonymous> (<tmp>/boxy-q-before/packages/host/test/queue-starting-turn.test.ts:295:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+
+test at test/queue-starting-turn.test.ts:1:8075
+✖ a bot message that comes due while a turn starts goes out when it cannot start (230.184958ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+  + []
+  - [
+  -   'from a bot'
+  - ]
+  
+      at TestContext.<anonymous> (<tmp>/boxy-q-before/packages/host/test/queue-starting-turn.test.ts:340:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [],
+    expected: [ 'from a bot' ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at test/queue-starting-turn.test.ts:1:8473
+✖ a choice to interrupt ends with the start it was made for when that fails (699.072834ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+    {
+  +   left: [],
+  +   started: [
+  -   left: [
+  -     'failing',
+        'chosen'
+      ],
+  -   started: []
+    }
+  
+      at TestContext.<anonymous> (<tmp>/boxy-q-before/packages/host/test/queue-starting-turn.test.ts:369:12)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: { started: [ 'chosen' ], left: [] },
+    expected: { started: [], left: [ 'failing', 'chosen' ] },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at test/queue-starting-turn.test.ts:1:8473
+✖ a choice to steer ends with the start it was made for when that fails (573.47525ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+    {
+  +   left: [],
+  +   started: [
+  -   left: [
+  -     'failing',
+        'chosen'
+      ],
+  -   started: []
+    }
+  
+      at TestContext.<anonymous> (<tmp>/boxy-q-before/packages/host/test/queue-starting-turn.test.ts:369:12)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: { started: [ 'chosen' ], left: [] },
+    expected: { started: [], left: [ 'failing', 'chosen' ] },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+exit code: 1

@@ -1,0 +1,18 @@
+Temporary, in this throwaway copy only: 1.5 s delay before the turn starts; saving a queued message containing "[unsaved]" throws "disk full".
+Copy: main d83890a6b, no fix
+model true
+set-up message true true
+commits before: "Initial commit"
+clicked Agent commit 48 ms after Enter {"x":1100,"y":647,"disabled":false}
+recorded commit 60 frames
+conversation: "Chat\nResponse complete.\nwrite a hello file\nWorked for 1s\n\nCreated \nhello.txt.\n\njust now\nwhat does it say?\n\nIt says hello.\n\njust now\nJump to latest\n1 file changed\nTab\nFake main\nLocal\nApproval policy\nAuto\nNetwork for commands\nAllowed\n\ndemo\nBranches\nmain\n(Local)"
+commits after: "Initial commit"
+git status: "A  hello.txt"
+app log errors: ["Couldn't send a message: Error: The agent is still working."]
+model true
+setting "queue"
+composer text after the failed save: ""
+screen: null
+recorded save 106 frames
+conversation: "Chat\nResponse complete.\nwrite a hello file\nWorked for 1s\n\nCreated \nhello.txt.\n\njust now\nwhat does it say?\n\nIt says hello.\n\njust now\ntell me something long\n\nThis answer streams slowly, so there is time to queue another message before it ends.\n\njust now\nremember this one [unsaved]\n\nAnswer to the queued message.\n\njust now\nJump to latest\n1 file changed\nTab\nFake main\nLocal\nApproval policy\nAuto\nNetwork for commands\nAllowed\n\ndemo\nBranches\nmain\n(Local)"
+app log errors: ["Couldn't send a message: Error: The agent is still working.","Couldn't save the message queue: Error: disk full"]
