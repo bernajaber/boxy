@@ -528,15 +528,18 @@ test('cloud-only claim clears local-only worktreeId, blocks active remote lease,
     attachments: [],
   });
 
-  // With no model set up, a turn ends as soon as it starts.
-  const idle = async () => {
+  // Neither host is set up to run cloud threads, so the turn can't start: its message is kept, and the thread is free.
+  const kept = async ({context}: typeof cloud, text: string) => {
     while (
-      cloud.context.queue.list(thread.id).length > 0 ||
-      desktop.context.queue.list(thread.id).length > 0 ||
-      (await store.runs.inbox(thread.id)).length > 0 ||
+      context.isStartingTurn(thread.id) ||
       (await store.runs.run(thread.id))?.state !== 'idle'
     )
       await new Promise(resolve => setTimeout(resolve, 5));
+
+    assert.deepEqual(
+      context.queue.list(thread.id).map(m => m.text),
+      [text],
+    );
   };
 
   let [waiting] = await store.runs.inbox(thread.id);
@@ -560,7 +563,7 @@ test('cloud-only claim clears local-only worktreeId, blocks active remote lease,
   const promoted = cloud.context.store.thread(thread.id)!;
   assert.equal(promoted.placement, 'cloud');
   assert.equal(promoted.worktreeId, null);
-  await idle();
+  await kept(cloud, 'hello from web');
   await cloud.context.store.saveThread(thread.id, {history: [], events: []});
 
   // 4. Desktop reloads from storage: without reclaiming, desktop cannot write; messaging reclaims ownership cleanly.
@@ -577,7 +580,7 @@ test('cloud-only claim clears local-only worktreeId, blocks active remote lease,
     attachments: [],
   });
 
-  await idle();
+  await kept(desktop, 'hello back from desktop');
   await desktop.context.store.saveThread(thread.id, {history: [], events: []});
 
   cloud.dispose();

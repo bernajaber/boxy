@@ -841,6 +841,9 @@ export function threadHandlers(
           delivery = ctx.queue.sendNow(threadId, id);
         }
 
+        if (!(await ctx.queue.accepted(threadId, id)))
+          throw new Error("Couldn't save the message, so it wasn't sent.");
+
         ctx.trackMessageSent?.(threadId, {
           delivery,
           intent,
