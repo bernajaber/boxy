@@ -15,6 +15,12 @@
 - Write `Problem` and `Solution` in plain English (no walls of file paths, endpoints, or symbol names); put low-level implementation and test-matrix notes inside a collapsed `<details>` block.
 - Always include **before and after** evidence: screenshots from a live dev Electron app for UI or user-journey changes, or before/after benchmarks for performance changes.
 
+## Board cards
+
+- **Tests:** run `pnpm test --filter=@n8n-werk/<name>` for each package you touched, then `pnpm typecheck` and `pnpm lint`.
+- **Done:** a failing test reproduced the bug first, that test now passes, and visible changes were driven with the `verify-werk` skill.
+- **Stop and report** if the bug cannot be reproduced, or if the fix needs files outside the brief.
+
 <!-- BEGIN:turborepo-agent-rules -->
 
 # This is NOT the Turborepo you know
