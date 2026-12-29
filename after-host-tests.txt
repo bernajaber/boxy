@@ -1,0 +1,20 @@
+$ node --import tsx --import ./raw-loader.mjs --test test/rewind-starting-turn.test.ts   (3ee3f4ad0 + fix.patch)
+✔ an edit sent while a turn starts is refused and changes nothing (393.692291ms)
+✔ a turn that begins starting while the edit claims the thread refuses the edit (301.783334ms)
+✔ a turn already running once the edit has claimed the thread keeps the queue (324.294292ms)
+✔ a message sent before the cut is refused and the edit goes ahead (371.174208ms)
+✔ a message sent while the cut is saved is refused and the edit goes ahead (357.036125ms)
+✔ a message queued while the cut is saved waits for the edit (397.971333ms)
+✔ an edit held back by a git change goes ahead of what was queued meanwhile (390.00875ms)
+✔ a message queued during an edit that fails still goes out (281.033834ms)
+✔ a stop pressed while the cut is saved leaves the edit and a working thread (382.710708ms)
+✔ an edit that fails to save its cut leaves the thread able to start turns (306.076583ms)
+✔ an edit in an idle thread replaces the message and what came after it (330.897416ms)
+ℹ tests 11
+ℹ suites 0
+ℹ pass 11
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5276.087666

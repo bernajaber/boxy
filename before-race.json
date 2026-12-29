@@ -1,0 +1,544 @@
+{
+  "label": "before",
+  "attempts": 25,
+  "valid": 25,
+  "lostConversation": 15,
+  "lostEdit": 15,
+  "outcomes": {
+    "conversation and edit lost": 15,
+    "conversation kept": 10
+  },
+  "results": [
+    {
+      "n": 0,
+      "delayMs": 0,
+      "threadId": "e97517e4-d30d-424a-9e9a-eca998e9cba8",
+      "before": [
+        "Remember the code BLUE-42",
+        "And the second message"
+      ],
+      "queueBefore": [],
+      "after": [
+        "Third message"
+      ],
+      "errorsShown": [
+        "The agent is still working."
+      ],
+      "composer": "",
+      "queueAfter": [],
+      "editBoxStillOpen": false,
+      "outcome": "conversation and edit lost",
+      "lost": true
+    },
+    {
+      "n": 1,
+      "delayMs": 5,
+      "threadId": "1cc9cb0b-c8e7-4dbb-9476-20e891d76b5f",
+      "before": [
+        "Remember the code BLUE-42",
+        "And the second message"
+      ],
+      "queueBefore": [],
+      "after": [
+        "Third message"
+      ],
+      "errorsShown": [
+        "The agent is still working."
+      ],
+      "composer": "",
+      "queueAfter": [],
+      "editBoxStillOpen": false,
+      "outcome": "conversation and edit lost",
+      "lost": true
+    },
+    {
+      "n": 2,
+      "delayMs": 10,
+      "threadId": "73906ed0-1f64-4173-be7c-3fa2a2ca4425",
+      "before": [
+        "Remember the code BLUE-42",
+        "And the second message"
+      ],
+      "queueBefore": [],
+      "after": [
+        "Third message"
+      ],
+      "errorsShown": [
+        "The agent is still working."
+      ],
+      "composer": "",
+      "queueAfter": [],
+      "editBoxStillOpen": false,
+      "outcome": "conversation and edit lost",
+      "lost": true
+    },
+    {
+      "n": 3,
+      "delayMs": 20,
+      "threadId": "5667b541-9bfc-47fe-8db6-8d20192b02f7",
+      "before": [
+        "Remember the code BLUE-42",
+        "And the second message"
+      ],
+      "queueBefore": [],
+      "after": [
+        "Remember the code BLUE-42",
+        "And the second message",
+        "Third message"
+      ],
+      "errorsShown": [],
+      "composer": "",
+      "queueAfter": [],
+      "editBoxStillOpen": true,
+      "outcome": "conversation kept",
+      "lost": false
+    },
+    {
+      "n": 4,
+      "delayMs": 30,
+      "threadId": "f2b0e2db-9c95-470b-9415-a6c832427621",
+      "before": [
+        "Remember the code BLUE-42",
+        "And the second message"
+      ],
+      "queueBefore": [],
+      "after": [
+        "Remember the code BLUE-42",
+        "And the second message",
+        "Third message"
+      ],
+      "errorsShown": [
+        "Wait for the agent to finish before editing."
+      ],
+      "composer": "",
+      "queueAfter": [],
+      "editBoxStillOpen": false,
+      "outcome": "conversation kept",
+      "lost": false
+    },
+    {
+      "n": 5,
+      "delayMs": 0,
+      "threadId": "adca6a9f-542a-4524-a587-73d514961abc",
+      "before": [
+        "Remember the code BLUE-42",
+        "And the second message"
+      ],
+      "queueBefore": [],
+      "after": [
+        "Third message"
+      ],
+      "errorsShown": [
+        "The agent is still working."
+      ],
+      "composer": "",
+      "queueAfter": [],
+      "editBoxStillOpen": false,
+      "outcome": "conversation and edit lost",
+      "lost": true
+    },
+    {
+      "n": 6,
+      "delayMs": 5,
+      "threadId": "20c0e4e8-0f7a-4829-abd4-fced6b286373",
+      "before": [
+        "Remember the code BLUE-42",
+        "And the second message"
+      ],
+      "queueBefore": [],
+      "after": [
+        "Third message"
+      ],
+      "errorsShown": [
+        "The agent is still working."
+      ],
+      "composer": "",
+      "queueAfter": [],
+      "editBoxStillOpen": false,
+      "outcome": "conversation and edit lost",
+      "lost": true
+    },
+    {
+      "n": 7,
+      "delayMs": 10,
+      "threadId": "15dbabda-90bd-47e3-88c9-b2645a04a7df",
+      "before": [
+        "Remember the code BLUE-42",
+        "And the second message"
+      ],
+      "queueBefore": [],
+      "after": [
+        "Third message"
+      ],
+      "errorsShown": [
+        "The agent is still working."
+      ],
+      "composer": "",
+      "queueAfter": [],
+      "editBoxStillOpen": false,
+      "outcome": "conversation and edit lost",
+      "lost": true
+    },
+    {
+      "n": 8,
+      "delayMs": 20,
+      "threadId": "d9ec0a82-83a9-4f9e-bfbc-6021fc0e0064",
+      "before": [
+        "Remember the code BLUE-42",
+        "And the second message"
+      ],
+      "queueBefore": [],
+      "after": [
+        "Remember the code BLUE-42",
+        "And the second message",
+        "Third message"
+      ],
+      "errorsShown": [
+        "Wait for the agent to finish before editing."
+      ],
+      "composer": "",
+      "queueAfter": [],
+      "editBoxStillOpen": false,
+      "outcome": "conversation kept",
+      "lost": false
+    },
+    {
+      "n": 9,
+      "delayMs": 30,
+      "threadId": "d5dd7c9d-15ed-4733-9736-23bb83828daf",
+      "before": [
+        "Remember the code BLUE-42",
+        "And the second message"
+      ],
+      "queueBefore": [],
+      "after": [
+        "Remember the code BLUE-42",
+        "And the second message",
+        "Third message"
+      ],
+      "errorsShown": [],
+      "composer": "",
+      "queueAfter": [],
+      "editBoxStillOpen": true,
+      "outcome": "conversation kept",
+      "lost": false
+    },
+    {
+      "n": 10,
+      "delayMs": 0,
+      "threadId": "ffcc54c0-c2f5-437b-9e49-bb01a225d038",
+      "before": [
+        "Remember the code BLUE-42",
+        "And the second message"
+      ],
+      "queueBefore": [],
+      "after": [
+        "Third message"
+      ],
+      "errorsShown": [
+        "The agent is still working."
+      ],
+      "composer": "",
+      "queueAfter": [],
+      "editBoxStillOpen": false,
+      "outcome": "conversation and edit lost",
+      "lost": true
+    },
+    {
+      "n": 11,
+      "delayMs": 5,
+      "threadId": "372309a5-9b35-4037-9a3e-03824bd7803d",
+      "before": [
+        "Remember the code BLUE-42",
+        "And the second message"
+      ],
+      "queueBefore": [],
+      "after": [
+        "Third message"
+      ],
+      "errorsShown": [
+        "The agent is still working."
+      ],
+      "composer": "",
+      "queueAfter": [],
+      "editBoxStillOpen": false,
+      "outcome": "conversation and edit lost",
+      "lost": true
+    },
+    {
+      "n": 12,
+      "delayMs": 10,
+      "threadId": "c5ef08b4-55af-427d-856a-e9abc1692588",
+      "before": [
+        "Remember the code BLUE-42",
+        "And the second message"
+      ],
+      "queueBefore": [],
+      "after": [
+        "Third message"
+      ],
+      "errorsShown": [
+        "The agent is still working."
+      ],
+      "composer": "",
+      "queueAfter": [],
+      "editBoxStillOpen": false,
+      "outcome": "conversation and edit lost",
+      "lost": true
+    },
+    {
+      "n": 13,
+      "delayMs": 20,
+      "threadId": "c922104b-b71f-44c6-aeb4-7b3a4c668613",
+      "before": [
+        "Remember the code BLUE-42",
+        "And the second message"
+      ],
+      "queueBefore": [],
+      "after": [
+        "Remember the code BLUE-42",
+        "And the second message",
+        "Third message"
+      ],
+      "errorsShown": [],
+      "composer": "",
+      "queueAfter": [],
+      "editBoxStillOpen": true,
+      "outcome": "conversation kept",
+      "lost": false
+    },
+    {
+      "n": 14,
+      "delayMs": 30,
+      "threadId": "05cf0e7d-f0e6-49d7-8881-f34701e956dc",
+      "before": [
+        "Remember the code BLUE-42",
+        "And the second message"
+      ],
+      "queueBefore": [],
+      "after": [
+        "Remember the code BLUE-42",
+        "And the second message",
+        "Third message"
+      ],
+      "errorsShown": [
+        "Wait for the agent to finish before editing."
+      ],
+      "composer": "",
+      "queueAfter": [],
+      "editBoxStillOpen": false,
+      "outcome": "conversation kept",
+      "lost": false
+    },
+    {
+      "n": 15,
+      "delayMs": 0,
+      "threadId": "986772b5-961b-415e-bca7-1d5b32747e5b",
+      "before": [
+        "Remember the code BLUE-42",
+        "And the second message"
+      ],
+      "queueBefore": [],
+      "after": [
+        "Third message"
+      ],
+      "errorsShown": [
+        "The agent is still working."
+      ],
+      "composer": "",
+      "queueAfter": [],
+      "editBoxStillOpen": false,
+      "outcome": "conversation and edit lost",
+      "lost": true
+    },
+    {
+      "n": 16,
+      "delayMs": 5,
+      "threadId": "1b4c5e8e-ca0f-4126-9879-638d9a37c017",
+      "before": [
+        "Remember the code BLUE-42",
+        "And the second message"
+      ],
+      "queueBefore": [],
+      "after": [
+        "Third message"
+      ],
+      "errorsShown": [
+        "The agent is still working."
+      ],
+      "composer": "",
+      "queueAfter": [],
+      "editBoxStillOpen": false,
+      "outcome": "conversation and edit lost",
+      "lost": true
+    },
+    {
+      "n": 17,
+      "delayMs": 10,
+      "threadId": "64df37b9-f29b-4925-be97-b00f84fafa3b",
+      "before": [
+        "Remember the code BLUE-42",
+        "And the second message"
+      ],
+      "queueBefore": [],
+      "after": [
+        "Third message"
+      ],
+      "errorsShown": [
+        "The agent is still working."
+      ],
+      "composer": "",
+      "queueAfter": [],
+      "editBoxStillOpen": false,
+      "outcome": "conversation and edit lost",
+      "lost": true
+    },
+    {
+      "n": 18,
+      "delayMs": 20,
+      "threadId": "a35b15b6-e296-4c64-b165-c5817464edaa",
+      "before": [
+        "Remember the code BLUE-42",
+        "And the second message"
+      ],
+      "queueBefore": [],
+      "after": [
+        "Remember the code BLUE-42",
+        "And the second message",
+        "Third message"
+      ],
+      "errorsShown": [],
+      "composer": "",
+      "queueAfter": [],
+      "editBoxStillOpen": true,
+      "outcome": "conversation kept",
+      "lost": false
+    },
+    {
+      "n": 19,
+      "delayMs": 30,
+      "threadId": "47720630-1e1e-487b-bfed-f377a54d6157",
+      "before": [
+        "Remember the code BLUE-42",
+        "And the second message"
+      ],
+      "queueBefore": [],
+      "after": [
+        "Remember the code BLUE-42",
+        "And the second message",
+        "Third message"
+      ],
+      "errorsShown": [],
+      "composer": "",
+      "queueAfter": [],
+      "editBoxStillOpen": true,
+      "outcome": "conversation kept",
+      "lost": false
+    },
+    {
+      "n": 20,
+      "delayMs": 0,
+      "threadId": "6ad553a9-0646-4393-af15-dc184b7c441b",
+      "before": [
+        "Remember the code BLUE-42",
+        "And the second message"
+      ],
+      "queueBefore": [],
+      "after": [
+        "Third message"
+      ],
+      "errorsShown": [
+        "The agent is still working."
+      ],
+      "composer": "",
+      "queueAfter": [],
+      "editBoxStillOpen": false,
+      "outcome": "conversation and edit lost",
+      "lost": true
+    },
+    {
+      "n": 21,
+      "delayMs": 5,
+      "threadId": "427c2ccb-02bd-447f-ad14-11d22981cd30",
+      "before": [
+        "Remember the code BLUE-42",
+        "And the second message"
+      ],
+      "queueBefore": [],
+      "after": [
+        "Third message"
+      ],
+      "errorsShown": [
+        "The agent is still working."
+      ],
+      "composer": "",
+      "queueAfter": [],
+      "editBoxStillOpen": false,
+      "outcome": "conversation and edit lost",
+      "lost": true
+    },
+    {
+      "n": 22,
+      "delayMs": 10,
+      "threadId": "cf1f9ae2-a5a7-4f64-9c80-c5136b4c51da",
+      "before": [
+        "Remember the code BLUE-42",
+        "And the second message"
+      ],
+      "queueBefore": [],
+      "after": [
+        "Third message"
+      ],
+      "errorsShown": [
+        "The agent is still working."
+      ],
+      "composer": "",
+      "queueAfter": [],
+      "editBoxStillOpen": false,
+      "outcome": "conversation and edit lost",
+      "lost": true
+    },
+    {
+      "n": 23,
+      "delayMs": 20,
+      "threadId": "05d73312-ae5d-4579-9283-20ddb9b0e561",
+      "before": [
+        "Remember the code BLUE-42",
+        "And the second message"
+      ],
+      "queueBefore": [],
+      "after": [
+        "Remember the code BLUE-42",
+        "And the second message",
+        "Third message"
+      ],
+      "errorsShown": [],
+      "composer": "",
+      "queueAfter": [],
+      "editBoxStillOpen": true,
+      "outcome": "conversation kept",
+      "lost": false
+    },
+    {
+      "n": 24,
+      "delayMs": 30,
+      "threadId": "d02b4925-c0df-4d70-a3a9-d264f3bd3d2f",
+      "before": [
+        "Remember the code BLUE-42",
+        "And the second message"
+      ],
+      "queueBefore": [],
+      "after": [
+        "Remember the code BLUE-42",
+        "And the second message",
+        "Third message"
+      ],
+      "errorsShown": [],
+      "composer": "",
+      "queueAfter": [],
+      "editBoxStillOpen": true,
+      "outcome": "conversation kept",
+      "lost": false
+    }
+  ]
+}

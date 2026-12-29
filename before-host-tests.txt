@@ -1,0 +1,251 @@
+$ node --import tsx --import ./raw-loader.mjs --test test/rewind-starting-turn.test.ts   (3ee3f4ad0, without fix.patch)
+✖ an edit sent while a turn starts is refused and changes nothing (379.372542ms)
+✖ a turn that begins starting while the edit claims the thread refuses the edit (321.485792ms)
+✖ a turn already running once the edit has claimed the thread keeps the queue (223.625ms)
+✖ a message sent before the cut is refused and the edit goes ahead (237.371458ms)
+✖ a message sent while the cut is saved is refused and the edit goes ahead (283.85875ms)
+✖ a message queued while the cut is saved waits for the edit (236.539042ms)
+✖ an edit held back by a git change goes ahead of what was queued meanwhile (184.263083ms)
+✖ a message queued during an edit that fails still goes out (170.839875ms)
+Couldn't send a message: Error: ENOENT: no such file or directory, lstat '<tmp>/boxy-real-host-SXERHj/project'
+    at realpathSync (node:fs:3455:29)
+    at <anonymous> (<repo>/packages/sandbox/src/local-sandbox.ts:777:25)
+    at Array.map (<anonymous>)
+    at checkMounts (<repo>/packages/sandbox/src/local-sandbox.ts:771:17)
+    at new LocalSandbox (<repo>/packages/sandbox/src/local-sandbox.ts:94:19)
+    at Object.sandboxes (<repo>/packages/sandbox/src/factory.ts:36:5)
+    at <anonymous> (<repo>/packages/host/src/app-context.ts:1964:18)
+    at localSandbox (<repo>/packages/host/src/runtime.ts:235:19)
+    at resolveRuntime (<repo>/packages/host/src/runtime.ts:79:15)
+    at AppContext.runtime (<repo>/packages/host/src/app-context.ts:1959:21) {
+  errno: -2,
+  code: 'ENOENT',
+  syscall: 'lstat',
+  path: '<tmp>/boxy-real-host-SXERHj/project'
+}
+✔ a stop pressed while the cut is saved leaves the edit and a working thread (297.102542ms)
+✔ an edit that fails to save its cut leaves the thread able to start turns (221.878ms)
+✔ an edit in an idle thread replaces the message and what came after it (241.762875ms)
+ℹ tests 11
+ℹ suites 0
+ℹ pass 3
+ℹ fail 8
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3610.839334
+
+✖ failing tests:
+
+test at test/rewind-starting-turn.test.ts:1:2316
+✖ an edit sent while a turn starts is refused and changes nothing (379.372542ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+  + []
+  - [
+  -   'later'
+  - ]
+  
+      at TestContext.<anonymous> (<repo>/packages/host/test/rewind-starting-turn.test.ts:152:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [],
+    expected: [ 'later' ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at test/rewind-starting-turn.test.ts:1:2832
+✖ a turn that begins starting while the edit claims the thread refuses the edit (321.485792ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+  + []
+  - [
+  -   'later'
+  - ]
+  
+      at TestContext.<anonymous> (<repo>/packages/host/test/rewind-starting-turn.test.ts:176:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [],
+    expected: [ 'later' ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at test/rewind-starting-turn.test.ts:1:3430
+✖ a turn already running once the edit has claimed the thread keeps the queue (223.625ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+  + []
+  - [
+  -   'later'
+  - ]
+  
+      at TestContext.<anonymous> (<repo>/packages/host/test/rewind-starting-turn.test.ts:198:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [],
+    expected: [ 'later' ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at test/rewind-starting-turn.test.ts:1:4038
+✖ a message sent before the cut is refused and the edit goes ahead (237.371458ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + Error: Wait for the agent to finish before editing.
+  +     at ThreadRegistry.rewind (<repo>/packages/host/src/threads/thread-registry.ts:1246:13)
+  +     at async rewindThread (<repo>/packages/host/src/handlers/thread-handlers.ts:462:29)
+  +     at async Dispatcher.call (<repo>/packages/host/src/dispatcher.ts:67:14)
+  +     at async Object.invoke (<repo>/packages/host/src/memory/memory-transport.ts:57:22)
+  +     at async Promise.all (index 0)
+  +     at async TestContext.<anonymous> (<repo>/packages/host/test/rewind-starting-turn.test.ts:224:37)
+  +     at async Test.run (node:internal/test_runner/test:1409:7)
+  +     at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+  - undefined
+  
+      at TestContext.<anonymous> (<repo>/packages/host/test/rewind-starting-turn.test.ts:231:12)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: Error: Wait for the agent to finish before editing.
+        at ThreadRegistry.rewind (<repo>/packages/host/src/threads/thread-registry.ts:1246:13)
+        at async rewindThread (<repo>/packages/host/src/handlers/thread-handlers.ts:462:29)
+        at async Dispatcher.call (<repo>/packages/host/src/dispatcher.ts:67:14)
+        at async Object.invoke (<repo>/packages/host/src/memory/memory-transport.ts:57:22)
+        at async Promise.all (index 0)
+        at async TestContext.<anonymous> (<repo>/packages/host/test/rewind-starting-turn.test.ts:224:37)
+        at async Test.run (node:internal/test_runner/test:1409:7)
+        at async Test.processPendingSubtests (node:internal/test_runner/test:974:7),
+    expected: undefined,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test/rewind-starting-turn.test.ts:1:4038
+✖ a message sent while the cut is saved is refused and the edit goes ahead (283.85875ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + Error: The agent is still working.
+  +     at AppContext.run (<repo>/packages/host/src/app-context.ts:1776:13)
+  +     at async AppContext.startTurn (<repo>/packages/host/src/app-context.ts:1646:5)
+  +     at async rewindThread (<repo>/packages/host/src/handlers/thread-handlers.ts:489:12)
+  +     at async Dispatcher.call (<repo>/packages/host/src/dispatcher.ts:67:14)
+  +     at async Object.invoke (<repo>/packages/host/src/memory/memory-transport.ts:57:22)
+  +     at async Promise.all (index 0)
+  +     at async TestContext.<anonymous> (<repo>/packages/host/test/rewind-starting-turn.test.ts:224:37)
+  +     at async Test.run (node:internal/test_runner/test:1409:7)
+  +     at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+  - undefined
+  
+      at TestContext.<anonymous> (<repo>/packages/host/test/rewind-starting-turn.test.ts:231:12)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: Error: The agent is still working.
+        at AppContext.run (<repo>/packages/host/src/app-context.ts:1776:13)
+        at async AppContext.startTurn (<repo>/packages/host/src/app-context.ts:1646:5)
+        at async rewindThread (<repo>/packages/host/src/handlers/thread-handlers.ts:489:12)
+        at async Dispatcher.call (<repo>/packages/host/src/dispatcher.ts:67:14)
+        at async Object.invoke (<repo>/packages/host/src/memory/memory-transport.ts:57:22)
+        at async Promise.all (index 0)
+        at async TestContext.<anonymous> (<repo>/packages/host/test/rewind-starting-turn.test.ts:224:37)
+        at async Test.run (node:internal/test_runner/test:1409:7)
+        at async Test.processPendingSubtests (node:internal/test_runner/test:974:7),
+    expected: undefined,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test/rewind-starting-turn.test.ts:1:4721
+✖ a message queued while the cut is saved waits for the edit (236.539042ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + Error: The agent is still working.
+  +     at AppContext.run (<repo>/packages/host/src/app-context.ts:1776:13)
+  +     at async AppContext.startTurn (<repo>/packages/host/src/app-context.ts:1646:5)
+  +     at async rewindThread (<repo>/packages/host/src/handlers/thread-handlers.ts:489:12)
+  +     at async Dispatcher.call (<repo>/packages/host/src/dispatcher.ts:67:14)
+  +     at async Object.invoke (<repo>/packages/host/src/memory/memory-transport.ts:57:22)
+  +     at async TestContext.<anonymous> (<repo>/packages/host/test/rewind-starting-turn.test.ts:248:16)
+  +     at async Test.run (node:internal/test_runner/test:1409:7)
+  +     at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+  - undefined
+  
+      at TestContext.<anonymous> (<repo>/packages/host/test/rewind-starting-turn.test.ts:248:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: Error: The agent is still working.
+        at AppContext.run (<repo>/packages/host/src/app-context.ts:1776:13)
+        at async AppContext.startTurn (<repo>/packages/host/src/app-context.ts:1646:5)
+        at async rewindThread (<repo>/packages/host/src/handlers/thread-handlers.ts:489:12)
+        at async Dispatcher.call (<repo>/packages/host/src/dispatcher.ts:67:14)
+        at async Object.invoke (<repo>/packages/host/src/memory/memory-transport.ts:57:22)
+        at async TestContext.<anonymous> (<repo>/packages/host/test/rewind-starting-turn.test.ts:248:16)
+        at async Test.run (node:internal/test_runner/test:1409:7)
+        at async Test.processPendingSubtests (node:internal/test_runner/test:974:7),
+    expected: undefined,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test/rewind-starting-turn.test.ts:1:5238
+✖ an edit held back by a git change goes ahead of what was queued meanwhile (184.263083ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+    [
+  +   'third',
+      'edited',
+  -   'third'
+    ]
+  
+      at TestContext.<anonymous> (<repo>/packages/host/test/rewind-starting-turn.test.ts:266:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [ 'third', 'edited' ],
+    expected: [ 'edited', 'third' ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at test/rewind-starting-turn.test.ts:1:5828
+✖ a message queued during an edit that fails still goes out (170.839875ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+  + []
+  - [
+  -   'third'
+  - ]
+  
+      at TestContext.<anonymous> (<repo>/packages/host/test/rewind-starting-turn.test.ts:283:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [],
+    expected: [ 'third' ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }

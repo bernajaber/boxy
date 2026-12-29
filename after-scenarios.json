@@ -1,0 +1,221 @@
+[
+  {
+    "name": "race",
+    "setupRetries": 0,
+    "before": [
+      "Remember the code BLUE-42",
+      "And the second message"
+    ],
+    "after": [
+      "Remember the code BLUE-42",
+      "And the second message",
+      "Third message"
+    ],
+    "queueAfter": [],
+    "errorsShown": [
+      "Wait for the agent to finish before editing."
+    ],
+    "composer": "",
+    "pageWasReloaded": true,
+    "savedAfterReload": [
+      "Remember the code BLUE-42",
+      "And the second message",
+      "Third message"
+    ],
+    "shownAfterReload": [
+      true,
+      true,
+      true
+    ]
+  },
+  {
+    "name": "save-first",
+    "setupRetries": 0,
+    "before": [
+      "Remember the code BLUE-42",
+      "And the second message"
+    ],
+    "after": [
+      "Edited first message"
+    ],
+    "queueAfter": [],
+    "errorsShown": [
+      "The agent is still working."
+    ],
+    "composer": "Third message\nThird message"
+  },
+  {
+    "name": "idle",
+    "setupRetries": 0,
+    "before": [
+      "Remember the code BLUE-42",
+      "And the second message"
+    ],
+    "after": [
+      "Edited first message"
+    ],
+    "queueAfter": [],
+    "errorsShown": [],
+    "composer": ""
+  },
+  {
+    "name": "save-first-repeat-1",
+    "setupRetries": 0,
+    "before": [
+      "Remember the code BLUE-42",
+      "And the second message"
+    ],
+    "after": [
+      "Edited first message"
+    ],
+    "queueAfter": [],
+    "errorsShown": [
+      "The agent is still working."
+    ],
+    "composer": "Third message\nThird message"
+  },
+  {
+    "name": "save-first-repeat-2",
+    "setupRetries": 0,
+    "before": [
+      "Remember the code BLUE-42",
+      "And the second message"
+    ],
+    "after": [
+      "Edited first message"
+    ],
+    "queueAfter": [],
+    "errorsShown": [
+      "The agent is still working."
+    ],
+    "composer": "Third message\nThird message"
+  },
+  {
+    "name": "save-first-repeat-3",
+    "setupRetries": 0,
+    "before": [
+      "Remember the code BLUE-42",
+      "And the second message"
+    ],
+    "after": [
+      "Edited first message"
+    ],
+    "queueAfter": [],
+    "errorsShown": [
+      "The agent is still working."
+    ],
+    "composer": "Third message\nThird message"
+  },
+  {
+    "name": "save-first-repeat-4",
+    "setupRetries": 0,
+    "before": [
+      "Remember the code BLUE-42",
+      "And the second message"
+    ],
+    "after": [
+      "Edited first message"
+    ],
+    "queueAfter": [],
+    "errorsShown": [
+      "The agent is still working."
+    ],
+    "composer": "Third message\nThird message"
+  },
+  {
+    "name": "save-first-repeat-5",
+    "setupRetries": 0,
+    "before": [
+      "Remember the code BLUE-42",
+      "And the second message"
+    ],
+    "after": [
+      "Edited first message"
+    ],
+    "queueAfter": [],
+    "errorsShown": [
+      "The agent is still working."
+    ],
+    "composer": "Third message\nThird message"
+  },
+  {
+    "name": "save-first-repeat-6",
+    "setupRetries": 0,
+    "before": [
+      "Remember the code BLUE-42",
+      "And the second message"
+    ],
+    "after": [
+      "Edited first message"
+    ],
+    "queueAfter": [],
+    "errorsShown": [
+      "The agent is still working."
+    ],
+    "composer": "Third message\nThird message"
+  },
+  {
+    "name": "save-first-repeat-7",
+    "setupRetries": 0,
+    "before": [
+      "Remember the code BLUE-42",
+      "And the second message"
+    ],
+    "after": [
+      "Edited first message"
+    ],
+    "queueAfter": [],
+    "errorsShown": [
+      "The agent is still working."
+    ],
+    "composer": "Third message\nThird message"
+  },
+  {
+    "name": "save-first-repeat-8",
+    "setupRetries": 0,
+    "before": [
+      "Remember the code BLUE-42",
+      "And the second message"
+    ],
+    "after": [
+      "Edited first message"
+    ],
+    "queueAfter": [],
+    "errorsShown": [
+      "The agent is still working."
+    ],
+    "composer": "Third message\nThird message"
+  },
+  {
+    "name": "save-first-repeat-9",
+    "setupRetries": 0,
+    "before": [
+      "Remember the code BLUE-42",
+      "And the second message"
+    ],
+    "after": [
+      "Edited first message"
+    ],
+    "queueAfter": [],
+    "errorsShown": [
+      "The agent is still working."
+    ],
+    "composer": "Third message\nThird message"
+  },
+  {
+    "name": "save-first-repeat-10",
+    "setupRetries": 0,
+    "before": [
+      "Remember the code BLUE-42",
+      "And the second message"
+    ],
+    "after": [
+      "Edited first message"
+    ],
+    "queueAfter": [],
+    "errorsShown": [
+      "The agent is still working."
+    ],
+    "composer": "Third message\nThird message"
+  }
+]

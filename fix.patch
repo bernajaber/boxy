@@ -1,0 +1,313 @@
+diff --git a/packages/host/src/app-context.ts b/packages/host/src/app-context.ts
+index 1a75aae27..024837ce9 100644
+--- a/packages/host/src/app-context.ts
++++ b/packages/host/src/app-context.ts
+@@ -296,6 +296,8 @@ export class AppContext {
+   readonly botNotices: BotNotices;
+   /** Threads currently in `startTurn` async pre-flight, guarded synchronously against concurrent starts. */
+   private readonly startingTurns = new Map<string, Promise<void>>();
++  /** Threads an edit holds, whose queues wait for it. */
++  private readonly editing = new Set<string>();
+   /** Threads that got something while a turn was starting in them. */
+   private readonly againAfter = new Set<string>();
+   /** Monotonic token for active turn cleanup. */
+@@ -1391,7 +1393,8 @@ export class AppContext {
+     const waitingFrom = new Map<string, string>();
+     this.queue = new MessageQueue({
+       running: threadId => this.threads.busy(threadId),
+-      held: threadId => this.gitQueue.holds(threadId),
++      held: threadId =>
++        this.editing.has(threadId) || this.gitQueue.holds(threadId),
+       botHeld: threadId =>
+         this.store.thread(threadId)?.board?.botReview?.phase === 'waiting',
+       contextFull: threadId =>
+@@ -1643,11 +1646,7 @@ export class AppContext {
+     message: OutgoingMessage,
+     canStart?: () => boolean,
+   ): Promise<void> {
+-    await this.run(
+-      threadId,
+-      messageItem(plain({...message, id: message.id ?? randomUUID()})),
+-      canStart,
+-    );
++    await this.run(threadId, outgoingItem(message), canStart);
+   }
+ 
+   /** Gives an answer or a stop to the turn it's for, wherever that runs. */
+@@ -1775,6 +1774,37 @@ export class AppContext {
+     if (this.startingTurns.has(threadId) || this.threads.running(threadId))
+       throw new Error('The agent is still working.');
+ 
++    await this.whileStarting(threadId, () =>
++      this.begin(threadId, item, canStart),
++    );
++  }
++
++  /**
++   * Keeps the thread to an edit from here until the edit's own turn has started or the edit has failed. Messages sent
++   * meanwhile wait: the edit cuts the conversation, so a turn starting in between would leave neither. The caller
++   * checks that nothing runs or starts in the thread, in the same tick.
++   */
++  async holdForEdit(
++    threadId: string,
++    edit: (start: (message: OutgoingMessage) => Promise<void>) => Promise<void>,
++  ): Promise<void> {
++    this.editing.add(threadId);
++
++    try {
++      await this.whileStarting(threadId, () =>
++        edit(message => this.begin(threadId, outgoingItem(message))),
++      );
++    } finally {
++      this.editing.delete(threadId);
++      this.queue.resume(threadId);
++    }
++  }
++
++  /** Runs `work` as the one start under way in the thread. */
++  private async whileStarting(
++    threadId: string,
++    work: () => Promise<void>,
++  ): Promise<void> {
+     let started!: () => void;
+     this.startingTurns.set(
+       threadId,
+@@ -1784,54 +1814,61 @@ export class AppContext {
+     );
+ 
+     try {
+-      const waiting = await this.threads.begin(threadId, item);
+-      if (!waiting) return;
++      await work();
++    } finally {
++      this.startingTurns.delete(threadId);
++      started();
++      if (this.againAfter.delete(threadId)) this.goOn(threadId);
++    }
++  }
+ 
+-      try {
+-        const open = this.threads.openTurn(threadId);
+-        const next = waiting.find(i => !i.held && messageOf(i));
++  /** Takes the thread and drives its next turn; only within `whileStarting`. */
++  private async begin(
++    threadId: string,
++    item?: InboxItem,
++    canStart?: () => boolean,
++  ): Promise<void> {
++    const waiting = await this.threads.begin(threadId, item);
++    if (!waiting) return;
+ 
+-        if (!open && !next) {
+-          // Answers and stops for a turn that is over have nothing left to do.
+-          this.threads.takeIn(threadId, waiting);
++    try {
++      const open = this.threads.openTurn(threadId);
++      const next = waiting.find(i => !i.held && messageOf(i));
+ 
+-          return await this.threads.settle(threadId);
+-        }
++      if (!open && !next) {
++        // Answers and stops for a turn that is over have nothing left to do.
++        this.threads.takeIn(threadId, waiting);
+ 
+-        await this.ensureCatalogForModel(this.store.thread(threadId)?.modelId);
+-        const session = await this.threads.session(threadId);
+-        if (canStart && !canStart())
+-          throw new Error('This delivery is no longer ready.');
++        return await this.threads.settle(threadId);
++      }
+ 
+-        // Picking an archived thread back up brings it back.
+-        const archived = next && this.store.thread(threadId)?.archivedAt;
+-        if (archived)
+-          this.store.updateThread(threadId, {archivedAt: undefined});
+-        if (this.store.claimThreadOwnership(threadId) || archived)
+-          this.broadcastWorkspace();
++      await this.ensureCatalogForModel(this.store.thread(threadId)?.modelId);
++      const session = await this.threads.session(threadId);
++      if (canStart && !canStart())
++        throw new Error('This delivery is no longer ready.');
+ 
+-        if (open) {
+-          this.drive(threadId, () => session.resume(open.options));
++      // Picking an archived thread back up brings it back.
++      const archived = next && this.store.thread(threadId)?.archivedAt;
++      if (archived) this.store.updateThread(threadId, {archivedAt: undefined});
++      if (this.store.claimThreadOwnership(threadId) || archived)
++        this.broadcastWorkspace();
+ 
+-          return;
+-        }
++      if (open) {
++        this.drive(threadId, () => session.resume(open.options));
+ 
+-        this.threads.takeIn(threadId, waiting, next);
+-        const {firstTurn, telemetrySource, ...message} = messageOf(next!)!;
+-        this.drive(
+-          threadId,
+-          () =>
+-            session.handle({type: 'session.message', ...message}, firstTurn),
+-          telemetrySource,
+-        );
+-      } catch (err) {
+-        await this.threads.abandon(threadId, item?.messageId);
+-        throw err;
++        return;
+       }
+-    } finally {
+-      this.startingTurns.delete(threadId);
+-      started();
+-      if (this.againAfter.delete(threadId)) this.goOn(threadId);
++
++      this.threads.takeIn(threadId, waiting, next);
++      const {firstTurn, telemetrySource, ...message} = messageOf(next!)!;
++      this.drive(
++        threadId,
++        () => session.handle({type: 'session.message', ...message}, firstTurn),
++        telemetrySource,
++      );
++    } catch (err) {
++      await this.threads.abandon(threadId, item?.messageId);
++      throw err;
+     }
+   }
+ 
+@@ -2652,3 +2689,7 @@ const plain = ({
+   ...(firstTurn && {firstTurn}),
+   ...(telemetrySource && {telemetrySource}),
+ });
++
++/** The inbox item for a message, which gets an id when it has none yet. */
++const outgoingItem = (message: OutgoingMessage): InboxItem =>
++  messageItem(plain({...message, id: message.id ?? randomUUID()}));
+diff --git a/packages/host/src/handlers/thread-handlers.ts b/packages/host/src/handlers/thread-handlers.ts
+index ed34cdf6f..6b0e59341 100644
+--- a/packages/host/src/handlers/thread-handlers.ts
++++ b/packages/host/src/handlers/thread-handlers.ts
+@@ -451,48 +451,57 @@ export function threadHandlers(
+       if (!trimmed) throw new Error('Enter a message to resend.');
+       const meta = store.thread(id);
+       if (!meta) throw new Error('Thread not found.');
+-      if (ctx.threads.busy(id))
+-        throw new Error('Wait for the agent to finish before editing.');
++      const refuseWhileBusy = () => {
++        if (ctx.threads.busy(id) || ctx.isStartingTurn(id))
++          throw new Error('Wait for the agent to finish before editing.');
++      };
+ 
++      refuseWhileBusy();
+       await claim(id);
+-      btwRuns.get(id)?.abort();
+-      btwRuns.delete(id);
+-      ctx.queue.clear(id);
++      refuseWhileBusy();
+ 
+-      const {attachments} = await ctx.threads.rewind(id, turns);
++      let hasAttachments = false;
++      await ctx.holdForEdit(id, async start => {
++        btwRuns.get(id)?.abort();
++        btwRuns.delete(id);
++        ctx.queue.clear(id);
+ 
+-      const patch: Partial<
+-        Pick<ThreadMeta, 'topics' | 'topicsCheckedTurns' | 'updatedAt'>
+-      > = {updatedAt: Date.now()};
++        const {attachments} = await ctx.threads.rewind(id, turns);
++        hasAttachments = attachments.length > 0;
+ 
+-      if (meta.topics?.length) {
+-        const kept = meta.topics.filter(t => t.turnIndex < turns);
+-        patch.topics = kept.length ? kept : undefined;
+-      }
++        const patch: Partial<
++          Pick<ThreadMeta, 'topics' | 'topicsCheckedTurns' | 'updatedAt'>
++        > = {updatedAt: Date.now()};
+ 
+-      if (meta.topicsCheckedTurns !== undefined) {
+-        patch.topicsCheckedTurns = Math.min(meta.topicsCheckedTurns, turns);
+-      }
++        if (meta.topics?.length) {
++          const kept = meta.topics.filter(t => t.turnIndex < turns);
++          patch.topics = kept.length ? kept : undefined;
++        }
+ 
+-      store.updateThread(id, patch);
+-      ctx.broadcastWorkspace();
++        if (meta.topicsCheckedTurns !== undefined) {
++          patch.topicsCheckedTurns = Math.min(meta.topicsCheckedTurns, turns);
++        }
+ 
+-      // Only the user edits a message of theirs, so the text is their own.
+-      const message = {
+-        text: trimmed,
+-        attachments,
+-        edited: true as const,
+-        typed: true as const,
+-      };
++        store.updateThread(id, patch);
++        ctx.broadcastWorkspace();
++
++        // Only the user edits a message of theirs, so the text is their own.
++        const message = {
++          text: trimmed,
++          attachments,
++          edited: true as const,
++          typed: true as const,
++        };
+ 
+-      if (ctx.gitQueue.holds(id)) ctx.queue.add(id, message);
+-      else await ctx.startTurn(id, message);
++        if (ctx.gitQueue.holds(id)) ctx.queue.add(id, message, {first: true});
++        else await start(message);
++      });
+ 
+       ctx.trackMessageSent?.(id, {
+         delivery: 'edit',
+         typed: true,
+         edited: true,
+-        hasAttachments: attachments.length > 0,
++        hasAttachments,
+       });
+ 
+       if (turns > 0) void topicTracker.onMessageSent(id, trimmed);
+diff --git a/packages/host/src/threads/message-queue.ts b/packages/host/src/threads/message-queue.ts
+index 946223051..e85e4ba88 100644
+--- a/packages/host/src/threads/message-queue.ts
++++ b/packages/host/src/threads/message-queue.ts
+@@ -179,13 +179,13 @@ export class MessageQueue {
+ 
+   /**
+    * Queues a regular message, or sends it at once when the thread is idle with nothing waiting (unless `opts.hold` is
+-   * set, e.g. for automated bot messages while the thread is full). Returns the queued message's id, or null when it
+-   * went out at once.
++   * set, e.g. for automated bot messages while the thread is full). `opts.first` puts it ahead of what waits. Returns
++   * the queued message's id, or null when it went out at once.
+    */
+   add(
+     threadId: string,
+     message: OutgoingMessage,
+-    opts?: {hold?: boolean},
++    opts?: {hold?: boolean; first?: boolean},
+   ): string | null {
+     const regularWaiting = this.list(threadId).some(m => !m.botQueue);
+ 
+@@ -204,12 +204,16 @@ export class MessageQueue {
+     }
+ 
+     const id = randomUUID();
+-    this.queue(threadId).messages.push({
++    const queued = {
+       ...message,
+       id,
+       steering: false,
+       queuedAt: this.now(),
+-    });
++    };
++
++    const {messages} = this.queue(threadId);
++    if (opts?.first) messages.unshift(queued);
++    else messages.push(queued);
+ 
+     this.noteActivity(threadId);
+     this.changed(threadId);
