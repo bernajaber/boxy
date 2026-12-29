@@ -46,6 +46,8 @@ function conflicted(theirs: 'change' | 'delete') {
   };
 
   git(root, 'init', '-q', '-b', 'main');
+  git(root, 'config', 'user.email', 't@t');
+  git(root, 'config', 'user.name', 't');
   put(FILE, 'base\n');
   put(UNTOUCHED, 'base\n');
   commit('base\n');
