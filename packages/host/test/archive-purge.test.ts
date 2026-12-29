@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {existsSync, mkdirSync, utimesSync, writeFileSync} from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -70,6 +77,25 @@ const purge = (host: Awaited<ReturnType<typeof createHost>>, now: number) =>
         force: false,
       }),
   });
+
+/** A thread the user deleted: gone from the store, with a deletion record. */
+async function deletedThread(
+  {context: {store}}: Awaited<ReturnType<typeof createHost>>,
+  workspaceId: string,
+): Promise<string> {
+  const {id} = store.createThread(workspaceId, 'Deleted');
+  await store.flush();
+  await store.deleteThread(id);
+  await store.flush();
+
+  return id;
+}
+
+/** Makes a file or folder older than the grace period of the sweeps. */
+function age(path: string): void {
+  const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  utimesSync(path, twoHoursAgo, twoHoursAgo);
+}
 
 describe('archived thread auto-purge', () => {
   it('purges threads archived > 3 days along with DB rows, leases, local/legacy files, blobs, pages, drafts, and worktrees', async () => {
@@ -402,8 +428,8 @@ describe('archived thread auto-purge', () => {
       const project = store.createWorkspace({name: 'Sweep', sources: []});
       const liveThread = store.createThread(project.id, 'Live');
 
-      const orphanOldId = randomUUID();
-      const orphanFreshId = randomUUID();
+      const orphanOldId = await deletedThread(host, project.id);
+      const orphanFreshId = await deletedThread(host, project.id);
       const now = Date.now();
       const twoHoursAgo = new Date(now - 2 * 60 * 60 * 1000);
       const twoDaysAgo = new Date(now - 2 * 24 * 60 * 60 * 1000);
@@ -478,7 +504,174 @@ describe('archived thread auto-purge', () => {
     }
   });
 
-  it('keeps orphaned worktrees that hold unsaved work or are still in use', async () => {
+  it('keeps everything of a thread without a deletion record, or that exists again', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'loop-orphan-unrecorded-'));
+    const dataDir = join(root, 'data');
+    mkdirSync(dataDir, {recursive: true});
+    const {storage: opened} = await openStorage(dataDir, true);
+    const blobs = new MemoryBlobStore();
+
+    const host = await createHost({
+      env: testEnv(dataDir),
+      loadCatalog: false,
+      storage: {...opened, blobs},
+    });
+
+    try {
+      const {store, storage} = host.context;
+      const project = store.createWorkspace({name: 'Sweep', sources: []});
+      const deleted = await deletedThread(host, project.id);
+      const restored = store.createThread(project.id, 'Restored').id;
+      const unsaved = randomUUID();
+      const folder = (id: string) => join(dataDir, 'threads', id);
+
+      const threadLog = storage.threadLog as typeof storage.threadLog & {
+        ids: () => Promise<string[]>;
+      };
+
+      for (const id of [deleted, restored, unsaved]) {
+        await threadLog.write(id, {
+          history: [{role: 'user', content: 'Hello'}],
+          events: [],
+        });
+
+        await blobs.put(`threads/${id}/pic.png`, Buffer.from('x'));
+        mkdirSync(folder(id), {recursive: true});
+        writeFileSync(join(folder(id), 'notes.txt'), 'only copy');
+        age(folder(id));
+      }
+
+      const left = async () => {
+        const logs = await threadLog.ids();
+        const keys = await blobs.list('threads/');
+
+        return Object.entries({deleted, restored, unsaved}).map(
+          ([name, id]) => [
+            name,
+            existsSync(folder(id)),
+            logs.includes(id),
+            keys.includes(`threads/${id}/pic.png`),
+          ],
+        );
+      };
+
+      const all = [
+        ['deleted', true, true, true],
+        ['restored', true, true, true],
+        ['unsaved', true, true, true],
+      ];
+
+      const readTombstones = storage.tombstones!;
+
+      storage.tombstones = () => Promise.reject(new Error('offline'));
+      await sweepOrphanedStorage(host.context);
+      assert.deepEqual(await left(), all, 'unreadable deletion records');
+
+      storage.tombstones = undefined;
+      await sweepOrphanedStorage(host.context);
+      assert.deepEqual(await left(), all, 'no deletion records');
+
+      storage.tombstones = async kind => [
+        ...(await readTombstones(kind)),
+        {kind: 'threads', id: restored, deletedAt: 1},
+      ];
+
+      const sweep = await sweepOrphanedStorage(host.context);
+
+      assert.deepEqual(await left(), [
+        ['deleted', false, false, false],
+        ['restored', true, true, true],
+        ['unsaved', true, true, true],
+      ]);
+
+      assert.equal(sweep.removedThreadEntries, 1);
+      assert.equal(sweep.removedDbThreadLogs, 1);
+      assert.equal(sweep.removedCloudBlobThreads, 1);
+    } finally {
+      await host.dispose();
+      await rm(root, {recursive: true, force: true});
+    }
+  });
+
+  it('removes only empty folder trees from worktrees, and never follows links', async t => {
+    const root = await mkdtemp(join(tmpdir(), 'loop-orphan-empty-'));
+    const dataDir = join(root, 'data');
+    const repo = join(root, 'app');
+    mkdirSync(dataDir, {recursive: true});
+    initRepo(repo);
+    writeFileSync(join(repo, '.gitignore'), '.env\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'ignore');
+
+    const host = await createHost({
+      env: testEnv(dataDir),
+      loadCatalog: false,
+      storage: memoryStorage(),
+    });
+
+    const worktrees = join(dataDir, 'worktrees');
+    const folder = (id: string) => join(worktrees, 'lost', id);
+    const locked = join(folder('unreadable'), 'locked');
+
+    try {
+      mkdirSync(join(folder('empty'), 'app', 'src'), {recursive: true});
+
+      git(
+        repo,
+        'worktree',
+        'add',
+        '-q',
+        '-b',
+        'x',
+        join(folder('ignored'), 'app'),
+      );
+
+      writeFileSync(join(folder('ignored'), 'app', '.env'), 'only copy');
+      mkdirSync(folder('plain'));
+      writeFileSync(join(folder('plain'), 'notes.txt'), 'only copy');
+
+      const outside = join(root, 'outside');
+      mkdirSync(join(outside, 'mine'), {recursive: true});
+      age(join(outside, 'mine'));
+      age(outside);
+      // Junctions, as Windows needs no special rights for them.
+      symlinkSync(outside, folder('link'), 'junction');
+      mkdirSync(folder('link-inside'));
+      symlinkSync(outside, join(folder('link-inside'), 'app'), 'junction');
+      symlinkSync(outside, join(worktrees, 'linked-workspace'), 'junction');
+
+      const ids = ['empty', 'ignored', 'plain', 'link', 'link-inside'];
+
+      // Windows has no such mode, and root reads every folder.
+      if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+        mkdirSync(locked, {recursive: true});
+        chmodSync(locked, 0o000);
+        ids.push('unreadable');
+      } else {
+        t.diagnostic('unreadable folder not covered here');
+      }
+
+      for (const id of ids) age(folder(id));
+
+      const sweep = await sweepOrphanedStorage(host.context);
+
+      assert.deepEqual(
+        ids.filter(id => existsSync(folder(id))),
+        ids.filter(id => id !== 'empty'),
+      );
+
+      assert.ok(existsSync(join(folder('ignored'), 'app', '.env')));
+      assert.ok(existsSync(join(folder('link-inside'), 'app')));
+      assert.ok(existsSync(join(outside, 'mine')));
+      assert.equal(sweep.removedWorktreeDirs, 1);
+    } finally {
+      if (existsSync(locked)) chmodSync(locked, 0o700);
+      await host.dispose();
+      await rm(root, {recursive: true, force: true});
+    }
+  });
+
+  it('keeps orphaned worktrees that hold files or are still in use', async () => {
     const root = await mkdtemp(join(tmpdir(), 'loop-orphan-unsaved-'));
     const dataDir = join(root, 'data');
     const repo = join(root, 'app');
@@ -537,6 +730,16 @@ describe('archived thread auto-purge', () => {
         ],
       });
 
+      // Nothing but being in use keeps this one.
+      mkdirSync(join(folder('empty-threaded'), 'app'), {recursive: true});
+
+      store.createThread(
+        project.id,
+        'Works there',
+        undefined,
+        'empty-threaded',
+      );
+
       const ids = [
         'clean',
         'dirty',
@@ -544,6 +747,7 @@ describe('archived thread auto-purge', () => {
         'broken',
         'threaded',
         'adopted',
+        'empty-threaded',
       ];
 
       for (const id of ids) utimesSync(folder(id), twoHoursAgo, twoHoursAgo);
@@ -552,10 +756,10 @@ describe('archived thread auto-purge', () => {
 
       assert.deepEqual(
         ids.filter(id => existsSync(folder(id))),
-        ['dirty', 'detached', 'broken', 'threaded', 'adopted'],
+        ids,
       );
 
-      assert.equal(sweep.removedWorktreeDirs, 1);
+      assert.equal(sweep.removedWorktreeDirs, 0);
     } finally {
       await host.dispose();
       await rm(root, {recursive: true, force: true});
@@ -678,8 +882,13 @@ describe('archived thread auto-purge', () => {
     });
 
     try {
-      // Seed an orphaned thread_logs row that is not referenced in workspace records.
-      const orphanDbId = randomUUID();
+      // Seed a thread_logs row left behind by a deleted thread.
+      const project = host.context.store.createWorkspace({
+        name: 'Upgrade',
+        sources: [],
+      });
+
+      const orphanDbId = await deletedThread(host, project.id);
       await storage.threadLog.write(orphanDbId, {
         history: [{role: 'user', content: [{type: 'text', text: 'ghost'}]}],
         events: [],
