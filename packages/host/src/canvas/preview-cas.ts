@@ -27,6 +27,8 @@ interface PreviewManifestEntry {
 export interface PreviewManifest {
   version: 1;
   files: Record<string, PreviewManifestEntry>;
+  /** The page's save may have stopped midway: `preview-assets/` can hold files of it that `files` doesn't name. */
+  mayMissFiles?: true;
 }
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
@@ -113,10 +115,12 @@ export function previewHasFile(previewRoot: string, relPath: string): boolean {
 /**
  * Deduplicates a freshly snapshotted preview folder `destDir` into `<dataDir>/preview-assets/<sha256>.gz`
  * (pre-gzipped, written once per unique content hash) and replaces the folder's contents with a tiny `manifest.json`.
+ * Pass `mayMissFiles` when an earlier save of the folder may have stopped midway, to record that in the manifest.
  */
 export async function deduplicatePreviewDir(
   destDir: string,
   dataDir: string,
+  options: {mayMissFiles?: boolean} = {},
 ): Promise<PreviewManifest> {
   const assetsDir = join(dataDir, PREVIEW_ASSETS_DIR);
   await mkdir(assetsDir, {recursive: true});
@@ -160,6 +164,8 @@ export async function deduplicatePreviewDir(
   }
 
   const manifest: PreviewManifest = {version: 1, files};
+  if (options.mayMissFiles) manifest.mayMissFiles = true;
+
   await writeFile(
     join(destDir, PREVIEW_MANIFEST_NAME),
     JSON.stringify(manifest),

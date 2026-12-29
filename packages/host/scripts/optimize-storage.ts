@@ -7,6 +7,9 @@
  *
  * Usage:
  *   node --experimental-strip-types packages/host/scripts/optimize-storage.ts [--data-dir <path>] [--limit <n>] [--dry-run]
+ *
+ * With --limit, later batches still migrate every preview, but the sweep can stay paused: a preview migrated while
+ * `preview-assets/` already has files may be a half-saved one, so nothing is swept until its thread is deleted.
  */
 
 import {existsSync} from 'node:fs';
@@ -53,7 +56,10 @@ for (let i = 0; i < args.length; i++) {
     dryRun = true;
   } else if (arg === '--help' || arg === '-h') {
     console.log(
-      'Usage: optimize-storage.ts [--data-dir <path>] [--limit <n>] [--dry-run]',
+      [
+        'Usage: optimize-storage.ts [--data-dir <path>] [--limit <n>] [--dry-run]',
+        '--limit: later batches still migrate previews, but unused shared files may then be kept.',
+      ].join('\n'),
     );
 
     process.exit(0);
