@@ -1,0 +1,30 @@
+git version 2.54.0 (Apple Git-157)
+== CURRENT CODE ==
+before reopening, pr-5: my commit
+after reopening,  pr-5: pr one; my commit: LOST
+== PROPOSED RULE ==
+ok   first open: pr-5/pr one
+ok   own commit kept, next name: pr-5-2/pr one/my commit
+ok   pr-5-2 checked out: pr-5-3
+ok   nothing of its own moves on: pr-5-2/pr two
+ok   force-pushed, old one kept: pr-5-4/pr rewritten/pr two
+ok   gh missing: pr-5-4
+ok   main untouched, my commit: init/kept
+ok   rebase hides pr-5 from the list: 0
+ok   rebase, nothing of its own: pr-5-2/pr two/pr one
+ok   rebase, own commit: pr-5-2/my commit/kept
+ok   feat against feat/x: pr-5/pr one/my commit/kept
+ok   head name that looks like an option: pr-5/init
+ok   refs not writable: stops with an error (142 = timed out): 1
+     git said: fatal: cannot lock ref 'refs/heads/pr-5-2': Unable to create '$TMPDIR/tmp.ge2i4fp2N2/EoBZ25/w/.git/refs/heads/pr-5-2.lock': Permission denied
+ok   refs not writable: branches as before: same/kept
+ok   refs not writable, reusable pr-5: stops too: 1/pr one
+== UPSTREAM (branch.<name>.merge after creating from refs/werk/pull/5) ==
+true: without the flag exit 0, upstream ''; with --no-track ''
+ok   no upstream, true: pr-5/
+always: without the flag exit 0, upstream ''; with --no-track ''
+ok   no upstream, always: pr-5/
+inherit: without the flag exit 0, upstream ''; with --no-track ''
+ok   no upstream, inherit: pr-5/
+simple: without the flag exit 0, upstream ''; with --no-track ''
+ok   no upstream, simple: pr-5/

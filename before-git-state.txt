@@ -1,0 +1,14 @@
+## After removing the worktree
+$TMPDIR/loop-verify/7e0952f821/repos/demo 1e4377d [main]
+pr-5 is at b1a6464 my commit
+
+## After opening PR #5 again
+$TMPDIR/loop-verify/7e0952f821/repos/demo                                                                                    1e4377d [main]
+$TMPDIR/loop-verify/7e0952f821/data/worktrees/fb86f7f4-bce1-451c-9fcf-56e41364898d/061bdd5b-2d0e-476f-bee9-fa523708b2c7/demo fb06e48 [pr-5]
+pr-5 is at fb06e48 pr one
+branches holding my commit (b1a6464):
+(end)
+fb06e48 pr-5@{0}: fetch -f origin pull/5/head:refs/heads/pr-5: forced-update
+b1a6464 pr-5@{1}: commit: my commit
+fb06e48 pr-5@{2}: fetch -f origin pull/5/head:refs/heads/pr-5: storing ref
+

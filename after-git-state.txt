@@ -1,0 +1,21 @@
+## First open, then my commit
+$TMPDIR/loop-verify/7e0952f821/repos/demo                                                                                    801abed [main]
+$TMPDIR/loop-verify/7e0952f821/data/worktrees/b1aedd9e-eda4-49bb-89d4-2b696871822d/0a58bb95-5e5e-4def-bce2-005c18a871c4/demo eb42244 [pr-5]
+pr-5 is at eb42244 my commit
+
+## After removing the worktree
+$TMPDIR/loop-verify/7e0952f821/repos/demo 801abed [main]
+pr-5 is at eb42244 my commit
+
+## After opening PR #5 again
+$TMPDIR/loop-verify/7e0952f821/repos/demo                                                                                    801abed [main]
+$TMPDIR/loop-verify/7e0952f821/data/worktrees/b1aedd9e-eda4-49bb-89d4-2b696871822d/84838133-2b7c-4136-8639-82b488f01afb/demo 3fcdb79 [pr-5-2]
+pr-5 is at eb42244 my commit
+pr-5-2 is at 3fcdb79 pr one
+branches holding my commit (eb42244):
+  pr-5
+(end)
+eb42244 pr-5@{0}: commit: my commit
+3fcdb79 pr-5@{1}: branch: Created from refs/werk/pull/5
+3fcdb79729fffb5641a59a7465164f936b5e6658 commit	refs/werk/pull/5
+

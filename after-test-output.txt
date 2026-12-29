@@ -1,0 +1,58 @@
+✔ renaming a worktree to its branch clears the name, so it follows the branch again (307.335834ms)
+✔ reordering worktrees updates their stored order while keeping unlisted worktrees in place (542.442583ms)
+✔ merging a worktree lands its branch on main, removes it and moves its threads to Local (471.045875ms)
+✔ a worktree made from another branch merges into that branch, not the default one (523.104667ms)
+✔ a worktree asked for while another is being removed is made once the removal is done (682.15175ms)
+✔ merging with uncommitted work is blocked until the user says to commit it (500.576209ms)
+✔ removing a worktree archives its threads or moves them to Local (720.600208ms)
+✔ swapping trades branches and threads between Local and a worktree (377.965333ms)
+✔ syncing brings the base branch into a worktree, and Local can bring main into its branch (740.495958ms)
+✔ checkDefaultBranch fetches read-only by default and reports upstreamBehind and headCommitAt (407.326333ms)
+✔ checkDefaultBranch fast-forwards when autoPullDefaultBranch is on, clean and idle, and skips dirty or diverged checkouts (750.393708ms)
+✔ pulling brings origin into Local, and says when there is nothing to pull (545.517458ms)
+✔ a pull whose changes clash with uncommitted work reports the conflicts and where the work is (468.063209ms)
+✔ pulling waits for a merge or rebase in progress, and says so (281.32375ms)
+error: could not apply 2f7eec3... a.txt
+hint: After resolving the conflicts, mark them with
+hint: "git add/rm <pathspec>", then run
+hint: "git cherry-pick --continue".
+hint: You can instead skip this commit with "git cherry-pick --skip".
+hint: To abort and get back to the state before "git cherry-pick",
+hint: run "git cherry-pick --abort".
+hint: Disable this message with "git config set --global advice.mergeConflict false"
+✔ pulling leaves a cherry-pick the user resolved alone, and names the way out (419.820125ms)
+✔ a conflicting sync is left to resolve: listed, resolved file by file, then finished (627.256084ms)
+✔ aborting conflicts puts the checkout back as it was (609.543417ms)
+✔ createWorktree fetches and starts from the latest origin/main even when Local is on another branch (439.746666ms)
+✔ a thread in a worktree sees skills from its worktree, not the main checkout (306.006375ms)
+✔ the skills listing for a worktree shows the worktree's skills, as its threads see them (301.4825ms)
+✔ status calls made together share one read, but never one from before a git change the host made (315.06975ms)
+repair: .git file broken: $TMPDIR/loop-wts-RwTS9s/data/worktrees/c9a747f4-18b3-418e-9a7b-1e385872fff1/1f46e785-d3d3-4006-bf90-90f55ea757d6/app
+repair: .git file broken: $TMPDIR/loop-wts-RwTS9s/data/worktrees/c9a747f4-18b3-418e-9a7b-1e385872fff1/71525d05-94e9-4739-b255-fcfa9d6b193d/app
+✔ a worktree made before its repository was moved can still be removed (566.061834ms)
+✔ branch lists follow the branches and worktrees the user makes (403.6045ms)
+✔ merging a worktree while a thread is working in Local or the worktree queues and runs once idle (450.794416ms)
+✔ repeated pullCurrent calls while a thread is working reuse the single queued pull job (184.017542ms)
+✔ worktrees made outside Boxy are listed and imported together, and can be removed without deleting them (468.946958ms)
+✔ worktrees made outside Boxy can be deleted from disk, keeping dirty ones and unmerged branches (399.241333ms)
+✔ syncWorktree fetches non-default remote base branches (origin/<branch>) before syncing (667.673208ms)
+✔ createForNewThread prefers the suggested slug, avoids local and origin collisions, and skips non-git projects (877.65975ms)
+✔ opening a pull request again never moves a branch that has commits of its own (1877.353167ms)
+✔ a pull request gets its own branch name when that's free, and pr-<n> when git refuses it (1262.265583ms)
+✔ a pull request opened twice at once, without an answer from gh, gets two branches (1421.87375ms)
+warning: execution failed: false
+You can fix the problem, and then run
+
+  git rebase --continue
+
+
+✔ opening a pull request again leaves a branch in the middle of a rebase alone (1998.131583ms)
+✔ a pull request whose branch can't be written stops with git's error (1027.666875ms)
+ℹ tests 34
+ℹ suites 0
+ℹ pass 34
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 22503.8365

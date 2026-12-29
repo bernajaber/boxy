@@ -1,0 +1,70 @@
+✔ renaming a worktree to its branch clears the name, so it follows the branch again (322.424375ms)
+✔ reordering worktrees updates their stored order while keeping unlisted worktrees in place (566.914208ms)
+✔ merging a worktree lands its branch on main, removes it and moves its threads to Local (482.203583ms)
+✔ a worktree made from another branch merges into that branch, not the default one (549.944625ms)
+✔ a worktree asked for while another is being removed is made once the removal is done (707.901792ms)
+✔ merging with uncommitted work is blocked until the user says to commit it (556.153333ms)
+✔ removing a worktree archives its threads or moves them to Local (722.667375ms)
+✔ swapping trades branches and threads between Local and a worktree (355.192334ms)
+✔ syncing brings the base branch into a worktree, and Local can bring main into its branch (786.308667ms)
+✔ checkDefaultBranch fetches read-only by default and reports upstreamBehind and headCommitAt (468.747791ms)
+✔ checkDefaultBranch fast-forwards when autoPullDefaultBranch is on, clean and idle, and skips dirty or diverged checkouts (830.0635ms)
+✔ pulling brings origin into Local, and says when there is nothing to pull (883.723292ms)
+✔ a pull whose changes clash with uncommitted work reports the conflicts and where the work is (656.105708ms)
+✔ pulling waits for a merge or rebase in progress, and says so (371.762375ms)
+error: could not apply 7a32a29... a.txt
+hint: After resolving the conflicts, mark them with
+hint: "git add/rm <pathspec>", then run
+hint: "git cherry-pick --continue".
+hint: You can instead skip this commit with "git cherry-pick --skip".
+hint: To abort and get back to the state before "git cherry-pick",
+hint: run "git cherry-pick --abort".
+hint: Disable this message with "git config set --global advice.mergeConflict false"
+✔ pulling leaves a cherry-pick the user resolved alone, and names the way out (464.078375ms)
+✔ a conflicting sync is left to resolve: listed, resolved file by file, then finished (698.871333ms)
+✔ aborting conflicts puts the checkout back as it was (619.962625ms)
+✔ createWorktree fetches and starts from the latest origin/main even when Local is on another branch (496.959333ms)
+✔ a thread in a worktree sees skills from its worktree, not the main checkout (316.05925ms)
+✔ the skills listing for a worktree shows the worktree's skills, as its threads see them (300.875ms)
+✔ status calls made together share one read, but never one from before a git change the host made (346.948625ms)
+repair: .git file broken: $TMPDIR/loop-wts-QGb8Bf/data/worktrees/afee7780-9bb6-4e89-9861-8850efbc0cb7/f83b544b-d611-49b6-ba3b-5150d2d2798b/app
+repair: .git file broken: $TMPDIR/loop-wts-QGb8Bf/data/worktrees/afee7780-9bb6-4e89-9861-8850efbc0cb7/8ffe9a99-4d37-4fa9-b659-7e0019754b16/app
+✔ a worktree made before its repository was moved can still be removed (590.696875ms)
+✔ branch lists follow the branches and worktrees the user makes (418.839084ms)
+✔ merging a worktree while a thread is working in Local or the worktree queues and runs once idle (474.910125ms)
+✔ repeated pullCurrent calls while a thread is working reuse the single queued pull job (190.298375ms)
+✔ worktrees made outside Boxy are listed and imported together, and can be removed without deleting them (488.291ms)
+✔ worktrees made outside Boxy can be deleted from disk, keeping dirty ones and unmerged branches (441.020375ms)
+✔ syncWorktree fetches non-default remote base branches (origin/<branch>) before syncing (677.512666ms)
+✔ createForNewThread prefers the suggested slug, avoids local and origin collisions, and skips non-git projects (918.836375ms)
+✖ opening a pull request again never moves a branch that has commits of its own (698.038083ms)
+ℹ tests 30
+ℹ suites 0
+ℹ pass 29
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 17159.006334
+
+✖ failing tests:
+
+test at test/worktree-service.test.ts:11:11022
+✖ opening a pull request again never moves a branch that has commits of its own (698.038083ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 'pr one'
+  - 'my commit'
+  
+      at TestContext.<anonymous> (<repo>/packages/host/test/worktree-service.test.ts:1145:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'pr one',
+    expected: 'my commit',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
