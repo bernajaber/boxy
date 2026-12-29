@@ -1,0 +1,30 @@
+$ turbo run typecheck
+
+   • turbo 2.11.7
+   • Packages in scope: @n8n-werk/cli, @n8n-werk/config, @n8n-werk/core, @n8n-werk/desktop, @n8n-werk/host, @n8n-werk/mcp, @n8n-werk/protocol, @n8n-werk/sandbox, @n8n-werk/server, @n8n-werk/telemetry
+   • Running typecheck in 10 packages
+   • Remote caching disabled, using shared worktree cache
+
+@n8n-werk/desktop:typecheck: cache hit, replaying logs 5c6b8c996017f3c6
+@n8n-werk/desktop:typecheck: $ tsc -p tsconfig.node.json && tsc -p tsconfig.web.json
+@n8n-werk/server:typecheck: cache hit, replaying logs 20046510dd647300
+@n8n-werk/host:typecheck: cache hit, replaying logs 7250d2d49a900d97
+@n8n-werk/server:typecheck: $ tsc -p .
+@n8n-werk/host:typecheck: $ tsc -p .
+@n8n-werk/cli:typecheck: cache hit, replaying logs 0cccdc8929d611d1
+@n8n-werk/cli:typecheck: $ tsc -p .
+@n8n-werk/core:typecheck: cache hit, replaying logs 9ece12adb42aa5d2
+@n8n-werk/core:typecheck: $ tsc -p .
+@n8n-werk/sandbox:typecheck: cache hit, replaying logs 2f19b4f7a08a10ff
+@n8n-werk/telemetry:typecheck: cache hit, replaying logs e735ce5ee72632f2
+@n8n-werk/mcp:typecheck: cache hit, replaying logs ff88315c1b589c18
+@n8n-werk/protocol:typecheck: cache hit, replaying logs 0be10bcb1131dab6
+@n8n-werk/mcp:typecheck: $ tsc -p .
+@n8n-werk/telemetry:typecheck: $ tsc -p .
+@n8n-werk/protocol:typecheck: $ tsc -p .
+@n8n-werk/sandbox:typecheck: $ tsc -p .
+
+ Tasks:    9 successful, 9 total
+Cached:    9 cached, 9 total
+  Time:    33ms >>> FULL TURBO
+

@@ -1,0 +1,13 @@
+{"at":"2026-12-29T15:38:47.018Z","command":"launch","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:38:47.540Z","command":"seed","args":["project","demo"],"userPath":false,"ok":true}
+{"at":"2026-12-29T15:38:48.056Z","command":"model","args":["<tmp>/page-proto/proof-run/show-page.json"],"userPath":false,"ok":true}
+{"at":"2026-12-29T15:38:48.829Z","command":"send","args":["show me the plan"],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:38:50.655Z","command":"wait-settle","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:38:51.476Z","command":"reload","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:38:52.818Z","command":"wait-settle","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:38:53.266Z","command":"screenshot","args":["control-repaired-without-clean-up"],"userPath":true,"ok":true,"file":"01-control-repaired-without-clean-up.png"}
+{"at":"2026-12-29T15:38:53.780Z","command":"quit","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:39:12.738Z","command":"launch","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:39:45.225Z","command":"reload","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:39:46.454Z","command":"wait-settle","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:39:46.826Z","command":"screenshot","args":["repaired-after-clean-up"],"userPath":true,"ok":true,"file":"02-repaired-after-clean-up.png"}

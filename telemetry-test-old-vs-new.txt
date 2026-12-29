@@ -1,0 +1,16 @@
+Files <tmp>/page-proto/packages/host/src/canvas/page.ts and packages/host/src/canvas/page.ts differ
+Files <tmp>/page-proto/packages/host/src/data/optimize-storage.ts and packages/host/src/data/optimize-storage.ts differ
+Files <tmp>/page-proto/packages/host/src/stores/workspace-store.ts and packages/host/src/stores/workspace-store.ts differ
+Files <tmp>/page-proto/packages/host/src/thread-bundle/import.ts and packages/host/src/thread-bundle/import.ts differ
+OLD
+  60 pass
+NEW
+  60 pass
+OLD2
+   1 Couldn't send a message: Error: No models are enabled. Add one in Settings.
+   1 fail
+  59 pass
+NEW2
+   1 Couldn't send a message: Error: No models are enabled. Add one in Settings.
+   1 fail
+  59 pass

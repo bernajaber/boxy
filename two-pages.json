@@ -1,0 +1,16 @@
+{
+  "turns": [
+    {
+      "expect": "show me the plan",
+      "say": "Here is the plan.",
+      "tools": [{"name": "call_tool", "args": {"namespace": "display", "tool": "show_page", "arguments": {"title": "Launch plan", "html": "<h2>Launch plan</h2><table><thead><tr><th>Step</th><th>Owner</th></tr></thead><tbody><tr><td>Draft</td><td>Ana</td></tr><tr><td>Review</td><td>Ben</td></tr><tr><td>Ship</td><td>Cleo</td></tr></tbody></table>"}}}]
+    },
+    {"say": "The launch plan is above."},
+    {
+      "expect": "show me the budget",
+      "say": "Here is the budget.",
+      "tools": [{"name": "call_tool", "args": {"namespace": "display", "tool": "show_page", "arguments": {"title": "Budget", "html": "<h2>Budget to delete</h2><p>Only the deleted conversation uses this page.</p>"}}}]
+    },
+    {"say": "The budget is above."}
+  ]
+}

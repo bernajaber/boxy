@@ -1,0 +1,40 @@
+ 1181 | |                             <button
+ 1182 | |                               type="button"
+ 1183 | |                               aria-label={`${anyEnabled ? 'Turn off' : 'Turn on'} all mods in ${group.name}`}
+ 1184 | |                               onClick={() =>
+ 1185 | |                                 void mods.setGroupEnabled(group.id, !anyEnabled)
+ 1186 | |                               }
+ 1187 | |                               className="cursor-pointer rounded-(--radius-xs) text-muted-ink underline-offset-2 transition-colors hover:text-ink hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+ 1188 | |                             >
+ 1189 | |                               {anyEnabled ? 'Turn all off' : 'Turn all on'}
+ 1190 | |                             </button>
+ 1191 | |                           )}
+ 1192 | |                           {exportableGroupIds.length > 0 && (
+ 1193 | |                             <button
+ 1194 | |                               type="button"
+ 1195 | |                               aria-label={`Export mods in ${group.name}`}
+ 1196 | |                               onClick={() => openExportDialog(exportableGroupIds)}
+ 1197 | |                               className="cursor-pointer rounded-(--radius-xs) text-muted-ink underline-offset-2 transition-colors hover:text-ink hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+ 1198 | |                             >
+ 1199 | |                               Export
+ 1200 | |                             </button>
+ 1201 | |                           )}
+ 1202 | |                         </span>
+ 1203 | |                       )
+ 1204 | |                     }
+ 1205 | |                   >
+ 1206 | |                     <SettingsCard>{items.map(renderModRow)}</SettingsCard>
+ 1207 | |                   </SettingsSection>
+ 1208 | |                 );
+ 1209 | |               })
+ 1210 | `->           )}
+ 1211 |     
+      `----
+  help: Refactor nested ternary expressions into if-else statements for better readability.
+
+Found 6403 warnings and 0 errors.
+Finished in 1.3s on 2150 files with 176 rules using 12 threads.
+Checking formatting...
+
+All matched files use the correct format.
+Finished in 225ms on 2270 files using 12 threads.

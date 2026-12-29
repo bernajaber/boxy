@@ -1,0 +1,53 @@
+{"at":"2026-12-29T15:51:47.127Z","command":"launch","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:51:47.259Z","command":"doctor","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:51:47.551Z","command":"seed","args":["project","demo"],"userPath":false,"ok":true}
+{"at":"2026-12-29T15:51:47.666Z","command":"model","args":["<tmp>/page-proto/proof-run/two-pages.json"],"userPath":false,"ok":true}
+{"at":"2026-12-29T15:51:47.944Z","command":"send","args":["show me the plan"],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:51:49.943Z","command":"wait-settle","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:51:50.106Z","command":"eval","args":["(async () => { const s = await window.n8nWerk.prepareThreadExport('57de5367-7155-4c1a-87b6-0e7cc16b6000'); const b = await window.n8nWerk.readThreadExport(s.token); let t = ''; for (const x of b) t +="],"userPath":false,"ok":true}
+{"at":"2026-12-29T15:51:50.271Z","command":"press","args":["Meta+K"],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:51:50.390Z","command":"insert","args":["Import thread"],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:51:50.517Z","command":"wait-for","args":["option","/Import thread/"],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:51:50.635Z","command":"press","args":["Enter"],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:51:50.754Z","command":"wait-for","args":["button","Import"],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:51:50.870Z","command":"eval","args":["![...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Import').disabled"],"userPath":false,"ok":true}
+{"at":"2026-12-29T15:51:51.055Z","command":"click","args":["button","/^Workspace /"],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:51:51.175Z","command":"snapshot","args":[],"userPath":true,"ok":true,"file":"01-snapshot.txt"}
+{"at":"2026-12-29T15:51:51.304Z","command":"click","args":["menuitemradio","/^demo/"],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:51:51.585Z","command":"screenshot","args":["import-dialog"],"userPath":true,"ok":true,"file":"02-import-dialog.png"}
+{"at":"2026-12-29T15:51:51.709Z","command":"click","args":["button","Import"],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:51:51.837Z","command":"wait-for","args":["button","Import"],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:51:53.287Z","command":"wait-settle","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:51:53.424Z","command":"call","args":["getAppState"],"userPath":false,"ok":true}
+{"at":"2026-12-29T15:51:53.655Z","command":"screenshot","args":["imported-page-shown"],"userPath":true,"ok":true,"file":"03-imported-page-shown.png"}
+{"at":"2026-12-29T15:51:53.769Z","command":"call","args":["getAppState"],"userPath":false,"ok":true}
+{"at":"2026-12-29T15:51:53.924Z","command":"call","args":["newThread","[\"cffa6d28-d376-4124-9605-5054b20b7d10\"]"],"userPath":false,"ok":true}
+{"at":"2026-12-29T15:51:55.357Z","command":"wait-settle","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:51:55.559Z","command":"send","args":["show me the budget"],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:51:57.277Z","command":"wait-settle","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:51:57.623Z","command":"screenshot","args":["budget-page-before-delete"],"userPath":true,"ok":true,"file":"04-budget-page-before-delete.png"}
+{"at":"2026-12-29T15:51:57.757Z","command":"call","args":["renameThread","[\"1d913fb5-c645-4757-849a-33b67019136a\",\"Budget conversation\"]"],"userPath":false,"ok":true}
+{"at":"2026-12-29T15:51:57.892Z","command":"click","args":["button","Overview"],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:51:58.832Z","command":"wait-settle","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:51:58.952Z","command":"eval","args":["window.confirm = () => true"],"userPath":false,"ok":true}
+{"at":"2026-12-29T15:51:59.066Z","command":"eval","args":["(() => { const li = [...document.querySelectorAll('li')].find(l => l.textContent.includes('Budget conversation') && l.querySelector('[aria-label=\"Delete thread\"]')); const r = li.getBoundingClientRect"],"userPath":false,"ok":true}
+{"at":"2026-12-29T15:51:59.187Z","command":"click","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:51:59.307Z","command":"press","args":["Escape"],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:51:59.418Z","command":"eval","args":["(() => { const li = [...document.querySelectorAll('li')].find(l => l.textContent.includes('Budget conversation') && l.querySelector('[aria-label=\"Delete thread\"]')); const r = li.querySelector('[aria-"],"userPath":false,"ok":true}
+{"at":"2026-12-29T15:51:59.529Z","command":"click","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:52:00.250Z","command":"screenshot","args":["budget-conversation-deleted"],"userPath":true,"ok":true,"file":"05-budget-conversation-deleted.png"}
+{"at":"2026-12-29T15:52:00.467Z","command":"quit","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:52:09.728Z","command":"launch","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:52:09.875Z","command":"doctor","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:52:43.132Z","command":"quit","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:52:52.183Z","command":"launch","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:52:52.316Z","command":"doctor","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:53:25.476Z","command":"call","args":["openThread","[\"57de5367-7155-4c1a-87b6-0e7cc16b6000\"]"],"userPath":false,"ok":true}
+{"at":"2026-12-29T15:53:26.144Z","command":"reload","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:53:27.091Z","command":"wait-settle","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:53:27.334Z","command":"screenshot","args":["plan-page-after-both-clean-ups"],"userPath":true,"ok":true,"file":"06-plan-page-after-both-clean-ups.png"}
+{"at":"2026-12-29T15:53:27.462Z","command":"call","args":["openThread","[\"ec6f9c0b-ed17-48f2-99b2-a9b07e7bca16\"]"],"userPath":false,"ok":true}
+{"at":"2026-12-29T15:53:28.106Z","command":"reload","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:53:30.601Z","command":"wait-settle","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:53:30.862Z","command":"screenshot","args":["imported-page-after-both-clean-ups"],"userPath":true,"ok":true,"file":"07-imported-page-after-both-clean-ups.png"}
+{"at":"2026-12-29T15:53:31.087Z","command":"screenshot","args":["last-state"],"userPath":true,"ok":true,"file":"08-last-state.png"}

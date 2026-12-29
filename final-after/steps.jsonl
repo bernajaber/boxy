@@ -1,0 +1,16 @@
+{"at":"2026-12-29T15:41:42.025Z","command":"launch","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:41:42.341Z","command":"doctor","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:41:42.819Z","command":"seed","args":["project","demo"],"userPath":false,"ok":true}
+{"at":"2026-12-29T15:41:43.069Z","command":"model","args":["<repo>/.n8n-werk/pages/cf54bcfa-bde3-49ef-8144-badc492698a4/proof/show-page.json"],"userPath":false,"ok":true}
+{"at":"2026-12-29T15:41:43.801Z","command":"send","args":["show me the plan"],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:41:46.087Z","command":"wait-settle","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:41:46.319Z","command":"doctor","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:41:47.766Z","command":"reload","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:41:48.809Z","command":"wait-settle","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:41:49.144Z","command":"screenshot","args":["control-repaired-without-clean-up"],"userPath":true,"ok":true,"file":"01-control-repaired-without-clean-up.png"}
+{"at":"2026-12-29T15:41:49.452Z","command":"quit","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:42:06.653Z","command":"launch","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:42:37.881Z","command":"doctor","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:42:39.121Z","command":"reload","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:42:40.054Z","command":"wait-settle","args":[],"userPath":true,"ok":true}
+{"at":"2026-12-29T15:42:40.296Z","command":"screenshot","args":["repaired-after-clean-up"],"userPath":true,"ok":true,"file":"02-repaired-after-clean-up.png"}

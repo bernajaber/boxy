@@ -1,0 +1,261 @@
+▶ archived thread auto-purge
+  ✔ purges threads archived > 3 days along with DB rows, leases, local/legacy files, blobs, pages, drafts, and worktrees (428.584458ms)
+  ✔ manual deleteThread also deletes cloud blobs and view-state draft (157.399708ms)
+  ✔ sweeps orphaned local threads, worktrees, staged files, and cloud blobs while respecting grace period (160.886458ms)
+Orphaned thread sweep skipped: Error: offline
+    at Object.storage.tombstones (<repo>/packages/host/test/archive-purge.test.ts:571:49)
+    at readDeletedThreads (<repo>/packages/host/src/threads/archive-purge.ts:407:42)
+    at sweepOrphanedStorage (<repo>/packages/host/src/threads/archive-purge.ts:679:32)
+    at TestContext.<anonymous> (<repo>/packages/host/test/archive-purge.test.ts:572:13)
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+    at async Test.run (node:internal/test_runner/test:1409:7)
+    at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7)
+  ✔ keeps everything of a thread without a deletion record, or that exists again (150.453875ms)
+  ✖ keeps a live conversation's page files when its list is damaged, until that conversation is deleted (23.85425ms)
+  ✔ removes only empty folder trees from worktrees, and never follows links (107.554ms)
+  ✔ keeps orphaned worktrees that hold files or are still in use (267.578292ms)
+  ✔ runs standard VACUUM when multiple threads are purged and prevents tombstone resurrection on merge sync (348.336583ms)
+Storage GC (one-time upgrade pass): purged 0 archived thread(s), 0 worktree(s), swept 1 orphaned item(s).
+  ✔ runs a one-time upgrade GC pass (standard VACUUM and orphaned DB thread_logs sweep) once per installation (199.387542ms)
+  ✔ deleteProject cleans up cloud blobs, drafts, and local worktree dirs (494.961459ms)
+  ✔ keeps archived threads by default, and respects settings.archiveRetentionDays (including 0 to disable auto-purge) (383.088708ms)
+✖ archived thread auto-purge (3883.946166ms)
+✔ non-bot threads defer show_code_guide, show_view and show_page into the display namespace (7.830792ms)
+✔ bot threads keep show_view direct while deferring show_code_guide and show_page in display (7.762125ms)
+✔ unattended sessions omit ask_user guidance from Display (4.285083ms)
+✔ show_page attaches inspector screenshots to ToolResult.images for dir previews (18.084791ms)
+✖ a canvas that fails to save leaves no page folder behind (12.2255ms)
+✔ Session end-to-end routes a direct show_page call through real displayTools and writes the canvas (79.814958ms)
+✔ optimizeStorage migrates legacy previews, gzips agents & turns, and is idempotent (40.6065ms)
+✔ ThreadFiles.agentStore writes new logs as .json.gz and reads both legacy .json and .json.gz (23.500834ms)
+✔ optimizeStorage respects limitThreads for safe small-batch runs (13.425666ms)
+✔ sweepOrphanPreviewAssets removes old unreferenced CAS blobs while keeping referenced & recent ones (4.729ms)
+✖ sweepOrphanPreviewAssets removes nothing while a page's list is missing, and resumes after repair (12.561167ms)
+✖ sweepOrphanPreviewAssets removes nothing while a page's list is empty, and resumes after repair (16.753708ms)
+✖ sweepOrphanPreviewAssets removes nothing while a page's list is truncated, and resumes after repair (15.773ms)
+✖ sweepOrphanPreviewAssets removes nothing while a page's list is with one bad hash, and resumes after repair (9.439ms)
+✖ sweepOrphanPreviewAssets removes nothing while a page's list is unreadable, and resumes after repair (10.341208ms)
+✖ sweepOrphanPreviewAssets removes nothing while a page's list is missing from a half-saved page, and resumes after repair (14.111625ms)
+✖ sweepOrphanPreviewAssets removes nothing while a page's list is replaced by the page's own manifest.json, and resumes after repair (13.804083ms)
+✔ walkBlobFiles and copyForFork skip local-only browser screenshots and preview thumbs (12.1365ms)
+✔ an export hides folders, redacts secrets, keeps binaries and flags personal data (465.098333ms)
+✔ an export cleans long text with no punctuation, and leaves image data as it is (29.851542ms)
+✔ an import is a new thread of mine, on my folders, with their turns kept out of my usage (30.919959ms)
+✔ a desktop link uses the bundle preview; only confirming imports a new local thread (77.157958ms)
+✔ a damaged, foreign or newer file is refused with a reason, and nothing is left behind (17.551375ms)
+✔ a long thread exports what one JSON.stringify of the cleaned thread gives, letting other work run meanwhile (97.761625ms)
+✔ a zip's size is worked out exactly, whatever its names and contents (1.910041ms)
+✔ the Context page keeps its messages when they aren't the saved conversation (13.015792ms)
+✔ the sliced JSON writer gives the same bytes as JSON.stringify, at every depth (0.834959ms)
+✔ the paced string mapper gives what mapStrings gives, mapping strings in the same order (0.250125ms)
+✔ re-exporting an import keeps where it came from first (27.728ms)
+✔ restorePaths leaves identifiers like $workspaceName and $threadId untouched while restoring path placeholders (0.174292ms)
+✔ export scrubs secrets from attachment and page filenames, disambiguates collisions, and round-trips on import (20.322166ms)
+✖ an exported thread brings its shown pages to another computer, cleaned, and lists files that are gone (31.562667ms)
+✔ a shown page's own manifest.json is never mixed up with the list of its files (16.857084ms)
+✔ bundle export records canonical origin remote without credentials and openThreadImport matches local workspaces (530.704125ms)
+✔ matchImportProjects handles legacy bundles without remote, unmatched repos, and multi-repo bundles (0.564ms)
+ℹ tests 46
+ℹ suites 1
+ℹ pass 36
+ℹ fail 10
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5464.299167
+
+✖ failing tests:
+
+test at test/archive-purge.test.ts:1:14175
+✖ keeps a live conversation's page files when its list is damaged, until that conversation is deleted (23.85425ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  2 !== 0
+  
+      at TestContext.<anonymous> (<repo>/packages/host/test/archive-purge.test.ts:645:14)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 2,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test/display-tools.test.ts:1:4469
+✖ a canvas that fails to save leaves no page folder behind (12.2255ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+  + [
+  +   '8829dfd9ea9725df'
+  + ]
+  - []
+  
+      at TestContext.<anonymous> (<repo>/packages/host/test/display-tools.test.ts:188:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [ '8829dfd9ea9725df' ],
+    expected: [],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at test/optimize-storage.test.ts:2:6003
+✖ sweepOrphanPreviewAssets removes nothing while a page's list is missing, and resumes after repair (12.561167ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  3 !== 0
+  
+      at <anonymous> (<repo>/packages/host/test/optimize-storage.test.ts:309:14)
+      at async withTempDir (<repo>/packages/host/test/optimize-storage.test.ts:37:5)
+      at async TestContext.<anonymous> (<repo>/packages/host/test/optimize-storage.test.ts:295:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 3,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test/optimize-storage.test.ts:2:6003
+✖ sweepOrphanPreviewAssets removes nothing while a page's list is empty, and resumes after repair (16.753708ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  3 !== 0
+  
+      at <anonymous> (<repo>/packages/host/test/optimize-storage.test.ts:309:14)
+      at async withTempDir (<repo>/packages/host/test/optimize-storage.test.ts:37:5)
+      at async TestContext.<anonymous> (<repo>/packages/host/test/optimize-storage.test.ts:295:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 3,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test/optimize-storage.test.ts:2:6003
+✖ sweepOrphanPreviewAssets removes nothing while a page's list is truncated, and resumes after repair (15.773ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  3 !== 0
+  
+      at <anonymous> (<repo>/packages/host/test/optimize-storage.test.ts:309:14)
+      at async withTempDir (<repo>/packages/host/test/optimize-storage.test.ts:37:5)
+      at async TestContext.<anonymous> (<repo>/packages/host/test/optimize-storage.test.ts:295:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 3,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test/optimize-storage.test.ts:2:6003
+✖ sweepOrphanPreviewAssets removes nothing while a page's list is with one bad hash, and resumes after repair (9.439ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  3 !== 0
+  
+      at <anonymous> (<repo>/packages/host/test/optimize-storage.test.ts:309:14)
+      at async withTempDir (<repo>/packages/host/test/optimize-storage.test.ts:37:5)
+      at async TestContext.<anonymous> (<repo>/packages/host/test/optimize-storage.test.ts:295:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 3,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test/optimize-storage.test.ts:2:6003
+✖ sweepOrphanPreviewAssets removes nothing while a page's list is unreadable, and resumes after repair (10.341208ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  3 !== 0
+  
+      at <anonymous> (<repo>/packages/host/test/optimize-storage.test.ts:309:14)
+      at async withTempDir (<repo>/packages/host/test/optimize-storage.test.ts:37:5)
+      at async TestContext.<anonymous> (<repo>/packages/host/test/optimize-storage.test.ts:295:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 3,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test/optimize-storage.test.ts:2:6003
+✖ sweepOrphanPreviewAssets removes nothing while a page's list is missing from a half-saved page, and resumes after repair (14.111625ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  3 !== 0
+  
+      at <anonymous> (<repo>/packages/host/test/optimize-storage.test.ts:309:14)
+      at async withTempDir (<repo>/packages/host/test/optimize-storage.test.ts:37:5)
+      at async TestContext.<anonymous> (<repo>/packages/host/test/optimize-storage.test.ts:295:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 3,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test/optimize-storage.test.ts:2:6003
+✖ sweepOrphanPreviewAssets removes nothing while a page's list is replaced by the page's own manifest.json, and resumes after repair (13.804083ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  3 !== 0
+  
+      at <anonymous> (<repo>/packages/host/test/optimize-storage.test.ts:309:14)
+      at async withTempDir (<repo>/packages/host/test/optimize-storage.test.ts:37:5)
+      at async TestContext.<anonymous> (<repo>/packages/host/test/optimize-storage.test.ts:295:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 3,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test/thread-bundle.test.ts:7:8592
+✖ an exported thread brings its shown pages to another computer, cleaned, and lists files that are gone (31.562667ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+  + []
+  - [
+  -   'assets/a.png',
+  -   'index.html',
+  -   'manifest.json'
+  - ]
+  
+      at TestContext.<anonymous> (<repo>/packages/host/test/thread-bundle.test.ts:709:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [],
+    expected: [ 'assets/a.png', 'index.html', 'manifest.json' ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }

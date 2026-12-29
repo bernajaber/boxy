@@ -1,0 +1,8 @@
+imported page has a saved list: true
+page files, plan + budget: 2
+budget conversation deleted: true
+clean-up with the plan list damaged: page files 2 -> 2
+  warning: Kept all shared page files: no readable manifest.json in threads/c98be1c0-bf9a-4a0f-a9c5-0943719ed7f6/previews/d3dd9a57a2a26bf1
+clean-up with the plan list repaired: page files 2 -> 1
+  warning: none
+PASS
