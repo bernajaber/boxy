@@ -16,6 +16,7 @@ import {test} from 'node:test';
 import type {CoreEvent} from '@n8n-werk/protocol';
 import {zipSync} from 'fflate';
 
+import {threadPagesRoot} from '../src/canvas/preview-files.ts';
 import {testEnv} from './host-env.ts';
 
 const enc = new TextEncoder();
@@ -747,6 +748,117 @@ test('an import whose shown page fails to save leaves nothing behind', async () 
     readdirSync(path.join(data, 'threads')).filter(n => !n.includes('.')),
     [],
   );
+});
+
+/** My app with a second project and conversation, and Sam's thread, with a page, ready to import into the first. */
+async function readyToImport() {
+  const {readThreadBundle, importThreadBundle} =
+    await import('../src/thread-bundle/import.ts');
+
+  const {WorkspaceStore} = await import('../src/stores/workspace-store.ts');
+  const sam = await samsThread();
+  const {bytes} = await exportIt(sam);
+  const bundle = readThreadBundle(bytes);
+  bundle.files.set('pages/index.html', enc.encode('<p>page</p>'));
+
+  const me = await myApp();
+  const data = path.join(me.home, 'data');
+  const otherRepo = path.join(me.home, 'work', 'other');
+  mkdirSync(otherRepo, {recursive: true});
+  const other = me.store.createWorkspace({
+    name: 'other',
+    sources: [{kind: 'folder', path: otherRepo}],
+  });
+
+  const kept = me.store.createThread(other.id, 'keep me');
+  await me.store.saveThread(kept.id, {
+    history: [{role: 'user', content: 'keep me'}],
+    events: [],
+  });
+
+  const keptPage = path.join(threadPagesRoot(me.repo, 'another'), 'index.html');
+  mkdirSync(path.dirname(keptPage), {recursive: true});
+  writeFileSync(keptPage, 'mine');
+
+  return {
+    ...me,
+    run: () =>
+      importThreadBundle(
+        {store: me.store, settings: me.settings, homeDir: me.home},
+        bundle,
+        me.project.id,
+      ),
+    /** Runs `act` just before the imported conversation is written. */
+    beforeSave(act: () => void) {
+      const {files} = me.store as unknown as {
+        files: {write: (...args: unknown[]) => Promise<void>};
+      };
+
+      const write = files.write.bind(files);
+
+      files.write = async (...args) => {
+        act();
+        await write(...args);
+      };
+    },
+    async assertNothingLeft() {
+      await me.store.flush();
+      const reopened = await WorkspaceStore.open(null, data);
+      for (const store of [me.store, reopened])
+        assert.deepEqual(
+          store.threads.map(t => t.id),
+          [kept.id],
+        );
+
+      assert.deepEqual((await reopened.loadThread(kept.id)).history, [
+        {role: 'user', content: 'keep me'},
+      ]);
+
+      assert.deepEqual(
+        readdirSync(path.join(data, 'threads')).filter(
+          n => !n.startsWith(kept.id),
+        ),
+        [],
+      );
+
+      // The folder's own .gitignore stays: it's shared by every thread's pages.
+      assert.deepEqual(
+        readdirSync(threadPagesRoot(me.repo, '')).filter(
+          n => n !== '.gitignore',
+        ),
+        ['another'],
+      );
+
+      assert.equal(readFileSync(keptPage, 'utf8'), 'mine');
+    },
+  };
+}
+
+test('deleting the project while a thread is imported into it leaves nothing behind', async () => {
+  const me = await readyToImport();
+  const importing = me.run();
+  me.store.deleteWorkspace(me.project.id);
+
+  await assert.rejects(importing, /Project not found/);
+  await me.assertNothingLeft();
+});
+
+test('deleting the project while the imported conversation is saved leaves nothing behind', async () => {
+  const me = await readyToImport();
+  me.beforeSave(() => me.store.deleteWorkspace(me.project.id));
+
+  await assert.rejects(me.run(), /deleted while it was being imported/);
+  await me.assertNothingLeft();
+});
+
+test('an import that fails after writing its pages removes them from the project', async () => {
+  const me = await readyToImport();
+  me.beforeSave(() => {
+    throw new Error('disk full');
+  });
+
+  await assert.rejects(me.run(), /disk full/);
+  await me.assertNothingLeft();
 });
 
 test("a shown page's own manifest.json is never mixed up with the list of its files", async () => {

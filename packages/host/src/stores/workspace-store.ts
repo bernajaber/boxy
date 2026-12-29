@@ -678,10 +678,7 @@ export class WorkspaceStore {
     // found before the thread is gone.
     const meta = this.thread(id);
 
-    if (meta) {
-      for (const mount of this.mounts(meta.workspaceId, id))
-        rmSync(threadPagesRoot(mount.path, id), {recursive: true, force: true});
-    }
+    if (meta) this.removePages(this.mounts(meta.workspaceId, id), id);
 
     // Its snapshots, kept in the repositories it worked in: the worktree's, or the project's own for Local.
     const project = meta ? this.workspace(meta.workspaceId) : undefined;
@@ -709,10 +706,17 @@ export class WorkspaceStore {
     return removed;
   }
 
+  /** Removes the pages a thread built in the project's folders. */
+  private removePages(mounts: readonly {path: string}[], id: string): void {
+    for (const mount of mounts)
+      rmSync(threadPagesRoot(mount.path, id), {recursive: true, force: true});
+  }
+
   /**
    * Adds a thread imported from someone's export, in `workspaceId`'s Local checkout, owned by this host, under a new id.
    * `build` writes its files (attachments, subagents, turn history, the bundle's context) into the folders it's given
-   * and returns the thread; it appears only once that's done, and when `build` throws nothing is left behind.
+   * and returns the thread; it appears only once that's done. When `build` throws, or the project is deleted meanwhile,
+   * nothing is left behind.
    */
   async importThread(
     workspaceId: string,
@@ -723,8 +727,10 @@ export class WorkspaceStore {
       | Promise<ImportedMeta & {data: ThreadData}>,
   ): Promise<ThreadMeta> {
     this.file.refresh();
-    if (!this.workspace(workspaceId)) throw new Error('Project not found.');
+    if (!this.workspace(workspaceId)) throw new ProjectNotFoundError();
     const id = randomUUID();
+    // Found before the project can be deleted: after that it has no folders to look in.
+    const mounts = this.mounts(workspaceId, null);
 
     try {
       const {data, ...input} = await build({
@@ -732,15 +738,22 @@ export class WorkspaceStore {
         ...this.files.dirs(id),
       });
 
+      this.file.refresh();
+      if (!this.workspace(workspaceId)) throw new ProjectNotFoundError();
+
       // Listed first: saveThread only writes threads it knows.
       const thread = this.threadIndex.addImported(workspaceId, id, input);
       await this.saveThread(id, data);
+      this.file.refresh();
+      if (!this.thread(id))
+        throw new Error('The thread was deleted while it was being imported.');
       this.onCreated?.(thread, 'import');
 
       return thread;
     } catch (err) {
       if (this.threadIndex.forget(id)) this.file.save();
       await this.files.removeImport(id);
+      this.removePages(mounts, id);
       throw err;
     }
   }
