@@ -16,6 +16,7 @@ import {gzipSync} from 'node:zlib';
 
 import {
   PREVIEW_ASSETS_DIR,
+  deduplicatePreviewDir,
   PREVIEW_MANIFEST_NAME,
   readPreviewFileBytes,
   readPreviewManifest,
@@ -236,6 +237,96 @@ test('sweepOrphanPreviewAssets removes old unreferenced CAS blobs while keeping 
     assert.deepEqual(remaining, [`${keepHash}.gz`, `${orphanRecentHash}.gz`]);
   });
 });
+
+/** Saves a page for `threadId` and backdates its stored files past the grace window. */
+async function savedPage(
+  dir: string,
+  threadId: string,
+  files: Record<string, string>,
+) {
+  const root = join(dir, 'threads', threadId, 'previews', 'page');
+  await mkdir(root, {recursive: true});
+
+  for (const [name, text] of Object.entries(files))
+    await writeFile(join(root, name), text);
+
+  const manifest = await deduplicatePreviewDir(root, dir);
+  const stored = Object.values(manifest.files).map(f =>
+    join(dir, PREVIEW_ASSETS_DIR, `${f.sha256}.gz`),
+  );
+
+  const old = new Date(Date.now() - 10 * 60_000);
+  for (const file of stored) await utimes(file, old, old);
+
+  return {
+    root,
+    list: join(root, PREVIEW_MANIFEST_NAME),
+    left: () => stored.filter(f => existsSync(f)).length,
+  };
+}
+
+const damagedLists: Record<string, (list: string) => Promise<void>> = {
+  missing: list => rm(list),
+  empty: list => writeFile(list, ''),
+  truncated: async list =>
+    writeFile(list, (await readFile(list, 'utf8')).slice(0, 40)),
+  'with one bad hash': async list => {
+    const manifest = JSON.parse(await readFile(list, 'utf8'));
+    manifest.files['app.js'].sha256 = 'nope';
+    await writeFile(list, JSON.stringify(manifest));
+  },
+  // A folder in its place fails to read on every OS.
+  unreadable: async list => {
+    await rm(list);
+    await mkdir(list);
+  },
+  'missing from a half-saved page': async list => {
+    await rm(list);
+    await writeFile(join(list, '..', 'index.html'), '<p>not stored yet</p>');
+  },
+  "replaced by the page's own manifest.json": list =>
+    writeFile(list, '{"name":"Shop"}'),
+};
+
+for (const [name, damage] of Object.entries(damagedLists)) {
+  test(`sweepOrphanPreviewAssets removes nothing while a page's list is ${name}, and resumes after repair`, async t => {
+    const warn = t.mock.method(console, 'warn', () => {});
+
+    await withTempDir(async dir => {
+      const live = await savedPage(dir, 'live', {
+        'index.html': '<p>live</p>',
+        'app.js': 'live()',
+      });
+
+      const deleted = await savedPage(dir, 'deleted', {
+        'index.html': '<p>deleted</p>',
+      });
+
+      await rm(join(dir, 'threads', 'deleted'), {recursive: true});
+      const good = await readFile(live.list, 'utf8');
+      await damage(live.list);
+
+      assert.equal(await sweepOrphanPreviewAssets(dir, {dryRun: true}), 0);
+      assert.equal(await sweepOrphanPreviewAssets(dir), 0);
+      assert.equal(live.left(), 2);
+      assert.equal(deleted.left(), 1);
+      assert.equal(warn.mock.callCount(), 2);
+      assert.match(
+        String(warn.mock.calls[1]!.arguments[0]),
+        /threads\/live\/previews\/page/,
+      );
+
+      await rm(live.list, {recursive: true, force: true});
+      await writeFile(live.list, good);
+
+      assert.equal(await sweepOrphanPreviewAssets(dir, {dryRun: true}), 1);
+      assert.equal(await sweepOrphanPreviewAssets(dir), 1);
+      assert.equal(live.left(), 2);
+      assert.equal(deleted.left(), 0);
+      assert.equal(warn.mock.callCount(), 2);
+    });
+  });
+}
 
 test('walkBlobFiles and copyForFork skip local-only browser screenshots and preview thumbs', async () => {
   await withTempDir(async dir => {

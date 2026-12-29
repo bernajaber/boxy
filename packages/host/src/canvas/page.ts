@@ -316,6 +316,8 @@ export function pageTools({
 
       await deduplicatePreviewDir(dir, dataDir);
     } catch (err) {
+      await rm(dir, {recursive: true, force: true}).catch(() => {});
+
       return fail((err as Error).message);
     }
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {existsSync, mkdtempSync} from 'node:fs';
+import {existsSync, mkdtempSync, readdirSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
@@ -153,6 +153,39 @@ test('show_page attaches inspector screenshots to ToolResult.images for dir prev
   assert.equal(result.images?.[0]?.mediaType, 'image/png');
   assert.deepEqual(result.images?.[0]?.data, fakePng);
   assert.match(result.output, /Inspect the attached screenshot/);
+});
+
+test('a canvas that fails to save leaves no page folder behind', async () => {
+  const data = mkdtempSync(path.join(tmpdir(), 'loop-canvas-fail-'));
+  const threadDir = path.join(data, 'threads', 't1');
+  const sandbox = new LocalSandbox({root: data, isolation: 'none'});
+  // A file where the shared store goes, so saving the page fails.
+  writeFileSync(path.join(data, 'preview-assets'), '');
+
+  const provider = pageTools({
+    threadId: 't1',
+    threadDir,
+    sandbox,
+    projectKey: 'p1',
+    choices: new ThemeChoices(path.join(data, 'themes.json')),
+  });
+
+  const res = await provider.tools.show_page!.run(
+    {
+      title: 'Plan',
+      html: '<h1>Plan</h1><table><tr><td>a</td></tr></table>',
+    },
+    {
+      callId: 'c1',
+      sandbox,
+      signal: new AbortController().signal,
+      onOutput: () => {},
+    },
+  );
+
+  assert.equal(res.ok, false);
+  assert.match(JSON.stringify(res), /preview-assets/);
+  assert.deepEqual(readdirSync(path.join(threadDir, 'previews')), []);
 });
 
 test('Session end-to-end routes a direct show_page call through real displayTools and writes the canvas', async () => {

@@ -99,6 +99,9 @@ async function writeAtomicAsync(path: string, data: Uint8Array | string) {
  * not referenced by any surviving manifest (skipping files within `graceMs` to avoid racing an
  * in-flight `deduplicatePreviewDir`).
  *
+ * Removes nothing while any page has no readable manifest: which assets that page uses is unknown, and it can't be
+ * told apart from a page kept as plain files. Goes on once the page is repaired or its thread is deleted.
+ *
  * Note: intentionally local-only; stateless cloud containers hydrate `threads/` lazily and do not
  * have every thread's `manifest.json` on disk.
  */
@@ -111,6 +114,7 @@ export async function sweepOrphanPreviewAssets(
   if (assetEntries.length === 0) return 0;
 
   const referenced = new Set<string>();
+  const unlisted: string[] = [];
   const threadsDir = join(dataDir, 'threads');
   const threadEntries = await safeReaddir(threadsDir);
 
@@ -122,12 +126,24 @@ export async function sweepOrphanPreviewAssets(
     for (const p of previewEntries) {
       if (!p.isDirectory() || p.name.endsWith('.thumbs')) continue;
       const manifest = await readPreviewManifest(join(previewsDir, p.name));
-      if (!manifest) continue;
+
+      if (!manifest) {
+        unlisted.push(`threads/${entry.name}/previews/${p.name}`);
+        continue;
+      }
 
       for (const file of Object.values(manifest.files)) {
-        if (file?.sha256) referenced.add(file.sha256);
+        referenced.add(file.sha256);
       }
     }
+  }
+
+  if (unlisted.length > 0) {
+    console.warn(
+      `Kept all shared page files: no readable ${PREVIEW_MANIFEST_NAME} in ${unlisted.join(', ')}`,
+    );
+
+    return 0;
   }
 
   const cutoff =

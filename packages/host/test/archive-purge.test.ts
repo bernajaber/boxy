@@ -14,6 +14,11 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {describe, it} from 'node:test';
 
+import {
+  deduplicatePreviewDir,
+  PREVIEW_ASSETS_DIR,
+  PREVIEW_MANIFEST_NAME,
+} from '../src/canvas/preview-cas.ts';
 import {threadPagesRoot} from '../src/canvas/preview-files.ts';
 import {stagedDir} from '../src/canvas/preview.ts';
 import {createHost} from '../src/create-host.ts';
@@ -587,6 +592,66 @@ describe('archived thread auto-purge', () => {
       assert.equal(sweep.removedThreadEntries, 1);
       assert.equal(sweep.removedDbThreadLogs, 1);
       assert.equal(sweep.removedCloudBlobThreads, 1);
+    } finally {
+      await host.dispose();
+      await rm(root, {recursive: true, force: true});
+    }
+  });
+
+  it("keeps a live conversation's page files when its list is damaged, until that conversation is deleted", async t => {
+    t.mock.method(console, 'warn', () => {});
+    const root = await mkdtemp(join(tmpdir(), 'loop-orphan-pages-'));
+    const dataDir = join(root, 'data');
+    const repo = join(root, 'app');
+    mkdirSync(dataDir, {recursive: true});
+    mkdirSync(repo);
+
+    const host = await createHost({
+      env: testEnv(dataDir),
+      loadCatalog: false,
+      storage: memoryStorage(),
+    });
+
+    try {
+      const {store} = host.context;
+      const project = store.createWorkspace({
+        name: 'App',
+        sources: [{kind: 'folder', path: repo}],
+      });
+
+      const threadWithPage = async (title: string) => {
+        const {id} = store.createThread(project.id, title);
+        const page = join(store.attachmentsDir(id), 'previews', 'page');
+        mkdirSync(page, {recursive: true});
+        writeFileSync(join(page, 'index.html'), `<p>${title}</p>`);
+        const {files} = await deduplicatePreviewDir(page, dataDir);
+        const stored = join(
+          dataDir,
+          PREVIEW_ASSETS_DIR,
+          `${files['index.html']!.sha256}.gz`,
+        );
+
+        return {id, page, stored};
+      };
+
+      const live = await threadWithPage('Live');
+      const deleted = await threadWithPage('Deleted');
+      writeFileSync(join(live.page, PREVIEW_MANIFEST_NAME), '{"version":1,');
+      await store.deleteThread(deleted.id);
+      await store.flush();
+
+      const now = Date.now() + 2 * 60 * 60 * 1000;
+      const paused = await sweepOrphanedStorage(host.context, {now});
+      assert.equal(paused.removedPreviewAssets, 0);
+      assert.equal(existsSync(live.stored), true);
+
+      await store.deleteThread(live.id);
+      await store.flush();
+
+      const resumed = await sweepOrphanedStorage(host.context, {now});
+      assert.equal(resumed.removedPreviewAssets, 2);
+      assert.equal(existsSync(live.stored), false);
+      assert.equal(existsSync(deleted.stored), false);
     } finally {
       await host.dispose();
       await rm(root, {recursive: true, force: true});
