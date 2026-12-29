@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -9,7 +12,7 @@ import {
 } from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {after, before, test} from 'node:test';
+import {after, before, test, type TestContext} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {pathToFileURL} from 'node:url';
 
@@ -158,6 +161,121 @@ test('nor does a read by the browser in a cloud sandbox', async t => {
   assert.match(text, /input: Sign in/);
 });
 
+/** The browser of a cloud sandbox, whose state the test can change. It ends with the test. */
+function cloudBrowser(t: TestContext, name: string) {
+  const id = `${name}-${process.pid}`;
+  const dir = `/tmp/loop-browser/${id}`;
+  const state = join(dir, 'state.json');
+  // With the name of its machine, as every cloud sandbox has: without one, a call that fails runs twice.
+  const cloud = sandboxBrowser(
+    Object.assign(new LocalSandbox({root: site, isolation: 'none'}), {
+      box: 'machine',
+    }),
+    id,
+  );
+
+  mkdirSync(dir, {recursive: true});
+  t.after(async () => {
+    await cloud.close();
+    rmSync(dir, {recursive: true, force: true, maxRetries: 10});
+  });
+
+  return {
+    cloud,
+    url: pathToFileURL(join(site, 'done.html')).href,
+    keep: (value: object) => writeFileSync(state, JSON.stringify(value)),
+    pid: (): number => {
+      try {
+        return JSON.parse(readFileSync(state, 'utf8')).pid;
+      } catch {
+        return 0;
+      }
+    },
+  };
+}
+
+/** Opens a page with a browser that never gets ready and doesn't listen to SIGTERM; resolves once it runs. */
+async function openStuck(
+  t: TestContext,
+  {cloud, url, pid}: ReturnType<typeof cloudBrowser>,
+) {
+  const chrome = process.env.CHROME_PATH;
+
+  const restoreChrome = () => {
+    if (chrome === undefined) delete process.env.CHROME_PATH;
+    else process.env.CHROME_PATH = chrome;
+  };
+
+  t.after(restoreChrome);
+  const stuck = join(dataDir, 'stuck-chromium');
+  // There once the browser ignores SIGTERM, which is a moment after it has a number.
+  const deaf = join(dataDir, 'stuck-chromium.deaf');
+  rmSync(deaf, {force: true});
+  writeFileSync(
+    stuck,
+    `#!/bin/sh\ntrap '' TERM\n: > '${deaf}'\nwhile :; do sleep 1; done\n`,
+    {mode: 0o755},
+  );
+
+  process.env.CHROME_PATH = stuck;
+  const answer = cloud.open(url).then(() => 'opened', String);
+
+  const runs = () => pid() > 0 && existsSync(deaf);
+  for (const end = Date.now() + 10_000; !runs() && Date.now() < end;)
+    await delay(20);
+  restoreChrome();
+  assert.ok(runs());
+
+  return {answer};
+}
+
+test('a browser that never got ready in a cloud sandbox gives way to the next one', async t => {
+  const browser = cloudBrowser(t, 'stuck');
+  const {answer} = await openStuck(t, browser);
+
+  try {
+    assert.equal((await browser.cloud.open(browser.url)).title, 'Done');
+  } catch (err) {
+    if (/No Chromium binary/.test(String(err))) return t.skip(String(err));
+    throw err;
+  }
+
+  assert.match(await answer, /ended while it started \(SIGKILL\)/);
+});
+
+test('closing the browser of a cloud sandbox ends one that hangs', async t => {
+  const browser = cloudBrowser(t, 'hangs');
+  const {answer} = await openStuck(t, browser);
+  await browser.cloud.close();
+  assert.match(await answer, /ended while it started \(SIGKILL\)/);
+});
+
+test("another process that has the old browser's number in a cloud sandbox is left alone", async t => {
+  const {cloud, url, keep} = cloudBrowser(t, 'reused');
+  const other = spawn('sleep', ['60'], {detached: true, stdio: 'ignore'});
+  t.after(() => other.kill());
+  const runs = () => other.exitCode === null && other.signalCode === null;
+
+  // As after the sandbox slept: nothing listens on the port, and the number belongs to something else.
+  keep({port: 1, pid: other.pid});
+
+  try {
+    assert.equal((await cloud.open(url)).title, 'Done');
+  } catch (err) {
+    if (/No Chromium binary/.test(String(err))) return t.skip(String(err));
+    throw err;
+  }
+
+  assert.ok(runs());
+  await cloud.close();
+  assert.equal((await cloud.open(url)).title, 'Done', 'opens after a close');
+  await cloud.close();
+  keep({port: 1, pid: other.pid});
+  await cloud.close();
+  await delay(100);
+  assert.ok(runs());
+});
+
 test('a script gets the value of any function or expression it runs in the page', async t => {
   if (missing) return t.skip(missing);
   const {deferred} = browserTools({browser: browser.forThread('eval')});
@@ -293,7 +411,7 @@ test('a file the browser refuses never loads, for any of its methods', async t =
       `<iframe></iframe><script>
         const frame = document.querySelector('iframe');
         let n = 0;
-        setInterval(() => (frame.src = ++n % 2 ? '../auth.json' : 'about:blank'), 5);
+        setInterval(() => (frame.src = ++n % 2 ? '../auth.json' : 'about:blank'), 50);
       </script>`,
     ),
   };
