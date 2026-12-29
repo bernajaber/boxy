@@ -1,0 +1,29 @@
+▶ archived thread auto-purge
+  ✔ purges threads archived > 3 days along with DB rows, leases, local/legacy files, blobs, pages, drafts, and worktrees (441.851875ms)
+  ✔ manual deleteThread also deletes cloud blobs and view-state draft (310.652083ms)
+  ✔ sweeps orphaned local threads, worktrees, staged files, and cloud blobs while respecting grace period (145.243625ms)
+Orphaned thread sweep skipped: Error: offline
+    at Object.storage.tombstones (<repo>/packages/host/test/archive-purge.test.ts:566:49)
+    at readDeletedThreads (<repo>/packages/host/src/threads/archive-purge.ts:407:42)
+    at sweepOrphanedStorage (<repo>/packages/host/src/threads/archive-purge.ts:679:32)
+    at TestContext.<anonymous> (<repo>/packages/host/test/archive-purge.test.ts:567:13)
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+    at async Test.run (node:internal/test_runner/test:1409:7)
+    at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7)
+  ✔ keeps everything of a thread without a deletion record, or that exists again (147.008209ms)
+  ✔ removes only empty folder trees from worktrees, and never follows links (100.8875ms)
+  ✔ keeps orphaned worktrees that hold files or are still in use (282.389917ms)
+  ✔ runs standard VACUUM when multiple threads are purged and prevents tombstone resurrection on merge sync (321.134208ms)
+Storage GC (one-time upgrade pass): purged 0 archived thread(s), 0 worktree(s), swept 1 orphaned item(s).
+  ✔ runs a one-time upgrade GC pass (standard VACUUM and orphaned DB thread_logs sweep) once per installation (138.853625ms)
+  ✔ deleteProject cleans up cloud blobs, drafts, and local worktree dirs (331.012334ms)
+  ✔ keeps archived threads by default, and respects settings.archiveRetentionDays (including 0 to disable auto-purge) (147.872375ms)
+✔ archived thread auto-purge (3002.823416ms)
+ℹ tests 10
+ℹ suites 1
+ℹ pass 10
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3814.255167

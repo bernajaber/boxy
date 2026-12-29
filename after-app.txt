@@ -1,0 +1,23 @@
+archive-purge.ts sha256 62fe9162817f0bbd
+1. The database refuses to save thread records: ok
+2. Sent "hi", got an answer:
+{"thread":"6a2dad54-dc87-4fa5-84be-0f64a09cb1fa","records":0,"deletionRecords":0,"conversationRows":1,"messages":2}
+3. Control, a deletion record for thread 00000000-0000-4000-8000-00000000de1e: ok
+4. App reopened, clean-ups so far: 0
+{"thread":"6a2dad54-dc87-4fa5-84be-0f64a09cb1fa","records":0,"deletionRecords":0,"conversationRows":1,"messages":2}
+threads/00000000-0000-4000-8000-00000000de1e/notes.txt
+threads/6a2dad54-dc87-4fa5-84be-0f64a09cb1fa.turns/index.json
+threads/6a2dad54-dc87-4fa5-84be-0f64a09cb1fa/notes.txt
+worktrees/lost-ws/empty-wt/
+worktrees/lost-ws/lost-wt/
+worktrees/lost-ws/lost-wt/app/.env
+5. App log: Storage GC (one-time upgrade pass): purged 0 archived thread(s), 0 worktree(s), swept 2 orphaned item(s).
+6. After the clean-up
+{"thread":"6a2dad54-dc87-4fa5-84be-0f64a09cb1fa","records":0,"deletionRecords":0,"conversationRows":1,"messages":2}
+threads/6a2dad54-dc87-4fa5-84be-0f64a09cb1fa.turns/index.json
+threads/6a2dad54-dc87-4fa5-84be-0f64a09cb1fa/notes.txt
+worktrees/lost-ws/lost-wt/
+worktrees/lost-ws/lost-wt/app/.env
+7. The missing record is put back: ok
+8. Reopened and clicked the conversation:
+{"thread":"6a2dad54-dc87-4fa5-84be-0f64a09cb1fa","records":1,"deletionRecords":0,"conversationRows":1,"messages":2}

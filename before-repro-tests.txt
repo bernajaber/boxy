@@ -1,0 +1,140 @@
+✖ 1. a thread whose record failed to save keeps its files, log and cloud copy (732.48075ms)
+✔ 2. control: a deleted thread has a deletion record, and its leftovers are swept (131.452708ms)
+✖ 3. an orphaned worktree that holds only a git-ignored .env stays (224.57275ms)
+✖ 4. a plain folder with a file and no git checkout stays (126.164292ms)
+[memory] could not move repository memory: Error: The database is closed.
+    at ScopedPoolSql.withClient (<repo>/packages/host/src/data/pg/server-sql.ts:372:13)
+    at ScopedPoolSql.query (<repo>/packages/host/src/data/pg/server-sql.ts:288:17)
+    at ServerSql.query (<repo>/packages/host/src/data/pg/server-sql.ts:417:23)
+    at PgMemoryStore.proposals (<repo>/packages/host/src/data/pg/pg-memory-store.ts:399:33)
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+    at async moveRepoMemoryToProjects (<repo>/packages/host/src/memory/repo-memory-migration.ts:26:19)
+✖ 5. a link in place of the worktree folder is left alone (122.423667ms)
+[memory] could not move repository memory: Error: The database is closed.
+    at ScopedPoolSql.withClient (<repo>/packages/host/src/data/pg/server-sql.ts:372:13)
+    at ScopedPoolSql.query (<repo>/packages/host/src/data/pg/server-sql.ts:288:17)
+    at ServerSql.query (<repo>/packages/host/src/data/pg/server-sql.ts:417:23)
+    at PgMemoryStore.proposals (<repo>/packages/host/src/data/pg/pg-memory-store.ts:399:33)
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+    at async moveRepoMemoryToProjects (<repo>/packages/host/src/memory/repo-memory-migration.ts:26:19)
+✖ 6. a link in place of the workspace folder is not followed (123.617833ms)
+[memory] could not move repository memory: Error: The database is closed.
+    at ScopedPoolSql.withClient (<repo>/packages/host/src/data/pg/server-sql.ts:372:13)
+    at ScopedPoolSql.query (<repo>/packages/host/src/data/pg/server-sql.ts:288:17)
+    at ServerSql.query (<repo>/packages/host/src/data/pg/server-sql.ts:417:23)
+    at PgMemoryStore.expirePending (<repo>/packages/host/src/data/pg/pg-memory-store.ts:912:33)
+    at PgMemoryStore.proposals (<repo>/packages/host/src/data/pg/pg-memory-store.ts:384:16)
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+    at async moveRepoMemoryToProjects (<repo>/packages/host/src/memory/repo-memory-migration.ts:26:19)
+✖ 7. unreadable deletion records: nothing is deleted (128.710291ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 1
+ℹ fail 6
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2268.562208
+
+✖ failing tests:
+
+test at ../../.n8n-werk/pages/e53b5f53-3e08-45f3-a1cb-06ea1aa50a6d/proof/s2-repro.test.ts:1:1784
+✖ 1. a thread whose record failed to save keeps its files, log and cloud copy (732.48075ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+    {
+  +   cloud: 0,
+  +   dbLog: false,
+  +   files: false
+  -   cloud: 1,
+  -   dbLog: true,
+  -   files: true
+    }
+  
+      at TestContext.<anonymous> (<repo>/.n8n-werk/pages/e53b5f53-3e08-45f3-a1cb-06ea1aa50a6d/proof/s2-repro.test.ts:97:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: { files: false, dbLog: false, cloud: 0 },
+    expected: { files: true, dbLog: true, cloud: 1 },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at ../../.n8n-werk/pages/e53b5f53-3e08-45f3-a1cb-06ea1aa50a6d/proof/s2-repro.test.ts:5:1555
+✖ 3. an orphaned worktree that holds only a git-ignored .env stays (224.57275ms)
+  AssertionError [ERR_ASSERTION]: .env was deleted
+      at TestContext.<anonymous> (<repo>/.n8n-werk/pages/e53b5f53-3e08-45f3-a1cb-06ea1aa50a6d/proof/s2-repro.test.ts:143:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at ../../.n8n-werk/pages/e53b5f53-3e08-45f3-a1cb-06ea1aa50a6d/proof/s2-repro.test.ts:5:2258
+✖ 4. a plain folder with a file and no git checkout stays (126.164292ms)
+  AssertionError [ERR_ASSERTION]: notes.txt was deleted
+      at TestContext.<anonymous> (<repo>/.n8n-werk/pages/e53b5f53-3e08-45f3-a1cb-06ea1aa50a6d/proof/s2-repro.test.ts:154:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at ../../.n8n-werk/pages/e53b5f53-3e08-45f3-a1cb-06ea1aa50a6d/proof/s2-repro.test.ts:5:2633
+✖ 5. a link in place of the worktree folder is left alone (122.423667ms)
+  AssertionError [ERR_ASSERTION]: link was deleted
+      at TestContext.<anonymous> (<repo>/.n8n-werk/pages/e53b5f53-3e08-45f3-a1cb-06ea1aa50a6d/proof/s2-repro.test.ts:168:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at ../../.n8n-werk/pages/e53b5f53-3e08-45f3-a1cb-06ea1aa50a6d/proof/s2-repro.test.ts:5:3149
+✖ 6. a link in place of the workspace folder is not followed (123.617833ms)
+  AssertionError [ERR_ASSERTION]: a folder outside was deleted
+      at TestContext.<anonymous> (<repo>/.n8n-werk/pages/e53b5f53-3e08-45f3-a1cb-06ea1aa50a6d/proof/s2-repro.test.ts:180:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at ../../.n8n-werk/pages/e53b5f53-3e08-45f3-a1cb-06ea1aa50a6d/proof/s2-repro.test.ts:5:3618
+✖ 7. unreadable deletion records: nothing is deleted (128.710291ms)
+  AssertionError [ERR_ASSERTION]: files were deleted
+      at TestContext.<anonymous> (<repo>/.n8n-werk/pages/e53b5f53-3e08-45f3-a1cb-06ea1aa50a6d/proof/s2-repro.test.ts:193:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
