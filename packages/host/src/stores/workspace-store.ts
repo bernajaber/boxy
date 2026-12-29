@@ -718,14 +718,20 @@ export class WorkspaceStore {
     workspaceId: string,
     build: (
       dirs: ThreadDirs & {id: string},
-    ) => ImportedMeta & {data: ThreadData},
+    ) =>
+      | (ImportedMeta & {data: ThreadData})
+      | Promise<ImportedMeta & {data: ThreadData}>,
   ): Promise<ThreadMeta> {
     this.file.refresh();
     if (!this.workspace(workspaceId)) throw new Error('Project not found.');
     const id = randomUUID();
 
     try {
-      const {data, ...input} = build({id, ...this.files.dirs(id)});
+      const {data, ...input} = await build({
+        id,
+        ...this.files.dirs(id),
+      });
+
       // Listed first: saveThread only writes threads it knows.
       const thread = this.threadIndex.addImported(workspaceId, id, input);
       await this.saveThread(id, data);

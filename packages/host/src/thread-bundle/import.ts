@@ -12,6 +12,10 @@ import {
 } from '@n8n-werk/protocol/host-api/thread-bundle';
 import type {RepoIdentity} from '@n8n-werk/protocol/host-api/types';
 
+import {
+  deduplicatePreviewDir,
+  readPreviewManifest,
+} from '../canvas/preview-cas';
 import {ensurePagesIgnored, threadPagesRoot} from '../canvas/preview-files';
 import {normalizeRepoIdentity} from '../git/repo-identity';
 import type {SettingsStore} from '../stores/settings-store';
@@ -216,7 +220,7 @@ export async function importThreadBundle(
   if (!model) throw new Error('No models are enabled. Add one in Settings.');
   const hasContext = files.has('context/thread-context.json');
 
-  return store.importThread(workspaceId, dirs => {
+  return store.importThread(workspaceId, async dirs => {
     const restore = (s: string) =>
       restorePaths(s, {
         home: deps.homeDir,
@@ -290,6 +294,8 @@ export async function importThreadBundle(
       else if (top === 'pages' || top === 'previews') pages.push([name, bytes]);
     }
 
+    await storeShownPages(dirs.attachments, files);
+
     if (folders[0] && pages.length > 0) {
       ensurePagesIgnored(folders[0]);
       const root = threadPagesRoot(folders[0], dirs.id);
@@ -307,6 +313,27 @@ export async function importThreadBundle(
       data: {history: recovered.history, events},
     };
   });
+}
+
+/** Stores the bundle's shown pages, which it carries as plain files, the way `show_page` does. */
+async function storeShownPages(
+  attachments: string,
+  files: BundleFiles,
+): Promise<void> {
+  const dataDir = dirname(dirname(attachments));
+  const keys = new Set<string>();
+
+  for (const path of files.keys()) {
+    const key = /^attachments\/previews\/([^/]+)\/./.exec(path)?.[1];
+    if (key && !key.endsWith('.thumbs')) keys.add(key);
+  }
+
+  for (const key of keys) {
+    const dir = join(attachments, 'previews', key);
+    // Older exports carry the list itself, without the files.
+    if (await readPreviewManifest(dir)) continue;
+    await deduplicatePreviewDir(dir, dataDir);
+  }
 }
 
 function write(path: string, bytes: Uint8Array): void {

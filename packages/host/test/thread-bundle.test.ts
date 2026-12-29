@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -654,7 +655,7 @@ test('export scrubs secrets from attachment and page filenames, disambiguates co
 });
 
 test('an exported thread brings its shown pages to another computer, cleaned, and lists files that are gone', async () => {
-  const {deduplicatePreviewDir, readPreviewFileBytes} =
+  const {deduplicatePreviewDir, readPreviewFileBytes, readPreviewManifest} =
     await import('../src/canvas/preview-cas.ts');
 
   const {readThreadBundle, importThreadBundle} =
@@ -704,6 +705,48 @@ test('an exported thread brings its shown pages to another computer, cleaned, an
 
   assert.deepEqual([...(await read('assets/a.png'))!], [0x89, 0, 7]);
   assert.equal(await read('gone.js'), null);
+
+  // Stored as show_page stores one, so clean-up knows which files it uses.
+  assert.deepEqual(
+    Object.keys((await readPreviewManifest(root))?.files ?? {}).sort(),
+    ['assets/a.png', 'index.html', 'manifest.json'],
+  );
+});
+
+test('an import whose shown page fails to save leaves nothing behind', async () => {
+  const {readThreadBundle, importThreadBundle} =
+    await import('../src/thread-bundle/import.ts');
+
+  const sam = await samsThread();
+  const shown = path.join(
+    sam.store.attachmentsDir(sam.thread.id),
+    'previews/0123456789abcdef',
+  );
+
+  mkdirSync(shown, {recursive: true});
+  writeFileSync(path.join(shown, 'index.html'), '<p>hi</p>');
+  const {bytes} = await exportIt(sam);
+
+  const me = await myApp();
+  const data = path.join(me.home, 'data');
+  // A file where the shared store goes, so saving the page fails.
+  writeFileSync(path.join(data, 'preview-assets'), '');
+  const before = me.store.threads.length;
+
+  await assert.rejects(
+    importThreadBundle(
+      {store: me.store, settings: me.settings, homeDir: me.home},
+      readThreadBundle(bytes),
+      me.project.id,
+    ),
+    /preview-assets/,
+  );
+
+  assert.equal(me.store.threads.length, before);
+  assert.deepEqual(
+    readdirSync(path.join(data, 'threads')).filter(n => !n.includes('.')),
+    [],
+  );
 });
 
 test("a shown page's own manifest.json is never mixed up with the list of its files", async () => {
@@ -733,7 +776,7 @@ test("a shown page's own manifest.json is never mixed up with the list of its fi
     path.join(data, 'preview-assets', `${files['manifest.json']!.sha256}.gz`),
   );
 
-  // Plain folders, as an import leaves them, with a manifest.json that looks like the list.
+  // Plain folders, as imports used to leave them, with a manifest.json that looks like the list.
   const own = {
     empty: {version: 1, files: []},
     names: {version: 1, files: ['index.html']},
