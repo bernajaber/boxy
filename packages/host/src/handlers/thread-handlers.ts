@@ -451,48 +451,58 @@ export function threadHandlers(
       if (!trimmed) throw new Error('Enter a message to resend.');
       const meta = store.thread(id);
       if (!meta) throw new Error('Thread not found.');
-      if (ctx.threads.busy(id))
-        throw new Error('Wait for the agent to finish before editing.');
 
-      await claim(id);
-      btwRuns.get(id)?.abort();
-      btwRuns.delete(id);
-      ctx.queue.clear(id);
-
-      const {attachments} = await ctx.threads.rewind(id, turns);
-
-      const patch: Partial<
-        Pick<ThreadMeta, 'topics' | 'topicsCheckedTurns' | 'updatedAt'>
-      > = {updatedAt: Date.now()};
-
-      if (meta.topics?.length) {
-        const kept = meta.topics.filter(t => t.turnIndex < turns);
-        patch.topics = kept.length ? kept : undefined;
-      }
-
-      if (meta.topicsCheckedTurns !== undefined) {
-        patch.topicsCheckedTurns = Math.min(meta.topicsCheckedTurns, turns);
-      }
-
-      store.updateThread(id, patch);
-      ctx.broadcastWorkspace();
-
-      // Only the user edits a message of theirs, so the text is their own.
-      const message = {
-        text: trimmed,
-        attachments,
-        edited: true as const,
-        typed: true as const,
+      const refuseWhileBusy = () => {
+        if (ctx.threads.busy(id) || ctx.isStartingTurn(id))
+          throw new Error('Wait for the agent to finish before editing.');
       };
 
-      if (ctx.gitQueue.holds(id)) ctx.queue.add(id, message);
-      else await ctx.startTurn(id, message);
+      refuseWhileBusy();
+      await claim(id);
+      refuseWhileBusy();
+
+      let hasAttachments = false;
+      await ctx.holdForEdit(id, async start => {
+        btwRuns.get(id)?.abort();
+        btwRuns.delete(id);
+        ctx.queue.clear(id);
+
+        const {attachments} = await ctx.threads.rewind(id, turns);
+        hasAttachments = attachments.length > 0;
+
+        const patch: Partial<
+          Pick<ThreadMeta, 'topics' | 'topicsCheckedTurns' | 'updatedAt'>
+        > = {updatedAt: Date.now()};
+
+        if (meta.topics?.length) {
+          const kept = meta.topics.filter(t => t.turnIndex < turns);
+          patch.topics = kept.length ? kept : undefined;
+        }
+
+        if (meta.topicsCheckedTurns !== undefined) {
+          patch.topicsCheckedTurns = Math.min(meta.topicsCheckedTurns, turns);
+        }
+
+        store.updateThread(id, patch);
+        ctx.broadcastWorkspace();
+
+        // Only the user edits a message of theirs, so the text is their own.
+        const message = {
+          text: trimmed,
+          attachments,
+          edited: true as const,
+          typed: true as const,
+        };
+
+        if (ctx.gitQueue.holds(id)) ctx.queue.add(id, message, {first: true});
+        else await start(message);
+      });
 
       ctx.trackMessageSent?.(id, {
         delivery: 'edit',
         typed: true,
         edited: true,
-        hasAttachments: attachments.length > 0,
+        hasAttachments,
       });
 
       if (turns > 0) void topicTracker.onMessageSent(id, trimmed);

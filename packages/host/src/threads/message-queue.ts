@@ -179,13 +179,13 @@ export class MessageQueue {
 
   /**
    * Queues a regular message, or sends it at once when the thread is idle with nothing waiting (unless `opts.hold` is
-   * set, e.g. for automated bot messages while the thread is full). Returns the queued message's id, or null when it
-   * went out at once.
+   * set, e.g. for automated bot messages while the thread is full). `opts.first` puts it ahead of what waits. Returns
+   * the queued message's id, or null when it went out at once.
    */
   add(
     threadId: string,
     message: OutgoingMessage,
-    opts?: {hold?: boolean},
+    opts?: {hold?: boolean; first?: boolean},
   ): string | null {
     const regularWaiting = this.list(threadId).some(m => !m.botQueue);
 
@@ -204,12 +204,16 @@ export class MessageQueue {
     }
 
     const id = randomUUID();
-    this.queue(threadId).messages.push({
+    const queued = {
       ...message,
       id,
       steering: false,
       queuedAt: this.now(),
-    });
+    };
+
+    const {messages} = this.queue(threadId);
+    if (opts?.first) messages.unshift(queued);
+    else messages.push(queued);
 
     this.noteActivity(threadId);
     this.changed(threadId);
