@@ -13,7 +13,10 @@ import type {TurnIndex} from '../threads/turn-history';
 import {walkBlobFiles} from './blob-sync';
 
 export interface OptimizeStorageOptions {
-  /** Process at most this many thread IDs (useful for safe small-batch testing). */
+  /**
+   * Process at most this many thread IDs (useful for safe small-batch testing). Previews moved by a later batch are
+   * marked `mayMissFiles`, which pauses the sweep of `preview-assets/` until their threads are deleted.
+   */
   limitThreads?: number;
   /** Measure what would be optimized without modifying any files on disk. */
   dryRun?: boolean;
@@ -99,8 +102,9 @@ async function writeAtomicAsync(path: string, data: Uint8Array | string) {
  * not referenced by any surviving manifest (skipping files within `graceMs` to avoid racing an
  * in-flight `deduplicatePreviewDir`).
  *
- * Removes nothing while any page has no readable manifest: which assets that page uses is unknown, and it can't be
- * told apart from a page kept as plain files. Goes on once the page is repaired or its thread is deleted.
+ * Removes nothing while any page has no readable manifest, or one marked `mayMissFiles`: which assets that page uses
+ * is unknown. Without a manifest it can't be told apart from a page kept as plain files. Goes on once the page is
+ * repaired or its thread is deleted.
  *
  * Note: intentionally local-only; stateless cloud containers hydrate `threads/` lazily and do not
  * have every thread's `manifest.json` on disk.
@@ -114,7 +118,7 @@ export async function sweepOrphanPreviewAssets(
   if (assetEntries.length === 0) return 0;
 
   const referenced = new Set<string>();
-  const unlisted: string[] = [];
+  const uncertain: string[] = [];
   const threadsDir = join(dataDir, 'threads');
   const threadEntries = await safeReaddir(threadsDir);
 
@@ -127,8 +131,8 @@ export async function sweepOrphanPreviewAssets(
       if (!p.isDirectory() || p.name.endsWith('.thumbs')) continue;
       const manifest = await readPreviewManifest(join(previewsDir, p.name));
 
-      if (!manifest) {
-        unlisted.push(`threads/${entry.name}/previews/${p.name}`);
+      if (!manifest || manifest.mayMissFiles) {
+        uncertain.push(`threads/${entry.name}/previews/${p.name}`);
         continue;
       }
 
@@ -138,9 +142,9 @@ export async function sweepOrphanPreviewAssets(
     }
   }
 
-  if (unlisted.length > 0) {
+  if (uncertain.length > 0) {
     console.warn(
-      `Kept all shared page files: no readable ${PREVIEW_MANIFEST_NAME} in ${unlisted.join(', ')}`,
+      `Kept all shared page files: ${PREVIEW_MANIFEST_NAME} is unreadable or may be incomplete in ${uncertain.join(', ')}`,
     );
 
     return 0;
@@ -210,6 +214,12 @@ export async function optimizeStorage(
     if (id) threadIds.add(id);
   }
 
+  // A folder without a manifest is a legacy preview or a half-saved one, whose other files are already in the store.
+  // Checked before the first move, which fills the store itself.
+  const mayMissFiles = (
+    await safeReaddir(join(dataDir, PREVIEW_ASSETS_DIR))
+  ).some(e => ASSET_FILE_RE.test(e.name));
+
   let processedThreads = 0;
 
   for (const threadId of threadIds) {
@@ -230,7 +240,7 @@ export async function optimizeStorage(
       if (!(await hasAnyFiles(previewRoot))) continue;
 
       if (!dryRun) {
-        await deduplicatePreviewDir(previewRoot, dataDir);
+        await deduplicatePreviewDir(previewRoot, dataDir, {mayMissFiles});
       }
 
       previewsMigrated++;

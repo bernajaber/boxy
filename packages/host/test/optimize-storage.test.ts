@@ -328,6 +328,104 @@ for (const [name, damage] of Object.entries(damagedLists)) {
   });
 }
 
+/** A page whose save stopped midway: `app.js` is stored and gone from the folder, `index.html` isn't stored, no list. */
+async function halfSavedPage(dir: string, threadId: string) {
+  const page = await savedPage(dir, threadId, {'app.js': 'half()'});
+  await rm(page.list);
+  await writeFile(join(page.root, 'index.html'), '<p>half</p>');
+
+  return page;
+}
+
+async function plainPage(dir: string, threadId: string) {
+  const root = join(dir, 'threads', threadId, 'previews', 'page');
+  await mkdir(root, {recursive: true});
+  await writeFile(join(root, 'index.html'), `<p>${threadId}</p>`);
+
+  return root;
+}
+
+async function pageText(dir: string, root: string) {
+  return String(await readPreviewFileBytes(root, 'index.html', {dataDir: dir}));
+}
+
+test('optimizeStorage keeps the stored files of a half-saved page until its thread is deleted', async t => {
+  t.mock.method(console, 'warn', () => {});
+
+  await withTempDir(async dir => {
+    const half = await halfSavedPage(dir, 'half');
+
+    const dry = await optimizeStorage(dir, {dryRun: true});
+    const real = await optimizeStorage(dir);
+    assert.equal(half.left(), 1);
+    assert.equal(real.previewsMigrated, dry.previewsMigrated);
+    assert.equal(real.previewAssetsRemoved, dry.previewAssetsRemoved);
+    assert.equal(await pageText(dir, half.root), '<p>half</p>');
+
+    // The page has a list now, so later runs must still know it can be incomplete.
+    assert.equal(await sweepOrphanPreviewAssets(dir), 0);
+    assert.equal((await optimizeStorage(dir)).previewAssetsRemoved, 0);
+    assert.equal(half.left(), 1);
+
+    await rm(join(dir, 'threads', 'half'), {recursive: true});
+    await optimizeStorage(dir);
+    assert.equal(half.left(), 0);
+  });
+});
+
+test('optimizeStorage keeps a half-saved page file that a deleted thread also used', async t => {
+  t.mock.method(console, 'warn', () => {});
+
+  await withTempDir(async dir => {
+    const half = await halfSavedPage(dir, 'half');
+    await savedPage(dir, 'other', {'app.js': 'half()'});
+    await optimizeStorage(dir);
+
+    await rm(join(dir, 'threads', 'other'), {recursive: true});
+    await optimizeStorage(dir);
+    assert.equal(half.left(), 1);
+  });
+});
+
+test('optimizeStorage moves every plain page in batches, and removes nothing while one may be incomplete', async t => {
+  t.mock.method(console, 'warn', () => {});
+
+  await withTempDir(async dir => {
+    const ids = ['t1', 't2', 't3'];
+    for (const id of ids) await plainPage(dir, id);
+
+    for (let i = 0; i < ids.length; i++) {
+      const batch = await optimizeStorage(dir, {limitThreads: 1});
+      assert.equal(batch.previewsMigrated, 1);
+    }
+
+    for (const id of ids) {
+      const root = join(dir, 'threads', id, 'previews', 'page');
+      assert.ok(await readPreviewManifest(root));
+      assert.equal(await pageText(dir, root), `<p>${id}</p>`);
+    }
+
+    const deleted = await savedPage(dir, 'deleted', {'index.html': 'deleted'});
+    await rm(join(dir, 'threads', 'deleted'), {recursive: true});
+    assert.equal((await optimizeStorage(dir)).previewAssetsRemoved, 0);
+    assert.equal(deleted.left(), 1);
+  });
+});
+
+test('optimizeStorage still removes files of deleted threads after moving all plain pages at once', async () => {
+  await withTempDir(async dir => {
+    const roots = [await plainPage(dir, 't1'), await plainPage(dir, 't2')];
+    assert.equal((await optimizeStorage(dir)).previewsMigrated, 2);
+
+    const deleted = await savedPage(dir, 'deleted', {'index.html': 'deleted'});
+    await rm(join(dir, 'threads', 'deleted'), {recursive: true});
+    assert.equal((await optimizeStorage(dir)).previewAssetsRemoved, 1);
+    assert.equal(deleted.left(), 0);
+    assert.equal(await pageText(dir, roots[0]!), '<p>t1</p>');
+    assert.equal(await pageText(dir, roots[1]!), '<p>t2</p>');
+  });
+});
+
 test('walkBlobFiles and copyForFork skip local-only browser screenshots and preview thumbs', async () => {
   await withTempDir(async dir => {
     const threadsDir = join(dir, 'threads');
