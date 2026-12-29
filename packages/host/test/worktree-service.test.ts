@@ -10,8 +10,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {test} from 'node:test';
+import {delimiter, join} from 'node:path';
+import {test, type TestContext} from 'node:test';
 
 import {sessionTools} from '../src/composition/tools.ts';
 import {createHost} from '../src/index.ts';
@@ -1091,4 +1091,126 @@ test('createForNewThread prefers the suggested slug, avoids local and origin col
   } finally {
     host.dispose();
   }
+});
+
+/** A project whose origin has pull request 5, whose branch `gh` calls `head`, or can't say when that's null. */
+async function setupPr(t: TestContext, head: string | null) {
+  const s = await setup();
+  const {dir, origin, work, h, workspaceId, stored, host} = s;
+  const base = git(work, 'rev-parse', 'main');
+
+  /** Makes the pull request one commit on top of `from`, so pushing again rewrites it unless `from` is its last. */
+  const pushPr = (text: string, from = base) => {
+    git(work, 'checkout', '-q', '-b', 'tmp', from);
+    commit(work, 'a.txt', text, `pr ${text}`);
+    git(work, 'push', '-qf', origin, 'HEAD:refs/pull/5/head');
+    git(work, 'checkout', '-q', 'main');
+    git(work, 'branch', '-qD', 'tmp');
+  };
+
+  const subject = (branch: string) =>
+    git(work, 'log', '-1', '--format=%s', branch, '--');
+
+  const open = async () => {
+    const made = await h.createWorktree(workspaceId, {pr: 5});
+    const {branch, path} = stored(made.worktreeId!)!.repos[0]!;
+
+    return {
+      id: made.worktreeId!,
+      path,
+      at: `${branch}: ${git(path, 'log', '-1', '--format=%s')}`,
+    };
+  };
+
+  const remove = (id: string) =>
+    h.removeWorktree(workspaceId, id, {force: false, threads: 'local'});
+
+  mkdirSync(join(dir, 'bin'));
+  writeFileSync(
+    join(dir, 'bin', 'gh'),
+    head === null
+      ? '#!/bin/sh\nexit 1\n'
+      : `#!/bin/sh\necho '{"headRefName":"${head}","baseRefName":"main","title":"t"}'\n`,
+    {mode: 0o755},
+  );
+
+  const {PATH} = process.env;
+  process.env.PATH = `${join(dir, 'bin')}${delimiter}${PATH}`;
+  t.after(() => {
+    process.env.PATH = PATH;
+    host.dispose();
+  });
+
+  pushPr('one');
+
+  return {...s, base, pushPr, subject, open, remove};
+}
+
+test('opening a pull request again never moves a branch that has commits of its own', async t => {
+  // As from a fork's `main`, which Local has too.
+  const {work, pushPr, subject, open, remove} = await setupPr(t, 'main');
+
+  const first = await open();
+  assert.equal(first.at, 'pr-5: pr one');
+
+  // The branch stays when its worktree goes, as its commit is nowhere else.
+  commit(first.path, 'mine.txt', 'mine\n', 'my commit');
+  await remove(first.id);
+  const again = await open();
+  assert.equal(subject('pr-5'), 'my commit');
+  assert.equal(again.at, 'pr-5-2: pr one');
+  assert.equal((await open()).at, 'pr-5-3: pr one', 'pr-5-2 is checked out');
+
+  // One with nothing of its own moves on with the pull request.
+  await remove(again.id);
+  pushPr('two', git(work, 'rev-parse', 'pr-5-2'));
+  const moved = await open();
+  assert.equal(moved.at, 'pr-5-2: pr two');
+
+  // A force-push leaves the old commits on no other branch, so they stay on theirs.
+  await remove(moved.id);
+  pushPr('rewritten');
+  assert.equal((await open()).at, 'pr-5-4: pr rewritten');
+  assert.equal(subject('pr-5-2'), 'pr two');
+  assert.equal(subject('pr-5'), 'my commit');
+  assert.equal(subject('main'), 'init');
+});
+
+test("a pull request gets its own branch name when that's free, and pr-<n> when git refuses it", async t => {
+  const {work, subject, open} = await setupPr(t, 'feat');
+  git(work, 'branch', 'feat/x');
+  assert.equal((await open()).at, 'pr-5: pr one', 'feat clashes with feat/x');
+
+  git(work, 'branch', '-m', 'feat/x', 'other');
+  assert.equal((await open()).at, 'feat: pr one');
+  assert.equal(subject('other'), 'init');
+});
+
+test('a pull request opened twice at once, without an answer from gh, gets two branches', async t => {
+  const {open} = await setupPr(t, null);
+  const both = await Promise.all([open(), open()]);
+  assert.deepEqual(both.map(w => w.at).sort(), [
+    'pr-5-2: pr one',
+    'pr-5: pr one',
+  ]);
+});
+
+test('opening a pull request again leaves a branch in the middle of a rebase alone', async t => {
+  const {base, pushPr, subject, open} = await setupPr(t, 'main');
+  const {path} = await open();
+  assert.throws(() => git(path, 'rebase', '-q', '-f', '-x', 'false', base));
+  assert.equal(git(path, 'branch', '--show-current'), '', 'stopped midway');
+
+  pushPr('two', git(path, 'rev-parse', 'pr-5'));
+  assert.equal((await open()).at, 'pr-5-2: pr two');
+  assert.equal(subject('pr-5'), 'pr one');
+});
+
+test("a pull request whose branch can't be written stops with git's error", async t => {
+  const {work, ctx, workspaceId, open} = await setupPr(t, 'main');
+  writeFileSync(join(work, '.git', 'refs', 'heads', 'pr-5.lock'), '');
+
+  await assert.rejects(open(), /pr-5\.lock/);
+  assert.equal(git(work, 'branch', '--format=%(refname:short)'), 'main');
+  assert.equal(ctx.store.workspace(workspaceId)!.worktrees?.length ?? 0, 0);
 });

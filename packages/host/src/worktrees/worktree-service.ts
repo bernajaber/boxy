@@ -457,6 +457,63 @@ async function pickBranch(
   return `${base}-${id.slice(0, 4)}`;
 }
 
+/** Where a pull request's commits are fetched to: beside the branches, any of which may have commits of its own. */
+const prRef = (pr: number) => `refs/werk/pull/${pr}`;
+
+/**
+ * Points a branch at a fetched pull request: a new one, by the pull request's own name for it (`head`) when git takes
+ * that, or else `pr-<n>`, `pr-<n>-2` and so on. One of those from an earlier checkout is used again when nothing has it
+ * checked out and it has no commits of its own to lose.
+ */
+async function branchForPr(
+  g: Git,
+  root: string,
+  pr: number,
+  head: string | undefined,
+): Promise<string> {
+  const ref = prRef(pr);
+
+  const point = (branch: string, ...flags: string[]) =>
+    g.git(root, ['branch', ...flags, '--no-track', '--', branch, ref]);
+
+  const succeeds = (done: Promise<unknown>) =>
+    done.then(
+      () => true,
+      () => false,
+    );
+
+  // Git also refuses a free name that clashes with another: `feat` when there's a `feat/x`.
+  if (
+    head &&
+    !(await g.branchExists(root, head)) &&
+    (await succeeds(point(head)))
+  )
+    return head;
+
+  const open = new Set((await g.listWorktrees(root)).map(w => w.branch));
+
+  for (let n = 1; ; n++) {
+    const branch = n === 1 ? `pr-${pr}` : `pr-${pr}-${n}`;
+
+    if (!(await g.branchExists(root, branch))) {
+      // Not caught: what stops a new branch here, such as a folder git can't write to, would stop every other name too.
+      await point(branch);
+
+      return branch;
+    }
+
+    if (open.has(branch)) continue;
+
+    const own = await g
+      .git(root, ['rev-list', '-n1', `${ref}..refs/heads/${branch}`])
+      .catch(() => null);
+
+    // Git refuses to move a branch that's being rebased, which the list of worktrees leaves out.
+    if (own?.trim() === '' && (await succeeds(point(branch, '-f'))))
+      return branch;
+  }
+}
+
 /**
  * A project's threads work in places: a main checkout (Local on this computer, Cloud on the project's cloud machine,
  * `worktreeId` null) or one of its worktrees, each of which is on one of those two machines. Cloud mirrors Local: the
@@ -1058,23 +1115,23 @@ export function worktreeService(ctx: AppContext) {
                 "None of this project's folders is a git repository.",
               );
             const prInfo = await inspectPullRequest(firstRoot, input.pr);
-            const desired = prInfo?.headRefName || `pr-${input.pr}`;
-            const target = (await m.g.branchExists(firstRoot, desired))
-              ? `pr-${input.pr}`
-              : desired;
-
             await m.g.git(
               firstRoot,
               [
                 'fetch',
                 '-f',
                 'origin',
-                `pull/${input.pr}/head:refs/heads/${target}`,
+                `pull/${input.pr}/head:${prRef(input.pr)}`,
               ],
               {GIT_TERMINAL_PROMPT: '0'},
             );
 
-            prBranch = target;
+            prBranch = await branchForPr(
+              m.g,
+              firstRoot,
+              input.pr,
+              prInfo?.headRefName,
+            );
           } else if (!input.existing && !input.from) {
             await wt.fetchDefaultBranches(roots, m.g);
           }
