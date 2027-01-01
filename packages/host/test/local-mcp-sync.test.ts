@@ -567,26 +567,51 @@ test('real host SettingsStore + McpService migration neutralizes legacy grants/d
     'unverified untagged incoming grant must NOT replace a migration placeholder',
   );
 
-  // Untracked peer (no doc-sync-meta.json) delivers a verified broker grant:
-  await importSyncMeta(
-    reverseStorage,
-    {
-      version: 1,
-      collections: {},
-      logs: {},
-      documents: {
-        'auth.json': JSON.stringify({
-          mcpAuth: {
-            'signin:google': JSON.stringify({
-              presetClientId: BUILTIN_CLIENTS.google.client_id,
-              tokens: {access_token: 'valid-broker-google'},
-            }),
-          },
-        }),
+  // Untracked peer (no doc-sync-meta.json) delivers a verified broker grant.
+  // Inject a failure on the second write of the first attempt (simulating a stop between writing
+  // `doc-sync-meta.json` and `auth.json`): because sanitized metadata is persisted BEFORE replacing
+  // `auth.json`, retrying the import leaves no stale synthetic marker timestamp behind.
+  let reverseWrites = 0;
+  let failSecondReverseWrite = true;
+  const flakyReverseStorage: Storage = {
+    ...reverseStorage,
+    documents: {
+      ...reverseStorage.documents,
+      write: async (name: string, text: string) => {
+        reverseWrites += 1;
+
+        if (failSecondReverseWrite && reverseWrites === 2) {
+          failSecondReverseWrite = false;
+          throw new Error('simulated failure between metadata and auth writes');
+        }
+
+        await reverseStorage.documents.write(name, text);
       },
     },
-    'merge',
+  };
+
+  const untrackedBrokerPayload = {
+    version: 1 as const,
+    collections: {},
+    logs: {},
+    documents: {
+      'auth.json': JSON.stringify({
+        mcpAuth: {
+          'signin:google': JSON.stringify({
+            presetClientId: BUILTIN_CLIENTS.google.client_id,
+            tokens: {access_token: 'valid-broker-google'},
+          }),
+        },
+      }),
+    },
+  };
+
+  await assert.rejects(
+    importSyncMeta(flakyReverseStorage, untrackedBrokerPayload, 'merge'),
+    /simulated failure between metadata and auth writes/,
   );
+
+  await importSyncMeta(flakyReverseStorage, untrackedBrokerPayload, 'merge');
 
   const afterVerifiedUntracked = JSON.parse(reverseDocs.get('auth.json')!) as {
     mcpAuth: Record<string, string>;
@@ -670,7 +695,12 @@ test('real host SettingsStore + McpService migration neutralizes legacy grants/d
   });
 
   globalThis.fetch = (async (input, init) => {
-    const url = String(input);
+    const url =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
 
     if (url.includes('/.well-known/oauth-protected-resource')) {
       return Response.json({
@@ -702,7 +732,9 @@ test('real host SettingsStore + McpService migration neutralizes legacy grants/d
     }
 
     if (url.includes('gmailmcp.googleapis.com')) {
-      const authHeader = new Headers(init?.headers).get('authorization');
+      const authHeader = new Headers(
+        init?.headers ?? (input instanceof Request ? input.headers : undefined),
+      ).get('authorization');
 
       if (!authHeader) {
         return new Response(null, {
@@ -717,7 +749,7 @@ test('real host SettingsStore + McpService migration neutralizes legacy grants/d
       return Response.json({jsonrpc: '2.0', id: 1, result: {}});
     }
 
-    return origFetch(input, init);
+    throw new Error(`Unexpected external fetch in offline broker test: ${url}`);
   }) as typeof fetch;
 
   try {
@@ -736,8 +768,8 @@ test('real host SettingsStore + McpService migration neutralizes legacy grants/d
 
     await svcBroker.handle({type: 'mcp.signOut', name: 'gmail'});
   } finally {
-    globalThis.fetch = origFetch;
     await svcBroker.close();
+    globalThis.fetch = origFetch;
   }
 
   await store2.flush();

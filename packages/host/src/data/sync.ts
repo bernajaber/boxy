@@ -2066,7 +2066,6 @@ export async function importSyncMeta(
       const processedDocNames = new Set<string>();
 
       let effectiveExistingDocMeta = existingDocMeta;
-      let existingAuthMetaSanitized = false;
 
       for (const [name, rawText] of docEntries) {
         if (
@@ -2163,17 +2162,23 @@ export async function importSyncMeta(
                           );
 
             if (merged === null) continue;
-            await rawDocs.write(name, merged);
-            result.documents++;
 
+            // Persist removal of any sanitized `{legacyAmbiguous: true}` synthetic timestamp BEFORE
+            // writing the replacement `auth.json` grant so a crash or failed write between the two
+            // files can never leave the new grant inheriting the old marker's timestamp.
             if (
               name === 'auth.json' &&
               serializeDocSyncMeta(effectiveExistingDocMeta) !==
                 serializeDocSyncMeta(existingDocMeta)
             ) {
-              existingAuthMetaSanitized = true;
+              await rawDocs.write(
+                DOC_SYNC_META,
+                serializeDocSyncMeta(effectiveExistingDocMeta),
+              );
             }
 
+            await rawDocs.write(name, merged);
+            result.documents++;
             continue;
           }
         }
@@ -2201,16 +2206,9 @@ export async function importSyncMeta(
           scopedIncoming,
         );
 
-        if (metaChanged || existingAuthMetaSanitized) {
+        if (metaChanged) {
           await rawDocs.write(DOC_SYNC_META, serializeDocSyncMeta(mergedMeta));
         }
-      } else if (existingAuthMetaSanitized) {
-        // Untracked peer replaced a local `{legacyAmbiguous: true}` placeholder: persist removal
-        // of the placeholder's synthetic timestamp so future tracked deletions/updates compare cleanly.
-        await rawDocs.write(
-          DOC_SYNC_META,
-          serializeDocSyncMeta(effectiveExistingDocMeta),
-        );
       }
     });
   }
