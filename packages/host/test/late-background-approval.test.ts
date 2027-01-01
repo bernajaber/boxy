@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -2296,13 +2297,23 @@ test('a second eligible worker cannot steal the thread at turn end while the ori
   await waitFor(() => !hostA.context.threads.running(thread.id), 'not running');
   await hostA.context.threads.flush(thread.id);
 
-  // Immediately after turn.finished (before any approval.request exists), Host B tries to take ownership:
+  // Immediately after turn.finished (before any approval.request exists), stage a real unread inbox item on Host B
+  // so Host B is genuinely eligible to take an idle run, then try to take ownership:
   // Host A still holds the lease for the live script, so Host B cannot steal it!
+  const stealMsgId = randomUUID();
+  await hostB.context.threads.runs.put(thread.id, {
+    messageId: stealMsgId,
+    body: {message: {text: 'competing message', attachments: []}},
+  });
+
   assert.equal(
     await hostB.context.threads.runs.take(thread.id),
     false,
-    'competing worker must not steal the thread lease while the original host background script is active',
+    'competing worker with an unread inbox item must not steal the thread lease while the original host background script is active',
   );
+
+  // Withdraw the probe message so it does not trigger an extra turn when Host A finishes.
+  await hostB.context.store.runs.withdraw(thread.id, stealMsgId);
 
   await hostB.context.pickUp();
   assert.equal(hostB.context.threads.runs.owner(thread.id), undefined);
@@ -2384,7 +2395,24 @@ test('narrowing thread network access stops detached shell jobs from a broader s
 
   assert.ok(unsafeJobId);
 
-  // Narrow network access: the unsafe detached job must stop!
+  // Rebuild session (harmless invalidation) and interact with the detached job through the replacement session
+  // (e.g. bg.wait emitting job.updated on the new session): launch-time 'full' provenance must remain immutable.
+  s.ctx.threads.invalidate(thread.id);
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Inspect detached job from rebuilt session',
+      code: `await bg.wait(${JSON.stringify(unsafeJobId)}, 100); return "waited";`,
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'wait on job', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 2,
+    'turn 2 finished after bg.wait on rebuilt session',
+  );
+
+  // Narrow network access: the unsafe detached job must STILL stop even after emitter replacement!
   applySettings(s.ctx, {
     type: 'settings.setThreadAccess',
     threadId: thread.id,
@@ -2419,7 +2447,7 @@ test('narrowing thread network access stops detached shell jobs from a broader s
           e.type === 'job.updated' &&
           e.state === 'running' &&
           e.jobId !== unsafeJobId,
-      ) && events.filter(e => e.type === 'turn.finished').length === 2,
+      ) && events.filter(e => e.type === 'turn.finished').length === 3,
     'safe detached job running',
   );
 
@@ -2452,6 +2480,447 @@ test('narrowing thread network access stops detached shell jobs from a broader s
   );
 
   s.ctx.threads.stopJobs(thread.id);
+});
+
+test('stopping or archiving an idle thread whose background script is suspended on an unabortable promise still releases the lease', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'ask'});
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Unabortable bg script',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.client.on('event', e => {
+    if (e.sessionId === thread.id) events.push(e);
+  });
+
+  t.after(unsub);
+
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Unabortable promise bg script',
+      background: true,
+      code: 'await new Promise(() => {}); return "never";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'start', attachments: []});
+  await waitFor(
+    () => events.some(e => e.type === 'turn.finished'),
+    'turn finished',
+  );
+
+  await waitFor(() => !s.ctx.threads.running(thread.id), 'not running');
+  assert.equal(s.ctx.threads.status(thread.id), 'idle');
+  assert.notEqual(s.ctx.threads.runs.owner(thread.id), undefined);
+
+  // Archive/discard cleanup calls stopJobs(threadId) even when foreground status is 'idle'.
+  s.ctx.threads.stopJobs(thread.id);
+
+  await waitFor(
+    () => s.ctx.threads.runs.owner(thread.id) === undefined,
+    'lease released after stopJobs on unabortable background script',
+  );
+
+  const runAfter = await s.ctx.store.runs.run(thread.id);
+  assert.equal(runAfter?.state, 'idle');
+});
+
+test('finishing the last background script while a newer foreground turn is parked preserves the parked turn options on reload', async t => {
+  const shared = memoryStorage();
+  const dir = mkdtempSync(join(tmpdir(), 'boxy-parked-opts-'));
+  const folder = join(dir, 'project');
+  mkdirSync(folder);
+
+  const host1 = await createHost({
+    env: {...testEnv(join(dir, 'data')), mcp: 'disabled', globalSkills: false},
+    storage: shared,
+    loadCatalog: false,
+  });
+
+  t.after(async () => {
+    await host1.dispose(1000);
+    rmSync(dir, {recursive: true, force: true});
+  });
+
+  const usage = {
+    inputTokens: {total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0},
+    outputTokens: {total: 5, text: 5, reasoning: 0},
+  };
+
+  let nextCall: {toolName: string; input: object} | undefined = {
+    toolName: 'run_script',
+    input: {
+      title: 'Background script finishing while fg parked',
+      background: true,
+      code:
+        'let ready = false;\n' +
+        'for (let i = 0; i < 200; i++) {\n' +
+        '  try { await fs.read(".done"); ready = true; break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        'return "done";',
+    },
+  };
+
+  const fakeModel = {
+    specificationVersion: 'v4' as const,
+    provider: 'fake',
+    modelId: 'fake',
+    supportedUrls: {},
+    async doGenerate() {
+      throw new Error('unused');
+    },
+    async doStream() {
+      const call = nextCall;
+      nextCall = undefined;
+
+      return {
+        stream: new ReadableStream({
+          start(c) {
+            c.enqueue({type: 'text-start', id: 't'});
+            c.enqueue({type: 'text-delta', id: 't', delta: 'ok'});
+            c.enqueue({type: 'text-end', id: 't'});
+            if (call)
+              c.enqueue({
+                type: 'tool-call',
+                toolCallId: 'call',
+                toolName: call.toolName,
+                input: JSON.stringify(call.input),
+              });
+            const reason = call ? 'tool-calls' : 'stop';
+            c.enqueue({
+              type: 'finish',
+              usage,
+              finishReason: {unified: reason, raw: reason},
+            });
+
+            c.close();
+          },
+        }),
+      };
+    },
+  };
+
+  const rt1 = host1.context.runtime.bind(host1.context);
+  host1.context.runtime = ((...args: Parameters<typeof rt1>) => ({
+    ...rt1(...args),
+    model: fakeModel,
+    memoryModel: undefined,
+  })) as unknown as typeof host1.context.runtime;
+
+  const catalog = snapshotCatalog();
+  const credentialId = host1.context.settings.addCredential(
+    {
+      name: 'Local',
+      providerId: 'custom',
+      adapter: 'openai-compatible',
+      baseURL: 'http://127.0.0.1:9/v1',
+      apiKey: 'x',
+    },
+    listProviders(catalog),
+  );
+
+  const [modelId] = host1.context.settings.addModels(
+    [
+      {
+        kind: 'custom',
+        name: 'Fake',
+        modelId: 'fake',
+        credentialId,
+        contextWindow: 100_000,
+        reasoning: [],
+      },
+    ],
+    catalog,
+  );
+
+  assert.ok(modelId);
+  applySettings(host1.context, {type: 'settings.setPolicy', policy: 'ask'});
+
+  const project = host1.context.store.createWorkspace({
+    name: 'demo',
+    sources: [{kind: 'folder', path: folder}],
+  });
+
+  const thread = host1.context.store.createThread(
+    project.id,
+    'Parked options',
+    modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = host1.events.subscribe((name, payload) => {
+    if (name === 'event') {
+      const e = payload as CoreEvent;
+      if (e.sessionId === thread.id) events.push(e);
+    }
+  });
+
+  t.after(unsub);
+
+  await host1.handlers.messageThread(thread.id, {
+    text: 'turn 1',
+    attachments: [],
+  });
+
+  await waitFor(
+    () => events.some(e => e.type === 'turn.finished'),
+    'turn 1 finished',
+  );
+
+  // Add direct run_command so turn 2 parks on a foreground question with firstTurn options.
+  const {tools} = await import('@n8n-werk/core');
+  const {deps} = host1.context.threads as unknown as {
+    deps: {
+      extraTools: (
+        ...args: unknown[]
+      ) => Promise<{tools: Record<string, unknown>}>;
+    };
+  };
+
+  const origExtra = deps.extraTools;
+
+  deps.extraTools = async (...args: unknown[]) => {
+    const provider = await origExtra(...args);
+
+    return {
+      ...provider,
+      tools: {...provider.tools, run_command: tools.run_command},
+    };
+  };
+
+  host1.context.threads.invalidate(thread.id);
+  nextCall = {
+    toolName: 'run_command',
+    input: {command: 'echo fg-opts > fg-opts.txt'},
+  };
+
+  await host1.context.startTurn(thread.id, {
+    text: 'turn 2 parked',
+    attachments: [],
+    firstTurn: {maxSteps: 7},
+  });
+
+  await waitFor(
+    () => events.some(e => e.type === 'approval.request'),
+    'foreground approval.request',
+  );
+
+  await waitFor(
+    () => !host1.context.threads.running(thread.id),
+    'foreground turn parked',
+  );
+
+  // Now let the background script finish while turn 2 is still parked.
+  writeFileSync(join(folder, '.done'), '1');
+
+  await waitFor(
+    () => host1.context.threads.runs.owner(thread.id) === undefined,
+    'lease released to wait once background script ends',
+  );
+
+  await host1.context.threads.flush(thread.id);
+  const opened = await host1.context.store.openThread(thread.id);
+  assert.ok(opened.open, 'parked foreground turn must remain open');
+  assert.equal(
+    opened.options?.maxSteps,
+    7,
+    'releasing lease when background script ends must preserve parked foreground turn options',
+  );
+});
+
+test('rewinding an idle-looking thread while a background script holds the lease commits the cut durably across reload', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'ask'});
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Rewind under live lease',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.client.on('event', e => {
+    if (e.sessionId === thread.id) events.push(e);
+  });
+
+  t.after(unsub);
+
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Rewind-test bg script',
+      background: true,
+      code: 'await new Promise(() => {}); return "done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+  await waitFor(
+    () => events.some(e => e.type === 'turn.finished'),
+    'turn 1 finished',
+  );
+
+  await waitFor(() => !s.ctx.threads.running(thread.id), 'not running');
+  assert.equal(s.ctx.threads.status(thread.id), 'idle');
+  assert.notEqual(s.ctx.threads.runs.owner(thread.id), undefined);
+
+  // Rewind to turn 0 without starting a follow-up turn.
+  await s.ctx.threads.rewind(thread.id, 0);
+
+  const reloaded = await s.ctx.store.loadThread(thread.id);
+  assert.equal(
+    reloaded.events.length,
+    0,
+    'rewind under a live background-script lease must commit durably to storage without a follow-up turn',
+  );
+
+  const runAfter = await s.ctx.store.runs.run(thread.id);
+  assert.equal(runAfter?.state, 'idle');
+});
+
+test('an idle MCP notice written under a held background-script lease is not overtaken by a concurrent late approval in push or catch-up order', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'ask'});
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'MCP notice ordering',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.client.on('event', e => {
+    if (e.sessionId === thread.id) events.push(e);
+  });
+
+  t.after(unsub);
+
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'MCP race bg script',
+      background: true,
+      code:
+        'let ready = false;\n' +
+        'for (let i = 0; i < 200; i++) {\n' +
+        '  try { await fs.read(".go"); ready = true; break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        'if (!ready) throw new Error("marker .go never appeared");\n' +
+        'try { await sh("echo mcp-order > mcp-order.txt"); } catch {}\n' +
+        'return "done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'start', attachments: []});
+  await waitFor(
+    () => events.some(e => e.type === 'turn.finished'),
+    'turn 1 finished',
+  );
+
+  await waitFor(() => !s.ctx.threads.running(thread.id), 'not running');
+  await s.ctx.threads.flush(thread.id);
+
+  let releaseMcp!: () => void;
+  const mcpGate = new Promise<void>(resolve => {
+    releaseMcp = resolve;
+  });
+
+  let mcpHeld = false;
+  t.after(() => releaseMcp());
+
+  const origAppend = s.ctx.store.runs.append.bind(s.ctx.store.runs);
+
+  s.ctx.store.runs.append = async (id, owner, nextSeq, step) => {
+    if (
+      id === thread.id &&
+      !mcpHeld &&
+      step.entries.some(e => e.events?.some(ev => ev.type === 'mcp.update'))
+    ) {
+      mcpHeld = true;
+      await mcpGate;
+    }
+
+    return origAppend(id, owner, nextSeq, step);
+  };
+
+  const mcpPromise = s.ctx.threads.appendMcpUpdate(
+    thread.id,
+    'mcp-order-key',
+    'MCP updated',
+    () => true,
+  );
+
+  try {
+    await waitFor(() => mcpHeld, 'mcp.update write held');
+
+    // Trigger the late approval.request WHILE mcp.update is blocked committing.
+    writeFileSync(join(s.folder, '.go'), '1');
+    await new Promise(resolve => setTimeout(resolve, 120));
+
+    // approval.request must NOT overtake mcp.update in pushed events!
+    assert.equal(
+      events.some(e => e.type === 'approval.request'),
+      false,
+      'approval.request must not be pushed ahead of an earlier uncommitted mcp.update',
+    );
+  } finally {
+    releaseMcp();
+  }
+
+  assert.equal(await mcpPromise, true);
+
+  await waitFor(
+    () =>
+      events.some(e => e.type === 'mcp.update') &&
+      events.some(e => e.type === 'approval.request'),
+    'both mcp.update and approval.request pushed',
+  );
+
+  const mcpIdx = events.findIndex(e => e.type === 'mcp.update');
+  const reqIdx = events.findIndex(e => e.type === 'approval.request');
+  assert.ok(
+    mcpIdx !== -1 && reqIdx !== -1 && mcpIdx < reqIdx,
+    `expected mcp.update before approval.request in push order, got ${mcpIdx} and ${reqIdx}`,
+  );
+
+  assert.ok(
+    events[mcpIdx]!.seq < events[reqIdx]!.seq,
+    'expected strictly increasing seq from mcp.update to approval.request',
+  );
+
+  const live = await s.ctx.threads.events(thread.id);
+  const liveMcpIdx = live.findIndex(e => e.type === 'mcp.update');
+  const liveReqIdx = live.findIndex(e => e.type === 'approval.request');
+  assert.ok(
+    liveMcpIdx !== -1 && liveReqIdx !== -1 && liveMcpIdx < liveReqIdx,
+    'catch-up events() must preserve mcp.update before approval.request',
+  );
+
+  const req = events[reqIdx];
+  assert.equal(req?.type, 'approval.request');
+  await s.client.invoke('sendToThread', thread.id, {
+    type: 'approval.respond',
+    requestId: req.requestId,
+    decision: 'reject',
+  });
+
+  await waitFor(
+    () => s.ctx.threads.runs.owner(thread.id) === undefined,
+    'lease released',
+  );
 });
 
 test('answering a parked foreground question while a live background approval holds the lease resumes the foreground turn', async t => {

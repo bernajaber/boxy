@@ -135,6 +135,8 @@ interface LiveThread {
   activeBgScripts: Map<Session, number>;
   /** Normalized tool callIds for background `run_script` calls on this thread, so their approvals carry `background: true`. */
   bgScriptCallIds?: Set<string>;
+  /** Events held behind an in-flight durable `appendMcpUpdate` write so push and catch-up stay in sequence order. */
+  pendingNotice?: CoreEvent[];
   /** Raw callIds for artifact tools (show_page, show_code_guide) whose previewKey depends on the original ID. */
   artifactCallIds?: Set<string>;
   /** Rebuild the session after the current turn, because its sources or settings changed. */
@@ -1396,6 +1398,10 @@ export class ThreadRegistry {
     const cut = rewindThreadData({events: t.events, history}, turns);
     const prevMaxSeq = t.events.at(-1)?.seq ?? -1;
 
+    for (const s of Array.from(t.activeBgScripts.keys()))
+      s.stopBackgroundScripts();
+    t.activeBgScripts.clear();
+
     if (t.session) {
       t.session.dispose();
       t.session = null;
@@ -1424,11 +1430,31 @@ export class ThreadRegistry {
       checkpoint: change(history, cut.history),
     };
 
-    const write = t.writeQueue.then(() =>
-      wasOpen
-        ? this.changeOpen(threadId, t, entry)
-        : this.changeIdle(threadId, t, entry),
-    );
+    const write = t.writeQueue.then(async () => {
+      if (this.runs.owner(threadId)) {
+        const step = {entries: [...t.deferred, entry]};
+        const seq = await this.runs.append(threadId, {
+          ...step,
+          release: 'finish',
+        });
+
+        if (seq === null) {
+          await this.runs.append(threadId, step);
+          t.deferred = [];
+          this.deps.onWaiting?.(threadId);
+
+          return;
+        }
+
+        t.deferred = [];
+        await this.released(threadId, t, seq);
+
+        return;
+      }
+
+      if (wasOpen) await this.changeOpen(threadId, t, entry);
+      else await this.changeIdle(threadId, t, entry);
+    });
 
     t.writing = true;
     const nextQueue = write
@@ -1502,6 +1528,25 @@ export class ThreadRegistry {
       };
 
       const at = t.events.length;
+      const held: CoreEvent[] = [];
+      t.pendingNotice = held;
+
+      const drainHeld = () => {
+        if (t.pendingNotice === held) t.pendingNotice = undefined;
+        if (held.length === 0 || this.live.get(threadId) !== t) return;
+
+        for (const ev of held) {
+          t.events.push(ev);
+
+          if (!this.quitting) {
+            this.deps.onEvent(ev);
+            this.deps.onThreadEvent?.(threadId, ev);
+          }
+        }
+
+        if (!this.quitting) this.deps.onStatusChanged();
+        this.append(threadId, t, 'reply');
+      };
 
       try {
         const entry: LogEntry = {kind: 'notice', events: [event]};
@@ -1514,13 +1559,18 @@ export class ThreadRegistry {
         }
       } catch (err) {
         if (t.minNextSeq === event.seq) t.minNextSeq = prevMinSeq;
+        drainHeld();
         if (!(err instanceof ThreadMovedError)) throw err;
 
         return false;
       }
 
-      if (!store.thread(threadId) || this.live.get(threadId) !== t)
+      if (!store.thread(threadId) || this.live.get(threadId) !== t) {
+        if (t.pendingNotice === held) t.pendingNotice = undefined;
+
         return false;
+      }
+
       t.events.splice(at, 0, event);
       t.saved = Math.max(t.saved, at + 1);
 
@@ -1528,6 +1578,8 @@ export class ThreadRegistry {
         this.deps.onEvent(event);
         this.deps.onAttention?.(threadId);
       }
+
+      drainHeld();
 
       return true;
     });
@@ -1854,6 +1906,13 @@ export class ThreadRegistry {
     if (jobs) {
       for (const job of jobs.running()) this.jobNetwork.delete(job.id);
       jobs.stopAll();
+    }
+
+    const live = this.live.get(id);
+
+    if (live) {
+      for (const s of Array.from(live.activeBgScripts.keys()))
+        s.stopBackgroundScripts();
     }
   }
 
@@ -2357,8 +2416,16 @@ export class ThreadRegistry {
     if (next > 0) t.activeBgScripts.set(session, next);
     else t.activeBgScripts.delete(session);
 
-    if (!t.session?.running && !hasLiveBgWork(t) && this.runs.owner(threadId))
-      this.append(threadId, t, 'end', {}, openTurn(t) ? 'wait' : 'finish');
+    if (!t.session?.running && !hasLiveBgWork(t) && this.runs.owner(threadId)) {
+      const parked = openTurn(t) !== undefined;
+      this.append(
+        threadId,
+        t,
+        parked ? 'question' : 'end',
+        {},
+        parked ? 'wait' : 'finish',
+      );
+    }
   }
 
   private onSessionEvent(
@@ -2409,14 +2476,21 @@ export class ThreadRegistry {
         : seqAdjusted;
 
     t.minNextSeq = Math.max(t.minNextSeq ?? -1, event.seq);
-    t.events.push(event);
-    this.deps.onEvent(event);
-    this.deps.onThreadEvent?.(threadId, event);
+
+    if (t.pendingNotice) {
+      t.pendingNotice.push(event);
+    } else {
+      t.events.push(event);
+      this.deps.onEvent(event);
+      this.deps.onThreadEvent?.(threadId, event);
+    }
 
     if (event.type === 'job.updated') {
       if (event.state === 'running') {
-        const net = session ? this.sessionNetwork.get(session) : undefined;
-        if (net !== undefined) this.jobNetwork.set(event.jobId, net);
+        if (!this.jobNetwork.has(event.jobId)) {
+          const net = session ? this.sessionNetwork.get(session) : undefined;
+          if (net !== undefined) this.jobNetwork.set(event.jobId, net);
+        }
       } else {
         this.jobNetwork.delete(event.jobId);
       }
@@ -2820,7 +2894,11 @@ export class ThreadRegistry {
 
     if (jobs) {
       for (const job of jobs.running()) {
-        if (!networkNarrowed(this.jobNetwork.get(job.id), currentNetwork))
+        const launched = this.jobNetwork.get(job.id);
+        if (
+          launched === undefined ||
+          !networkNarrowed(launched, currentNetwork)
+        )
           continue;
         job.stop();
         this.jobNetwork.delete(job.id);

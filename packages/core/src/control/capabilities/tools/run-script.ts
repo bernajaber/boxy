@@ -119,6 +119,7 @@ interface BgScriptRecord {
   logFile: string;
   abort: AbortController;
   done: Promise<void>;
+  notifyEnd: () => void;
 }
 
 const countLines = (s: string) =>
@@ -1590,6 +1591,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
             ]);
 
             if (grace) clearTimeout(grace);
+            s.notifyEnd();
           }
 
           const backgroundJobs = scriptDetachedJobs(s);
@@ -1937,10 +1939,26 @@ export function runScriptTool(options: RunScriptOptions = {}) {
 
         const abort = new AbortController();
         const bgSignal = options.bgSignal ?? ctx.bgSignal;
-        const onBgAbort = () => abort.abort();
+        let ended = false;
 
-        if (bgSignal?.aborted) abort.abort();
-        else bgSignal?.addEventListener('abort', onBgAbort, {once: true});
+        const notifyEnd = () => {
+          if (ended) return;
+          ended = true;
+          bgSignal?.removeEventListener('abort', onBgAbort);
+          ctx.onBgScript?.('end');
+        };
+
+        function onBgAbort() {
+          abort.abort();
+          notifyEnd();
+        }
+
+        if (bgSignal?.aborted) {
+          abort.abort();
+        } else {
+          bgSignal?.addEventListener('abort', onBgAbort, {once: true});
+        }
+
         const record: BgScriptRecord = {
           id: scriptId,
           title,
@@ -1954,6 +1972,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           logFile,
           abort,
           done: Promise.resolve(),
+          notifyEnd,
         };
 
         const persist = async () => {
@@ -1984,7 +2003,12 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           }
         };
 
-        ctx.onBgScript?.('start');
+        if (bgSignal?.aborted) {
+          ended = true;
+        } else {
+          ctx.onBgScript?.('start');
+        }
+
         record.done = execute(
           abort.signal,
           () => {
@@ -2028,8 +2052,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
             },
           )
           .finally(() => {
-            bgSignal?.removeEventListener('abort', onBgAbort);
-            ctx.onBgScript?.('end');
+            notifyEnd();
           });
 
         bgScripts.set(scriptId, record);
