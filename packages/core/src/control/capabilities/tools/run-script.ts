@@ -1941,16 +1941,25 @@ export function runScriptTool(options: RunScriptOptions = {}) {
         const bgSignal = options.bgSignal ?? ctx.bgSignal;
         let ended = false;
 
+        const stopScript = () => {
+          if (record.status === 'running') {
+            record.status = 'stopped';
+            record.endedAt = Date.now();
+          }
+
+          abort.abort();
+          notifyEnd();
+        };
+
         const notifyEnd = () => {
           if (ended) return;
           ended = true;
           bgSignal?.removeEventListener('abort', onBgAbort);
-          ctx.onBgScript?.('end');
+          ctx.onBgScript?.('end', stopScript);
         };
 
         function onBgAbort() {
-          abort.abort();
-          notifyEnd();
+          stopScript();
         }
 
         if (bgSignal?.aborted) {
@@ -2006,7 +2015,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
         if (bgSignal?.aborted) {
           ended = true;
         } else {
-          ctx.onBgScript?.('start');
+          ctx.onBgScript?.('start', stopScript);
         }
 
         record.done = execute(

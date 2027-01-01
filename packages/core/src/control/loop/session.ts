@@ -301,7 +301,7 @@ export class Session {
       history: () => this.historyAccess(),
       scriptState: () => this.scriptState,
       bgSignal: () => this.bgAbort.signal,
-      onBgScript: state => this.opts.onBgScript?.(state),
+      onBgScript: (state, stop) => this.opts.onBgScript?.(state, stop),
       steered: () => this.steers.length > 0,
       emit,
       checkpoint: pending => this.checkpoint(pending),

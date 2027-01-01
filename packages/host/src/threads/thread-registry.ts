@@ -131,12 +131,14 @@ interface LiveThread {
   turnQuestions: Set<string>;
   /** Originating session for each open approval, so answers still reach it if the thread's session is rebuilt. */
   approvalSessions: Map<string, Session>;
-  /** Active background `run_script` count per originating session; holds the lease and pins the thread while non-empty. */
-  activeBgScripts: Map<Session, number>;
+  /** Active background `run_script` handles keyed by stop callback; holds the lease and pins the thread while non-empty. */
+  activeBgScripts: Map<() => void, {session: Session; seq: number}>;
   /** Normalized tool callIds for background `run_script` calls on this thread, so their approvals carry `background: true`. */
   bgScriptCallIds?: Set<string>;
-  /** Events held behind an in-flight durable `appendMcpUpdate` write so push and catch-up stay in sequence order. */
-  pendingNotice?: CoreEvent[];
+  /** Index into `events` of an uncommitted passive notice whose save is in flight; readers hide `events.slice(holdFrom)`. */
+  holdFrom?: number;
+  /** Set while `rewind()` stops discarded scripts so `onBgScript('end')` does not queue a release ahead of the rewind write. */
+  rewinding?: boolean;
   /** Raw callIds for artifact tools (show_page, show_code_guide) whose previewKey depends on the original ID. */
   artifactCallIds?: Set<string>;
   /** Rebuild the session after the current turn, because its sources or settings changed. */
@@ -397,39 +399,53 @@ export class ThreadRegistry {
   async settle(threadId: string): Promise<void> {
     const t = this.live.get(threadId);
     if (!t || !this.runs.owner(threadId)) return;
-    const open = openTurn(t);
 
-    // Keep the owner lease while any live background script is running or awaiting approval (even if a newer
-    // foreground turn parked) so no competing worker steals it. Still schedule foreground expiry timers when parked.
-    if (hasLiveBgWork(t)) {
-      const took = t.took.splice(0);
-      const entries = [...t.deferred, ...took];
+    const write = t.writeQueue.then(async () => {
+      if (this.live.get(threadId) !== t || !this.runs.owner(threadId)) return;
+      const open = openTurn(t);
 
-      if (entries.length > 0) {
-        await this.runs.append(threadId, {entries});
-        t.deferred = [];
+      // Keep the owner lease while any live background script is running or awaiting approval (even if a newer
+      // foreground turn parked) so no competing worker steals it. Still schedule foreground expiry timers when parked.
+      if (hasLiveBgWork(t)) {
+        const took = t.took.splice(0);
+        const entries = [...t.deferred, ...took];
+
+        if (entries.length > 0) {
+          await this.runs.append(threadId, {entries});
+          t.deferred = [];
+        }
+
+        if (open) this.expireLater(threadId, t, Date.now());
+
+        return;
       }
 
-      if (open) this.expireLater(threadId, t, Date.now());
+      const took = t.took.splice(0);
+      const seq = await this.runs.append(threadId, {
+        entries: [...t.deferred, ...took, {kind: open ? 'question' : 'end'}],
+        release: open ? 'wait' : 'finish',
+      });
 
-      return;
-    }
+      if (seq === null) {
+        t.took.unshift(...took);
+        this.deps.onWaiting?.(threadId);
 
-    const took = t.took.splice(0);
-    const seq = await this.runs.append(threadId, {
-      entries: [...t.deferred, ...took, {kind: open ? 'question' : 'end'}],
-      release: open ? 'wait' : 'finish',
+        return;
+      }
+
+      t.deferred = [];
+      await this.released(threadId, t, seq);
     });
 
-    if (seq === null) {
-      t.took.unshift(...took);
-      this.deps.onWaiting?.(threadId);
+    t.writing = true;
+    const next = write
+      .catch(() => {})
+      .finally(() => {
+        if (t.writeQueue === next) t.writing = false;
+      });
 
-      return;
-    }
-
-    t.deferred = [];
-    await this.released(threadId, t, seq);
+    t.writeQueue = next;
+    await write;
   }
 
   /** The thread was let go of, with everything here saved. */
@@ -954,7 +970,14 @@ export class ThreadRegistry {
       this.expiries.delete(requestId);
     }
 
-    for (const s of t.activeBgScripts.keys()) s.stopBackgroundScripts();
+    const sessions = new Set<Session>();
+
+    for (const [stop, {session}] of Array.from(t.activeBgScripts)) {
+      sessions.add(session);
+      stop();
+    }
+
+    for (const s of sessions) s.stopBackgroundScripts();
     t.activeBgScripts.clear();
     t.approvalSessions.clear();
     t.session?.cancel();
@@ -1227,7 +1250,10 @@ export class ThreadRegistry {
     seq: number,
   ): Promise<{resumed: boolean; events: CoreEvent[]}> {
     const t = this.live.get(id);
-    const events = t ? t.events : await this.deps.store.peekEvents(id);
+    const events = t
+      ? this.visibleEvents(t)
+      : await this.deps.store.peekEvents(id);
+
     const at = events.findIndex(e => e.seq === seq);
     if (seq >= 0 && at < 0) return {resumed: false, events: [...events]};
 
@@ -1241,10 +1267,10 @@ export class ThreadRegistry {
    */
   async peekEvents(id: string): Promise<readonly CoreEvent[]> {
     const t = this.live.get(id);
-    if (t?.session?.running) return t.events;
+    if (t?.session?.running) return this.visibleEvents(t);
     // Held and still the file's version: the copy here is the same (or ahead), so the file isn't read and parsed again.
     if (t && t.version === (await this.deps.store.threadVersion(id)))
-      return t.events;
+      return this.visibleEvents(t);
 
     return this.deps.store.peekEvents(id);
   }
@@ -1345,7 +1371,7 @@ export class ThreadRegistry {
   runningEvents(id: string): readonly CoreEvent[] | null {
     const t = this.live.get(id);
 
-    return t?.session?.running ? t.events : null;
+    return t?.session?.running ? this.visibleEvents(t) : null;
   }
 
   /** The thread's conversation as it stands, including a running turn that hasn't been saved yet. */
@@ -1356,7 +1382,7 @@ export class ThreadRegistry {
       history: t.session
         ? [...t.session.history]
         : await this.ensureHistory(id, t),
-      events: t.events,
+      events: [...this.visibleEvents(t)],
     };
   }
 
@@ -1396,11 +1422,19 @@ export class ThreadRegistry {
 
     const wasOpen = openTurn(t) !== undefined;
     const cut = rewindThreadData({events: t.events, history}, turns);
+    const cutSeq = cut.events.at(-1)?.seq ?? -1;
     const prevMaxSeq = t.events.at(-1)?.seq ?? -1;
 
-    for (const s of Array.from(t.activeBgScripts.keys()))
-      s.stopBackgroundScripts();
-    t.activeBgScripts.clear();
+    // Stop only background scripts launched in discarded turns; keep earlier turns' scripts running without letting
+    // synchronous stop callbacks queue a lease release ahead of the rewind write.
+    t.rewinding = true;
+
+    try {
+      for (const [stop, info] of Array.from(t.activeBgScripts))
+        if (info.seq > cutSeq) stop();
+    } finally {
+      t.rewinding = false;
+    }
 
     if (t.session) {
       t.session.dispose();
@@ -1410,9 +1444,23 @@ export class ThreadRegistry {
     t.sandbox = undefined;
     t.stale = false;
     t.open = t.openOptions = t.shownEnd = undefined;
-    t.asking.clear();
+    const keptRequests = new Set(
+      cut.events
+        .filter(
+          (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+            e.type === 'approval.request',
+        )
+        .map(e => e.requestId),
+    );
+
+    for (const reqId of Array.from(t.asking)) {
+      if (!keptRequests.has(reqId)) {
+        t.asking.delete(reqId);
+        t.approvalSessions.delete(reqId);
+      }
+    }
+
     t.turnQuestions.clear();
-    t.approvalSessions.clear();
     t.minNextSeq = Math.max(t.minNextSeq ?? -1, prevMaxSeq);
     t.events = cut.events;
     t.history = cut.history;
@@ -1426,19 +1474,20 @@ export class ThreadRegistry {
 
     const entry: LogEntry = {
       kind: 'rewind',
-      toSeq: cut.events.at(-1)?.seq ?? -1,
+      toSeq: cutSeq,
       checkpoint: change(history, cut.history),
     };
 
     const write = t.writeQueue.then(async () => {
       if (this.runs.owner(threadId)) {
         const step = {entries: [...t.deferred, entry]};
+        const keepLease = hasLiveBgWork(t);
         const seq = await this.runs.append(threadId, {
           ...step,
-          release: 'finish',
+          ...(keepLease ? {} : {release: 'finish' as const}),
         });
 
-        if (seq === null) {
+        if (seq === null && !keepLease) {
           await this.runs.append(threadId, step);
           t.deferred = [];
           this.deps.onWaiting?.(threadId);
@@ -1447,7 +1496,7 @@ export class ThreadRegistry {
         }
 
         t.deferred = [];
-        await this.released(threadId, t, seq);
+        if (seq !== null && !keepLease) await this.released(threadId, t, seq);
 
         return;
       }
@@ -1478,7 +1527,13 @@ export class ThreadRegistry {
 
   /** The thread's cached events if loaded in memory; empty otherwise (for synchronous callbacks). */
   cachedEvents(threadId: string): readonly CoreEvent[] {
-    return this.live.get(threadId)?.events ?? [];
+    const t = this.live.get(threadId);
+
+    return t ? this.visibleEvents(t) : [];
+  }
+
+  private visibleEvents(t: LiveThread): readonly CoreEvent[] {
+    return t.holdFrom !== undefined ? t.events.slice(0, t.holdFrom) : t.events;
   }
 
   /** A passive notice, never a model message. Publish only once its key is durable. */
@@ -1528,24 +1583,29 @@ export class ThreadRegistry {
       };
 
       const at = t.events.length;
-      const held: CoreEvent[] = [];
-      t.pendingNotice = held;
+      t.events.push(event);
+      t.saved = t.events.length;
+      t.minNextSeq = Math.max(t.minNextSeq ?? -1, event.seq);
+      t.holdFrom = at;
 
-      const drainHeld = () => {
-        if (t.pendingNotice === held) t.pendingNotice = undefined;
-        if (held.length === 0 || this.live.get(threadId) !== t) return;
+      const publishFrom = (includeNotice: boolean) => {
+        if (t.holdFrom === at) t.holdFrom = undefined;
+        if (this.live.get(threadId) !== t || this.quitting) return;
 
-        for (const ev of held) {
-          t.events.push(ev);
-
-          if (!this.quitting) {
-            this.deps.onEvent(ev);
-            this.deps.onThreadEvent?.(threadId, ev);
-          }
+        if (includeNotice && valid()) {
+          this.deps.onEvent(event);
+          this.deps.onAttention?.(threadId);
         }
 
-        if (!this.quitting) this.deps.onStatusChanged();
-        this.append(threadId, t, 'reply');
+        const restStart = includeNotice ? at + 1 : at;
+
+        for (let i = restStart; i < t.events.length; i++) {
+          const ev = t.events[i]!;
+          this.deps.onEvent(ev);
+          this.deps.onThreadEvent?.(threadId, ev);
+        }
+
+        if (t.events.length > restStart) this.deps.onStatusChanged();
       };
 
       try {
@@ -1558,28 +1618,22 @@ export class ThreadRegistry {
           await this.changeIdle(threadId, t, entry);
         }
       } catch (err) {
+        t.events.splice(at, 1);
+        t.saved = Math.max(0, t.saved - 1);
         if (t.minNextSeq === event.seq) t.minNextSeq = prevMinSeq;
-        drainHeld();
+        publishFrom(false);
         if (!(err instanceof ThreadMovedError)) throw err;
 
         return false;
       }
 
       if (!store.thread(threadId) || this.live.get(threadId) !== t) {
-        if (t.pendingNotice === held) t.pendingNotice = undefined;
+        if (t.holdFrom === at) t.holdFrom = undefined;
 
         return false;
       }
 
-      t.events.splice(at, 0, event);
-      t.saved = Math.max(t.saved, at + 1);
-
-      if (valid() && !this.quitting) {
-        this.deps.onEvent(event);
-        this.deps.onAttention?.(threadId);
-      }
-
-      drainHeld();
+      publishFrom(true);
 
       return true;
     });
@@ -1736,7 +1790,8 @@ export class ThreadRegistry {
           this.live.get(threadId)?.events ?? [],
         ),
       onEvent: event => this.onSessionEvent(threadId, t, event, created),
-      onBgScript: state => this.onBgScript(threadId, t, created, state),
+      onBgScript: (state, stop) =>
+        this.onBgScript(threadId, t, created, state, stop),
       onCheckpoint: checkpoint =>
         this.append(threadId, t, kindOf(checkpoint), {checkpoint}),
       saved: () => this.saved(threadId, t),
@@ -1907,10 +1962,16 @@ export class ThreadRegistry {
     const live = this.live.get(id);
 
     if (live) {
-      const aborted = Array.from(live.activeBgScripts.keys());
+      const aborted = new Set<Session>();
+
+      for (const [stop, {session}] of Array.from(live.activeBgScripts)) {
+        aborted.add(session);
+        stop();
+      }
+
       for (const s of aborted) s.stopBackgroundScripts();
 
-      if (live.session && aborted.includes(live.session)) {
+      if (live.session && aborted.has(live.session)) {
         if (live.session.running) live.stale = true;
         else this.retire(live);
       }
@@ -2404,20 +2465,24 @@ export class ThreadRegistry {
     t: LiveThread,
     session: Session,
     state: 'start' | 'end',
+    stop: () => void,
   ): void {
     if (this.quitting || this.live.get(threadId) !== t) return;
 
     if (state === 'start') {
-      t.activeBgScripts.set(session, (t.activeBgScripts.get(session) ?? 0) + 1);
+      t.activeBgScripts.set(stop, {session, seq: t.events.at(-1)?.seq ?? -1});
 
       return;
     }
 
-    const next = (t.activeBgScripts.get(session) ?? 0) - 1;
-    if (next > 0) t.activeBgScripts.set(session, next);
-    else t.activeBgScripts.delete(session);
+    if (!t.activeBgScripts.delete(stop)) return;
 
-    if (!t.session?.running && !hasLiveBgWork(t) && this.runs.owner(threadId)) {
+    if (
+      !t.rewinding &&
+      !t.session?.running &&
+      !hasLiveBgWork(t) &&
+      this.runs.owner(threadId)
+    ) {
       const parked = openTurn(t) !== undefined;
       this.append(
         threadId,
@@ -2478,10 +2543,9 @@ export class ThreadRegistry {
 
     t.minNextSeq = Math.max(t.minNextSeq ?? -1, event.seq);
 
-    if (t.pendingNotice) {
-      t.pendingNotice.push(event);
-    } else {
-      t.events.push(event);
+    t.events.push(event);
+
+    if (t.holdFrom === undefined) {
       this.deps.onEvent(event);
       this.deps.onThreadEvent?.(threadId, event);
     }
@@ -2613,7 +2677,7 @@ export class ThreadRegistry {
 
     if (status !== t.status || event.type === 'turn.started') {
       t.status = status;
-      this.deps.onStatusChanged();
+      if (t.holdFrom === undefined) this.deps.onStatusChanged();
     }
   }
 
@@ -2660,11 +2724,19 @@ export class ThreadRegistry {
         ? [...took.slice(0, -1), {...last, ...entry}]
         : [...took, entry];
 
+    const hasPayload =
+      events.length > 0 ||
+      took.length > 0 ||
+      more.checkpoint !== undefined ||
+      more.toSeq !== undefined;
+
     this.enqueue(threadId, t, async () => {
       if (t.unsaved !== undefined) return;
 
       try {
         if (!this.runs.owner(threadId)) {
+          if (!hasPayload) return;
+
           const finishIdle =
             !t.session?.running && !openTurn(t) && kind === 'answer';
 
@@ -2882,7 +2954,8 @@ export class ThreadRegistry {
 
     // Abort any active background scripts and stop any detached shell jobs whose originating sandbox exceeds the
     // thread's narrowed network limits. Jobs within the new limits continue running.
-    const candidates = new Set<Session>(t.activeBgScripts.keys());
+    const candidates = new Set<Session>();
+    for (const {session} of t.activeBgScripts.values()) candidates.add(session);
     for (const [requestId, origin] of t.approvalSessions)
       if (!t.turnQuestions.has(requestId)) candidates.add(origin);
 

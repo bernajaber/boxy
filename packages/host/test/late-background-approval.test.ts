@@ -3114,3 +3114,404 @@ test('answering a parked foreground question while a live background approval ho
   await waitForFileContent(join(folder, bgTarget), 'bg-ok', 'background file');
   await waitFor(() => ctx.threads.status(threadId) === 'idle', 'status idle');
 });
+
+test('approval resolution and script exit while mcp.update write is held stay durable and ordered before lease release', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'ask'});
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'MCP hold resolution order',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.client.on('event', e => {
+    if (e.sessionId === thread.id) events.push(e);
+  });
+
+  t.after(unsub);
+
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'MCP hold resolution bg script',
+      background: true,
+      code:
+        'let ready = false;\n' +
+        'for (let i = 0; i < 200; i++) {\n' +
+        '  try { await fs.read(".go"); ready = true; break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        'if (!ready) throw new Error("marker .go never appeared");\n' +
+        'try { await sh("echo should-not-run > mcp-hold-res.txt"); } catch {}\n' +
+        'return "done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'start', attachments: []});
+  await waitFor(
+    () => events.some(e => e.type === 'turn.finished'),
+    'turn 1 finished',
+  );
+
+  await waitFor(() => !s.ctx.threads.running(thread.id), 'not running');
+  await s.ctx.threads.flush(thread.id);
+
+  let releaseMcp!: () => void;
+  const mcpGate = new Promise<void>(resolve => {
+    releaseMcp = resolve;
+  });
+
+  let mcpHeld = false;
+  t.after(() => releaseMcp());
+
+  const savedSteps: Array<{eventTypes: string[]; release?: string}> = [];
+  const origAppend = s.ctx.store.runs.append.bind(s.ctx.store.runs);
+
+  s.ctx.store.runs.append = async (id, owner, nextSeq, step) => {
+    if (id === thread.id) {
+      if (
+        !mcpHeld &&
+        step.entries.some(e => e.events?.some(ev => ev.type === 'mcp.update'))
+      ) {
+        mcpHeld = true;
+        await mcpGate;
+      }
+
+      savedSteps.push({
+        eventTypes: step.entries.flatMap(e =>
+          (e.events ?? []).map(ev => ev.type),
+        ),
+        release: step.release,
+      });
+    }
+
+    return origAppend(id, owner, nextSeq, step);
+  };
+
+  const mcpPromise = s.ctx.threads.appendMcpUpdate(
+    thread.id,
+    'mcp-hold-res-key',
+    'MCP updated during resolution',
+    () => true,
+  );
+
+  try {
+    await waitFor(() => mcpHeld, 'mcp.update write held');
+
+    // Trigger approval.request while mcp.update write is held.
+    writeFileSync(join(s.folder, '.go'), '1');
+    await waitFor(
+      () => s.ctx.threads.status(thread.id) === 'waiting',
+      'late approval arrived while mcp.update write is held',
+    );
+
+    // Stop the background script (resolving/cancelling its pending approval and firing onBgScript('end'))
+    // WHILE mcp.update write is STILL held.
+    s.ctx.threads.stopJobs(thread.id);
+    await waitFor(
+      () => s.ctx.threads.status(thread.id) === 'idle',
+      'approval resolved and script exited while mcp.update write is still held',
+    );
+
+    // Neither approval.request nor approval.resolved may overtake mcp.update in push or eventsSince.
+    assert.equal(
+      events.some(
+        e => e.type === 'approval.request' || e.type === 'approval.resolved',
+      ),
+      false,
+      'approval events must not be pushed while mcp.update is uncommitted',
+    );
+
+    const catchUpWhileHeld = await s.ctx.threads.eventsSince(thread.id, -1);
+    assert.equal(
+      catchUpWhileHeld.events.some(
+        e => e.type === 'approval.request' || e.type === 'approval.resolved',
+      ),
+      false,
+      'approval events must not appear in eventsSince while mcp.update is uncommitted',
+    );
+  } finally {
+    releaseMcp();
+  }
+
+  assert.equal(await mcpPromise, true);
+  await waitFor(
+    () => s.ctx.threads.runs.owner(thread.id) === undefined,
+    'lease released after mcp.update and approval events commit',
+  );
+
+  await s.ctx.threads.flush(thread.id);
+
+  // Every saved step must persist approval.resolved at or before any finish release.
+  const finishStepIdx = savedSteps.findIndex(st => st.release === 'finish');
+  const resolvedStepIdx = savedSteps.findIndex(st =>
+    st.eventTypes.includes('approval.resolved'),
+  );
+
+  assert.ok(
+    resolvedStepIdx !== -1,
+    `expected approval.resolved in saved steps, got ${JSON.stringify(savedSteps)}`,
+  );
+
+  assert.ok(
+    finishStepIdx === -1 || resolvedStepIdx <= finishStepIdx,
+    `lease released before approval.resolved was saved: ${JSON.stringify(savedSteps)}`,
+  );
+
+  // Pushed events, eventsSince, and folded storage must all contain mcp.update < approval.request < approval.resolved.
+  const pushMcp = events.findIndex(e => e.type === 'mcp.update');
+  const pushReq = events.findIndex(e => e.type === 'approval.request');
+  const pushRes = events.findIndex(e => e.type === 'approval.resolved');
+  assert.ok(
+    pushMcp !== -1 && pushReq > pushMcp && pushRes > pushReq,
+    `expected mcp.update < approval.request < approval.resolved in push, got [${pushMcp}, ${pushReq}, ${pushRes}]`,
+  );
+
+  const folded = await s.ctx.store.loadThread(thread.id);
+  const storedMcp = folded.events.findIndex(e => e.type === 'mcp.update');
+  const storedReq = folded.events.findIndex(e => e.type === 'approval.request');
+  const storedRes = folded.events.findIndex(
+    e => e.type === 'approval.resolved',
+  );
+
+  assert.ok(
+    storedMcp !== -1 && storedReq > storedMcp && storedRes > storedReq,
+    `expected mcp.update < approval.request < approval.resolved in storage, got [${storedMcp}, ${storedReq}, ${storedRes}]`,
+  );
+});
+
+test('rewind keeps earlier turn background script running, stops discarded turn script, and commits cut before releasing lease', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'ask'});
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Rewind keeps earlier bg script',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.client.on('event', e => {
+    if (e.sessionId === thread.id) events.push(e);
+  });
+
+  t.after(unsub);
+
+  // Turn 1 launches S0 (retained by rewind(1)).
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Kept earlier bg script',
+      background: true,
+      code:
+        'let ready = false;\n' +
+        'for (let i = 0; i < 300; i++) {\n' +
+        '  try { await fs.read(".go0"); ready = true; break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        'if (!ready) throw new Error("marker .go0 never appeared");\n' +
+        'await sh("echo kept-s0 > kept-s0.txt");\n' +
+        'return "s0-done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 1,
+    'turn 1 finished',
+  );
+
+  // Turn 2 launches S1 (discarded by rewind(1)).
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Discarded later bg script',
+      background: true,
+      code:
+        'let ready = false;\n' +
+        'for (let i = 0; i < 300; i++) {\n' +
+        '  try { await fs.read(".go1"); ready = true; break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        'if (!ready) throw new Error("marker .go1 never appeared");\n' +
+        'await sh("echo dropped-s1 > dropped-s1.txt");\n' +
+        'return "s1-done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 2,
+    'turn 2 finished',
+  );
+
+  await waitFor(() => !s.ctx.threads.running(thread.id), 'idle between turns');
+  await s.ctx.threads.flush(thread.id);
+
+  const appendLog: Array<{kinds: string[]; release?: string}> = [];
+  const origAppend = s.ctx.store.runs.append.bind(s.ctx.store.runs);
+
+  s.ctx.store.runs.append = async (id, owner, nextSeq, step) => {
+    if (id === thread.id) {
+      appendLog.push({
+        kinds: step.entries.map(e => e.kind),
+        release: step.release,
+      });
+    }
+
+    return origAppend(id, owner, nextSeq, step);
+  };
+
+  // Rewind to keep Turn 1 and discard Turn 2.
+  await s.ctx.threads.rewind(thread.id, 1);
+
+  // Rewind must commit without releasing ownership while Turn 1's earlier script S0 is still running.
+  const rewindIdx = appendLog.findIndex(a => a.kinds.includes('rewind'));
+  const finishBeforeRewind = appendLog
+    .slice(0, rewindIdx === -1 ? appendLog.length : rewindIdx + 1)
+    .some(a => a.release === 'finish');
+
+  assert.notEqual(
+    rewindIdx,
+    -1,
+    'expected rewind entry written via runs.append',
+  );
+
+  assert.equal(
+    finishBeforeRewind,
+    false,
+    `rewind must not release lease before/while keeping earlier script: ${JSON.stringify(appendLog)}`,
+  );
+
+  assert.notEqual(
+    s.ctx.threads.runs.owner(thread.id),
+    undefined,
+    'owner lease must remain held for kept earlier script S0',
+  );
+
+  // Folded storage must already reflect the rewind (only 1 turn).
+  const foldedAfterRewind = await s.ctx.store.loadThread(thread.id);
+  assert.equal(
+    foldedAfterRewind.events.filter(e => e.type === 'turn.started').length,
+    1,
+    'storage must durably keep only Turn 1 after rewind',
+  );
+
+  // Triggering .go1 must NOT wake discarded S1.
+  writeFileSync(join(s.folder, '.go1'), '1');
+  await new Promise(r => setTimeout(r, 80));
+  assert.equal(
+    events.some(e => e.type === 'approval.request'),
+    false,
+    'discarded Turn 2 script S1 must not emit approval.request',
+  );
+
+  // Triggering .go0 MUST wake kept earlier script S0, and Allow must run its command and release the lease.
+  writeFileSync(join(s.folder, '.go0'), '1');
+  await waitFor(
+    () => events.some(e => e.type === 'approval.request'),
+    'kept Turn 1 script S0 emitted approval.request after rewind',
+  );
+
+  const req = events.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request',
+  );
+
+  assert.ok(req);
+
+  await s.client.invoke('sendToThread', thread.id, {
+    type: 'approval.respond',
+    requestId: req.requestId,
+    decision: 'approve',
+  });
+
+  await waitForFileContent(
+    join(s.folder, 'kept-s0.txt'),
+    'kept-s0',
+    'kept earlier script command ran',
+  );
+
+  assert.equal(existsSync(join(s.folder, 'dropped-s1.txt')), false);
+  await waitFor(
+    () => s.ctx.threads.runs.owner(thread.id) === undefined,
+    'lease released once kept script S0 finishes',
+  );
+
+  // Also verify rewind(0) (discarding all turns with a running script) commits rewind BEFORE releasing the lease.
+  const thread2 = s.ctx.store.createThread(
+    s.project.id,
+    'Rewind 0 atomic release',
+    s.modelId,
+  );
+
+  const events2: CoreEvent[] = [];
+  const unsub2 = s.client.on('event', e => {
+    if (e.sessionId === thread2.id) events2.push(e);
+  });
+
+  t.after(unsub2);
+
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Discarded turn 1 script',
+      background: true,
+      code:
+        'for (let i = 0; i < 300; i++) {\n' +
+        '  await new Promise(r => setTimeout(r, 20));\n' +
+        '}\n' +
+        'return "never";',
+    },
+  };
+
+  await s.ctx.startTurn(thread2.id, {text: 'turn 1', attachments: []});
+  await waitFor(
+    () => events2.some(e => e.type === 'turn.finished'),
+    'thread2 turn 1 finished',
+  );
+
+  await waitFor(() => !s.ctx.threads.running(thread2.id), 'thread2 idle');
+  await s.ctx.threads.flush(thread2.id);
+
+  const appendLog2: Array<{kinds: string[]; release?: string}> = [];
+
+  s.ctx.store.runs.append = async (id, owner, nextSeq, step) => {
+    if (id === thread2.id) {
+      appendLog2.push({
+        kinds: step.entries.map(e => e.kind),
+        release: step.release,
+      });
+    }
+
+    return origAppend(id, owner, nextSeq, step);
+  };
+
+  await s.ctx.threads.rewind(thread2.id, 0);
+
+  const rewindIdx2 = appendLog2.findIndex(a => a.kinds.includes('rewind'));
+  const finishBeforeRewind2 = appendLog2
+    .slice(0, rewindIdx2 === -1 ? appendLog2.length : rewindIdx2)
+    .some(a => a.release === 'finish');
+
+  assert.notEqual(rewindIdx2, -1, 'expected rewind entry for rewind(0)');
+  assert.equal(
+    finishBeforeRewind2,
+    false,
+    `rewind(0) must not release lease before committing cut: ${JSON.stringify(appendLog2)}`,
+  );
+
+  const folded2 = await s.ctx.store.loadThread(thread2.id);
+  assert.equal(folded2.events.length, 0, 'rewind(0) must durably clear events');
+});
