@@ -518,8 +518,9 @@ export function boardService(ctx: AppContext) {
 
   /**
    * Predicts whether `sendToBoard` will create a git worktree without waking or provisioning Cloud sandboxes.
-   * For Local, checks live git roots via `machineFor().roots()`; for Cloud, inspects saved source metadata only
-   * so proposal/Decline never triggers remote machine startup or cloning.
+   * For Local, checks live git roots via `machineFor().roots()`; for Cloud, treats any unchecked checkout
+   * with sources as potentially creating a worktree so mandatory confirmation runs before any Cloud startup
+   * or clone, while leaving operations that reuse a known worktree alone.
    */
   async function willCreateWorktree(
     project: StoredWorkspace,
@@ -534,9 +535,7 @@ export function boardService(ctx: AppContext) {
     }
 
     if (placement === 'cloud') {
-      return project.sources.some(
-        s => s.kind === 'repo' || (s.kind === 'folder' && Boolean(s.repo)),
-      );
+      return project.sources.length > 0;
     }
 
     const {machineFor} = worktreePlaces(ctx);

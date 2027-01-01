@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -2165,20 +2165,48 @@ test('werk_board send prefers thread_id over title, enforces mandatory confirmat
   try {
     const repoDir = join(tmpDir, 'repo');
     const wtDir = join(tmpDir, 'worktrees');
-    execFileSync('git', ['init', '-b', 'main', repoDir], {stdio: 'ignore'});
-    execFileSync('git', [
-      '-C',
-      repoDir,
-      'config',
-      'user.email',
-      'test@example.com',
-    ]);
-    execFileSync('git', ['-C', repoDir, 'config', 'user.name', 'Test']);
-    writeFileSync(join(repoDir, 'README.md'), 'hello\n');
-    execFileSync('git', ['-C', repoDir, 'add', 'README.md']);
-    execFileSync('git', ['-C', repoDir, 'commit', '-m', 'init'], {
-      stdio: 'ignore',
-    });
+    const hooksDir = join(tmpDir, 'empty-hooks');
+    mkdirSync(hooksDir, {recursive: true});
+
+    const initGitRepo = (dir: string) => {
+      const gitArgs = [
+        '-c',
+        `core.hooksPath=${hooksDir}`,
+        '-c',
+        'commit.gpgsign=false',
+        '-c',
+        'tag.gpgsign=false',
+      ];
+
+      execFileSync('git', [...gitArgs, 'init', '-b', 'main', dir], {
+        stdio: 'pipe',
+      });
+
+      execFileSync(
+        'git',
+        [...gitArgs, '-C', dir, 'config', 'user.email', 'test@example.com'],
+        {stdio: 'pipe'},
+      );
+
+      execFileSync(
+        'git',
+        [...gitArgs, '-C', dir, 'config', 'user.name', 'Test'],
+        {stdio: 'pipe'},
+      );
+
+      writeFileSync(join(dir, 'README.md'), 'hello\n');
+      execFileSync('git', [...gitArgs, '-C', dir, 'add', 'README.md'], {
+        stdio: 'pipe',
+      });
+
+      execFileSync(
+        'git',
+        [...gitArgs, '-C', dir, 'commit', '--no-gpg-sign', '-m', 'init'],
+        {stdio: 'pipe'},
+      );
+    };
+
+    initGitRepo(repoDir);
 
     (ctx.env as any).dataDir = wtDir;
     (ctx.env as any).worktreesDir = wtDir;
@@ -2250,60 +2278,146 @@ test('werk_board send prefers thread_id over title, enforces mandatory confirmat
       undefined,
     );
 
-    // Write-boundary enforcement: if createsWorktree was false at approval time but a git repo exists at write time, refuse before creating any worktree or thread.
+    // Write-boundary enforcement: start with a real non-git folder to get a genuine createsWorktree: false proposal,
+    // then initialize git INSIDE the exclusive() lock (after any early precheck would have run) before roots() is read.
+    const lateGitDir = join(tmpDir, 'late-git');
+    mkdirSync(lateGitDir, {recursive: true});
+    ctx.store.workspace('p1')!.sources = [
+      {kind: 'folder', path: lateGitDir},
+    ] as any;
+
+    const nonGitApproval = await tool.policy.approval(
+      {action: 'send', title: 'Late git init task'},
+      {},
+    );
+
+    assert.equal(nonGitApproval.action.proposal.createsWorktree, false);
     const beforeRefuseCount = threads.size;
     const beforeRefuseWts = ctx.store.workspace('p1')!.worktrees?.length ?? 0;
-    const refused = await tool.run(
-      {action: 'send', title: 'Stale non-git approval'},
-      {
-        toolCallId: 'tc-stale-wt',
-        emit: () => {},
-        approved: {
-          kind: 'app',
-          proposal: {
-            domain: 'board',
-            action: 'send',
-            title: 'Stale non-git approval',
-            createsCard: true,
-            workspaceId: 'p1',
-            workspaceName: 'Relay',
-            placement: 'local',
-            createsWorktree: false,
-          },
+
+    const origExclusive = ctx.gitLocks.exclusive;
+    let injectedGit = false;
+
+    ctx.gitLocks.exclusive = async (_key, _ids, fn) => {
+      if (!injectedGit) {
+        injectedGit = true;
+        initGitRepo(lateGitDir);
+      }
+
+      return fn();
+    };
+
+    try {
+      const refused = await tool.run(
+        {action: 'send', title: 'Late git init task'},
+        {
+          toolCallId: 'tc-late-git',
+          emit: () => {},
+          approved: nonGitApproval.action,
         },
-      },
-    );
+      );
 
-    assert.equal(refused.ok, false);
-    assert.match(refused.output, /fresh user confirmation/);
-    assert.equal(threads.size, beforeRefuseCount);
-    assert.equal(
-      ctx.store.workspace('p1')!.worktrees?.length ?? 0,
-      beforeRefuseWts,
-    );
+      assert.equal(injectedGit, true);
+      assert.equal(refused.ok, false);
+      assert.match(refused.output, /fresh user confirmation/);
+      assert.equal(threads.size, beforeRefuseCount);
+      assert.equal(
+        ctx.store.workspace('p1')!.worktrees?.length ?? 0,
+        beforeRefuseWts,
+      );
+    } finally {
+      ctx.gitLocks.exclusive = origExclusive;
+    }
 
-    // Cloud proposal must be read-only and never invoke cloud sandbox/machine provisioning.
-    let cloudTouched = false;
+    // Cloud boundary control: configured Cloud workspace with a folder that has no saved repo metadata.
+    // Proposal and unapproved/declined off-board send must require confirmation and make ZERO ctx.cloud.git / host.exists calls,
+    // while an approved execution proves the spy observes the real Cloud boundary.
+    let cloudGitCalls = 0;
+    let cloudExistsCalls = 0;
+
+    ctx.store.workspace('p1')!.cloud = {
+      state: 'ready',
+      secretFiles: [],
+    };
+
+    ctx.store.workspace('p1')!.sources = [
+      {kind: 'folder', path: lateGitDir},
+    ] as any;
+
     (ctx as any).cloud = {
-      sandbox: () => {
-        cloudTouched = true;
-        throw new Error('Cloud must not be touched during propose');
+      git: () => {
+        cloudGitCalls++;
+
+        return {
+          roots: ['/workspace/repo'],
+          worktreesDir: '/workspace/worktrees',
+          g: {
+            host: {
+              exists: async () => {
+                cloudExistsCalls++;
+
+                return false;
+              },
+            },
+          },
+        };
       },
     };
 
     (ctx as any).placements = () => ['cloud'];
     (ctx as any).effectivePlacement = () => 'cloud';
 
-    const cloudApproval = await tool.policy.approval(
-      {action: 'send', title: 'Cloud card proposal'},
+    const cloudOffBoard = ctx.store.createThread(
+      'p1',
+      'Cloud off-board without repo meta',
+      'model-1',
+      undefined,
+      'cloud',
+    );
+
+    const cloudOffApproval = await tool.policy.approval(
+      {action: 'send', thread_id: cloudOffBoard.id},
       {},
     );
 
-    assert.equal(cloudTouched, false);
-    assert.equal(cloudApproval.action.proposal.placement, 'cloud');
-    assert.equal(cloudApproval.needsUser, true);
+    assert.equal(cloudOffApproval.action.proposal.placement, 'cloud');
+    assert.equal(cloudOffApproval.action.proposal.createsWorktree, true);
+    assert.equal(cloudOffApproval.decision, 'ask');
+    assert.equal(cloudOffApproval.noRemember, true);
+    assert.equal(cloudOffApproval.needsUser, true);
+    assert.equal(cloudGitCalls, 0);
+    assert.equal(cloudExistsCalls, 0);
+
+    // Unapproved/declined execution makes zero Cloud calls.
+    await assert.rejects(
+      () =>
+        tool.run(
+          {action: 'send', thread_id: cloudOffBoard.id},
+          {toolCallId: 'tc-cloud-declined', emit: () => {}},
+        ),
+      /needs the user's approval/,
+    );
+
+    assert.equal(cloudGitCalls, 0);
+    assert.equal(cloudExistsCalls, 0);
+
+    // Positive control: once approved, execution reaches the real ctx.cloud.git + host.exists boundary.
+    const cloudApprovedRes = await tool.run(
+      {action: 'send', thread_id: cloudOffBoard.id},
+      {
+        toolCallId: 'tc-cloud-approved',
+        emit: () => {},
+        approved: cloudOffApproval.action,
+      },
+    );
+
+    assert.equal(cloudApprovedRes.ok, true, cloudApprovedRes.output);
+    assert.equal(cloudGitCalls, 1);
+    assert.equal(cloudExistsCalls, 1);
 
     // Restore local placement and clean sources for remaining assertions.
+    delete ctx.store.workspace('p1')!.cloud;
+    delete (ctx as any).cloud;
     (ctx as any).placements = () => ['local'];
     (ctx as any).effectivePlacement = () => 'local';
     ctx.store.workspace('p1')!.sources = [];

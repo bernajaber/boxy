@@ -69,10 +69,32 @@ function proposalTitle(
 
 function destinationDetail(proposal: BoardProposal): string | null {
   const parts: string[] = [];
-  if (proposal.workspaceName)
-    parts.push(`Workspace: ${proposal.workspaceName}`);
-  if (proposal.createsWorktree) parts.push('Creates a new git worktree');
-  else if (proposal.createsCard) parts.push('Uses workspace checkout');
+  const placeLabel =
+    proposal.placement === 'cloud'
+      ? 'Cloud'
+      : proposal.placement === 'local'
+        ? 'Local'
+        : null;
+
+  if (proposal.workspaceName) {
+    parts.push(
+      placeLabel
+        ? `Workspace: ${proposal.workspaceName} (${placeLabel})`
+        : `Workspace: ${proposal.workspaceName}`,
+    );
+  } else if (placeLabel) {
+    parts.push(`Placement: ${placeLabel}`);
+  }
+
+  if (proposal.createsWorktree) {
+    parts.push(
+      proposal.placement === 'cloud'
+        ? 'May start Cloud machine and create a git worktree'
+        : 'Creates a new git worktree',
+    );
+  } else if (proposal.createsCard) {
+    parts.push('Uses workspace checkout');
+  }
 
   return parts.length > 0 ? parts.join(' · ') : null;
 }
