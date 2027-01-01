@@ -852,9 +852,9 @@ test('an approval sent from another worker at the same place reaches the owning 
     // Host B (another eligible worker at the same place) opens the transcript (must NOT close Host A's live card),
     // tries pickUp (must NOT steal), and sends the approval answer. No manual savedElsewhere wakeup.
     await hostB.context.store.refreshAsync();
-    const readByB = await hostB.context.threads.get(thread.id);
+    const readByB = await hostB.context.threads.events(thread.id);
     assert.equal(
-      readByB.events.some(
+      readByB.some(
         e => e.type === 'approval.resolved' && e.requestId === req.requestId,
       ),
       false,
