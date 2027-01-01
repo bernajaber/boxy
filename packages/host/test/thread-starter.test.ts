@@ -496,15 +496,42 @@ test('with existing: true, the thread starts in a new worktree on an existing br
 
 test('a new worktree goes again when its thread cannot start', async () => {
   const {host, store, app, repo} = await setup({failStart: true});
+  let createdWtPath = '';
+  let createdTip = '';
+  const origAddWorktree = store.addWorktree.bind(store);
+
+  store.addWorktree = ((workspaceId, wt) => {
+    createdWtPath = wt.repos[0]?.path ?? '';
+    createdTip = git(repo, 'rev-parse', 'refs/heads/fix/c');
+
+    return origAddWorktree(workspaceId, wt);
+  }) as typeof store.addWorktree;
+
   const plan = await host.plan({title: 't', prompt: 'p', branch: 'fix/c'});
   await assert.rejects(
     async () => host.start({domain: 'thread', ...plan}),
     /No key/,
   );
 
+  assert.ok(createdWtPath, 'created worktree path must have been captured');
+  assert.ok(
+    createdTip.length >= 40,
+    'created branch tip must have been captured',
+  );
+
+  assert.equal(
+    existsSync(createdWtPath),
+    false,
+    'rolled-back checkout folder must be removed from disk',
+  );
+
   assert.equal(store.workspace(app.id)!.worktrees?.length ?? 0, 0);
   assert.equal(store.thread(plan.threadId), undefined);
-  assert.equal(git(repo, 'branch', '--list', 'fix/c'), 'fix/c');
+  assert.equal(
+    git(repo, 'rev-parse', 'refs/heads/fix/c'),
+    createdTip,
+    'failed child-start rollback must preserve the local branch at its exact tip',
+  );
 });
 
 test('rolling back a failed start on an existing branch keeps the branch intact', async () => {

@@ -1183,8 +1183,6 @@ async function cleanupTempRefs(
 export async function removeWorktrees(
   repos: WorktreeRepo[],
   options: {
-    /** Retained for call-site compatibility; shared worktree cleanup always keeps local branches. */
-    deleteBranch: boolean;
     force: boolean;
     /** Pull request refs explicitly owned by this worktree checkout and no other active worktree. */
     prRefs?: readonly {repoRoot: string; pr: number; oid: string}[];

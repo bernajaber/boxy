@@ -223,25 +223,19 @@ test('removing keeps local branches and refuses dirty worktrees without force', 
   const [r] = await createWorktrees([root], dir('r'), 'feat');
   commit(r!.path, 'x.txt', 'x\n');
   writeFileSync(path.join(r!.path, 'wip.txt'), 'wip');
-  await assert.rejects(
-    removeWorktrees([r!], {deleteBranch: true, force: false}),
-    /uncommitted/,
-  );
+  await assert.rejects(removeWorktrees([r!], {force: false}), /uncommitted/);
 
   assert.ok(existsSync(r!.path));
 
   const featTip = sh(root, 'rev-parse', 'refs/heads/feat');
-  const report = await removeWorktrees([r!], {deleteBranch: true, force: true});
+  const report = await removeWorktrees([r!], {force: true});
   assert.ok(!existsSync(r!.path));
   assert.deepEqual(report.warnings, []);
   assert.equal(sh(root, 'rev-parse', 'refs/heads/feat'), featTip);
 
   const [m] = await createWorktrees([root], dir('m'), 'merged');
   const mergedTip = sh(root, 'rev-parse', 'refs/heads/merged');
-  assert.deepEqual(
-    (await removeWorktrees([m!], {deleteBranch: true, force: false})).warnings,
-    [],
-  );
+  assert.deepEqual((await removeWorktrees([m!], {force: false})).warnings, []);
 
   assert.ok(!existsSync(m!.path));
   assert.equal(sh(root, 'rev-parse', 'refs/heads/merged'), mergedTip);
@@ -256,7 +250,6 @@ test('removing a worktree keeps commits that are on no branch, and its status co
   assert.equal((await branchStatus([r!])).ahead, 1);
 
   const report = await removeWorktrees([r!], {
-    deleteBranch: true,
     force: false,
   });
 
@@ -276,10 +269,7 @@ test('removing a worktree keeps commits that are on no branch, and its status co
   // One that is detached at a commit some branch has loses nothing.
   const [m] = await createWorktrees([root], dir('m'), 'other');
   sh(m!.path, 'checkout', '-q', '--detach');
-  assert.deepEqual(
-    (await removeWorktrees([m!], {deleteBranch: true, force: false})).warnings,
-    [],
-  );
+  assert.deepEqual((await removeWorktrees([m!], {force: false})).warnings, []);
 });
 
 test('a worktree whose folder was deleted can still be removed, and is reported as a problem', async () => {
@@ -289,7 +279,7 @@ test('a worktree whose folder was deleted can still be removed, and is reported 
   assert.equal((await branchStatus([r!])).missing, true);
   const stored = {id: 'w', createdAt: 0, repos: [r!]};
   assert.match(worktreeProblem(stored, []) ?? '', /not found/);
-  await removeWorktrees([r!], {deleteBranch: true, force: true});
+  await removeWorktrees([r!], {force: true});
   assert.ok(!(await listWorktrees(root)).some(w => w.path === r!.path));
 });
 
@@ -307,15 +297,15 @@ test('a worktree with unbound paths or a deleted repo folder can still be remove
   };
 
   assert.equal((await branchStatus([unbound])).missing, true);
-  assert.deepEqual(
-    await removeWorktrees([unbound], {deleteBranch: true, force: false}),
-    {warnings: [], conflicts: []},
-  );
+  assert.deepEqual(await removeWorktrees([unbound], {force: false}), {
+    warnings: [],
+    conflicts: [],
+  });
 
-  assert.deepEqual(
-    await removeWorktrees([r!], {deleteBranch: true, force: false}),
-    {warnings: [], conflicts: []},
-  );
+  assert.deepEqual(await removeWorktrees([r!], {force: false}), {
+    warnings: [],
+    conflicts: [],
+  });
 });
 
 test('operational git or WSL failures still reject removeWorktrees instead of skipping cleanup', async () => {
@@ -348,7 +338,7 @@ test('operational git or WSL failures still reject removeWorktrees instead of sk
           baseBranch: 'main',
         },
       ],
-      {deleteBranch: true, force: false},
+      {force: false},
       failingGit,
     ),
     /WSL timed out/,
@@ -582,7 +572,6 @@ test('removing a worktree that holds the default branch keeps the branch', async
   await removeWorktrees(
     [{repoRoot: root, path: target, branch: 'main', baseBranch: null}],
     {
-      deleteBranch: true,
       force: false,
     },
   );
@@ -1429,7 +1418,6 @@ test('removeWorktrees keeps squash-merged and unmerged branches at exact tips wh
   sh(root, 'update-ref', 'refs/werk/pull/42', tip);
 
   const report = await removeWorktrees([sq!], {
-    deleteBranch: true,
     force: false,
     prRefs: [{repoRoot: root, pr: 42, oid: tip}],
   });
@@ -1473,7 +1461,6 @@ test('removeWorktrees keeps squash-merged and unmerged branches at exact tips wh
   sh(root, 'update-ref', 'refs/werk/pull/43', orphanOid);
 
   await removeWorktrees([sq2!], {
-    deleteBranch: true,
     force: false,
     prRefs: [{repoRoot: root, pr: 43, oid: tip2}],
   });
@@ -1491,7 +1478,6 @@ test('removeWorktrees keeps squash-merged and unmerged branches at exact tips wh
   sh(root, 'update-ref', 'refs/werk/pull/99', wipTip);
 
   const keepReport = await removeWorktrees([unmerged!], {
-    deleteBranch: true,
     force: false,
   });
 
@@ -1823,7 +1809,7 @@ test('removeWorktrees never deletes local branches (including moved unmerged tip
         baseBranch: 'main',
       },
     ],
-    {deleteBranch: true, force: false},
+    {force: false},
     spyGit,
   );
 

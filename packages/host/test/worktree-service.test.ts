@@ -131,6 +131,7 @@ test('merging a worktree lands its branch on main, removes it and moves its thre
   const {id, path} = await worktree('feat');
   const t = thread('in the worktree', id);
   commit(path, 'b.txt', 'feature\n');
+  const preLandTip = git(work, 'rev-parse', 'refs/heads/feat');
 
   const result = await h.mergeWorktree(workspaceId, id, {
     commit: false,
@@ -141,6 +142,12 @@ test('merging a worktree lands its branch on main, removes it and moves its thre
   assert.equal(readFileSync(join(work, 'b.txt'), 'utf8'), 'feature\n');
   assert.equal(stored(id), undefined);
   assert.ok(!existsSync(path));
+  assert.equal(
+    git(work, 'rev-parse', 'refs/heads/feat'),
+    preLandTip,
+    'Land must keep the local branch at its exact pre-Land tip',
+  );
+
   assert.equal(ctx.store.thread(t)!.worktreeId, null);
 
   host.dispose();
@@ -1345,11 +1352,7 @@ test('removing a worktree with archive preserves thread recovery snapshots and e
 
     await assert.rejects(
       async () =>
-        removeWorktrees(
-          stored(wtId)!.repos,
-          {deleteBranch: true, force: false},
-          lateEditGit,
-        ),
+        removeWorktrees(stored(wtId)!.repos, {force: false}, lateEditGit),
       /modified or untracked|uncommitted changes/i,
     );
 
@@ -1365,15 +1368,35 @@ test('removing a worktree with archive preserves thread recovery snapshots and e
       'clean-only git worktree remove must preserve the late on-disk edit',
     );
 
-    // Once clean, removal archives the thread and preserves both recovery snapshot ref families.
+    // Once clean, removal archives the thread, preserves both recovery snapshot ref families, and performs no git fetch.
     const {rmSync: removeFile} = await import('node:fs');
     removeFile(dirtyFile);
-    await service.remove(workspaceId, wtId, {
-      threads: 'archive',
-      force: false,
-      expectedBranch: 'feat/archive-keep-snap',
-      expectedHead: head,
-    });
+    const {localGit} = await import('../src/git/git-host.ts');
+    const origGitRaw = localGit.gitRaw;
+    let cleanupFetchCalls = 0;
+
+    localGit.gitRaw = async (cwd, args, env, opts) => {
+      if (args[0] === 'fetch') cleanupFetchCalls++;
+
+      return origGitRaw(cwd, args, env, opts);
+    };
+
+    try {
+      await service.remove(workspaceId, wtId, {
+        threads: 'archive',
+        force: false,
+        expectedBranch: 'feat/archive-keep-snap',
+        expectedHead: head,
+      });
+    } finally {
+      localGit.gitRaw = origGitRaw;
+    }
+
+    assert.equal(
+      cleanupFetchCalls,
+      0,
+      'ordinary worktree cleanup must not request a default-branch git fetch',
+    );
 
     assert.equal(stored(wtId), undefined);
     assert.notEqual(
@@ -1587,6 +1610,12 @@ test('merged-PR cleanup invokes fresh host-scoped PR lookup, rejects wrong-repos
       stored(wtId),
       undefined,
       'matching merged PR must pass fresh verification and remove the worktree',
+    );
+
+    assert.equal(
+      existsSync(wtPath),
+      false,
+      'matching merged PR cleanup must remove the worktree folder from disk',
     );
 
     assert.equal(

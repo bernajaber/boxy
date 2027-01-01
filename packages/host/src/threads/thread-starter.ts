@@ -505,11 +505,7 @@ export function threadStarterHost(
         await ctx.mcp?.closeWorktree?.(p.workspaceId, made.id);
         store.removeWorktree(p.workspaceId, made.id);
         await wt
-          .removeWorktrees(
-            made.repos,
-            {deleteBranch: !p.newWorktree?.existing, force: true},
-            m.g,
-          )
+          .removeWorktrees(made.repos, {force: true}, m.g)
           .catch(() => {});
       };
 

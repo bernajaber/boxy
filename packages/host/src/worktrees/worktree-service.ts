@@ -1067,7 +1067,8 @@ export function worktreeService(ctx: AppContext) {
       await verifyCheckoutState();
 
       // Only clean up a PR ref when this worktree explicitly fetched it and NO other worktree across ANY workspace
-      // shares the same repository + PR ref.
+      // Only delete this checkout's temporary PR ref when `keepBranch` isn't requested (kept in protocol for
+      // callers that also preserve owned PR refs) and no other worktree shares the same repository + PR ref.
       const ownedPrRefs =
         !w.adopted &&
         !input.keepBranch &&
@@ -1090,7 +1091,6 @@ export function worktreeService(ctx: AppContext) {
         : await wt.removeWorktrees(
             w.repos,
             {
-              deleteBranch: !input.keepBranch,
               force: input.force,
               ...(ownedPrRefs && {prRefs: ownedPrRefs}),
             },
@@ -1804,7 +1804,7 @@ export function worktreeService(ctx: AppContext) {
     );
 
   /**
-   * Deletes worktrees made outside Boxy, folder and all, and their branches when merged. Only ones still outside
+   * Deletes worktrees made outside Boxy, folder and all, while keeping their local branches. Only ones still outside
    * the sidebar qualify, so a path from the renderer can never reach the main checkout or one of ours; one with
    * uncommitted changes is kept and says so.
    */
@@ -1847,7 +1847,7 @@ export function worktreeService(ctx: AppContext) {
 
             const report = await wt.removeWorktrees(
               [{repoRoot: roots[0]!, path, branch, baseBranch: null}],
-              {deleteBranch: true, force: false},
+              {force: false},
               m.g,
             );
 
