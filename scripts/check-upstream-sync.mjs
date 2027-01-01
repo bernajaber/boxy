@@ -76,7 +76,7 @@ function compareTagNames(a, b) {
  * Counts conflict records from `git merge-tree --write-tree -z` NUL-delimited output,
  * handling directory-rename conflicts, submodule conflicts, and multi-stage renames.
  */
-function countMergeTreeConflicts(stdout) {
+export function countMergeTreeConflicts(stdout) {
   const tokens = stdout.split('\0');
   let i = 1; // skip tree OID
 
@@ -94,7 +94,7 @@ function countMergeTreeConflicts(stdout) {
     const conflictType = tokens[i] ?? '';
     i += 2; // skip conflictType and conflictMessage
 
-    if (conflictType.startsWith('CONFLICT (')) conflicts++;
+    if (/^CONFLICT\s*\(/.test(conflictType)) conflicts++;
   }
 
   return conflicts;
@@ -574,11 +574,15 @@ function verifyReleaseDestinations(rootDir, mainBuilder) {
       node.name?.text === 'automaticNotes'
     ) {
       visitAst(node, inner => {
-        if (
-          ts.isStringLiteral(inner) &&
-          inner.text.includes('https://github.com/bernajaber/boxy/releases')
-        ) {
-          hasCandidateReleaseLink = true;
+        if (ts.isReturnStatement(inner) && inner.expression) {
+          visitAst(inner.expression, expr => {
+            if (
+              ts.isStringLiteral(expr) &&
+              expr.text.includes('https://github.com/bernajaber/boxy/releases')
+            ) {
+              hasCandidateReleaseLink = true;
+            }
+          });
         }
       });
     }
@@ -586,7 +590,7 @@ function verifyReleaseDestinations(rootDir, mainBuilder) {
 
   if (!hasCandidateReleaseLink) {
     throw new Error(
-      'scripts/release-candidate.mjs automaticNotes must emit https://github.com/bernajaber/boxy/releases',
+      'scripts/release-candidate.mjs automaticNotes must return https://github.com/bernajaber/boxy/releases',
     );
   }
 
@@ -600,22 +604,22 @@ function verifyReleaseDestinations(rootDir, mainBuilder) {
   }
 
   if (
-    !/^\s*APPIMAGE_URL=(['"])https:\/\/github\.com\/(?:\$REPO|\$\{REPO\}|bernajaber\/boxy)\/releases\//m.test(
+    !/^\s*APPIMAGE_URL=(?:"https:\/\/github\.com\/(?:\$REPO|\$\{REPO\}|bernajaber\/boxy)\/releases\/[^"]*"|'https:\/\/github\.com\/bernajaber\/boxy\/releases\/[^']*')/m.test(
       installLinux,
     )
   ) {
     throw new Error(
-      'scripts/install-linux.sh APPIMAGE_URL must download from bernajaber/boxy releases',
+      'scripts/install-linux.sh APPIMAGE_URL must expand to bernajaber/boxy releases',
     );
   }
 
   if (
-    !/^\s*ICON_URL=(['"])https:\/\/raw\.githubusercontent\.com\/(?:\$REPO|\$\{REPO\}|bernajaber\/boxy)\//m.test(
+    !/^\s*ICON_URL=(?:"https:\/\/raw\.githubusercontent\.com\/(?:\$REPO|\$\{REPO\}|bernajaber\/boxy)\/[^"]*"|'https:\/\/raw\.githubusercontent\.com\/bernajaber\/boxy\/[^']*')/m.test(
       installLinux,
     )
   ) {
     throw new Error(
-      'scripts/install-linux.sh ICON_URL must point to bernajaber/boxy',
+      'scripts/install-linux.sh ICON_URL must expand to bernajaber/boxy',
     );
   }
 

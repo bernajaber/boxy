@@ -16,6 +16,7 @@ import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 
 import {
+  countMergeTreeConflicts,
   detectUpstreamSync,
   verifyForkInvariants,
 } from './check-upstream-sync.mjs';
@@ -119,6 +120,29 @@ function commitFile(cwd, relPath, content, message) {
   git(cwd, ['add', relPath]);
   git(cwd, ['commit', '-m', message]);
 }
+
+test('countMergeTreeConflicts counts typed CONFLICT(...) without space and ignores Informational records', () => {
+  const sample = [
+    'abc123',
+    '',
+    '2',
+    'a/file.ts',
+    'b/file.ts',
+    'CONFLICT(directory rename collision)',
+    'CONFLICT(directory rename collision): a -> b',
+    '1',
+    'c/other.ts',
+    'Informational',
+    'Directory rename applied',
+    '1',
+    'd/mod.ts',
+    'CONFLICT (contents)',
+    'CONFLICT (content): Merge conflict in d/mod.ts',
+    '',
+  ].join('\0');
+
+  assert.equal(countMergeTreeConflicts(sample), 2);
+});
 
 test('verifyForkInvariants passes all 7 invariants on current repository', () => {
   const result = verifyForkInvariants({
@@ -287,6 +311,17 @@ test('rejects each of the 7 broken fork invariants, inactive comment decoys, and
       mutate: dir =>
         mutateFile(dir, 'apps/cli/package.json', s =>
           s.replace('"boxy": "./dist/werk.mjs"', '"boxy": "./dist/other.mjs"'),
+        ),
+    },
+    {
+      name: '5f: install-linux.sh single-quoted $REPO is not expanded',
+      expectedId: '5-release-feed-and-cli-bin',
+      mutate: dir =>
+        mutateFile(dir, 'scripts/install-linux.sh', s =>
+          s.replace(
+            'APPIMAGE_URL="https://github.com/$REPO/releases/latest/download/Boxy-linux-x86_64.AppImage"',
+            "APPIMAGE_URL='https://github.com/$REPO/releases/latest/download/Boxy-linux-x86_64.AppImage'",
+          ),
         ),
     },
     {
