@@ -705,7 +705,10 @@ export function TerminalTab({blurb}: {blurb: string}): ReactElement {
               />
             </SettingsRow>
 
-            <div className="flex flex-col gap-3 py-4">
+            <div
+              data-settings-row="Environment"
+              className="flex flex-col gap-3 py-4"
+            >
               <div className="flex items-center justify-between gap-4">
                 <div className="flex flex-col gap-0.5">
                   <div className="type-small font-medium text-ink">

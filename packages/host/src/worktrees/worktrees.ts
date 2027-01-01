@@ -985,6 +985,25 @@ async function strandedCommit(
   return out.trim();
 }
 
+const MISSING_REPO_RE =
+  /not a git repository|cannot change to .*:\s*(no such file or directory|not a directory)/i;
+
+/**
+ * Whether `repoRoot` is genuinely absent or no longer a git repository, as opposed to an operational failure
+ * (such as WSL stopping, permission denied, or a missing git binary), which is rethrown.
+ */
+async function isRepoMissing(g: Git, repoRoot: string): Promise<boolean> {
+  try {
+    await g.host.git(repoRoot, ['rev-parse', '--is-inside-work-tree']);
+
+    return false;
+  } catch (err) {
+    const detail = `${(err as {stderr?: string})?.stderr ?? ''}\n${err instanceof Error ? err.message : String(err)}`;
+    if (MISSING_REPO_RE.test(detail)) return true;
+    throw err;
+  }
+}
+
 /**
  * Removes worktrees. Without `force`, one with uncommitted changes stops it before anything is removed. Commits that are
  * on no branch get one.
@@ -998,7 +1017,11 @@ export async function removeWorktrees(
 
   if (!options.force) {
     for (const r of repos) {
-      if ((await g.exists(r.path)) && (await g.changedFiles(r.path)).length) {
+      if (
+        r.path &&
+        (await g.exists(r.path)) &&
+        (await g.changedFiles(r.path)).length
+      ) {
         throw new Error(
           `${name(r.repoRoot)}'s worktree has uncommitted changes. Commit them or discard them first.`,
         );
@@ -1007,6 +1030,13 @@ export async function removeWorktrees(
   }
 
   for (const r of repos) {
+    // A worktree synced from another computer has no local paths here, and a moved or deleted repo has nothing left
+    // for git to remove or prune: skip git cleanup so the worktree can still be removed from n8n Werk. Operational
+    // failures (e.g. WSL unreachable, permissions, I/O) still propagate so a healthy checkout isn't forgotten.
+    if (!r.repoRoot || !r.path || (await isRepoMissing(g, r.repoRoot))) {
+      continue;
+    }
+
     // Nothing to read when its folder is gone, or before its first commit.
     const stranded = await strandedCommit(r.path, g).catch(() => '');
 
@@ -1067,6 +1097,8 @@ export async function branchStatus(
   // The repositories side by side: one after another they add up to seconds in large repositories.
   const read = await Promise.all(
     repos.map(async r => {
+      if (!r.path || !r.repoRoot) return null;
+
       // Legacy worktrees created with `from: origin/<branch>` stored their own remote ref as baseBranch.
       // Compare against the default branch instead so ahead/behind and merged detection don't compare a branch to itself.
       let effectiveBase = r.baseBranch;

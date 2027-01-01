@@ -192,11 +192,11 @@ export async function skillsForSession(
   const body = [
     `The context lists skills for specific tasks. Unless a skill is explicitly required, use it only when the current task clearly matches its purpose and its instructions would materially help. Shared keywords alone aren't enough. If unsure, proceed without it.`,
     `Reuse skill instructions already in context. Otherwise, call ${LOAD_SKILL} with the skill's name before starting the relevant work and follow its instructions.`,
-    ...(learned ? [LEARNED_BODY] : []),
   ].join('\n');
 
-  const context = () =>
-    [...required, renderList(byName, remoteByName)].filter(Boolean).join('\n');
+  const section = {slot: 'skills', title: 'Skills', body} as const;
+  const list = () => renderList(byName, remoteByName);
+  const context = () => [...required, list()].filter(Boolean).join('\n');
 
   const refreshContext = async () => {
     ({local: byName, remote: remoteByName} = await scanAll());
@@ -436,13 +436,17 @@ export async function skillsForSession(
     tools,
     sections: [
       {
-        slot: 'skills',
-        title: 'Skills',
-        body,
+        ...section,
+        body: learned ? `${body}\n${LEARNED_BODY}` : body,
         context: context(),
         refreshContext,
       },
     ],
+    // Reuse the parent's selection and approvals. Run requirements and skill edits belong to the parent.
+    subagent: {
+      tools: {[LOAD_SKILL]: loadSkill},
+      sections: [{...section, refreshContext: async () => list()}],
+    },
   };
 }
 

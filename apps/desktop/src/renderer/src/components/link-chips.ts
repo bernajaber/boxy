@@ -115,7 +115,7 @@ export function copyFilePaths(e: ClipboardEvent<HTMLElement>): boolean {
     return true;
   }
 
-  const serialized = serializeFileChipFragment(range.cloneContents(), range);
+  const serialized = serializeFileChipFragment(range);
   if (!serialized?.plain) return false;
 
   e.preventDefault();

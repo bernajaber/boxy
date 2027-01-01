@@ -154,7 +154,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
   return toolFromDef({
     description:
       'Run an async JavaScript program to execute multi-step coding, search, edit, shell, or MCP workflows in ONE step so large raw payloads never bloat context. ' +
-      'All `fs.*`, `sh`, `call`, and `history.*` helpers are async - always `await` them. Inside the script you have: ' +
+      'All `fs.*`, `sh`, `call`, `bg.*`, and `history.*` helpers are async - always `await` them. Pure JS sandbox: no `process`, `fetch`, `require`, or `import` (use `sh()` for shell/env/network). Inside the script you have: ' +
       '`fs.list(dir?, glob?, {optional?}?)` -> Promise<string[] | null> (workspace-relative paths, e.g. `fs.list("src")` returns `["src/a.ts"]` - pass directly to `fs.read`/`fs.edit` without prepending `dir`; pass `{optional: true}` to return `null` if missing), ' +
       '`fs.read(path, {lineNumbers?, offset?, limit?, optional?}?)` -> Promise<string | null> (whole file by default, or capped under reviewProfile with a continuation log; 1-based line offset; pass `{optional: true}` to return `null` instead of throwing ENOENT), ' +
       '`fs.readRanges(path, [[start, end] | {start, end}, ...], {lineNumbers?, optional?}?)` -> Promise<Array<{start, end, text}> | null> (1-based line ranges; lineNumbers defaults to true), ' +
@@ -167,7 +167,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
       "`sh(command | argv[], {cwd?, timeoutMs?}?)` -> Promise<{ok, exitCode, output, running?, job?}> (pass a string for shell syntax like pipes/redirects/`&&`, or a `string[]` argv like `sh(['gh', 'pr', 'create', '--body', body])` to pass variables/multi-line text safely without shell escaping — never `JSON.stringify` into a shell string; clean stdout/stderr; `ok` is `exitCode === 0`; " +
       "a command still running at timeoutMs (default: the script's remaining timeout_ms) or near the script's own timeout keeps running as a background job and returns `{running: true, job}` instead of being killed (check r.running before running dependent commands; any jobs left running are also listed in backgroundJobs): " +
       'for long test runs, builds and installs, wait on it with `bg.wait(job, ms)` in this or a later run_script rather than detaching with nohup or &), ' +
-      '`call(namespace, tool, args)` (and shorthand `ns.tool(args)` for any catalog/MCP namespace), ' +
+      '`call(namespace, tool, args)` (and shorthand `ns.tool(args)` for connected MCP servers, `mem`, and `werk` when available; use `call_tool` directly for built-in catalog namespaces like `browser` and `display`), ' +
       'persistent `state` object (kept in memory across `run_script` calls in this session), ' +
       "`bg.{list, status, wait, stop}` for background scripts and sh() jobs (`bg.wait(id, ms?)` returns a job's {status, exitCode, output since last read}), " +
       '`history.{list({turn?, threadId?, offset?, limit?, tail?}), search(pattern, {threadId?, role?, tool?, newestFirst?, limit?}), read({turn?, toolCallId?, steps?, threadId?, includeToolResults?})}` for compacted/past thread history (`history.read({toolCallId})` returns raw `{turn, step, toolCallId, tool, input, output}`), ' +
@@ -581,7 +581,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
 
             if (!ns) {
               throw new Error(
-                `Unknown namespace "${namespace}". Available: ${[...currentByName().keys()].join(', ') || '(none)'}`,
+                `Unknown namespace "${namespace}". Available: ${[...currentByName().keys()].join(', ') || '(none)'}. For built-in catalog namespaces (e.g. browser, display, werk), use call_tool directly.`,
               );
             }
 
@@ -1601,7 +1601,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
 
         const bgApi = Object.freeze(
           Object.assign(Object.create(null) as Record<string, unknown>, {
-            list: () => {
+            list: guarded(async () => {
               usedJobs = true;
 
               return [
@@ -1623,8 +1623,8 @@ export function runScriptTool(options: RunScriptOptions = {}) {
                     logFile: j.logFile,
                   })),
               ];
-            },
-            status: (id: string) => {
+            }),
+            status: guarded(async (id: string) => {
               usedJobs = true;
 
               if (isJobId(id)) {
@@ -1655,7 +1655,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
                 ...(s.error ? {error: s.error} : {}),
                 logFile: s.logFile,
               };
-            },
+            }),
             wait: traced(
               'bg_wait',
               async (id: string, waitMs: number = 60_000) => {
@@ -1736,7 +1736,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
               },
               ([id]) => id,
             ),
-            stop: (id: string) => {
+            stop: guarded(async (id: string) => {
               usedJobs = true;
 
               if (!background) {
@@ -1753,15 +1753,15 @@ export function runScriptTool(options: RunScriptOptions = {}) {
                 }
               }
 
-              if (isJobId(id)) return guarded(stopJob)(id);
+              if (isJobId(id)) return stopJob(id);
               const s = bgScripts.get(id);
               if (!s)
                 throw new Error(
                   `Unknown background script "${id}" (if it was started before an app restart or settings change, it is no longer running).`,
                 );
 
-              return guarded(stopBgScript)(s);
-            },
+              return stopBgScript(s);
+            }),
           }),
         );
 

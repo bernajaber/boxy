@@ -991,7 +991,7 @@ test('run_script identifies only a single file read that returns its text unchan
     `await fs.read("a.txt"); ${read}`,
     'const text = await fs.read("a.txt"); await fs.write("b.txt", text); return text',
     `log("more"); ${read}`,
-    `bg.list(); ${read}`,
+    `await bg.list(); ${read}`,
     'return (await fs.read("a.txt")).length',
     'return await fs.read("missing.txt").catch(() => "")',
   ]) {
@@ -3487,7 +3487,7 @@ test('Session: slow approval completes without timing out, while bg.stop and par
             title: 'stop bg script',
             code: `
               await new Promise(r => setTimeout(r, 100));
-              const running = bg.list().filter(j => j.status === 'running');
+              const running = (await bg.list()).filter(j => j.status === 'running');
               for (const j of running) await bg.stop(j.id);
               return running.length;
             `,
@@ -3628,4 +3628,164 @@ test('Session: slow approval completes without timing out, while bg.stop and par
     assert.ok(sandbox.outsideFolder(target));
     assert.throws(() => readFileSync(target));
   }
+});
+
+test('bg.list, bg.status, and bg.stop consistently return Promises and support .catch() for both scripts and shell jobs', async () => {
+  const {dir, sandbox} = tempSandbox();
+  const jobs = new Jobs();
+  const tool = runScriptTool();
+  const ctx = {
+    sandbox,
+    jobs,
+    signal: new AbortController().signal,
+    onOutput: () => {},
+    authorizeTool: async () => ({}),
+  };
+
+  try {
+    // Start a background script
+    const startedScript = await tool.run(
+      {
+        title: 'slow bg script',
+        background: true,
+        code: 'await new Promise(r => { state.releaseBg = r; }); return "done";',
+      },
+      ctx,
+    );
+
+    assert.ok(startedScript.ok, startedScript.output);
+    const {scriptId} = JSON.parse(startedScript.output) as {scriptId: string};
+
+    // Start a detached background shell job
+    const startedJob = await tool.run(
+      {
+        title: 'slow shell job',
+        code: 'return await sh("sleep 30", {timeoutMs: 100});',
+      },
+      ctx,
+    );
+
+    assert.ok(startedJob.ok, startedJob.output);
+    const {result: jobStart} = JSON.parse(startedJob.output) as {
+      result: {job: string};
+    };
+
+    const jobId = jobStart.job;
+    assert.ok(jobId.startsWith('job_'));
+
+    // Verify Promise return + .catch() on list, status, and stop for both script and job IDs (known and missing)
+    const check = await tool.run(
+      {
+        title: 'verify async bg helpers',
+        code: `
+          const listPromise = bg.list();
+          const listIsPromise = typeof listPromise?.then === 'function' && typeof listPromise?.catch === 'function';
+          const list = await listPromise.catch(() => null);
+
+          const scriptStatusPromise = bg.status(${JSON.stringify(scriptId)});
+          const scriptStatusIsPromise = typeof scriptStatusPromise?.then === 'function' && typeof scriptStatusPromise?.catch === 'function';
+          const scriptStatus = await scriptStatusPromise.catch(() => null);
+
+          const jobStatusPromise = bg.status(${JSON.stringify(jobId)});
+          const jobStatusIsPromise = typeof jobStatusPromise?.then === 'function' && typeof jobStatusPromise?.catch === 'function';
+          const jobStatus = await jobStatusPromise.catch(() => null);
+
+          const missingScriptStatus = await bg.status('scr_missing').catch(e => e.message);
+          const missingJobStatus = await bg.status('job_missing').catch(e => e.message);
+          const missingScriptStop = await bg.stop('scr_missing').catch(e => e.message);
+          const missingJobStop = await bg.stop('job_missing').catch(e => e.message);
+
+          const scriptStopPromise = bg.stop(${JSON.stringify(scriptId)});
+          const scriptStopIsPromise = typeof scriptStopPromise?.then === 'function' && typeof scriptStopPromise?.catch === 'function';
+          state.releaseBg?.();
+          const scriptStop = await scriptStopPromise.catch(() => null);
+
+          const jobStopPromise = bg.stop(${JSON.stringify(jobId)});
+          const jobStopIsPromise = typeof jobStopPromise?.then === 'function' && typeof jobStopPromise?.catch === 'function';
+          const jobStop = await jobStopPromise.catch(() => null);
+
+          return {
+            listIsPromise,
+            listCount: list.length,
+            scriptStatusIsPromise,
+            scriptStatus: scriptStatus.status,
+            jobStatusIsPromise,
+            jobStatus: jobStatus.status,
+            missingScriptStatus,
+            missingJobStatus,
+            missingScriptStop,
+            missingJobStop,
+            scriptStopIsPromise,
+            scriptStop: scriptStop.status,
+            jobStopIsPromise,
+            jobStop: jobStop.status,
+          };
+        `,
+      },
+      ctx,
+    );
+
+    assert.ok(check.ok, check.output);
+    const {result: data} = JSON.parse(check.output) as {
+      result: Record<string, unknown>;
+    };
+
+    assert.equal(data.listIsPromise, true);
+    assert.equal(data.listCount, 2);
+    assert.equal(data.scriptStatusIsPromise, true);
+    assert.equal(data.scriptStatus, 'running');
+    assert.equal(data.jobStatusIsPromise, true);
+    assert.equal(data.jobStatus, 'running');
+    assert.match(
+      String(data.missingScriptStatus),
+      /Unknown background script "scr_missing"/,
+    );
+
+    assert.match(String(data.missingJobStatus), /Unknown job "job_missing"/);
+    assert.match(
+      String(data.missingScriptStop),
+      /Unknown background script "scr_missing"/,
+    );
+
+    assert.match(String(data.missingJobStop), /Unknown job "job_missing"/);
+    assert.equal(data.scriptStopIsPromise, true);
+    assert.equal(data.scriptStop, 'stopped');
+    assert.equal(data.jobStopIsPromise, true);
+    assert.equal(data.jobStop, 'stopped');
+  } finally {
+    jobs.stopAll();
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('run_script Unknown namespace error hints to use call_tool and description states async bg.*, call() scope, and sandbox boundary', async t => {
+  const {dir, sandbox} = tempSandbox();
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const tool = runScriptTool({
+    namespaces: [{name: 'linear', tools: {}}],
+  });
+
+  const desc = tool.spec.description;
+  assert.match(desc, /bg\.\*/);
+  assert.match(desc, /call_tool/);
+  assert.match(desc, /no `process`, `fetch`, `require`, or `import`/);
+
+  const res = await tool.run(
+    {
+      title: 'call unknown catalog namespace',
+      code: 'return await call("display", "show_view", {});',
+    },
+    {
+      sandbox,
+      signal: new AbortController().signal,
+      onOutput: () => {},
+      authorizeTool: async () => ({}),
+    },
+  );
+
+  assert.equal(res.ok, false);
+  assert.match(
+    res.output,
+    /Unknown namespace "display"\. Available: linear\. For built-in catalog namespaces \(e\.g\. browser, display, werk\), use call_tool directly\./,
+  );
 });

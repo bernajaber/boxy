@@ -73,6 +73,22 @@ printf '# Notes\n\n- Keep **bold** and `code`.' | cmp - <(LC_ALL=en_US.UTF-8 pbp
 `cmp` exits 0 for an exact match. Check the system clipboard, not `navigator.clipboard.readText()`: Boxy permits
 writes but not reads.
 
+A Mermaid block, drawn (`scripts/mermaid.json`). Start in a new thread:
+
+```sh
+pnpm werkctl model .agents/skills/verify-werk/scripts/mermaid.json --task t
+pnpm werkctl send 'Show the flow' --task t
+pnpm werkctl wait-for image "Mermaid diagram" --task t
+pnpm werkctl click button "Expand diagram" --task t
+pnpm werkctl click button "Zoom in" --task t
+pnpm werkctl press Escape --task t
+pnpm werkctl click button "Show code" --task t
+```
+
+End state: the diagram, then a window-sized dialog, then the source. A `.md` file's Document view has the same block
+(`.loop-mermaid`): clicking its buttons or the diagram must not put the cursor in the code, and an edit to the code
+shows in the diagram and saves with `Meta+S`.
+
 Right-click a link in a reply and copy its address (`scripts/markdown-link.json`). This replaces the system clipboard.
 Start in a new thread:
 

@@ -13,6 +13,7 @@ export {BotsSection} from './bots-section';
 export {Sidebar} from './sidebar';
 export {
   SidebarAction,
+  SidebarBackFooter,
   SidebarFrame,
   SidebarLabel,
   SidebarNav,

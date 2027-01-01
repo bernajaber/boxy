@@ -47,6 +47,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
+import {local} from '@/lib/host';
 import {IS_MAC} from '@/lib/platform';
 import {chordTokens} from '@/lib/shortcut-labels';
 import {registerShortcutsCapture} from '@/lib/shortcuts-capture';
@@ -284,6 +285,8 @@ export function TerminalKeyBindings(): ReactElement {
     if (!open) setRecording(false);
   };
 
+  const isDesktop = Boolean(local());
+
   const conflict = useMemo(() => {
     if (!draftKey) return null;
 
@@ -292,8 +295,9 @@ export function TerminalKeyBindings(): ReactElement {
       settings.keyBindings,
       editingId,
       IS_MAC,
+      isDesktop,
     );
-  }, [draftKey, draftMods, settings.keyBindings, editingId]);
+  }, [draftKey, draftMods, settings.keyBindings, editingId, isDesktop]);
 
   const bytePreview = useMemo(
     () => previewTerminalKeyBinding(draftAction, draftValue),
@@ -382,7 +386,7 @@ export function TerminalKeyBindings(): ReactElement {
   };
 
   const activeCount = settings.keyBindings.filter(
-    b => !findWindowReservation(b, IS_MAC),
+    b => !findWindowReservation(b, IS_MAC, isDesktop),
   ).length;
 
   const skippedCount = settings.keyBindings.length - activeCount;
@@ -504,7 +508,11 @@ export function TerminalKeyBindings(): ReactElement {
             ) : (
               <div className="divide-y divide-hairline-soft rounded-(--radius-control) border border-hairline bg-surface/50">
                 {settings.keyBindings.map(binding => {
-                  const reservedBy = findWindowReservation(binding, IS_MAC);
+                  const reservedBy = findWindowReservation(
+                    binding,
+                    IS_MAC,
+                    isDesktop,
+                  );
 
                   return (
                     <div

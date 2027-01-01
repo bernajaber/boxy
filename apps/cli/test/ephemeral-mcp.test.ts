@@ -429,11 +429,25 @@ test('review profile runs in script mode for the CLI agent and its child without
   assert.doesNotMatch(first, /"name":"scratchpad"/);
 });
 
-test('review profile with MCP keeps tool catalog guidance and staged required skills in context', async t => {
+test('review profile with MCP shares selected skills with the review subagent', async t => {
   const f = await fixture(t);
   const dir = join(f.home, 'bundle');
   stage(dir, 'audit', 'review-skill');
-  await f.run(f.server, [done], 'read-only', 0, [
+  stage(dir, 'hidden', 'unselected');
+  const spawn = {
+    name: 'spawn_agent',
+    args: {description: 'Check sample', task: 'Apply the audit skill.'},
+  };
+
+  const load = {
+    tools: [
+      {name: 'load_skill', args: {name: 'audit'}},
+      {name: 'load_skill', args: {name: 'audit', file: 'notes.txt'}},
+      {name: 'load_skill', args: {name: 'hidden'}},
+    ],
+  };
+
+  await f.run(f.server, [{tools: [spawn]}, load, done, done], 'read-only', 0, [
     '--review-profile',
     '--skills-dir',
     dir,
@@ -441,7 +455,8 @@ test('review profile with MCP keeps tool catalog guidance and staged required sk
     JSON.stringify([{name: 'audit', required: true}]),
   ]);
 
-  const raw = f.requests[0]!;
+  const [raw, child, loaded] = f.requests;
+  assert.ok(raw && child && loaded);
   const body = JSON.parse(raw.slice(raw.indexOf('}{') + 1));
   const system = body.messages.find(
     (m: {role: string}) => m.role === 'system',
@@ -463,6 +478,12 @@ test('review profile with MCP keeps tool catalog guidance and staged required sk
   );
 
   assert.match(userText, /fixture \(MCP server\): lookup/);
+
+  assert.ok(child.includes('review-skill summary'));
+  assert.ok(!child.includes('review-skill instructions'));
+  assert.ok(loaded.includes('review-skill instructions'));
+  assert.ok(loaded.includes('review-skill resource'));
+  assert.ok(!loaded.includes('unselected'));
 });
 
 test('ephemeral ignores HOME MCP without --mcp-config', async t => {

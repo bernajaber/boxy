@@ -7,7 +7,7 @@ import type {
 import {ChevronRightIcon, CircleAlertIcon, SearchIcon} from 'lucide-react';
 import {useMemo, useState} from 'react';
 
-import {PlusIcon, XIcon} from '@/components/icons';
+import {PlusIcon, SpinnerIcon, XIcon} from '@/components/icons';
 import {
   SettingsCard,
   SettingsCount,
@@ -21,6 +21,7 @@ import {local} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 
 import {CatalogAuth} from './catalog-auth';
+import {CommunitySectionHeader} from './community-section';
 import {
   clearPendingMcpInstall,
   resolveMcpServerDialog,
@@ -145,8 +146,18 @@ export function McpPanel() {
     serverRowActions(s, run, server => setDialog({server}));
 
   const signInFile = signInFileOf(view, send);
-  const shown =
-    trimmed || showAll ? available : available.slice(0, PREVIEW_COUNT);
+  const curatedAvailable = available.filter(
+    entry => entry.source === 'curated',
+  );
+
+  const communityAvailable = available.filter(
+    entry => entry.source === 'registry',
+  );
+
+  const shownCurated =
+    trimmed || showAll
+      ? curatedAvailable
+      : curatedAvailable.slice(0, PREVIEW_COUNT);
 
   const connect = async (
     entry: McpCatalogEntry,
@@ -215,7 +226,102 @@ export function McpPanel() {
     }
   };
 
-  const hasRows = filteredServers.length > 0 || shown.length > 0;
+  const hasPrimaryRows = filteredServers.length > 0 || shownCurated.length > 0;
+  const hasCommunityRows = communityAvailable.length > 0;
+  const isSearchingRegistry =
+    Boolean(trimmed) && catalog?.registry === 'searching';
+
+  const hasRows = hasPrimaryRows || hasCommunityRows || isSearchingRegistry;
+
+  const renderCatalogEntry = (entry: McpCatalogEntry) => {
+    const isExpanded = expandedId === entry.id;
+    const isPending = pendingId === entry.id;
+    const missingClient = Boolean(
+      entry.client && !signInFile.imported.includes(entry.client),
+    );
+
+    const missingSecrets = missingSecretsFor(entry);
+
+    let buttonLabel = 'Connect';
+    if (isPending) buttonLabel = 'Connecting…';
+    else if (isExpanded) buttonLabel = 'Cancel';
+
+    return (
+      <div
+        key={entry.id}
+        className="flex flex-col gap-3 border-t border-hairline-soft py-3 first:border-t-0"
+      >
+        <div className="flex items-center gap-3">
+          <ServerTile server={entry} className="size-8" />
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate type-small font-medium text-ink">
+                {entry.name}
+              </span>
+              {isN8nOnlyClient(entry.client) && (
+                <N8nOnlyBadge client={entry.client} />
+              )}
+            </div>
+            <span className="truncate type-caption text-muted-ink [--text-caption-size:11px]">
+              {entry.description}
+            </span>
+          </div>
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={Boolean(pendingId)}
+            onClick={() => (isExpanded ? expand(null) : void connect(entry))}
+          >
+            {buttonLabel}
+          </Button>
+        </div>
+
+        {isExpanded && missingClient && entry.client && (
+          <div className="ml-11">
+            <SignInFileField
+              client={entry.client}
+              file={{
+                ...signInFile,
+                import: async raw => {
+                  await signInFile.import(raw);
+                  void connect(entry, {skipClientCheck: true});
+                },
+              }}
+              disabled={Boolean(pendingId)}
+            />
+          </div>
+        )}
+
+        {isExpanded && !missingClient && isN8nOnlyClient(entry.client) && (
+          <div className="ml-11">
+            <N8nOnlyNotice
+              client={entry.client}
+              actionLabel="Continue to sign in"
+              disabled={Boolean(pendingId)}
+              onAction={() => void connect(entry, {acknowledgedNotice: true})}
+            />
+          </div>
+        )}
+
+        {isExpanded &&
+          !missingClient &&
+          (missingSecrets.length > 0 || entry.tokenAuth) &&
+          view.canSaveSecrets && (
+            <div className="ml-11 flex flex-col gap-3 rounded-lg border border-hairline-soft bg-surface-card/60 p-3.5">
+              <CatalogAuth
+                entry={entry}
+                fieldsFor={missingSecretsFor}
+                values={secretValues}
+                onChange={setSecretValues}
+                disabled={isPending}
+                onConnect={selected => void connect(selected)}
+              />
+              {entry.id === 'n8n' && discovery.prompt}
+            </div>
+          )}
+      </div>
+    );
+  };
 
   return (
     <>
@@ -268,135 +374,72 @@ export function McpPanel() {
               : 'No connections yet.'}
           </p>
         ) : (
-          <SettingsCard>
-            {filteredServers.map(s => {
-              const entry =
-                catalogByServer.byName.get(s.name) ??
-                (s.config.url
-                  ? catalogByServer.byUrl.get(s.config.url)
-                  : undefined);
+          <>
+            {hasPrimaryRows && (
+              <SettingsCard>
+                {filteredServers.map(s => {
+                  const entry =
+                    catalogByServer.byName.get(s.name) ??
+                    (s.config.url
+                      ? catalogByServer.byUrl.get(s.config.url)
+                      : undefined);
 
-              return (
-                <ServerRow
-                  key={s.name}
-                  server={s}
-                  title={entry?.name}
-                  description={entry?.description}
-                  actions={rowActions(s)}
-                  canSaveSecrets={view.canSaveSecrets}
-                  signInFile={signInFile}
-                  className="!py-3"
-                />
-              );
-            })}
+                  return (
+                    <ServerRow
+                      key={s.name}
+                      server={s}
+                      title={entry?.name}
+                      description={entry?.description}
+                      actions={rowActions(s)}
+                      canSaveSecrets={view.canSaveSecrets}
+                      signInFile={signInFile}
+                      className="!py-3"
+                    />
+                  );
+                })}
 
-            {shown.map(entry => {
-              const isExpanded = expandedId === entry.id;
-              const isPending = pendingId === entry.id;
-              const missingClient = Boolean(
-                entry.client && !signInFile.imported.includes(entry.client),
-              );
+                {shownCurated.map(renderCatalogEntry)}
 
-              const missingSecrets = missingSecretsFor(entry);
-
-              let buttonLabel = 'Connect';
-              if (isPending) buttonLabel = 'Connecting…';
-              else if (isExpanded) buttonLabel = 'Cancel';
-
-              return (
-                <div
-                  key={entry.id}
-                  className="flex flex-col gap-3 border-t border-hairline-soft py-3 first:border-t-0"
-                >
-                  <div className="flex items-center gap-3">
-                    <ServerTile server={entry} className="size-8" />
-                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <span className="truncate type-small font-medium text-ink">
-                          {entry.name}
-                        </span>
-                        {isN8nOnlyClient(entry.client) && (
-                          <N8nOnlyBadge client={entry.client} />
-                        )}
-                      </div>
-                      <span className="truncate type-caption text-muted-ink [--text-caption-size:11px]">
-                        {entry.description}
-                      </span>
-                    </div>
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      disabled={Boolean(pendingId)}
-                      onClick={() =>
-                        isExpanded ? expand(null) : void connect(entry)
-                      }
-                    >
-                      {buttonLabel}
-                    </Button>
-                  </div>
-
-                  {isExpanded && missingClient && entry.client && (
-                    <div className="ml-11">
-                      <SignInFileField
-                        client={entry.client}
-                        file={{
-                          ...signInFile,
-                          import: async raw => {
-                            await signInFile.import(raw);
-                            void connect(entry, {skipClientCheck: true});
-                          },
-                        }}
-                        disabled={Boolean(pendingId)}
-                      />
-                    </div>
-                  )}
-
-                  {isExpanded &&
-                    !missingClient &&
-                    isN8nOnlyClient(entry.client) && (
-                      <div className="ml-11">
-                        <N8nOnlyNotice
-                          client={entry.client}
-                          actionLabel="Continue to sign in"
-                          disabled={Boolean(pendingId)}
-                          onAction={() =>
-                            void connect(entry, {acknowledgedNotice: true})
-                          }
-                        />
-                      </div>
-                    )}
-
-                  {isExpanded &&
-                    !missingClient &&
-                    (missingSecrets.length > 0 || entry.tokenAuth) &&
-                    view.canSaveSecrets && (
-                      <div className="ml-11 flex flex-col gap-3 rounded-lg border border-hairline-soft bg-surface-card/60 p-3.5">
-                        <CatalogAuth
-                          entry={entry}
-                          fieldsFor={missingSecretsFor}
-                          values={secretValues}
-                          onChange={setSecretValues}
-                          disabled={isPending}
-                          onConnect={selected => void connect(selected)}
-                        />
-                        {entry.id === 'n8n' && discovery.prompt}
-                      </div>
-                    )}
-                </div>
-              );
-            })}
-
-            {shown.length < available.length && (
-              <button
-                type="button"
-                onClick={() => setShowAll(true)}
-                className="flex h-11 items-center gap-1 border-t border-hairline-soft type-small text-muted-ink transition-colors hover:text-ink"
-              >
-                Show all {available.length} more
-                <ChevronRightIcon size={13} />
-              </button>
+                {shownCurated.length < curatedAvailable.length && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAll(true)}
+                    className="flex h-11 items-center gap-1 border-t border-hairline-soft type-small text-muted-ink transition-colors hover:text-ink"
+                  >
+                    Show all {curatedAvailable.length} more
+                    <ChevronRightIcon size={13} />
+                  </button>
+                )}
+              </SettingsCard>
             )}
-          </SettingsCard>
+
+            {(hasCommunityRows || isSearchingRegistry) && (
+              <div
+                data-section="community-connections"
+                className={
+                  hasPrimaryRows
+                    ? 'mt-2 flex flex-col gap-2'
+                    : 'flex flex-col gap-2'
+                }
+              >
+                <CommunitySectionHeader
+                  count={
+                    hasCommunityRows ? communityAvailable.length : undefined
+                  }
+                />
+                {hasCommunityRows ? (
+                  <SettingsCard className="border-hairline-soft bg-surface-card/45 shadow-none">
+                    {communityAvailable.map(renderCatalogEntry)}
+                  </SettingsCard>
+                ) : (
+                  <p className="flex items-center gap-1.5 px-1 py-1 type-caption text-muted-ink">
+                    <SpinnerIcon size={12} />
+                    Searching the public MCP registry…
+                  </p>
+                )}
+              </div>
+            )}
+          </>
         )}
       </SettingsSection>
 

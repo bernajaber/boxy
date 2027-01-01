@@ -7,12 +7,13 @@ import {ItemDetail, ItemName, ItemText} from '@/components/item-row';
 import {buttonVariants} from '@/components/ui/button';
 import {cn} from '@/lib/utils';
 
+import {CommunitySectionHeader} from './community-section';
 import {N8nOnlyBadge} from './n8n-only';
 import {ServerTile} from './server-row';
 import {isN8nOnlyClient} from './sign-in-clients';
 import {useMcpCatalog} from './use-mcp-catalog';
 
-/** A searchable list of known servers; Boxy's checked ones first, then the public MCP registry's. */
+/** A searchable list of known servers; n8n Werk's checked ones first, then the public MCP registry's. */
 export function CatalogPicker({
   onPick,
   onCustom,
@@ -61,19 +62,26 @@ export function CatalogPicker({
             />
           ))}
           {registry.length > 0 && (
-            <p className="mt-3 border-t border-hairline-soft px-2 pt-4 pb-2 type-caption text-muted-ink">
-              From the public MCP registry. Boxy hasn't checked these; review
-              them before adding.
-            </p>
+            <div
+              data-section="community-connections"
+              className={cn(
+                'flex flex-col gap-1.5 px-2',
+                curated.length > 0 ? 'mt-3' : 'mt-1',
+              )}
+            >
+              <CommunitySectionHeader count={registry.length} compact />
+              <div className="flex flex-col rounded-(--radius-control) border border-hairline-soft bg-surface-card/45 p-1">
+                {registry.map(e => (
+                  <CatalogItem
+                    key={e.id}
+                    entry={e}
+                    onPick={onPick}
+                    disabled={disabled}
+                  />
+                ))}
+              </div>
+            </div>
           )}
-          {registry.map(e => (
-            <CatalogItem
-              key={e.id}
-              entry={e}
-              onPick={onPick}
-              disabled={disabled}
-            />
-          ))}
           {catalog?.registry === 'searching' && (
             <p className="flex items-center gap-1.5 px-2 py-2 type-caption text-muted-ink">
               <SpinnerIcon size={12} />

@@ -18,11 +18,16 @@ import {
   type ModelActions,
   ModelsTab,
 } from './models-tab';
+import {
+  SettingsSearchResults,
+  SettingsSearchReturnBanner,
+} from './settings-search-results';
 import {SETTINGS_TABS, type SettingsTabId} from './settings-tabs';
 import {ShortcutsTab} from './shortcuts-tab';
 import {SkillsTab} from './skills-tab';
 import {TerminalTab} from './terminal-tab';
 import {UpdatesTab} from './updates-tab';
+import type {SettingsSearchState} from './use-settings-search';
 
 export function SettingsPage({
   settings,
@@ -38,6 +43,7 @@ export function SettingsPage({
   onCredentials,
   mods,
   onAskLoopMod,
+  search,
 }: {
   settings: AppSettings;
   tab: SettingsTabId;
@@ -55,6 +61,7 @@ export function SettingsPage({
   onCredentials: CredentialActions;
   mods: ModsState;
   onAskLoopMod: (prompt: string) => void;
+  search?: SettingsSearchState;
 }) {
   const current = SETTINGS_TABS.find(t => t.id === tab)!;
   const pageRef = useRef<HTMLDivElement>(null);
@@ -94,6 +101,136 @@ export function SettingsPage({
     return () => window.cancelAnimationFrame(frame);
   }, [tab, provider, section, onSectionScrolled]);
 
+  const highlight = search?.highlight ?? null;
+  const clearHighlight = search?.clearHighlight;
+  const activeHighlightCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      activeHighlightCleanupRef.current?.();
+      activeHighlightCleanupRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!highlight) return;
+    const rowQuery = highlight.title.trim().toLowerCase();
+    const sectionQuery = highlight.section.trim().toLowerCase();
+    let observer: MutationObserver | null = null;
+    let giveUpTimer: number | undefined;
+
+    const findTarget = (root: HTMLElement): HTMLElement | null => {
+      const sections = Array.from(
+        root.querySelectorAll<HTMLElement>('[data-settings-section]'),
+      );
+
+      const sectionEl =
+        sections.find(
+          el =>
+            el.dataset.settingsSection?.trim().toLowerCase() === sectionQuery,
+        ) ??
+        sections.find(el =>
+          el.dataset.settingsSection
+            ?.trim()
+            .toLowerCase()
+            .includes(sectionQuery),
+        ) ??
+        null;
+
+      const searchScope: ParentNode = sectionEl ?? root;
+      const rows = Array.from(
+        searchScope.querySelectorAll<HTMLElement>('[data-settings-row]'),
+      );
+
+      const rowEl =
+        rows.find(
+          el => el.dataset.settingsRow?.trim().toLowerCase() === rowQuery,
+        ) ??
+        rows.find(el =>
+          el.dataset.settingsRow?.trim().toLowerCase().includes(rowQuery),
+        ) ??
+        null;
+
+      return rowEl ?? sectionEl;
+    };
+
+    const applyHighlight = (target: HTMLElement) => {
+      activeHighlightCleanupRef.current?.();
+
+      // Remove and force reflow so re-jumping to the same mounted row restarts the animation.
+      if (target.dataset.settingsHighlight) {
+        delete target.dataset.settingsHighlight;
+        void target.offsetWidth;
+      }
+
+      target.scrollIntoView({behavior: 'smooth', block: 'center'});
+      target.dataset.settingsHighlight = 'true';
+
+      const cleanup = () => {
+        delete target.dataset.settingsHighlight;
+        target.removeEventListener('animationend', cleanup);
+        window.clearTimeout(fallbackTimer);
+
+        if (activeHighlightCleanupRef.current === cleanup) {
+          activeHighlightCleanupRef.current = null;
+        }
+      };
+
+      target.addEventListener('animationend', cleanup, {once: true});
+      const fallbackTimer = window.setTimeout(cleanup, 2400);
+      activeHighlightCleanupRef.current = cleanup;
+    };
+
+    const tryResolve = (): boolean => {
+      const root = pageRef.current;
+      if (!root) return false;
+      const target = findTarget(root);
+      if (!target) return false;
+
+      applyHighlight(target);
+      observer?.disconnect();
+      observer = null;
+      if (giveUpTimer !== undefined) window.clearTimeout(giveUpTimer);
+      clearHighlight?.();
+
+      return true;
+    };
+
+    const frame = window.requestAnimationFrame(() => {
+      if (tryResolve()) return;
+
+      const root = pageRef.current;
+
+      if (!root) {
+        clearHighlight?.();
+
+        return;
+      }
+
+      // Some sections (e.g. Terminal's Shell section) mount after an async fetch.
+      observer = new MutationObserver(() => {
+        tryResolve();
+      });
+
+      observer.observe(root, {childList: true, subtree: true});
+      giveUpTimer = window.setTimeout(() => {
+        observer?.disconnect();
+        observer = null;
+        clearHighlight?.();
+      }, 4000);
+    });
+
+    return () => {
+      window.cancelAnimationFrame(frame);
+      observer?.disconnect();
+      if (giveUpTimer !== undefined) window.clearTimeout(giveUpTimer);
+    };
+  }, [tab, highlight, clearHighlight]);
+
+  if (search && search.query.trim()) {
+    return <SettingsSearchResults search={search} />;
+  }
+
   return (
     // Wider than other pages: each section puts its title in a rail beside its controls.
     <Page
@@ -103,6 +240,13 @@ export function SettingsPage({
       onEscape={onClose}
     >
       <PageBody key={tab} className="gap-0">
+        {search?.browseQuery && (
+          <SettingsSearchReturnBanner
+            query={search.browseQuery}
+            onReturn={search.returnToResults}
+            onDismiss={search.dismissBrowseQuery}
+          />
+        )}
         {/* Models and Agent draw their own header: Models swaps it for a provider's page. */}
         {tab === 'mcp' && (
           <SettingsHeader title={current.label} description={current.blurb} />

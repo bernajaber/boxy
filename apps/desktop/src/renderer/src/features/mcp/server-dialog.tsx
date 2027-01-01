@@ -27,6 +27,7 @@ import {local} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 
 import {CatalogPicker} from './catalog-picker';
+import {COMMUNITY_TRUST_NOTE, CommunityBadge} from './community-section';
 import {SecretFields} from './secret-fields';
 import {saveSecrets} from './secrets';
 import {ServerTile} from './server-row';
@@ -372,14 +373,17 @@ export function ServerDialog({
         >
           <DialogHeader>
             <DialogTitle
-              className={fromEntry ? 'flex items-center gap-3' : undefined}
+              className={fromEntry ? 'flex items-center gap-2.5' : undefined}
             >
               {fromEntry && <ServerTile server={fromEntry} />}
-              {server
-                ? `Edit ${server.name}`
-                : fromEntry
-                  ? `Add ${fromEntry.name}`
-                  : 'Add an MCP server'}
+              <span className="min-w-0 truncate">
+                {server
+                  ? `Edit ${server.name}`
+                  : fromEntry
+                    ? `Add ${fromEntry.name}`
+                    : 'Add an MCP server'}
+              </span>
+              {fromEntry?.source === 'registry' && <CommunityBadge />}
             </DialogTitle>
             <DialogDescription>
               {fromEntry ? (
@@ -426,10 +430,7 @@ export function ServerDialog({
               {fromEntry.source === 'registry' && (
                 <Alert>
                   <CircleAlertIcon />
-                  <AlertDescription>
-                    This comes from the public MCP registry and Boxy hasn't
-                    checked it. Add it only if you trust who published it.
-                  </AlertDescription>
+                  <AlertDescription>{COMMUNITY_TRUST_NOTE}</AlertDescription>
                 </Alert>
               )}
               {fromEntry.client && signInFile && (

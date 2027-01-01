@@ -41,9 +41,15 @@ Set the repository Actions secret `GEMINI_API_KEY` to enable LLM-generated relea
 
 For unattended nightlies, `release-signing` and `release-draft` also need to run without a manual reviewer. Review changes to workflows, packaging and release scripts carefully. Draft and publish jobs use the short-lived `GITHUB_TOKEN`. No `RELEASES_REPO_TOKEN` is needed. Signing and build jobs have read-only repository access. Only the cloud job can obtain a Google identity.
 
+### Windows builds (unsigned on Boxy)
+
+Boxy does not use n8n GmbH's Azure Artifact Signing, so Windows release and rehearsal builds run with `sign: 'false'` and produce unsigned NSIS installers while still verifying third-party signatures (`node_modules`, Postgres, and Microsoft runtime binaries) via [`release-win.mjs`](../scripts/release-win.mjs) and [`smoke-win.mjs`](../scripts/smoke-win.mjs).
+
+Never add `signtoolOptions` or `publisherName` unless Boxy configures its own signing identity: installed apps accept updates only from the `publisherName` in [`electron-builder.signed.yml`](../apps/desktop/electron-builder.signed.yml), and an unsigned build after a signed one would stop updating until reinstalled.
+
 ## Rehearse and launch
 
-Keep `WERK_NIGHTLY_RELEASES` unset. The default manual operation signs and notarizes a real Mac build at the source version, builds Linux and tests the staged CLI. It skips source map uploads, drafts, tags, cloud and publication. Actions keeps build artifacts for seven days.
+Keep `WERK_NIGHTLY_RELEASES` unset. The default manual operation signs and notarizes a real Mac build, builds unsigned Windows and Linux packages at the source version, and tests the staged CLI. It skips source map uploads, drafts, tags, cloud and publication. Actions keeps build artifacts for seven days.
 
 ```sh
 gh workflow run release.yml --repo bernajaber/boxy --ref main -f operation=rehearse

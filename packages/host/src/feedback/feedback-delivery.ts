@@ -1,10 +1,15 @@
 import {createHash, randomUUID} from 'node:crypto';
 
-import type {
-  FeedbackCategory,
-  FeedbackDiagnosticReport,
-  FeedbackReceipt,
-  InterviewRequestInput,
+import {
+  type FeedbackAttachmentInput,
+  type FeedbackCategory,
+  type FeedbackDiagnosticReport,
+  type FeedbackReceipt,
+  type InterviewRequestInput,
+  MAX_FEEDBACK_ATTACHMENT_BYTES,
+  MAX_FEEDBACK_ATTACHMENTS,
+  MAX_FEEDBACK_TOTAL_ATTACHMENT_BYTES,
+  MAX_FEEDBACK_ZIP_BYTES,
 } from '@n8n-werk/protocol/host-api/feedback';
 
 export const DEFAULT_FEEDBACK_URL =
@@ -16,6 +21,18 @@ export const DEFAULT_INTERVIEW_URL =
 
 const MAX_RECEIPT_BYTES = 8192;
 const REQUEST_TIMEOUT_MS = 30_000;
+const MAX_UPLOAD_TIMEOUT_MS = 120_000;
+const UPLOAD_TIMEOUT_THRESHOLD_BYTES = 256 * 1024;
+const CONSERVATIVE_UPLOAD_BYTES_PER_SEC = 200 * 1024;
+
+export function computeFeedbackRequestTimeoutMs(bodyBytes: number): number {
+  if (bodyBytes <= UPLOAD_TIMEOUT_THRESHOLD_BYTES) return REQUEST_TIMEOUT_MS;
+  const uploadMs = Math.ceil(
+    (bodyBytes / CONSERVATIVE_UPLOAD_BYTES_PER_SEC) * 1000,
+  );
+
+  return Math.min(MAX_UPLOAD_TIMEOUT_MS, REQUEST_TIMEOUT_MS + uploadMs);
+}
 
 export type WireFeedbackCategory = 'bug' | 'feature' | 'other';
 export type WireFeedbackSource = 'desktop' | 'local-web';
@@ -41,7 +58,8 @@ export interface FeedbackEnvelope {
   source: WireFeedbackSource;
   appModified: boolean | null;
   report: FeedbackFile | null;
-  attachments: [];
+  attachments: FeedbackFile[];
+  contactEmail?: string;
   payloadHash: string;
 }
 
@@ -124,6 +142,77 @@ function sanitizeOptionalText(
   return trimmed.slice(0, maxLength);
 }
 
+function sanitizeAttachmentName(value: string): string {
+  let clean = '';
+
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    const ch = value[i];
+
+    if (code >= 0x20 && code !== 0x7f && ch !== '/' && ch !== '\\') {
+      clean += ch;
+    }
+  }
+
+  const trimmed = clean.trim();
+
+  return (trimmed || 'attachment').slice(0, 160);
+}
+
+function encodeAttachments(
+  items: readonly FeedbackAttachmentInput[] | undefined,
+): FeedbackFile[] {
+  if (!items || items.length === 0) return [];
+
+  if (items.length > MAX_FEEDBACK_ATTACHMENTS) {
+    throw new Error(
+      `You can attach at most ${MAX_FEEDBACK_ATTACHMENTS} files.`,
+    );
+  }
+
+  let totalBytes = 0;
+  const files: FeedbackFile[] = [];
+
+  for (const item of items) {
+    const bytes = Buffer.from(item.data, 'base64');
+
+    if (bytes.length === 0) {
+      throw new Error(`Attachment "${item.name}" is empty.`);
+    }
+
+    const maxBytes =
+      item.mimeType === 'application/zip'
+        ? MAX_FEEDBACK_ZIP_BYTES
+        : MAX_FEEDBACK_ATTACHMENT_BYTES;
+
+    if (bytes.length > maxBytes) {
+      const limitMb = Math.round(maxBytes / (1024 * 1024));
+      throw new Error(
+        `Attachment "${item.name}" exceeds the ${limitMb} MB limit.`,
+      );
+    }
+
+    totalBytes += bytes.length;
+
+    if (totalBytes > MAX_FEEDBACK_TOTAL_ATTACHMENT_BYTES) {
+      const totalMb = Math.round(
+        MAX_FEEDBACK_TOTAL_ATTACHMENT_BYTES / (1024 * 1024),
+      );
+
+      throw new Error(`Total attachment size exceeds the ${totalMb} MB limit.`);
+    }
+
+    files.push({
+      name: sanitizeAttachmentName(item.name),
+      mimeType: item.mimeType,
+      data: bytes.toString('base64'),
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+    });
+  }
+
+  return files;
+}
+
 /** Builds a canonical feedback envelope matching the n8n feedback intake workflow contract. */
 export function buildFeedbackEnvelope(input: {
   category: FeedbackCategory;
@@ -135,6 +224,8 @@ export function buildFeedbackEnvelope(input: {
   platform: string;
   development: boolean;
   report?: FeedbackDiagnosticReport | null;
+  attachments?: readonly FeedbackAttachmentInput[];
+  contactEmail?: string | null;
 }): FeedbackEnvelope {
   const submissionId = input.submissionId ?? randomUUID();
   const category: WireFeedbackCategory =
@@ -159,6 +250,9 @@ export function buildFeedbackEnvelope(input: {
     };
   }
 
+  const attachments = encodeAttachments(input.attachments);
+  const contactEmail = sanitizeOptionalText(input.contactEmail, 254);
+
   const canonical = {
     schemaVersion: 1 as const,
     submissionId,
@@ -172,7 +266,8 @@ export function buildFeedbackEnvelope(input: {
     source,
     appModified: null,
     report: reportFile,
-    attachments: [] as [],
+    attachments,
+    ...(contactEmail ? {contactEmail} : {}),
   };
 
   const payloadHash = createHash('sha256')
@@ -297,6 +392,11 @@ export function createN8nFeedback<
     }
 
     try {
+      const body = JSON.stringify(envelope);
+      const timeoutMs = computeFeedbackRequestTimeoutMs(
+        Buffer.byteLength(body, 'utf8'),
+      );
+
       const response = await request(endpoint, {
         method: 'POST',
         redirect: 'error',
@@ -304,8 +404,8 @@ export function createN8nFeedback<
           'content-type': 'application/json',
           ...(options.token ? {'x-werk-feedback-token': options.token} : {}),
         },
-        body: JSON.stringify(envelope),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        body,
+        signal: AbortSignal.timeout(timeoutMs),
       });
 
       if (

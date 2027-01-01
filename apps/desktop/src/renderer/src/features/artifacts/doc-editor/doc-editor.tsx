@@ -45,6 +45,7 @@ import {
   parseMarkdownWithSource,
   serializeDocToMarkdown,
 } from './markdown-codec';
+import {MermaidCodeBlock} from './mermaid-code-block';
 import {OutlineMinimap} from './outline-minimap';
 import {SlashMenu, type SlashState} from './slash-menu';
 
@@ -180,12 +181,13 @@ export function DocEditor({
         paragraph: {HTMLAttributes: {dir: 'auto'}},
         heading: {levels: [1, 2, 3, 4, 5, 6], HTMLAttributes: {dir: 'auto'}},
         code: {HTMLAttributes: {dir: 'ltr'}},
-        codeBlock: {HTMLAttributes: {dir: 'ltr'}},
+        codeBlock: false,
         link: {
           openOnClick: false,
           autolink: true,
         },
       }),
+      MermaidCodeBlock.configure({HTMLAttributes: {dir: 'ltr'}}),
       TaskList,
       TaskItem.configure({nested: true}),
       TableKit.configure({

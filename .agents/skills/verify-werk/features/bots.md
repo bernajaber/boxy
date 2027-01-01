@@ -43,8 +43,18 @@ mcpServers:null,schedule,enabled,attachments:[]}],runs:[]}` with a seeded projec
 `model scripts/bot-task.json`, then `send "can you explore some sidebar designs for me?"` in a bot conversation.
 The bot starts "Explore sidebar designs" with no card; a "Messaged" card shows it running. After `wait-settle`
 (twice: the answer starts a second bot turn) a "Message from Explore sidebar designs" row and the bot's own
-summary follow. `click button "/^Explore sidebar designs/" --nth 1` opens the task thread ("Started by <bot>",
-on the main model, not the bot's).
+summary follow. `click button "/^Explore sidebar designs/" --nth 1` opens the task thread, on the
+main model, not the bot's. It starts with the bot's message: its name, which opens the bot's chat, and a "Bot" badge.
+
+## Whose thread it is
+
+A bot's thread only shows in the workspace's list when the bot starts it with `"for_user": true` (and `"workspace":
+"demo"`); without it the thread is private to the bot. In the list it has the bot's face with the thread's dot on it,
+or a small spinner while it works (`image "<bot> is working on this"`, `needs your input`, `is stuck`, or
+`image "Unread, run by <bot>"`); none once read.
+
+To see it stuck, script three `error` turns after the start and open another chat meanwhile: opening the thread clears
+its dot.
 
 ## A started thread's approval at the foot of the bot's chat
 

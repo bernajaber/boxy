@@ -87,6 +87,8 @@ export interface CatalogModel {
   lab?: string;
   /** Detected or configured model capabilities (tool calling, vision, structured output, streaming). */
   capabilities?: ModelCapabilities;
+  /** Original CLI model selector (e.g. `claude-opus-6-0[1m]`) when it differs from canonical `id`. */
+  cliModelId?: string;
 }
 
 interface CatalogProvider {

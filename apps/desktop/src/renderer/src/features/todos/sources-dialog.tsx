@@ -96,7 +96,7 @@ function sourceSubtitle(src: TodoSourceStatus): string {
     case 'linear':
       return 'Brings your assigned issues into Tasks with workflow status.';
     case 'plain':
-      return 'Brings assigned support threads into Tasks and links them beside Linear.';
+      return 'Brings support threads into Tasks and links them beside Linear.';
     case 'github':
       return 'Pulls open issues and PR reviews into your list.';
     case 'notion':
@@ -238,6 +238,9 @@ export function SourcesDialog({
             const pill = statusPill(src);
             const isOpen = expanded === src.id;
             const isLocal = src.id === 'local';
+            const canConfigure =
+              src.connected || src.connectionState === 'error';
+
             const canToggle = !isLocal && src.connectionState !== 'unavailable';
 
             return (
@@ -289,7 +292,7 @@ export function SourcesDialog({
                         </Button>
                       )}
 
-                    {!isLocal && src.connected && (
+                    {!isLocal && canConfigure && (
                       <Button
                         size="xs"
                         variant="ghost"
@@ -299,7 +302,7 @@ export function SourcesDialog({
                       </Button>
                     )}
 
-                    {canToggle && (src.connected || src.id === 'reminders') && (
+                    {canToggle && (canConfigure || src.id === 'reminders') && (
                       <TogglePill
                         checked={src.config.enabled}
                         onChange={next =>
@@ -390,6 +393,37 @@ export function SourcesDialog({
                               })
                             }
                           />
+                        </SettingRow>
+                      </>
+                    )}
+
+                    {src.id === 'plain' && (
+                      <>
+                        <SettingRow
+                          label="Threads to include"
+                          hint="Which Plain threads Boxy pulls into Tasks"
+                        >
+                          <Segmented
+                            value={src.config.scope ?? 'all'}
+                            options={[
+                              {
+                                value: 'assigned-to-me',
+                                label: 'Assigned to me',
+                              },
+                              {value: 'all', label: 'All threads'},
+                            ]}
+                            onChange={scope =>
+                              void onUpdateSource({id: 'plain', scope})
+                            }
+                          />
+                        </SettingRow>
+                        <SettingRow
+                          label="Notes"
+                          hint="Internal notes always preview before posting"
+                        >
+                          <span className="text-[11px] text-muted-ink">
+                            Draft before posting
+                          </span>
                         </SettingRow>
                       </>
                     )}

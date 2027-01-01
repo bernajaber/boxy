@@ -81,6 +81,8 @@ export interface KeyChord {
   readonly chars?: readonly string[];
   /** Matches when the key's position (`KeyboardEvent.code`) is one of these: the same physical key on every layout. */
   readonly codes?: readonly string[];
+  /** Characters that must not match via `codes` (e.g. German `+` sits on `BracketRight`, where `Cmd++` zooms in). */
+  readonly excludeChars?: readonly string[];
   /** The key's label when its own name won't do, e.g. `'1–9'`. */
   readonly label?: string;
   /** Matched but never shown: a leniency (Ctrl as well as Cmd), not a way to press it worth listing. */
@@ -150,11 +152,6 @@ const at = (...codes: string[]): KeySpec => ({codes});
 const both = (...chords: KeyChord[]): ShortcutKeys => ({
   mac: chords,
   win: chords,
-});
-
-const macOnly = (keys: ShortcutKeys): ShortcutKeys => ({
-  mac: keys.mac,
-  win: [],
 });
 
 const either = (...keys: ShortcutKeys[]): ShortcutKeys => ({
@@ -259,7 +256,7 @@ const SHORTCUT_DEFS = {
     label: 'Switch thread',
     description: 'Open the command palette directly on the thread switcher.',
     icon: 'threads',
-    keys: cmd(at('KeyE')),
+    keys: cmd(letter('e')),
   },
   'next-needy': {
     category: 'navigation',
@@ -300,10 +297,11 @@ const SHORTCUT_DEFS = {
     label: 'New worktree',
     description: 'Start a new worktree in the current workspace.',
     icon: 'git',
-    // Cmd+Shift+N is the sub-thread's. Off macOS, Ctrl+Alt+N starts the NVDA screen reader, so Shift joins it; by the
-    // character typed, so AltGr (Ctrl+Alt) typing a letter of its own isn't taken for it.
+    // Cmd+Shift+N is the sub-thread's. On macOS Option changes the character typed (Option+N is a dead key), so by the
+    // key's position. Off macOS, Ctrl+Alt+N starts the NVDA screen reader, so Shift joins it; by the character typed,
+    // so AltGr (Ctrl+Alt) typing a letter of its own isn't taken for it.
     keys: {
-      mac: [{mods: ['meta', 'ctrl'], ...letter('n')}],
+      mac: cmd(at('KeyN'), ['alt']).mac,
       win: [{mods: ['ctrl', 'alt', 'shift'], ...letter('n')}],
     },
   },
@@ -328,7 +326,7 @@ const SHORTCUT_DEFS = {
     label: 'Archive thread',
     description: 'Archive the current thread.',
     icon: 'archive',
-    keys: cmd(letter('a'), ['shift']),
+    keys: cmd(typed('Backspace'), ['shift']),
   },
   'undo-archive': {
     category: 'navigation',
@@ -355,6 +353,39 @@ const SHORTCUT_DEFS = {
     description: 'Flip between the conversation and a terminal.',
     icon: 'terminal',
     keys: both({mods: ['ctrl'], optional: ['shift'], ...at('Backquote')}),
+  },
+  'nav-back': {
+    category: 'navigation',
+    label: 'Back',
+    description: 'Go back to the thread, tab or page you were on before.',
+    icon: 'arrow-left',
+    keys: ({local}) =>
+      local
+        ? {
+            mac: [{mods: ['meta'], codes: ['BracketLeft'], chars: ['[']}],
+            win: [{mods: ['alt'], ...typed('ArrowLeft')}],
+          }
+        : null,
+  },
+  'nav-forward': {
+    category: 'navigation',
+    label: 'Forward',
+    description: 'Go forward again after going back.',
+    icon: 'arrow-right',
+    keys: ({local}) =>
+      local
+        ? {
+            mac: [
+              {
+                mods: ['meta'],
+                codes: ['BracketRight'],
+                chars: [']'],
+                excludeChars: ['+'],
+              },
+            ],
+            win: [{mods: ['alt'], ...typed('ArrowRight')}],
+          }
+        : null,
   },
 
   // Tabs & Panes
@@ -385,14 +416,14 @@ const SHORTCUT_DEFS = {
     label: 'Split pane right',
     description: 'Split the focused pane to the right with a new tab.',
     icon: 'split-right',
-    keys: cmd(at('KeyD')),
+    keys: cmd(letter('d')),
   },
   'split-down': {
     category: 'tabs',
     label: 'Split pane down',
     description: 'Split the focused pane to the bottom with a new tab.',
     icon: 'split-down',
-    keys: cmd(at('KeyD'), ['shift']),
+    keys: cmd(letter('d'), ['shift']),
   },
   'next-tab': {
     category: 'tabs',
@@ -444,7 +475,12 @@ const SHORTCUT_DEFS = {
     label: 'Toggle right panel',
     description: 'Show or hide the right-hand panel.',
     icon: 'panel',
-    keys: cmd(letter('l')),
+    // Symmetric with Cmd/Ctrl+B for the left sidebar. On macOS Option changes the character typed, so by the key's
+    // position. Elsewhere Ctrl+Alt is AltGr, which types letters of its own, so by the character typed.
+    keys: {
+      mac: cmd(at('KeyB'), ['alt']).mac,
+      win: [{mods: ['ctrl', 'alt'], ...letter('b')}],
+    },
   },
   'panel-files': {
     category: 'panels',
@@ -465,16 +501,19 @@ const SHORTCUT_DEFS = {
     label: 'Source control',
     description: 'Open or toggle the Changes tab in the right panel.',
     icon: 'git',
-    // Cmd+Shift+G is find's, so source control takes the editor's Ctrl chord on macOS and has none elsewhere.
-    keys: macOnly(both({mods: ['ctrl', 'shift'], ...letter('g')})),
+    // Cmd+Shift+G is find's on macOS (Ctrl+Shift+G elsewhere), so source control takes Ctrl+Shift+G on macOS and
+    // Ctrl+Alt+G elsewhere (by the character typed, so AltGr isn't taken for it).
+    keys: {
+      mac: [{mods: ['ctrl', 'shift'], ...letter('g')}],
+      win: [{mods: ['ctrl', 'alt'], ...letter('g')}],
+    },
   },
   'panel-ports': {
     category: 'panels',
     label: 'Ports',
     description: 'Open or toggle the Ports tab in the right panel.',
     icon: 'ports',
-    // Ctrl+Shift+I is Chromium's dev tools off macOS.
-    keys: macOnly(cmd(letter('i'), ['shift'])),
+    keys: cmd(letter('o'), ['shift']),
   },
   find: {
     category: 'panels',
@@ -488,14 +527,29 @@ const SHORTCUT_DEFS = {
     label: 'Find next',
     description: 'Jump to the next search match.',
     icon: 'arrow-down',
-    keys: ({local}) => (local ? cmd(letter('g')) : null),
+    keys: ({local}) =>
+      local
+        ? {
+            mac: cmd(letter('g')).mac,
+            win: [...cmd(letter('g')).win, {mods: [], ...typed('F3')}],
+          }
+        : null,
   },
   'find-prev': {
     category: 'panels',
     label: 'Find previous',
     description: 'Jump to the previous search match.',
     icon: 'arrow-up',
-    keys: ({local}) => (local ? cmd(letter('g'), ['shift']) : null),
+    keys: ({local}) =>
+      local
+        ? {
+            mac: cmd(letter('g'), ['shift']).mac,
+            win: [
+              ...cmd(letter('g'), ['shift']).win,
+              {mods: ['shift'], ...typed('F3')},
+            ],
+          }
+        : null,
   },
 
   // Chat & Composer
@@ -535,7 +589,7 @@ const SHORTCUT_DEFS = {
     label: 'Expand composer',
     description: 'Toggle expanded editor mode for writing longer prompts.',
     icon: 'expand',
-    keys: cmdOrCtrl(letter('x'), ['shift']),
+    keys: cmdOrCtrl(typed('.'), [], ['shift']),
   },
   'composer-undo': {
     category: 'composer',
@@ -639,7 +693,7 @@ const SHORTCUT_DEFS = {
     label: 'Save file or artefact',
     description: 'Save edits in the code editor, diff viewer, or artefact.',
     icon: 'save',
-    keys: cmd(at('KeyS')),
+    keys: cmd(letter('s')),
   },
   'zoom-in': {
     category: 'editor',
@@ -718,7 +772,7 @@ const SHORTCUT_DEFS = {
     label: 'Copy image',
     description: 'Copy the image open in the image viewer.',
     icon: 'copy',
-    keys: cmd(at('KeyC')),
+    keys: cmd(letter('c')),
   },
   'image-save': {
     category: 'editor',
@@ -726,7 +780,7 @@ const SHORTCUT_DEFS = {
     label: 'Save image',
     description: 'Save the image open in the image viewer to a file.',
     icon: 'save',
-    keys: cmd(at('KeyS')),
+    keys: cmd(letter('s')),
   },
   'reorder-item': {
     category: 'editor',
@@ -758,8 +812,8 @@ const SHORTCUT_DEFS = {
     description: 'Start or stop realtime voice control inside Boxy.',
     icon: 'mic',
     keys: {
-      mac: [{mods: ['meta', 'shift'], optional: ['ctrl'], ...letter('v')}],
-      win: [{mods: ['ctrl', 'shift'], optional: ['meta'], ...letter('v')}],
+      mac: [{mods: ['meta', 'shift'], optional: ['ctrl'], ...letter('m')}],
+      win: [{mods: ['ctrl', 'shift'], optional: ['meta'], ...letter('m')}],
     },
     flag: 'voiceControl',
   },
@@ -817,6 +871,8 @@ export function chordMatches(chord: KeyChord, e: KeyPress): boolean {
     } else if (held[mod] && !chord.optional?.includes(mod)) return false;
   }
 
+  if (chord.excludeChars?.includes(e.key)) return false;
+
   return Boolean(
     (e.code && chord.codes?.includes(e.code)) || chord.chars?.includes(e.key),
   );
@@ -835,14 +891,19 @@ export function matchesShortcut(
 }
 
 /**
- * Which tab or workspace a key press switches to: Ctrl+Tab / Ctrl+Shift+Tab and Cmd+Shift+] / [ (Ctrl elsewhere) the
- * next or previous tab, Cmd+1…9 the workspace in the rail. Main takes these on desktop, the page on the web.
+ * Where a key press switches to: Ctrl+Tab / Ctrl+Shift+Tab and Cmd+Shift+] / [ (Ctrl elsewhere) the next or previous
+ * tab, Cmd+1…9 the workspace in the rail, and on desktop Cmd+[ / ] (Alt+Left / Right elsewhere) back or forward
+ * through visit history. Main takes these on desktop, the page on the web.
  */
 export function tabSwitch(e: KeyPress, env: ShortcutEnv): TabKeyAction | null {
-  // Previous before next: on a JIS keyboard the key that types [ sends code BracketRight,
-  // so it would match next-tab by its code before prev-tab by its character.
+  // Previous/back before next/forward: on a JIS keyboard the key that types [ sends code BracketRight,
+  // so it would match next-tab / nav-forward by its code before prev-tab / nav-back by its character.
   if (matchesShortcut('prev-tab', e, env)) return {kind: 'cycle', step: -1};
   if (matchesShortcut('next-tab', e, env)) return {kind: 'cycle', step: 1};
+  if (matchesShortcut('nav-back', e, env))
+    return {kind: 'history', direction: 'back'};
+  if (matchesShortcut('nav-forward', e, env))
+    return {kind: 'history', direction: 'forward'};
   if (
     !matchesShortcut('pick-workspace', e, env) &&
     !matchesShortcut('pick-workspace-9', e, env)

@@ -141,6 +141,7 @@ function SettingsRow({
 }) {
   return (
     <div
+      data-settings-row={typeof title === 'string' ? title : undefined}
       className={cn(
         'flex min-h-16 flex-wrap items-center gap-x-6 gap-y-2.5 py-4 max-md:min-h-14 max-md:gap-x-4 max-md:py-3.5 [&+&]:border-t [&+&]:border-hairline-soft',
         className,

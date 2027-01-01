@@ -1,7 +1,8 @@
 import type {ComponentProps, ReactNode} from 'react';
 
-import {ChevronDownIcon} from '@/components/icons';
+import {ChevronDownIcon, ChevronLeftIcon} from '@/components/icons';
 import {Button} from '@/components/ui/button';
+import {Kbd} from '@/components/ui/kbd';
 import {ROW_TARGET} from '@/features/vim/nav-targets';
 import {cn} from '@/lib/utils';
 
@@ -401,8 +402,42 @@ function SidebarMeta({className, ...props}: ComponentProps<'span'>) {
   );
 }
 
+/**
+ * Return bar docked at the foot of a takeover sidebar (Settings, Tasks, Memory, Scratchpad, Workspace settings,
+ * Review, Context, and artifact/code-guide sidebars). Sits level with the Settings button at the bottom of the app rail
+ * and advertises the Escape shortcut.
+ */
+function SidebarBackFooter({
+  label,
+  onClick,
+  shortcut = 'Esc',
+  className,
+}: {
+  label: string;
+  onClick: () => void;
+  shortcut?: string | null;
+  className?: string;
+}) {
+  return (
+    <div
+      className={cn('shrink-0 border-t border-hairline-soft p-2', className)}
+    >
+      <SidebarNav
+        onClick={onClick}
+        title={label}
+        className="h-8 text-muted-ink hover:text-ink"
+      >
+        <ChevronLeftIcon size={14} className="shrink-0" />
+        <span className="min-w-0 flex-1 truncate">{label}</span>
+        {shortcut && <Kbd className="shrink-0 opacity-75">{shortcut}</Kbd>}
+      </SidebarNav>
+    </div>
+  );
+}
+
 export {
   SidebarAction,
+  SidebarBackFooter,
   SidebarCaption,
   SidebarFold,
   SidebarFoldRow,

@@ -28,6 +28,8 @@ const SRC = join(import.meta.dirname, '..', 'src');
 
 /** Files that check modifier keys without the shortcut table, and why that's fine. Keep it short. */
 const NOT_SHORTCUTS: Record<string, string> = {
+  'renderer/src/components/mermaid-diagram.tsx':
+    'A pinch arrives as a wheel with ctrlKey; plain +, - and 0 zoom the focused diagram.',
   'renderer/src/lib/web-links.ts': 'a modified click opens a link elsewhere',
   'renderer/src/features/sidebar/pr-mark.tsx':
     'a modified click opens the PR on GitHub instead of in-app',
@@ -51,10 +53,6 @@ const NOT_SHORTCUTS: Record<string, string> = {
     "Ctrl+N/P move in the dialog's list",
   'renderer/src/features/sidebar/manage-worktrees-dialog.tsx':
     "Ctrl+N/P and Cmd+A in the dialog's list",
-  'renderer/src/features/find/find-bar.tsx':
-    "the find field's own Enter, Cmd+G and Cmd+F",
-  'renderer/src/features/find/web-find-bar.tsx':
-    "the find field's own Enter, Cmd+G and Cmd+F",
   'renderer/src/features/onboarding/welcome-step.tsx':
     "onboarding's keys step aside for modified presses",
   'renderer/src/features/onboarding/appearance-step.tsx':
@@ -77,7 +75,7 @@ const MODIFIER_CHECK =
 const TABLE_IMPORT = /from '(?:[./]+\/shared\/shortcuts|@\/lib\/shortcuts)'/;
 /** A shortcut id passed to the table's functions, first or second argument. */
 const ID_ARGUMENT =
-  /\b(?:isShortcut|matchesShortcut|shortcutHint|shortcutLabel|shortcutChords|monacoKeys)\(\s*(?:[^,()]+,\s*)?'([a-z0-9-]+)'/g;
+  /\b(?:isShortcut|matchesShortcut|shortcutHint|shortcutLabel|shortcutChords)\(\s*(?:[^,()]+,\s*)?'([a-z0-9-]+)'/g;
 
 /** Files whose job is to draw key symbols: the labels, and the keyboard Settings shows. */
 const KEY_SYMBOL_FILES = [
@@ -347,18 +345,33 @@ test('on the web, tabSwitch takes Ctrl+Tab, Cmd+Shift+[ / ] and Cmd+1–9, and l
     tabSwitch(press('[', 'BracketLeft', {metaKey: true}), web(true)),
     null,
   );
+
+  assert.equal(
+    tabSwitch(press(']', 'BracketRight', {metaKey: true}), web(true)),
+    null,
+  );
+
+  assert.equal(
+    tabSwitch(press('ArrowLeft', 'ArrowLeft', {altKey: true}), web(false)),
+    null,
+  );
+
+  assert.equal(
+    tabSwitch(press('ArrowRight', 'ArrowRight', {altKey: true}), web(false)),
+    null,
+  );
 });
 
-test('on a JIS keyboard, Cmd+Shift+[ goes back and Cmd+Shift+] goes forward', () => {
+test('on a JIS keyboard, Cmd+Shift+[ / ] cycles tabs and Cmd+[ / ] navigates history', () => {
   // JIS: the [ key sends code BracketRight, the ] key sends code Backslash.
-  const jis = (key: string, code: string) => ({
+  const jis = (key: string, code: string, shift = true) => ({
     type: 'keyDown',
     key,
     code,
     meta: true,
     control: false,
     alt: false,
-    shift: true,
+    shift,
   });
 
   assert.deepEqual(windowTabKey(jis('{', 'BracketRight'), 'darwin'), {
@@ -369,6 +382,16 @@ test('on a JIS keyboard, Cmd+Shift+[ goes back and Cmd+Shift+] goes forward', ()
   assert.deepEqual(windowTabKey(jis('}', 'Backslash'), 'darwin'), {
     kind: 'cycle',
     step: 1,
+  });
+
+  assert.deepEqual(windowTabKey(jis('[', 'BracketRight', false), 'darwin'), {
+    kind: 'history',
+    direction: 'back',
+  });
+
+  assert.deepEqual(windowTabKey(jis(']', 'Backslash', false), 'darwin'), {
+    kind: 'history',
+    direction: 'forward',
   });
 
   const web = {mac: true, local: false};
@@ -456,8 +479,30 @@ test('labels for tooltips come from the table', () => {
   assert.equal(shortcutLabel('panel-search', mac), '⇧⌘F');
   assert.equal(shortcutLabel('panel-search', win), 'Ctrl+Shift+F');
   assert.equal(shortcutLabel('panel-changes', mac), '⌃⇧G');
-  assert.equal(shortcutLabel('panel-changes', win), undefined);
+  assert.equal(shortcutLabel('panel-changes', win), 'Ctrl+Alt+G');
+  assert.equal(shortcutLabel('panel-ports', mac), '⇧⌘O');
+  assert.equal(shortcutLabel('panel-ports', win), 'Ctrl+Shift+O');
+  assert.equal(shortcutLabel('toggle-panel', mac), '⌥⌘B');
+  assert.equal(shortcutLabel('toggle-panel', win), 'Ctrl+Alt+B');
+  assert.equal(shortcutLabel('voice-toggle', mac), '⇧⌘M');
+  assert.equal(shortcutLabel('voice-toggle', win), 'Ctrl+Shift+M');
+  assert.equal(shortcutLabel('focus-composer', mac), '⌘.');
+  assert.equal(shortcutLabel('focus-composer', win), 'Ctrl+.');
+  assert.equal(shortcutLabel('archive-thread', mac), '⇧⌘⌫');
+  assert.equal(shortcutLabel('archive-thread', win), 'Ctrl+Shift+Backspace');
+  assert.equal(shortcutLabel('new-worktree', mac), '⌥⌘N');
+  assert.equal(shortcutLabel('new-worktree', win), 'Ctrl+Alt+Shift+N');
   assert.equal(shortcutLabel('next-tab', mac), '⇧⌘]');
+  assert.equal(shortcutLabel('nav-back', mac), '⌘[');
+  assert.equal(shortcutLabel('nav-forward', mac), '⌘]');
+  assert.equal(shortcutLabel('nav-back', win), 'Alt+←');
+  assert.equal(shortcutLabel('nav-forward', win), 'Alt+→');
+  assert.equal(shortcutLabel('nav-back', {mac: true, local: false}), undefined);
+  assert.equal(
+    shortcutLabel('nav-forward', {mac: false, local: false}),
+    undefined,
+  );
+
   assert.equal(shortcutLabel('toggle-terminal', win), 'Ctrl+`');
   assert.equal(shortcutLabel('close-tab', {mac: true, local: false}), '⌥W');
   assert.equal(shortcutLabel('pick-workspace', win, '3'), 'Ctrl+3');
@@ -475,6 +520,36 @@ test('labels for tooltips come from the table', () => {
   assert.equal(
     shortcutLabel('send-message', {mac: true, sendKey: 'mod-enter'}),
     '⌘Enter',
+  );
+});
+
+test('focus-composer accepts Shift for layouts like French AZERTY where "." requires Shift', () => {
+  assert.ok(
+    matchesShortcut('focus-composer', press('.', 'Period', {metaKey: true}), {
+      mac: true,
+    }),
+  );
+
+  assert.ok(
+    matchesShortcut(
+      'focus-composer',
+      press('.', 'Semicolon', {metaKey: true, shiftKey: true}),
+      {mac: true},
+    ),
+  );
+
+  assert.ok(
+    matchesShortcut('focus-composer', press('.', 'Period', {ctrlKey: true}), {
+      mac: false,
+    }),
+  );
+
+  assert.ok(
+    matchesShortcut(
+      'focus-composer',
+      press('.', 'Semicolon', {ctrlKey: true, shiftKey: true}),
+      {mac: false},
+    ),
   );
 });
 
@@ -539,8 +614,6 @@ test("Vim-style navigation's default keys are none of the app's shortcuts, on ea
   assert.deepEqual(vimCollisions(DEFAULT_KEYMAP, false), [
     'pane.up C-k: palette',
     'pane.up C-k: palette (web)',
-    'pane.right C-l: toggle-panel',
-    'pane.right C-l: toggle-panel (web)',
     'scroll.halfDown C-d: split-right',
     'scroll.halfDown C-d: split-right (web)',
     'scroll.pageDown C-f: find',
@@ -655,4 +728,82 @@ test('no two shortcuts share a chord where they both listen', () => {
   }
 
   assert.deepEqual([...new Set(dupes)], []);
+});
+
+test('F3 and Shift+F3 step through find matches on Windows and Linux, not macOS', () => {
+  assert.equal(
+    matchesShortcut('find-next', press('F3', 'F3'), {mac: false, local: true}),
+    true,
+  );
+
+  assert.equal(
+    matchesShortcut('find-prev', press('F3', 'F3', {shiftKey: true}), {
+      mac: false,
+      local: true,
+    }),
+    true,
+  );
+
+  assert.equal(
+    matchesShortcut('find-next', press('F3', 'F3'), {mac: true, local: true}),
+    false,
+  );
+
+  assert.equal(
+    matchesShortcut('find-prev', press('F3', 'F3', {shiftKey: true}), {
+      mac: true,
+      local: true,
+    }),
+    false,
+  );
+});
+
+test('letter-based shortcuts follow non-QWERTY layouts rather than physical key position', () => {
+  // On Dvorak, pressing the physical 'KeyD' key types 'e', 'KeyH' types 'd', 'KeySemicolon' types 's', 'KeyI' types 'c'.
+  for (const mac of [true, false]) {
+    const mod = mac ? {metaKey: true} : {ctrlKey: true};
+    assert.equal(
+      matchesShortcut('switch-thread', press('e', 'KeyD', mod), {mac}),
+      true,
+    );
+
+    assert.equal(
+      matchesShortcut('switch-thread', press('.', 'KeyE', mod), {mac}),
+      false,
+    );
+
+    assert.equal(
+      matchesShortcut('split-right', press('d', 'KeyH', mod), {mac}),
+      true,
+    );
+
+    assert.equal(
+      matchesShortcut('split-right', press('e', 'KeyD', mod), {mac}),
+      false,
+    );
+
+    assert.equal(
+      matchesShortcut(
+        'split-down',
+        press('D', 'KeyH', {...mod, shiftKey: true}),
+        {mac},
+      ),
+      true,
+    );
+
+    assert.equal(
+      matchesShortcut('save-file', press('s', 'Semicolon', mod), {mac}),
+      true,
+    );
+
+    assert.equal(
+      matchesShortcut('image-copy', press('c', 'KeyI', mod), {mac}),
+      true,
+    );
+
+    assert.equal(
+      matchesShortcut('image-save', press('s', 'Semicolon', mod), {mac}),
+      true,
+    );
+  }
 });

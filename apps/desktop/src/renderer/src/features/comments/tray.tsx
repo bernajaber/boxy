@@ -8,6 +8,7 @@ import {useEffect, useRef, useState} from 'react';
 
 import {Button} from '@/components/ui/button';
 import {Inline} from '@/features/changes/ask-card';
+import {focusChatComposer} from '@/lib/focus';
 import {cn} from '@/lib/utils';
 
 import {CommentPin, QUOTE_TAG} from './comment-pin';
@@ -196,9 +197,14 @@ function TrayRow({
             onChange={e => setText(e.target.value)}
             onBlur={save}
             onKeyDown={e => {
-              if (e.key === 'Enter' && !e.shiftKey) {
+              if (
+                e.key === 'Enter' &&
+                !e.shiftKey &&
+                !e.nativeEvent.isComposing
+              ) {
                 e.preventDefault();
                 save();
+                focusChatComposer();
               }
 
               if (e.key === 'Escape') {

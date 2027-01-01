@@ -84,7 +84,10 @@ export class WorkspaceRepo {
   }
 
   toPublic(p: StoredWorkspace): Workspace {
-    const {cloud, worktreeCopy, ...rest} = p;
+    const {cloud, worktreeCopy, dismissedWorktrees, ...rest} = p;
+    const dismissed = dismissedWorktrees?.length
+      ? new Set(dismissedWorktrees)
+      : null;
 
     return {
       ...rest,
@@ -95,13 +98,22 @@ export class WorkspaceRepo {
           : worktreeCopy,
       }),
       sources: p.sources.map(toPublicSource),
-      worktrees: (p.worktrees ?? []).map(w => ({
-        ...w,
-        name: w.name ?? w.repos[0]?.branch ?? 'Worktree',
-        // A cloud worktree's folders are on the machine; whether they're there is found out when it's used.
-        problem: w.placement === 'cloud' ? null : worktreeProblem(w, p.sources),
-        placement: w.placement ?? 'local',
-      })),
+      worktrees: (p.worktrees ?? [])
+        .filter(
+          w =>
+            !dismissed ||
+            w.placement === 'cloud' ||
+            !dismissed.has(w.id) ||
+            w.repos.some(r => r.path),
+        )
+        .map(w => ({
+          ...w,
+          name: w.name ?? w.repos[0]?.branch ?? 'Worktree',
+          // A cloud worktree's folders are on the machine; whether they're there is found out when it's used.
+          problem:
+            w.placement === 'cloud' ? null : worktreeProblem(w, p.sources),
+          placement: w.placement ?? 'local',
+        })),
       cloud: cloud
         ? {
             // Self-heal records where a box was created outside `setupCloud` (no setup thread): a live box is ready.
@@ -490,9 +502,20 @@ export class WorkspaceRepo {
   forgetWorktree(workspaceId: string, worktreeId: string): boolean {
     const workspace = this.get(workspaceId);
     if (!workspace) return false;
+    const removed = workspace.worktrees?.find(w => w.id === worktreeId);
     workspace.worktrees = (workspace.worktrees ?? []).filter(
       w => w.id !== worktreeId,
     );
+
+    if (
+      removed &&
+      removed.placement !== 'cloud' &&
+      !removed.repos.some(r => r.path)
+    ) {
+      const dismissed = new Set(workspace.dismissedWorktrees ?? []);
+      dismissed.add(worktreeId);
+      workspace.dismissedWorktrees = [...dismissed];
+    }
 
     if (workspace.groups) {
       workspace.groups = workspace.groups.map(group => ({

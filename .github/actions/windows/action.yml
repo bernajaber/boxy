@@ -10,6 +10,9 @@ inputs:
   run-tests:
     description: Run native Windows unit tests before building the installer.
     default: 'true'
+  sign:
+    description: Sign as n8n GmbH. Needs the release-signing environment and id-token write access.
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -33,11 +36,14 @@ runs:
       env:
         N8N_WERK_RELEASE_BUILD: '1'
         NODE_OPTIONS: --max-old-space-size=5120
+        WERK_SIGNED: ${{ inputs.sign == 'true' && '1' || '0' }}
       run: |
-        pnpm --filter @n8n-werk/desktop dist:win
+        pnpm --filter @n8n-werk/desktop ${{ inputs.sign == 'true' && 'dist:win:signed' || 'dist:win' }}
         node scripts/release-win.mjs
-    - name: Install silently, launch twice and verify Postgres persistence and terminal
+    - name: Install silently, check signatures, launch twice and verify Postgres persistence and terminal
       shell: bash
+      env:
+        WERK_SIGNED: ${{ inputs.sign == 'true' && '1' || '0' }}
       run: |
         installers=(apps/desktop/dist/*-setup.exe)
         node scripts/smoke-win.mjs "${installers[0]}"

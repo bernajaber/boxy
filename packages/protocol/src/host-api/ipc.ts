@@ -206,6 +206,7 @@ import type {
   AccountStatus,
   ChatGptSignInCompleteResult,
   ChatGptSignInStart,
+  ClaudeCliUpdateStatus,
   SubscriptionCliStatus,
   AgentStaging,
   AgentTranscript,
@@ -433,6 +434,8 @@ export const invokes = {
   detectLocalProviders: returns<DetectedLocalProvider[]>()(none),
   addCredential: returns<AppSettings>()(z.tuple([CredentialInput])),
   updateCredential: returns<AppSettings>()(z.tuple([Id, CredentialUpdate])),
+  /** Reads the decrypted custom headers for a single credential, only when its editor is opened. */
+  getCredentialHeaders: returns<Record<string, string>>()(z.tuple([Id])),
   removeCredential: returns<AppSettings>()(z.tuple([Id])),
   /** Checks a saved credential against its provider; the result arrives as its `status`. */
   testCredential: returns<AppSettings>()(z.tuple([Id])),
@@ -440,6 +443,10 @@ export const invokes = {
   subscriptionCliStatus: returns<SubscriptionCliStatus | null>()(
     z.tuple([SubscriptionProvider]),
   ),
+  /** Checks the installed local Claude Code CLI version against the latest published release. */
+  claudeCliVersion: returns<ClaudeCliUpdateStatus | null>()(none),
+  /** Updates the local Claude Code CLI and optionally re-discovers models for the given credential. */
+  updateClaudeCli: returns<ClaudeCliUpdateStatus>()(z.tuple([Id.optional()])),
   /** Signs in with a Claude or ChatGPT subscription and saves (or reconnects) the credential. */
   signInSubscription: returns<AppSettings>()(
     z.tuple([SubscriptionProvider, Id.optional()]),
@@ -1895,7 +1902,8 @@ export const invokes = {
  */
 export type TabKeyAction =
   | {kind: 'cycle'; step: 1 | -1}
-  | {kind: 'workspace'; index: number};
+  | {kind: 'workspace'; index: number}
+  | {kind: 'history'; direction: 'back' | 'forward'};
 
 export interface Pushes {
   event: CoreEvent;
@@ -1981,7 +1989,10 @@ export interface Pushes {
   newTabKey: null;
   /** Cmd+, (Ctrl+, elsewhere) was pressed anywhere in the window; the page opens Settings. */
   settingsKey: null;
-  /** Ctrl+Tab, Cmd+Shift+[ / ] (switch tabs) or Cmd+1…9 (switch workspaces) was pressed anywhere in the window. */
+  /**
+   * Ctrl+Tab, Cmd+Shift+[ / ] (switch tabs), Cmd+1…9 (switch workspaces) or Cmd+[ / ] (Alt+Left / Right elsewhere,
+   * back and forward) was pressed anywhere in the window.
+   */
   tabKey: TabKeyAction;
   /** A mouse Back or Forward side button was clicked on the app's window; the page steps through visit history. */
   navHistory: 'back' | 'forward';

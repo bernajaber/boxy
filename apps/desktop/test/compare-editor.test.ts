@@ -49,7 +49,10 @@ mock.module(file('monaco.ts'), {
         createDiffEditor: () => ({
           createViewModel: () => ({dispose() {}}),
           setModel() {},
-          getModifiedEditor: () => ({addCommand() {}}),
+          getModifiedEditor: () => ({
+            addCommand() {},
+            onKeyDown: () => ({dispose() {}}),
+          }),
           dispose() {},
         }),
       },

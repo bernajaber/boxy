@@ -2545,6 +2545,115 @@ test('SettingsStore keeps working API-key models until switched manually to a su
   }
 });
 
+test('subscription discovered models absent from catalog remain available, addable, and persisted', async () => {
+  const {SettingsStore, catalog} = await load();
+  const tmp = mkdtempSync(path.join(tmpdir(), 'loop-sub-uncataloged-'));
+
+  try {
+    const store = await SettingsStore.open(testEnv(tmp));
+    store.setCatalog(catalog);
+
+    const subId = store.saveSubscriptionCredential({
+      providerId: 'anthropic',
+      authKind: 'claude-subscription',
+      accountEmail: 'future@example.com',
+      secretJson: JSON.stringify({
+        type: 'claude_cli',
+        accountId: 'acc-future',
+        email: 'future@example.com',
+      }),
+    });
+
+    const fp = store.credentialDiscoveryTarget(subId)?.fingerprint;
+    assert.ok(fp);
+
+    store.setSubscriptionModels(
+      subId,
+      [
+        {
+          id: 'claude-opus-6-0',
+          cliModelId: 'claude-opus-6-0[1m]',
+          name: 'Claude Opus 6.0',
+          providerId: 'anthropic',
+          contextWindow: 1_000_000,
+          maxOutput: 64_000,
+          reasoning: {via: 'effort', levels: ['low', 'medium', 'high', 'max']},
+          releaseDate: '',
+          input: ['text', 'image', 'pdf'],
+          lab: 'anthropic',
+        },
+      ],
+      fp,
+    );
+
+    const discoveredModel = store.models.find(
+      m => m.modelId === 'claude-opus-6-0' && m.credentialId === subId,
+    );
+
+    assert.ok(discoveredModel);
+    assert.equal(discoveredModel.name, 'Claude Opus 6.0');
+    assert.equal(discoveredModel.contextWindow, 1_000_000);
+    assert.equal(discoveredModel.modelId, 'claude-opus-6-0');
+    assert.equal(discoveredModel.cliModelId, 'claude-opus-6-0[1m]');
+
+    // Explicit API key credential must NOT fall back to the subscription's discovered model.
+    const apiKeyId = store.addCredential(
+      {
+        providerId: 'anthropic',
+        name: 'Anthropic API key',
+        apiKey: 'sk-ant-test-key',
+      },
+      Object.values(catalog),
+    );
+
+    assert.throws(() => {
+      store.addModels(
+        [
+          {
+            kind: 'catalog',
+            providerId: 'anthropic',
+            modelId: 'claude-opus-6-0',
+            credentialId: apiKeyId,
+          },
+        ],
+        catalog,
+      );
+    });
+
+    // Adding the uncataloged model explicitly with the subscription credential should succeed.
+    store.addModels(
+      [
+        {
+          kind: 'catalog',
+          providerId: 'anthropic',
+          modelId: 'claude-opus-6-0',
+          credentialId: subId,
+        },
+      ],
+      catalog,
+    );
+
+    await store.flush();
+
+    // Reloading the store preserves the discovered metadata even when still absent from catalog.
+    const reloaded = await SettingsStore.open(testEnv(tmp));
+    reloaded.setCatalog(catalog);
+
+    assert.equal(
+      reloaded.subscriptionDiscoveredModels(subId)?.[0]?.id,
+      'claude-opus-6-0',
+    );
+
+    assert.ok(
+      reloaded.models.some(
+        m => m.modelId === 'claude-opus-6-0' && m.credentialId === subId,
+      ),
+    );
+  } finally {
+    rmSync(tmp, {recursive: true, force: true});
+  }
+});
+
 test('subscription rollback handles originally unbound models, deleted prior credentials, and keepModels=true', async () => {
   const {SettingsStore, catalog} = await load();
   const tmpUnbound = mkdtempSync(

@@ -215,6 +215,21 @@ test('endsInOpenFence', () => {
   assert.equal(endsInOpenFence('text\n```js\nconst a'), true);
   assert.equal(endsInOpenFence('```js\nconst a\n```'), false);
   assert.equal(endsInOpenFence('plain'), false);
+  assert.equal(endsInOpenFence('````md\n```js\na\n```'), true);
+  assert.equal(endsInOpenFence('```md\n> ```'), true);
+
+  // Nested in quotes and list items.
+  assert.equal(endsInOpenFence('> ```mermaid\n> flowchart LR'), true);
+  assert.equal(endsInOpenFence('> ```mermaid\n> A --> B\n> ```'), false);
+  assert.equal(endsInOpenFence('> > ~~~mermaid\n> > A\n> > ~~~'), false);
+  assert.equal(endsInOpenFence('> ```mermaid\n> A\n\nafter'), false);
+  assert.equal(endsInOpenFence('> ```mermaid\n> A\n'), true);
+  assert.equal(endsInOpenFence('> > ```mermaid\n> > A\n>'), true);
+  assert.equal(endsInOpenFence('- ```mermaid\n  A'), true);
+  assert.equal(endsInOpenFence('- ```mermaid\n  A\n  ```'), false);
+  assert.equal(endsInOpenFence('10. Flow\n\n    ```mermaid\n    A'), true);
+  assert.equal(endsInOpenFence('1. > ```mermaid\n   > A'), true);
+  assert.equal(endsInOpenFence('1. > ```mermaid\n   > A\n   > ```'), false);
 });
 
 test('a cached thread keeps its transcript until new events arrive or the host replaces it', () => {

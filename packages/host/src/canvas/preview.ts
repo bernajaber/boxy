@@ -28,6 +28,7 @@ import {kitAsset} from './canvas-assets';
 import {COMMENT_BRIDGE} from './comment-bridge';
 import {previewHasFile, readPreviewCasAsset} from './preview-cas';
 import {CONTENT_TYPES, injectScript, isInside} from './preview-files';
+import {WORKER_BRIDGE} from './preview-workers';
 
 /** Captures a page as a PNG, cached at `cache`; null when it can't. Only the desktop app can. */
 export type PageThumbnailer = (opts: {
@@ -166,8 +167,8 @@ const PAGE_REPORTER = `(() => {
   }
 })();`;
 
-/** Every page gets the reporter, and the comment bridge after it. */
-const REPORTER = `${PAGE_REPORTER}\n${COMMENT_BRIDGE}`;
+/** Every page gets the reporter, then what lets it start workers and take comments. */
+const REPORTER = `${PAGE_REPORTER}\n${WORKER_BRIDGE}\n${COMMENT_BRIDGE}`;
 
 // Pages may load what's in their own preview, and nothing from the network. When served over HTTP instead of the
 // custom scheme, `httpOrigin` restricts loads to `/_preview/` on the serving origin so a sandboxed page can't reach

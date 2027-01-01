@@ -8,7 +8,7 @@ import type {
 import {app, autoUpdater as nativeAutoUpdater, BrowserWindow} from 'electron';
 import type {AppUpdater, UpdateDownloadedEvent} from 'electron-updater';
 
-import {installAppImage} from './appimage-update';
+import {installAppImage, relaunchAppImage} from './appimage-update';
 import {getMainTelemetry} from './telemetry';
 
 type UpdateHandlers = Pick<
@@ -405,10 +405,7 @@ export class Updater {
         await installAppImage(
           process.env.APPIMAGE ?? '',
           appImageUpdate,
-          execPath => {
-            // The default executable lives on the old, temporary AppImage mount.
-            app.relaunch({execPath, args: []});
-          },
+          relaunchAppImage,
         );
       } catch (error) {
         this.appImageUpdate = undefined;

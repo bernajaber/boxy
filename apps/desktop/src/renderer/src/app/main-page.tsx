@@ -52,7 +52,11 @@ import {McpIconsContext} from '@/features/mcp';
 import {MemoryPage, type MemoryView, type useMemory} from '@/features/memory';
 import {modIcon, ModSlotRenderer, type ModsState} from '@/features/mods';
 import {ScratchpadPage, type ScratchpadState} from '@/features/scratchpad';
-import {SettingsPage, type SettingsTabId} from '@/features/settings';
+import {
+  SettingsPage,
+  type SettingsSearchState,
+  type SettingsTabId,
+} from '@/features/settings';
 import {canNewWorktree, requestNewWorktree} from '@/features/sidebar';
 import {NewArtifactPage, type OpenTabChoice} from '@/features/tabs';
 import {ImportedBanner} from '@/features/thread-bundle';
@@ -150,6 +154,7 @@ interface Props {
   settingsTab: SettingsTabId;
   settingsProvider: string | null;
   settingsSection: string | null;
+  settingsSearch?: SettingsSearchState;
   updatesSource?: UpdateInstallSource;
   onSettingsSectionScrolled(): void;
   onSettingsProvider(id: string | null): void;
@@ -373,6 +378,7 @@ export function MainPage(props: Props): ReactNode {
           onSave={save}
           mods={props.mods}
           onAskLoopMod={props.onAskLoopMod}
+          search={props.settingsSearch}
           onCredentials={{
             add: async input =>
               void setSettings(await host.addCredential(input)),
@@ -1069,7 +1075,9 @@ function Transcript({
                 );
 
                 if (!parent) return true;
-                if (bots?.bots.some(b => b.threadId === parent.id)) return true;
+                // A bot's thread opens with the bot's own message, which says who started it and opens its chat.
+                if (bots?.bots.some(b => b.threadId === parent.id))
+                  return false;
                 if (
                   !parent.privateTo &&
                   (parent.board || thread.board?.originThreadId)

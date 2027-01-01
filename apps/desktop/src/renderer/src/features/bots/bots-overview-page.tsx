@@ -15,7 +15,7 @@ import {
   Settings2Icon,
   XIcon,
 } from 'lucide-react';
-import {useMemo, useState} from 'react';
+import {useContext, useMemo, useState} from 'react';
 
 import {MoreIcon, PlusIcon} from '@/components/icons';
 import {Button} from '@/components/ui/button';
@@ -46,6 +46,8 @@ import {relativeTime} from '@/lib/relative-time';
 import {cn} from '@/lib/utils';
 
 import {BotFace} from './bot-face';
+import {botRowMood, showsStuck} from './bot-owner';
+import {BotWorkContext} from './bot-owner-context';
 import {moodOf} from './bot-palette';
 import {
   type BotWaitingSummary,
@@ -213,6 +215,7 @@ export function BotsOverviewPage({
   onDeleteBot: (bot: Bot) => void;
   onRunBotRoutine: (bot: Bot, routine: BotRoutine) => void;
 }) {
+  const work = useContext(BotWorkContext);
   const [tab, setTab] = useState<BotsOverviewTab>('all');
   const [query, setQuery] = useState('');
 
@@ -612,12 +615,23 @@ export function BotsOverviewPage({
               const thread = threadById.get(bot.threadId);
               const summary = waitingMap.get(bot.id);
               const waitText = summary ? waitingLabel(summary, false) : null;
-              const mark = waitText
-                ? {label: waitText, tone: 'text-attention-ink'}
-                : threadMarkLabel(thread);
+              const stuckTitles = work.get(bot.id)?.stuck ?? [];
+              const stuck = showsStuck(thread, stuckTitles);
+              let mark = threadMarkLabel(thread);
+              if (waitText)
+                mark = {label: waitText, tone: 'text-attention-ink'};
+              else if (stuck)
+                mark = {
+                  label:
+                    stuckTitles.length === 1
+                      ? `${stuckTitles[0]} is stuck`
+                      : `${stuckTitles.length} threads are stuck`,
+                  tone: 'text-danger',
+                };
 
               const needsYou = Boolean(
                 waitText ||
+                stuck ||
                 thread?.status === 'waiting' ||
                 thread?.failed ||
                 thread?.interrupted ||
@@ -665,7 +679,11 @@ export function BotsOverviewPage({
                               face={bot.face}
                               shape={bot.shape}
                               size={18}
-                              mood={waitText ? 'waiting' : moodOf(thread)}
+                              mood={botRowMood(moodOf(thread), {
+                                waiting: Boolean(waitText),
+                                stuck,
+                                busy: Boolean(work.get(bot.id)?.working.length),
+                              })}
                               seed={bot.id}
                             />
                             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -712,16 +730,19 @@ export function BotsOverviewPage({
                                   <TooltipTrigger
                                     render={
                                       <span
+                                        role="img"
                                         className="flex size-4 items-center justify-center"
                                         aria-label={mark.label}
                                       />
                                     }
                                   >
-                                    {waitText ? (
+                                    {waitText || stuck ? (
                                       <span
                                         className={cn(
                                           'shrink-0',
-                                          NEED_DOT.waiting,
+                                          waitText
+                                            ? NEED_DOT.waiting
+                                            : NEED_DOT.failed,
                                         )}
                                       />
                                     ) : (

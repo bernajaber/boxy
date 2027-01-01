@@ -22,6 +22,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import {CatalogAuth} from '@/features/mcp/catalog-auth';
+import {CommunitySectionHeader} from '@/features/mcp/community-section';
 import {N8nOnlyBadge, N8nOnlyNotice} from '@/features/mcp/n8n-only';
 import {saveSecrets} from '@/features/mcp/secrets';
 import {ServerTile} from '@/features/mcp/server-row';
@@ -706,19 +707,18 @@ export function ToolsStep({
         <div className="max-h-[380px] overflow-y-auto p-1.5">
           {curatedShown.map(renderEntry)}
           {registryShown.length > 0 && (
-            <>
-              <div
-                className={cn(
-                  'px-2.5 pb-1 text-[11px] font-medium text-muted-soft',
-                  curatedShown.length > 0
-                    ? 'mt-1.5 border-t border-hairline-soft pt-2.5'
-                    : 'pt-1.5',
-                )}
-              >
-                From the public MCP registry
+            <div
+              data-section="community-connections"
+              className={cn(
+                'flex flex-col gap-1.5 px-1',
+                curatedShown.length > 0 ? 'mt-3' : 'mt-1',
+              )}
+            >
+              <CommunitySectionHeader count={registryShown.length} compact />
+              <div className="rounded-lg border border-hairline-soft bg-surface-card/45 p-1">
+                {registryShown.map(renderEntry)}
               </div>
-              {registryShown.map(renderEntry)}
-            </>
+            </div>
           )}
           {searchingRegistry && (
             <div className="flex items-center justify-center gap-1.5 py-3 text-[12px] text-muted-soft">

@@ -39,6 +39,7 @@ import {
   TELEMETRY_DISABLED_ARG,
 } from '../shared/main-calls';
 import {AccountManager} from './account';
+import {relaunchAppImage} from './appimage-update';
 import {AppBrowser} from './browser';
 import {cliInstallHandlers} from './cli-install';
 import {DataInUseError, DevData, resolveDevDataDirs} from './dev-data';
@@ -133,8 +134,8 @@ if (
   app.exit(0);
 }
 
-// The dev build keeps its own user-wide folder (`~/.n8n-werk-dev`: mcp.json, the sign-in file, themes), so adding or
-// changing MCP servers in dev never touches the stable app's `~/.n8n-werk/mcp.json`. It starts with no servers; the
+// The dev build keeps its own user-wide folder (`~/.boxy-dev`: mcp.json, auth, themes), so adding or
+// changing MCP servers in dev never touches the stable app's `~/.boxy/mcp.json`. It starts with no servers; the
 // first launch copies only the themes. An explicit N8N_WERK_HOME / N8N_LOOP_HOME (tests, werkctl) wins.
 if (
   DevData.enabled &&
@@ -507,11 +508,11 @@ async function shutdown(): Promise<void> {
   await shutdownMainTelemetry();
 }
 
-/** Restarts the app; an AppImage has to be started from its own file, not the mount it's running from. */
+/** Restarts the app once it quits; an AppImage has to be started outside Electron's relauncher. */
 function relaunch(): void {
-  app.relaunch(
-    process.env.APPIMAGE ? {execPath: process.env.APPIMAGE} : undefined,
-  );
+  if (process.env.APPIMAGE)
+    relaunchAppImage(process.env.APPIMAGE, process.argv.slice(1));
+  else app.relaunch();
 }
 
 /** Quits, and has the next launch delete everything: files in use now (the database, Chromium's) are closed then. */

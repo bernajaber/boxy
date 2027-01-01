@@ -25,6 +25,7 @@ import {
 } from '../.agents/skills/verify-werk/lib/cdp.mjs';
 import {call, seedFake} from '../.agents/skills/verify-werk/lib/seed.mjs';
 import {freePort} from '../.agents/skills/verify-werk/lib/state.mjs';
+import {checkSignatures, codeFiles} from './win-signatures.mjs';
 
 assert.equal(process.platform, 'win32');
 assert.equal(process.argv.length, 3);
@@ -65,6 +66,12 @@ execFileSync(
 
 const exe = join(installDir, 'Boxy.exe');
 assert.ok(existsSync(exe), `Expected installed executable at ${exe}`);
+const uninstaller = join(installDir, 'Uninstall Boxy.exe');
+
+checkSignatures([installer, ...codeFiles(installDir)], {
+  signed: process.env.WERK_SIGNED === '1',
+  ours: [installer, exe, uninstaller],
+});
 
 async function launch(restart) {
   const debug = await freePort(9370);
@@ -264,15 +271,27 @@ async function launch(restart) {
 try {
   await launch(false);
   await launch(true);
+  assert.ok(existsSync(uninstaller), `Expected uninstaller at ${uninstaller}`);
+  execFileSync(uninstaller, ['/S'], {stdio: 'inherit'});
+
+  // NSIS copies itself to %TEMP% and exits before the detached helper deletes files (NSIS Appendix D.1).
+  const deadline = Date.now() + 30_000;
+
+  while (
+    (existsSync(exe) || existsSync(uninstaller)) &&
+    Date.now() < deadline
+  ) {
+    await delay(250);
+  }
+
+  assert.equal(existsSync(exe), false, `Expected uninstaller to remove ${exe}`);
+  assert.equal(
+    existsSync(uninstaller),
+    false,
+    `Expected uninstaller to remove ${uninstaller}`,
+  );
 } finally {
   fake.close();
-  const uninstaller = join(installDir, 'Uninstall Boxy.exe');
-
-  if (existsSync(uninstaller)) {
-    try {
-      execFileSync(uninstaller, ['/S'], {stdio: 'ignore'});
-    } catch {}
-  }
 
   try {
     rmSync(root, {

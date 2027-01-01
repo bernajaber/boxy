@@ -22,6 +22,7 @@ import {ipcErrorMessage} from '@/lib/ipc-error';
 import {cn} from '@/lib/utils';
 
 import {CatalogAuth} from './catalog-auth';
+import {COMMUNITY_TRUST_NOTE, CommunityBadge} from './community-section';
 import {FollowCard} from './follow-card';
 import {N8nOnlyBadge, N8nOnlyNotice} from './n8n-only';
 import {OpenMcpSettingsContext} from './open-mcp-settings';
@@ -382,6 +383,7 @@ function PendingSave({
           {existing ? 'Update' : 'Add'} {info?.name ?? draft.name}
         </span>
         <McpBadge />
+        {info?.source === 'registry' && <CommunityBadge />}
         {isN8nOnlyClient(client) && <N8nOnlyBadge client={client} />}
         <Button
           size="sm"
@@ -416,10 +418,7 @@ function PendingSave({
         </div>
 
         {info?.source === 'registry' && (
-          <p className="type-caption text-muted-ink">
-            From the public MCP registry; Boxy hasn't checked it. Add it only if
-            you trust who published it.
-          </p>
+          <p className="type-caption text-muted-ink">{COMMUNITY_TRUST_NOTE}</p>
         )}
         {draft.config.command && (
           <p className="type-caption text-muted-ink">

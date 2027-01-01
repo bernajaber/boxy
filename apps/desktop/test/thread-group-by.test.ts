@@ -6,6 +6,7 @@ import {
   effectiveThreadGroupBy,
   getThreadGroupBy,
   setThreadGroupBy,
+  telemetryThreadGroupBy,
 } from '../src/renderer/src/lib/thread-group-by';
 import {loadViewState} from '../src/renderer/src/lib/view-state';
 
@@ -62,6 +63,16 @@ describe('effectiveThreadGroupBy', () => {
       effectiveThreadGroupBy('status', {isGit: false, issuesConnected: false}),
       'place',
     );
+  });
+});
+
+describe('telemetryThreadGroupBy', () => {
+  it('maps effective grouping modes to readable telemetry labels', () => {
+    assert.equal(telemetryThreadGroupBy('place', true), 'worktree');
+    assert.equal(telemetryThreadGroupBy('place', false), 'threads');
+    assert.equal(telemetryThreadGroupBy('status', true), 'issue_status');
+    assert.equal(telemetryThreadGroupBy('status', false), 'issue_status');
+    assert.equal(telemetryThreadGroupBy('pr', true), 'pr_status');
   });
 });
 

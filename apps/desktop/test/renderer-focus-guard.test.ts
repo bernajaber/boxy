@@ -5,6 +5,7 @@ import {
   COMPOSER_INPUT,
   dismissFocusedPopup,
   focusArrived,
+  focusChatComposer,
   focusPaneElement,
   hasFocusProtectedOverlay,
   hasOpenModal,
@@ -301,5 +302,30 @@ test('focusPaneElement and hasFocusProtectedOverlay protect focused search input
     assert.equal(isFocusInOpenPopup(), false);
     focusPaneElement(pane as unknown as HTMLElement);
     assert.equal(pane.focusedCount, 3);
+  });
+});
+
+test('focusChatComposer focuses the visible chat composer and skips inert panes or open modals', () => {
+  withFakeDom(root => {
+    const chatPane = root.append(new FakeElement('DIV'));
+    chatPane.setAttribute('data-pane-content', 'chat');
+    const composer = chatPane.append(new FakeElement('DIV'));
+    composer.setAttribute('data-composer-input', '');
+
+    assert.equal(focusChatComposer(), true);
+    assert.equal(composer.focusedCount, 1);
+    assert.equal(document.activeElement, composer);
+
+    // Covered chat pane (marked inert) must not steal focus.
+    chatPane.setAttribute('inert', '');
+    assert.equal(focusChatComposer(), false);
+    assert.equal(composer.focusedCount, 1);
+
+    // Uncovered again, but a modal dialog is open.
+    chatPane.attrs.delete('inert');
+    const dialog = root.append(new FakeElement('DIV'));
+    dialog.setAttribute('data-slot', 'dialog-content');
+    assert.equal(focusChatComposer(), false);
+    assert.equal(composer.focusedCount, 1);
   });
 });

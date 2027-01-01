@@ -120,19 +120,50 @@ test('curated search ranks names over tags over descriptions, and needs every wo
   assert.equal(searchCurated('jira')[0]?.id, 'atlassian');
   assert.deepEqual(
     searchCurated('postgres').map(e => e.id),
-    ['supabase', 'neon'],
+    ['supabase', 'neon', 'prisma', 'planetscale', 'render'],
   );
 
   assert.deepEqual(
     searchCurated('browser')
       .map(e => e.id)
       .sort(),
-    ['chrome-devtools', 'playwright'],
+    ['browserbase', 'chrome-devtools', 'playwright'],
   );
 
   assert.deepEqual(searchCurated('browser chrome')[0]?.id, 'chrome-devtools');
   assert.deepEqual(searchCurated('no such thing'), []);
   assert.equal(searchCurated('').length, CURATED.length);
+});
+
+test('URL host placeholders trim trailing slashes when expanded', () => {
+  const entry = CURATED.find(e => e.id === 'langfuse');
+  assert.ok(entry);
+  const {config} = expandConfig(entry.config, name =>
+    name === 'LANGFUSE_HOST' ? ' https://us.cloud.langfuse.com/ ' : 'sk-lf-123',
+  );
+
+  assert.equal(config.url, 'https://us.cloud.langfuse.com/api/public/mcp');
+  assert.equal(config.headers?.Authorization, 'Bearer sk-lf-123');
+});
+
+test('Browserbase API key is URL-encoded while custom query placeholders stay raw', () => {
+  const entry = CURATED.find(e => e.id === 'browserbase');
+  assert.ok(entry);
+  const {config} = expandConfig(entry.config, () => 'bb_live_a+b&c=1');
+  assert.equal(
+    config.url,
+    'https://mcp.browserbase.com/mcp?browserbaseApiKey=bb_live_a%2Bb%26c%3D1',
+  );
+
+  const custom = expandConfig(
+    {url: 'https://example.com/mcp?${SIGNED_QUERY}'},
+    () => 'token=abc&signature=xyz',
+  );
+
+  assert.equal(
+    custom.config.url,
+    'https://example.com/mcp?token=abc&signature=xyz',
+  );
 });
 
 const item = (server: object, status = 'active') => ({

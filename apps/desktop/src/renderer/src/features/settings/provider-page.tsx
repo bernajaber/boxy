@@ -19,6 +19,11 @@ import {
   useState,
 } from 'react';
 
+import {
+  refreshClaudeCliStatus,
+  runClaudeCliUpdate,
+  useClaudeCliUpdateState,
+} from '@/app/claude-cli-update-store';
 import {PencilIcon, PlusIcon, XIcon} from '@/components/icons';
 import {ModelCapabilityBadges} from '@/components/model-capability-badges';
 import {
@@ -40,6 +45,7 @@ import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
 import {host, local, subscriptionSignIn} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {capitalize, formatTokens, matchesModelSearch} from '@/lib/model-format';
+import {dismissNotice} from '@/lib/notify';
 
 import {AddModelDialog} from './add-model-dialog';
 import {ChatGptManualReconnectPanel} from './chatgpt-manual-sign-in';
@@ -53,6 +59,12 @@ import {
   subscriptionProviderFor,
 } from './credential-state';
 import {CredentialStatusDot} from './credential-status';
+import {CustomHeadersRow, HeaderRowsEditor} from './custom-headers-editor';
+import {
+  type HeaderRow,
+  initialHeaderRows,
+  parseHeaderRows,
+} from './custom-headers-state';
 import {EditModelDialog} from './edit-model-dialog';
 import {ModelControls} from './model-controls';
 import type {CredentialActions, ModelActions, Run} from './models-tab';
@@ -123,9 +135,16 @@ export function ProviderPage({
 
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const {status: cliStatus, updating: updatingCli} = useClaudeCliUpdateState();
+  const [cliUpdateError, setCliUpdateError] = useState<string | null>(null);
+  const isLocalClaudeSubscription =
+    c.authKind === 'claude-subscription' && canSignInHere;
+
   const [query, setQuery] = useState('');
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<ModelSummary | null>(null);
+  const [headerRevision, setHeaderRevision] = useState(0);
+  const headersKey = JSON.stringify(c.headerNames ?? null);
 
   useEffect(() => {
     let cancelled = false;
@@ -179,10 +198,40 @@ export function ProviderPage({
     c.providerId,
     c.baseURL,
     c.hasKey,
+    headersKey,
+    headerRevision,
     isBifrost,
     canDiscoverSubscription,
     canDiscoverOpenAICompatible,
   ]);
+
+  useEffect(() => {
+    if (!isLocalClaudeSubscription) return;
+    void refreshClaudeCliStatus();
+  }, [c.id, isLocalClaudeSubscription]);
+
+  const updateCli = () => {
+    if (updatingCli) return;
+    setCliUpdateError(null);
+
+    void (async () => {
+      try {
+        const next = await runClaudeCliUpdate(c.id);
+
+        if (!next.updateAvailable && next.installedVersion) {
+          dismissNotice('claude-cli-update');
+        }
+
+        if (canDiscoverSubscription) {
+          setDiscoveryError(null);
+          const models = await host.discoverCredentialModels(c.id);
+          setCatalog(models);
+        }
+      } catch (err) {
+        setCliUpdateError(ipcErrorMessage(err));
+      }
+    })();
+  };
 
   const refresh = () => {
     if (refreshing || discovering) return;
@@ -394,6 +443,36 @@ export function ProviderPage({
                   </Button>
                 ) : null}
               </SettingsRow>
+              {isLocalClaudeSubscription && cliStatus?.installedVersion && (
+                <SettingsRow
+                  title="Claude CLI"
+                  description={
+                    cliUpdateError ? (
+                      <span className="text-destructive">{cliUpdateError}</span>
+                    ) : cliStatus.updateAvailable && cliStatus.latestVersion ? (
+                      `v${cliStatus.installedVersion} · Update to v${cliStatus.latestVersion} for the latest models`
+                    ) : cliStatus.latestVersion ? (
+                      `v${cliStatus.installedVersion} · Up to date`
+                    ) : (
+                      `v${cliStatus.installedVersion}`
+                    )
+                  }
+                >
+                  {cliStatus.updateAvailable && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={updatingCli}
+                      onClick={updateCli}
+                    >
+                      {updatingCli && (
+                        <Loader2Icon className="size-3.5 animate-spin" />
+                      )}
+                      {updatingCli ? 'Updating…' : 'Update'}
+                    </Button>
+                  )}
+                </SettingsRow>
+              )}
               {signIn === 'callback-url' && manualReconnecting && (
                 <ChatGptManualReconnectPanel
                   credentialId={c.id}
@@ -524,14 +603,29 @@ export function ProviderPage({
             </SettingsRow>
           )}
           {(c.adapter === 'openai-compatible' || c.baseURL) && (
-            <EditableRow
+            <EndpointUrlRow
               title={isBifrost ? 'Gateway URL' : 'Base URL'}
               description={c.baseURL ?? 'The provider’s default endpoint.'}
-              action="Edit"
               initial={c.baseURL ?? ''}
-              onSave={baseURL =>
-                run(() => onCredentials.update(c.id, {baseURL}))
-              }
+              headerNames={c.headerNames}
+              onSave={async (baseURL, headers) => {
+                await onCredentials.update(c.id, {
+                  baseURL,
+                  ...(headers !== undefined ? {headers} : {}),
+                });
+
+                if (headers !== undefined) setHeaderRevision(r => r + 1);
+              }}
+            />
+          )}
+          {!isSubscriptionCredential(c) && (
+            <CustomHeadersRow
+              headerNames={c.headerNames}
+              loadHeaders={() => host.getCredentialHeaders(c.id)}
+              onSave={async headers => {
+                await onCredentials.update(c.id, {headers});
+                setHeaderRevision(r => r + 1);
+              }}
             />
           )}
           {/* A name only matters to tell several keys for one provider apart, or to label a custom endpoint. */}
@@ -853,6 +947,182 @@ export function ProviderPage({
 }
 
 /** A setting with an inline field that opens when you click its button. */
+function EndpointUrlRow({
+  title,
+  description,
+  initial,
+  headerNames,
+  onSave,
+}: {
+  title: string;
+  description: string;
+  initial: string;
+  headerNames?: readonly string[];
+  onSave: (baseURL: string, headers?: Record<string, string>) => Promise<void>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(initial);
+  const [rows, setRows] = useState<HeaderRow[]>(() => initialHeaderRows());
+  const [clearHeaders, setClearHeaders] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const hasSavedHeaders = (headerNames?.length ?? 0) > 0;
+
+  if (!hasSavedHeaders) {
+    return (
+      <EditableRow
+        title={title}
+        description={description}
+        action="Edit"
+        initial={initial}
+        onSave={next => onSave(next)}
+      />
+    );
+  }
+
+  const startEditing = () => {
+    setError(null);
+    setValue(initial);
+    // Never prefill old header values on an endpoint edit; require re-entry or an explicit clear.
+    setRows(initialHeaderRows());
+    setClearHeaders(false);
+    setEditing(true);
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const nextUrl = value.trim();
+    if (!nextUrl) return;
+
+    let headers: Record<string, string> | undefined;
+
+    if (clearHeaders) {
+      headers = {};
+    } else {
+      const parsed = parseHeaderRows(rows);
+
+      if (!parsed.ok) {
+        setError(parsed.error);
+
+        return;
+      }
+
+      if (Object.keys(parsed.headers).length > 0) headers = parsed.headers;
+    }
+
+    setError(null);
+    setSaving(true);
+
+    try {
+      await onSave(nextUrl, headers);
+      setEditing(false);
+    } catch (err) {
+      setError(ipcErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!editing) {
+    return (
+      <SettingsRow
+        title={title}
+        description={
+          <>
+            {description}
+            {error && (
+              <span role="alert" className="mt-1 block text-danger">
+                {error}
+              </span>
+            )}
+          </>
+        }
+      >
+        <Button size="sm" variant="outline" onClick={startEditing}>
+          Edit
+        </Button>
+      </SettingsRow>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-3 py-4 [&+&]:border-t [&+&]:border-hairline-soft">
+      <div className="flex flex-col gap-0.5">
+        <div className="type-small font-medium text-ink">{title}</div>
+        <div className="type-small text-pretty text-muted-ink">
+          Changing the endpoint URL requires confirming or clearing saved custom
+          headers so they are never sent to the wrong host.
+        </div>
+      </div>
+      <form className="grid gap-3" onSubmit={submit}>
+        <Input
+          autoFocus
+          type="text"
+          value={value}
+          onChange={e => setValue(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === 'Escape') {
+              e.stopPropagation();
+              setEditing(false);
+            }
+          }}
+          aria-label={title}
+          autoComplete="off"
+          spellCheck={false}
+          disabled={saving}
+          className="h-8 w-full max-w-md"
+        />
+        <label className="flex items-center gap-2 type-caption text-ink">
+          <input
+            type="checkbox"
+            checked={clearHeaders}
+            onChange={e => {
+              setClearHeaders(e.target.checked);
+              if (error) setError(null);
+            }}
+            disabled={saving}
+          />
+          <span>
+            Clear saved custom headers ({(headerNames ?? []).join(', ')})
+          </span>
+        </label>
+        {!clearHeaders && (
+          <HeaderRowsEditor
+            rows={rows}
+            onChange={next => {
+              setRows(next);
+              if (error) setError(null);
+            }}
+            disabled={saving}
+          />
+        )}
+        {error && (
+          <p role="alert" className="type-caption text-danger">
+            {error}
+          </p>
+        )}
+        <div className="flex items-center justify-end gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={saving}
+            onClick={() => {
+              setError(null);
+              setEditing(false);
+            }}
+          >
+            Cancel
+          </Button>
+          <Button type="submit" size="sm" disabled={!value.trim() || saving}>
+            {saving ? 'Saving…' : 'Save'}
+          </Button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 function EditableRow({
   title,
   description,
@@ -870,14 +1140,24 @@ function EditableRow({
 }) {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(initial);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const submit = (e: FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!value.trim()) return;
-    void onSave(value.trim()).then(() => {
+    setError(null);
+    setSaving(true);
+
+    try {
+      await onSave(value.trim());
       setEditing(false);
       if (secret) setValue('');
-    });
+    } catch (err) {
+      setError(ipcErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
   };
 
   if (!editing) {
@@ -888,6 +1168,7 @@ function EditableRow({
           variant="outline"
           onClick={() => {
             setValue(initial);
+            setError(null);
             setEditing(true);
           }}
         >
@@ -900,12 +1181,21 @@ function EditableRow({
   return (
     <SettingsRow
       title={title}
-      description={description}
+      description={
+        <>
+          {description}
+          {error && (
+            <span role="alert" className="mt-1 block text-danger">
+              {error}
+            </span>
+          )}
+        </>
+      }
       controlClassName="max-md:w-full"
     >
       <form
         className="flex max-w-full flex-wrap items-center gap-2 max-md:w-full"
-        onSubmit={submit}
+        onSubmit={e => void submit(e)}
       >
         <Input
           autoFocus
@@ -927,12 +1217,13 @@ function EditableRow({
           type="button"
           size="sm"
           variant="ghost"
+          disabled={saving}
           onClick={() => setEditing(false)}
         >
           Cancel
         </Button>
-        <Button type="submit" size="sm" disabled={!value.trim()}>
-          Save
+        <Button type="submit" size="sm" disabled={!value.trim() || saving}>
+          {saving ? 'Saving…' : 'Save'}
         </Button>
       </form>
     </SettingsRow>

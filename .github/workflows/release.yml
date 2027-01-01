@@ -201,6 +201,8 @@ jobs:
       (needs.plan.outputs.operation == 'build' || needs.plan.outputs.operation == 'rehearse')
     runs-on: windows-2025
     timeout-minutes: 60
+    permissions:
+      contents: read
     steps:
       - *checkout
       - uses: ./.github/actions/setup
@@ -211,6 +213,7 @@ jobs:
         with:
           retention-days: 7
           run-tests: 'false'
+          sign: 'false'
 
   cli:
     needs: plan

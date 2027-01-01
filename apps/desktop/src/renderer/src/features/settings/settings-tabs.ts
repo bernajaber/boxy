@@ -13,11 +13,21 @@ import {
 } from 'lucide-react';
 
 import {ShieldIcon, SparkIcon} from '@/components/icons';
-import {type FeatureFlagId, useFeatureFlags} from '@/features/feature-flags';
+import {useFeatureFlags} from '@/features/feature-flags';
 import {useAccountStatus} from '@/lib/account';
 import {local} from '@/lib/host';
 
-import {shownTabs} from './shown-tabs';
+import {SETTINGS_TAB_RULES, shownSettingsTabs} from './shown-tabs';
+
+const ruleFor = (id: string) => {
+  const rule = SETTINGS_TAB_RULES.find(r => r.id === id);
+  if (!rule) throw new Error(`Missing Settings tab rule for ${id}`);
+
+  return {
+    ...(rule.localOnly ? {localOnly: rule.localOnly} : {}),
+    ...(rule.flag ? {flag: rule.flag} : {}),
+  };
+};
 
 /**
  * Each tab of Settings; `keywords` are the words someone might type in the palette (Cmd+K) to find it. A tab with a
@@ -99,7 +109,7 @@ export const SETTINGS_TABS = [
       'Extend Boxy with custom panels, rail apps, artefact tabs, MCP integrations, and agent tools.',
     keywords:
       'mods plugins extensions add-ons hooks panels rail artefact tabs mcp tools werkmod import export telegram notifications custom',
-    flag: 'mods' satisfies FeatureFlagId,
+    ...ruleFor('mods'),
   },
   {
     id: 'cloud',
@@ -109,7 +119,7 @@ export const SETTINGS_TABS = [
       'Sign in for cloud sandboxes and sync, or keep everything running locally.',
     keywords:
       'account sign in google cloud sandbox remote api key git token sync',
-    flag: 'cloud' satisfies FeatureFlagId,
+    ...ruleFor('cloud'),
   },
   {
     id: 'updates',
@@ -117,7 +127,7 @@ export const SETTINGS_TABS = [
     icon: DownloadIcon,
     blurb: 'New versions download in the background and install on restart.',
     keywords: 'version upgrade release install restart',
-    localOnly: true,
+    ...ruleFor('updates'),
   },
   {
     id: 'flags',
@@ -133,7 +143,7 @@ export const SETTINGS_TABS = [
     blurb: 'Import from other tools, or reset Boxy on this computer.',
     keywords:
       'import migrate bring over claude code codex cursor orca t3 code t3code factory reset clear delete erase wipe all data start over onboarding setup',
-    localOnly: true,
+    ...ruleFor('advanced'),
   },
 ] as const;
 
@@ -148,9 +158,8 @@ export function useSettingsTabs(): (typeof SETTINGS_TABS)[number][] {
   const account = useAccountStatus();
   const signedIn = Boolean(account?.signedIn);
 
-  return shownTabs(
-    SETTINGS_TABS,
-    id => flags.enabled(id) || (id === 'cloud' && signedIn),
-    Boolean(local()),
-  );
+  return shownSettingsTabs(SETTINGS_TABS, id => flags.enabled(id), {
+    isLocal: Boolean(local()),
+    signedIn,
+  });
 }

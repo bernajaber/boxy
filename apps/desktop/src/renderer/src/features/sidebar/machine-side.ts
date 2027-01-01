@@ -51,7 +51,7 @@ function subscribeTo(workspaceId: string) {
 }
 
 /** The side remembered for the project. Whether Cloud is shown at all is the `cloud` feature flag's call, not this. */
-function getSide(workspaceId: string): Placement {
+export function getMachineSide(workspaceId: string): Placement {
   let side = sides.get(workspaceId);
 
   if (!side) {
@@ -63,7 +63,7 @@ function getSide(workspaceId: string): Placement {
 }
 
 function setSide(workspaceId: string, side: Placement) {
-  if (getSide(workspaceId) === side) return;
+  if (getMachineSide(workspaceId) === side) return;
   sides.set(workspaceId, side);
   viewState.set(KEY, {...stored(), [workspaceId]: side});
   emit(workspaceId);
@@ -87,7 +87,7 @@ export function useMachineSide(
   workspaceId: string,
 ): readonly [Placement, (side: Placement) => void] {
   const side = useSyncExternalStore(subscribeTo(workspaceId), () =>
-    getSide(workspaceId),
+    getMachineSide(workspaceId),
   );
 
   const set = useCallback(
@@ -98,9 +98,12 @@ export function useMachineSide(
   return [side, set] as const;
 }
 
+export function getSwitchable(workspaceId: string): boolean {
+  return switchable.get(workspaceId) ?? false;
+}
+
 export function useSwitchable(workspaceId: string): boolean {
-  return useSyncExternalStore(
-    subscribeTo(workspaceId),
-    () => switchable.get(workspaceId) ?? false,
+  return useSyncExternalStore(subscribeTo(workspaceId), () =>
+    getSwitchable(workspaceId),
   );
 }

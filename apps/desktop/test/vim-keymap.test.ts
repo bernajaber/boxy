@@ -706,7 +706,7 @@ test("the app's own Ctrl chords are never taken: off a Mac, Ctrl+F finds and Ctr
   for (const mac of [true, false]) {
     const env = {mac, local: true};
     assert.equal(isAppChord(ctrl('f'), env), !mac, `C-f, mac ${mac}`);
-    // The default pane keys are free on a Mac; elsewhere Ctrl+K and Ctrl+L are the app's, and win.
+    // The default pane keys are free on a Mac; elsewhere Ctrl+K is the app's, and wins.
     assert.equal(isAppChord(ctrl('h'), env), false, `C-h, mac ${mac}`);
     assert.equal(isAppChord(ctrl('j'), env), false, `C-j, mac ${mac}`);
     assert.equal(isAppChord(ctrl('k'), env), !mac, `C-k, mac ${mac}`);

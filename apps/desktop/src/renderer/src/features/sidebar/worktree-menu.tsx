@@ -19,13 +19,10 @@ import {
   GlobeIcon,
   KeyRoundIcon,
   LaptopIcon,
-  Link2OffIcon,
-  LinkIcon,
 } from 'lucide-react';
 import {Fragment, type ReactNode} from 'react';
 
 import {ComposeIcon, PencilIcon, PlusIcon, TrashIcon} from '@/components/icons';
-import {SourceIcon} from '@/components/source-icons';
 import {
   DropdownMenuItem,
   DropdownMenuSeparator,
@@ -34,6 +31,7 @@ import {
   DropdownMenuSubContent,
 } from '@/components/ui/dropdown-menu';
 import {menuMetaClass} from '@/components/ui/menu-styles';
+import {TaskSubmenu} from '@/features/issues/task-submenu';
 import {defaultGroup, assignWorktree} from '@/features/workspace-groups/state';
 import {host, local as localApi} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
@@ -265,85 +263,13 @@ export function worktreeMenu({
           Copy branch name
         </DropdownMenuItem>
       )}
-      {onLinkIssue && (
-        <DropdownMenuItem onClick={onLinkIssue}>
-          <LinkIcon size={13} />
-          Link task…
-        </DropdownMenuItem>
-      )}
-      {(() => {
-        const total = (issueId ? 1 : 0) + taskLinks.length;
-
-        if (total === 1 && issueId && onUnlinkIssue) {
-          return (
-            <DropdownMenuItem variant="destructive" onClick={onUnlinkIssue}>
-              <Link2OffIcon size={13} />
-              Unlink {issueId}
-            </DropdownMenuItem>
-          );
-        }
-
-        if (total === 1 && !issueId && taskLinks[0] && onUnlinkTask) {
-          const only = taskLinks[0];
-
-          return (
-            <DropdownMenuItem
-              variant="destructive"
-              onClick={() => onUnlinkTask(only)}
-            >
-              <Link2OffIcon size={13} />
-              <span className="max-w-44 truncate">
-                Unlink {only.key ?? only.id}
-              </span>
-            </DropdownMenuItem>
-          );
-        }
-
-        if (total > 1 && (onUnlinkIssue || onUnlinkTask)) {
-          return (
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger>
-                <Link2OffIcon size={13} />
-                Unlink task
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="min-w-44">
-                {issueId && onUnlinkIssue && (
-                  <DropdownMenuItem
-                    variant="destructive"
-                    onClick={onUnlinkIssue}
-                  >
-                    <SourceIcon
-                      source="linear"
-                      size={12}
-                      className="shrink-0"
-                    />
-                    <span className="font-mono text-[11px]">{issueId}</span>
-                  </DropdownMenuItem>
-                )}
-                {onUnlinkTask &&
-                  taskLinks.map(link => (
-                    <DropdownMenuItem
-                      key={`${link.source}:${link.id}`}
-                      variant="destructive"
-                      onClick={() => onUnlinkTask(link)}
-                    >
-                      <SourceIcon
-                        source={link.source}
-                        size={12}
-                        className="shrink-0"
-                      />
-                      <span className="max-w-40 truncate font-mono text-[11px]">
-                        {link.key ?? link.id}
-                      </span>
-                    </DropdownMenuItem>
-                  ))}
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-          );
-        }
-
-        return null;
-      })()}
+      <TaskSubmenu
+        onLink={onLinkIssue}
+        issueId={issueId}
+        onUnlinkIssue={onUnlinkIssue}
+        taskLinks={taskLinks}
+        onUnlinkTask={onUnlinkTask}
+      />
     </>,
     actionItems(actions),
     placement === 'local' && reveal(project.id, worktree.id),

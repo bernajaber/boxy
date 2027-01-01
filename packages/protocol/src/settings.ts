@@ -60,6 +60,17 @@ export type AdapterId = z.infer<typeof AdapterId>;
 const Id = z.string().min(1).max(200);
 const text = (max: number) => z.string().max(max);
 
+export const MAX_CUSTOM_HEADERS = 32;
+
+/** Custom HTTP headers sent with requests to a provider or gateway. */
+export const CustomHeaders = z
+  .record(z.string().min(1).max(200), z.string().max(4096))
+  .refine(
+    headers => Object.keys(headers).length <= MAX_CUSTOM_HEADERS,
+    `At most ${MAX_CUSTOM_HEADERS} custom headers are allowed.`,
+  );
+export type CustomHeaders = z.infer<typeof CustomHeaders>;
+
 /** How a model exposes reasoning, reduced to ordered levels (lowest first). */
 export const ModelReasoning = z.object({
   via: z.enum(['effort', 'budget', 'toggle']),
@@ -170,6 +181,8 @@ export const CredentialSummary = z.object({
   /** Vertex AI with Application Default Credentials: the GCP project and location. */
   project: z.string().optional(),
   location: z.string().optional(),
+  /** Names of custom HTTP headers sent with requests for this credential. Values stay encrypted on disk and are fetched only when editing. */
+  headerNames: z.array(z.string()).optional(),
   /** How this credential authenticates: API key, Vertex ADC, or a Claude/ChatGPT subscription. */
   authKind: CredentialAuthKind.optional(),
   /** Connected account email for subscription credentials, when available. */
@@ -404,6 +417,8 @@ export const CredentialInput = z.strictObject({
   location: text(100).optional(),
   /** Required to save (except Vertex AI with ADC); absent in a proposal whose client asks the user for it. */
   apiKey: apiKey.optional(),
+  /** Custom HTTP headers sent with every request for this credential. */
+  headers: CustomHeaders.optional(),
 });
 export type CredentialInput = z.infer<typeof CredentialInput>;
 
@@ -414,6 +429,8 @@ export const CredentialUpdate = z.strictObject({
   location: text(100).optional(),
   /** A non-empty string replaces the key; empty string clears it (e.g. switching Vertex AI to ADC). */
   apiKey: apiKey.optional(),
+  /** Replaces the credential's custom HTTP headers; pass `{}` to clear them. */
+  headers: CustomHeaders.optional(),
 });
 export type CredentialUpdate = z.infer<typeof CredentialUpdate>;
 
@@ -551,9 +568,16 @@ export type SettingsRequest = z.infer<typeof SettingsRequest>;
 /** Whether a request carries an API key, which only a client may send, straight to the host. */
 export function carriesApiKey(req: SettingsRequest): boolean {
   if (req.type === 'settings.addCredential')
-    return Boolean(req.credential.apiKey);
+    return Boolean(
+      req.credential.apiKey ||
+      (req.credential.headers &&
+        Object.keys(req.credential.headers).length > 0),
+    );
   if (req.type === 'settings.updateCredential')
-    return Boolean(req.update.apiKey);
+    return Boolean(
+      req.update.apiKey ||
+      (req.update.headers && Object.keys(req.update.headers).length > 0),
+    );
 
   return false;
 }

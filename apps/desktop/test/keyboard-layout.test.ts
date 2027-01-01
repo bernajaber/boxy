@@ -157,6 +157,16 @@ test('a shortcut matched by the letter typed lights the key printed with that le
   assert.equal(entry('palette', DVORAK).mac?.keyIds[0], 'v');
   assert.deepEqual(lit('composer-undo', QWERTZ), ['⌘', 'Z']);
   assert.equal(entry('composer-undo', QWERTZ).mac?.keyIds[0], 'y');
+  // Switch thread, split panes, and save follow the letter typed on non-QWERTY layouts.
+  assert.deepEqual(lit('switch-thread', DVORAK), ['⌘', 'E']);
+  assert.equal(entry('switch-thread', DVORAK).mac?.keyIds[0], 'd');
+  assert.deepEqual(formatShortcutKeys(entry('switch-thread', DVORAK), true), [
+    '⌘',
+    'E',
+  ]);
+
+  assert.deepEqual(lit('split-right', DVORAK), ['⌘', 'D']);
+  assert.deepEqual(lit('save-file', DVORAK), ['⌘', 'S']);
   // Punctuation too: Cmd+, is where AZERTY has M on US keyboards.
   assert.deepEqual(lit('settings', AZERTY), ['⌘', ',']);
   assert.deepEqual(formatShortcutKeys(entry('close-tab', AZERTY), true), [
@@ -166,14 +176,15 @@ test('a shortcut matched by the letter typed lights the key printed with that le
 });
 
 test('a shortcut matched by position lights that key and shows what it prints', () => {
-  // Cmd+E fires on the key where US keyboards have E: on Dvorak that key types '.'.
-  assert.deepEqual(lit('switch-thread', DVORAK), ['⌘', '.']);
-  assert.deepEqual(formatShortcutKeys(entry('switch-thread', DVORAK), true), [
+  // Cmd+Option+B fires on the key where US keyboards have B: on Dvorak that key types 'x'.
+  assert.deepEqual(lit('toggle-panel', DVORAK), ['⌘', '⌥', 'X']);
+  assert.deepEqual(formatShortcutKeys(entry('toggle-panel', DVORAK), true), [
+    '⌥',
     '⌘',
-    '.',
+    'X',
   ]);
 
-  assert.deepEqual(lit('switch-thread', AZERTY), ['⌘', 'E']);
+  assert.deepEqual(lit('toggle-panel', AZERTY), ['⌘', '⌥', 'B']);
   // The web's Alt+W is by position: Alt+Z on AZERTY.
   assert.deepEqual(lit('close-tab', AZERTY, false), ['⌥', 'Z']);
   assert.deepEqual(lit('toggle-terminal', AZERTY), ['⌃', '@']);

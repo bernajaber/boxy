@@ -35,6 +35,10 @@ test('a browser page passes Cmd+F, Cmd+G, Cmd+Shift+G and Esc to find', () => {
 
   assert.equal(findKey(input('Escape'), 'darwin'), 'close');
   assert.equal(findKey(input('f', {control: true}), 'linux'), 'open');
+  assert.equal(findKey(input('F3'), 'win32'), 'next');
+  assert.equal(findKey(input('F3', {shift: true}), 'linux'), 'previous');
+  assert.equal(findKey(input('F3'), 'darwin'), null);
+  assert.equal(findKey(input('F3', {shift: true}), 'darwin'), null);
 });
 
 test('a browser page keeps every other key', () => {
@@ -119,6 +123,10 @@ test('the app window opens find on Cmd+F, except where an editor or terminal has
 
   assert.equal(findShortcut(key('f', {ctrlKey: true}), false), 'open');
   assert.equal(findShortcut(key('f', {ctrlKey: true}), true), null);
+  assert.equal(findShortcut(key('F3'), false), 'next');
+  assert.equal(findShortcut(key('F3', {shiftKey: true}), false), 'previous');
+  assert.equal(findShortcut(key('F3'), true), null);
+  assert.equal(findShortcut(key('F3', {}, inside('.xterm')), false), null);
   // Code editors use the app's find, not Monaco's own.
   assert.equal(
     findShortcut(key('f', {metaKey: true}, inside('.monaco-editor')), true),

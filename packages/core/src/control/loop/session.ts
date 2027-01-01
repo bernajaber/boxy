@@ -514,6 +514,7 @@ export class Session {
   /** A child run on this session's engine, e.g. a subagent: same ports, no more permissive than this session. */
   private spawn(opts: ChildOptions): ChildRun {
     const deferred = opts.deferred && [...opts.deferred];
+    const shared = this.extra.subagent;
     const asked = opts.policy ?? 'read-only';
 
     const child = new Session({
@@ -539,9 +540,13 @@ export class Session {
       }),
       tools: opts.tools,
       memory: 'compaction-only',
-      // A catalog of its own, without what else comes with extra tools: it's still a child, not a main agent.
-      ...(deferred && {
-        loadTools: async () => ({tools: {}, deferred}),
+      // Keep the child's service catalog separate from the tools providers explicitly share.
+      ...((deferred || shared) && {
+        loadTools: async () => ({
+          tools: shared?.tools ?? {},
+          sections: shared?.sections,
+          deferred,
+        }),
         watchWorkspace: false,
       }),
       role: opts.role,
@@ -1568,11 +1573,8 @@ export class Session {
             }),
           };
 
-    this.tools = assembleTools(
-      this.extra,
-      defaultBuiltins,
-      Boolean(this.opts.loadTools),
-    );
+    const catalog = this.catalogNamespaces();
+    this.tools = assembleTools(this.extra, defaultBuiltins, Boolean(catalog));
 
     const sections =
       this.tools.run_script &&
@@ -1581,9 +1583,7 @@ export class Session {
         : this.extra.sections;
 
     this.systemPrompt = buildSystemPrompt(sections, this.opts.role, {
-      catalog:
-        Boolean(this.opts.loadTools) &&
-        (!this.opts.reviewProfile || Boolean(this.extra.deferred?.length)),
+      catalog: Boolean(catalog && (!this.opts.reviewProfile || catalog.length)),
     });
 
     return this.systemPrompt;
@@ -1599,6 +1599,13 @@ export class Session {
       messages: () => this.messages,
       ...(reader ? {reader} : {}),
     };
+  }
+
+  /** A child can inherit tools without a service catalog. The main session keeps a catalog even when empty. */
+  private catalogNamespaces(): ToolNamespace[] | undefined {
+    if (this.opts.parentPolicy) return this.extra.deferred;
+
+    return this.opts.loadTools ? (this.extra.deferred ?? []) : undefined;
   }
 
   /** Deferred namespaces currently reachable via `call_tool`, with live namespaces overriding static ones. */
@@ -1643,9 +1650,7 @@ export class Session {
           sandbox: this.opts.sandbox,
           policy: this.opts.policy,
           sections: this.extra.sections,
-          namespaces: this.opts.loadTools
-            ? (this.extra.deferred ?? [])
-            : undefined,
+          namespaces: this.catalogNamespaces(),
           jobs: this.jobs?.running(),
         },
         {snapshots: !before},

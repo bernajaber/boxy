@@ -36,8 +36,13 @@ function toKeyboardEvent(
       ? binding.keyLabel.toLowerCase()
       : binding.keyLabel;
 
+  const code =
+    binding.chord.codes?.[0] ??
+    (/^[a-z]$/.test(key) ? `Key${key.toUpperCase()}` : '');
+
   return {
     key,
+    code,
     metaKey: isMac && mods.includes('primary'),
     ctrlKey: mods.includes('ctrl') || (!isMac && mods.includes('primary')),
     altKey: mods.includes('alt'),
@@ -222,7 +227,19 @@ test('formats keycap tokens and active key ids per platform', () => {
   ]);
 
   assert.deepEqual(formatShortcutKeys(panelChanges, true), ['⌃', '⇧', 'G']);
-  assert.deepEqual(formatShortcutKeys(panelChanges, false), []);
+  assert.deepEqual(formatShortcutKeys(panelChanges, false), [
+    'Ctrl',
+    'Alt',
+    'G',
+  ]);
+
+  const archiveThread = SHORTCUT_ENTRIES.find(e => e.id === 'archive-thread')!;
+  assert.deepEqual(formatShortcutKeys(archiveThread, true), ['⇧', '⌘', '⌫']);
+  assert.deepEqual(formatShortcutKeys(archiveThread, false), [
+    'Ctrl',
+    'Shift',
+    'Backspace',
+  ]);
 
   assert.deepEqual(formatShortcutKeys(terminalClear, true), ['⌘', 'K']);
   assert.deepEqual(formatShortcutKeys(terminalClear, false), [
@@ -294,25 +311,35 @@ test('looks up shortcuts bound to modifier keys, multi-key ranges, and filters b
     ['pick-workspace'],
   );
 
-  // An alternate's keys lead to its shortcut too: Cmd+Shift+] as well as Ctrl+Tab is Next tab.
+  // An alternate's keys lead to its shortcut too: Cmd+Shift+] as well as Ctrl+Tab is Next tab (alongside Cmd+] Forward).
   const macBracket = shortcutsForKey(SHORTCUT_ENTRIES, 'bracket-right', true);
   assert.deepEqual(
     macBracket.map(e => e.id),
-    ['next-tab'],
+    ['nav-forward', 'next-tab'],
   );
 
   const macPanels = filterShortcuts(SHORTCUT_ENTRIES, 'panels', true);
   const winPanels = filterShortcuts(SHORTCUT_ENTRIES, 'panels', false);
   assert.ok(macPanels.some(e => e.id === 'panel-changes'));
   assert.ok(macPanels.some(e => e.id === 'panel-ports'));
-  assert.equal(
-    winPanels.some(e => e.id === 'panel-changes'),
-    false,
+  assert.ok(winPanels.some(e => e.id === 'panel-changes'));
+  assert.ok(winPanels.some(e => e.id === 'panel-ports'));
+
+  const findNext = SHORTCUT_ENTRIES.find(e => e.id === 'find-next')!;
+  const findPrev = SHORTCUT_ENTRIES.find(e => e.id === 'find-prev')!;
+  assert.deepEqual(
+    findNext.alternates.mac.map(b => b.keyLabel),
+    [],
   );
 
-  assert.equal(
-    winPanels.some(e => e.id === 'panel-ports'),
-    false,
+  assert.deepEqual(
+    findNext.alternates.win.map(b => b.keyLabel),
+    ['F3'],
+  );
+
+  assert.deepEqual(
+    findPrev.alternates.win.map(b => b.keyLabel),
+    ['F3'],
   );
 });
 

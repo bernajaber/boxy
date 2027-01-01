@@ -290,7 +290,7 @@ const STEPS = [
   {
     name: 'compile-win-sandbox',
     platforms: ['win32'],
-    run({resources}) {
+    async run({resources, packager}) {
       const sysRoot = process.env.SystemRoot || 'C:\\Windows';
       const csc = [
         join(sysRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
@@ -322,6 +322,8 @@ const STEPS = [
       }
 
       console.log(`  • pre-compiled win-sandbox/werk-win-sandbox.exe`);
+      // electron-builder only signs what it copied itself. Without a signing config this does nothing.
+      await packager.signIf(outExe);
 
       return 0;
     },
@@ -459,12 +461,19 @@ export default async function afterPack(context) {
       : join(context.appOutDir, 'resources');
 
   const unpackedModules = join(resources, 'app.asar.unpacked', 'node_modules');
-  const ctx = {platform, targetArch, nodeArch, resources, unpackedModules};
+  const ctx = {
+    platform,
+    targetArch,
+    nodeArch,
+    resources,
+    unpackedModules,
+    packager: context.packager,
+  };
 
   let chmodCount = 0;
 
   for (const step of STEPS) {
-    if (step.platforms.includes(platform)) chmodCount += step.run(ctx);
+    if (step.platforms.includes(platform)) chmodCount += await step.run(ctx);
   }
 
   if (chmodCount > 0) {

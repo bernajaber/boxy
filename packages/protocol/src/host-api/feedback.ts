@@ -7,6 +7,38 @@ export type FeedbackCategory = z.infer<typeof FeedbackCategory>;
 /** Maximum feedback message length, matching thread export notes. */
 export const MAX_FEEDBACK_CHARS = 10_000;
 
+/** Attachment limits matching the n8n feedback intake webhook contract. */
+export const MAX_FEEDBACK_ATTACHMENTS = 3;
+export const MAX_FEEDBACK_ATTACHMENT_BYTES = 2 * 1024 * 1024;
+export const MAX_FEEDBACK_ZIP_BYTES = 10 * 1024 * 1024;
+export const MAX_FEEDBACK_TOTAL_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+
+export const FEEDBACK_ATTACHMENT_MIME_TYPES = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'application/pdf',
+  'text/plain',
+  'application/json',
+  'text/csv',
+  'application/zip',
+] as const;
+
+export const FeedbackAttachmentMimeType = z.enum(
+  FEEDBACK_ATTACHMENT_MIME_TYPES,
+);
+export type FeedbackAttachmentMimeType = z.infer<
+  typeof FeedbackAttachmentMimeType
+>;
+
+export const FeedbackAttachmentInput = z.object({
+  name: z.string().trim().min(1).max(160),
+  mimeType: FeedbackAttachmentMimeType,
+  /** Base64-encoded file bytes. */
+  data: z.string().min(1),
+});
+export type FeedbackAttachmentInput = z.infer<typeof FeedbackAttachmentInput>;
+
 /** One scrubbed operational trace event from the active thread (no prompts or file contents). */
 export interface FeedbackTraceEntry {
   type: string;
@@ -66,6 +98,18 @@ export const FeedbackSubmitInput = z.object({
   includeReport: z.boolean().optional(),
   /** Optional snapshot ID from previewFeedbackReport so the exact reviewed report is sent. */
   reportId: z.string().uuid().optional(),
+  /** Optional user-attached files (screenshots, logs, archives). */
+  attachments: z
+    .array(FeedbackAttachmentInput)
+    .max(MAX_FEEDBACK_ATTACHMENTS)
+    .optional(),
+  /** Optional email address for follow-up notifications (stored separately in n8n Data Table, never on Linear). */
+  contactEmail: z
+    .string()
+    .trim()
+    .max(254)
+    .pipe(z.email('Please enter a valid email address.'))
+    .optional(),
 });
 
 export type FeedbackSubmitInput = z.infer<typeof FeedbackSubmitInput>;

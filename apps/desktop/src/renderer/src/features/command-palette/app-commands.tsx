@@ -36,6 +36,7 @@ import {
   TerminalIcon,
 } from 'lucide-react';
 
+import type {AppActionId, AppActions} from '@/app/app-actions';
 import {modIcon, runModAction} from '@/features/mods';
 import {
   type SETTINGS_TABS,
@@ -86,11 +87,6 @@ const ago = (t: number) => {
 export const THREADS_PAGE = 'threads';
 
 const THREADS_KEY = shortcutHint('switch-thread');
-const NEW_THREAD_KEY = shortcutHint('new-thread');
-const NEW_SUB_THREAD_KEY = shortcutHint('new-sub-thread');
-const ARCHIVE_THREAD_KEY = shortcutHint('archive-thread');
-const PREV_TAB_KEY = shortcutHint('prev-tab');
-const NEXT_TAB_KEY = shortcutHint('next-tab');
 
 export const SETTINGS_KEY = shortcutHint('settings');
 
@@ -100,6 +96,8 @@ const THREADS_PER_PROJECT = 4;
 type ModelInfo = AppSettings['models'][number];
 
 export interface AppCommandsInput {
+  /** The app's shared actions: each says itself whether it can run now. */
+  actions: AppActions;
   settings: AppSettings | null | undefined;
   /** Settings tabs currently available in Settings (including signed-in Account & Cloud access). */
   availableSettingsTabs: readonly (typeof SETTINGS_TABS)[number][];
@@ -124,8 +122,6 @@ export interface AppCommandsInput {
   files?: ProjectFiles;
   /** Set when the open thread has changes to show. */
   openChanges?: () => void;
-  /** Set when a terminal can open here. */
-  toggleTerminal?: () => void;
   /** Mod-contributed Command Palette commands, panels, and rail pages. */
   modCommands?: readonly ModCommandContribution[];
   modPanels?: readonly ModPanelContribution[];
@@ -133,17 +129,6 @@ export interface AppCommandsInput {
   modContext?: ModRenderContext;
   openModPanel?: (modId: string, panelId: string) => void;
   openModRail?: (modId: string, pageId: string) => void;
-  /** Set when the open thread has more than one tab to step between. */
-  cycleTab?: (step: 1 | -1) => void;
-  newThread?: () => void;
-  newSubThread?: () => void;
-  archiveThread?: () => void;
-  /** Set when a thread other than the one in sight needs the user. */
-  nextNeedy?: () => void;
-  /** Set when the open project is a git repository: picks or names a branch for a new worktree. */
-  newWorktree?: () => void;
-  /** Set when the open project has git or worktrees: opens the worktree manager. */
-  manageWorktrees?: () => void;
   openThread: (id: string) => void;
   toggleSidebar: () => void;
   /** Where the right-hand panel sits; absent when the page has no panel to move. */
@@ -257,70 +242,47 @@ export function appCommands(a: AppCommandsInput): PaletteCommand[] {
       run: a.toggleVoice,
     });
 
-  if (a.newThread)
-    actions.push({
-      id: 'new',
-      group: 'Actions',
-      label: 'New thread',
-      icon: <PlusIcon />,
-      meta: NEW_THREAD_KEY,
-      run: a.newThread,
-    });
+  /** A row for one of the app's shared actions, which says itself whether it can run now and, if not, why. */
+  const action = (
+    id: AppActionId,
+    row: Pick<PaletteCommand, 'label' | 'icon' | 'keywords'>,
+  ): PaletteCommand => ({
+    ...row,
+    id,
+    group: 'Actions',
+    meta: shortcutHint(id),
+    unavailable: a.actions[id].unavailable() ?? undefined,
+    run: a.actions[id].run,
+  });
 
-  if (a.newSubThread)
-    actions.push({
-      id: 'new-sub-thread',
-      group: 'Actions',
+  actions.push(
+    action('new-thread', {label: 'New thread', icon: <PlusIcon />}),
+    action('new-sub-thread', {
       label: 'New sub-thread',
       icon: <PlusIcon />,
       keywords: 'subthread child branch',
-      meta: NEW_SUB_THREAD_KEY,
-      run: a.newSubThread,
-    });
-
-  if (a.archiveThread)
-    actions.push({
-      id: 'archive-thread',
-      group: 'Actions',
+    }),
+    action('archive-thread', {
       label: 'Archive thread',
       icon: <ArchiveIcon />,
       keywords: 'close hide done',
-      meta: ARCHIVE_THREAD_KEY,
-      run: a.archiveThread,
-    });
-
-  if (a.nextNeedy)
-    actions.push({
-      id: 'next-needy',
-      group: 'Actions',
+    }),
+    action('next-needy', {
       label: 'Next unread thread',
       icon: <ArrowRightIcon />,
       keywords: 'jump waiting failed attention chime sound',
-      meta: shortcutHint('next-needy'),
-      run: a.nextNeedy,
-    });
-
-  if (a.newWorktree)
-    actions.push({
-      id: 'worktree',
-      group: 'Actions',
+    }),
+    action('new-worktree', {
       label: 'New worktree…',
       icon: <GitBranchPlusIcon />,
       keywords: 'git branch checkout',
-      meta: shortcutHint('new-worktree'),
-      run: a.newWorktree,
-    });
-
-  if (a.manageWorktrees)
-    actions.push({
-      id: 'manage-worktrees',
-      group: 'Actions',
+    }),
+    action('manage-worktrees', {
       label: 'Manage worktrees…',
       icon: <FolderGit2Icon />,
       keywords: 'git branch checkout outside import delete clean',
-      meta: shortcutHint('manage-worktrees'),
-      run: a.manageWorktrees,
-    });
+    }),
+  );
 
   if (a.switchProject && (a.projects?.length ?? 0) > 1) {
     const current = a.projects!.find(p => p.id === a.currentProjectId);
@@ -485,39 +447,22 @@ export function appCommands(a: AppCommandsInput): PaletteCommand[] {
       });
   }
 
-  if (a.cycleTab) {
-    const cycle = a.cycleTab;
-    actions.push(
-      {
-        id: 'next-tab',
-        group: 'Actions',
-        label: 'Next tab',
-        icon: <ArrowRightIcon />,
-        keywords: 'switch tab strip page chat cycle',
-        meta: NEXT_TAB_KEY,
-        run: () => cycle(1),
-      },
-      {
-        id: 'prev-tab',
-        group: 'Actions',
-        label: 'Previous tab',
-        icon: <ArrowLeftIcon />,
-        keywords: 'switch tab strip page chat cycle',
-        meta: PREV_TAB_KEY,
-        run: () => cycle(-1),
-      },
-    );
-  }
-
-  if (a.toggleTerminal)
-    actions.push({
-      id: 'terminal',
-      group: 'Actions',
+  actions.push(
+    action('next-tab', {
+      label: 'Next tab',
+      icon: <ArrowRightIcon />,
+      keywords: 'switch tab strip page chat cycle',
+    }),
+    action('prev-tab', {
+      label: 'Previous tab',
+      icon: <ArrowLeftIcon />,
+      keywords: 'switch tab strip page chat cycle',
+    }),
+    action('toggle-terminal', {
       label: 'Toggle terminal',
       icon: <TerminalIcon />,
-      meta: shortcutHint('toggle-terminal'),
-      run: a.toggleTerminal,
-    });
+    }),
+  );
 
   if (a.reportBug)
     actions.push({

@@ -304,6 +304,8 @@ export function feedbackHandlers(
         platform: `${process.platform}-${process.arch}`,
         development: process.env.NODE_ENV === 'development',
         report,
+        attachments: input.attachments,
+        contactEmail: input.contactEmail,
       });
 
       return delivery.submit(envelope);

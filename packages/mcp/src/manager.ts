@@ -34,6 +34,7 @@ import {type JSONSchema7, jsonSchema} from 'ai';
 
 import {signInClientFor} from './clients.ts';
 import {callWithGoogleApproval} from './google-approval.ts';
+import {isPublicHttpsUrl, pickServerIcons} from './icons.ts';
 import {
   OAuthProvider,
   reportFailedRefresh,
@@ -102,6 +103,10 @@ export interface Connection {
   instructions?: string;
   /** What the server is, from its own description or title. */
   description?: string;
+  /** Prioritized icon srcs declared in the server's `serverInfo.icons`. */
+  iconUrls?: string[];
+  /** Vendor website declared in the server's `serverInfo.websiteUrl`. */
+  websiteUrl?: string;
   /** Google's servers ask the user to approve some calls themselves. */
   googleApproval?: boolean;
   /** Settles once the connection is up or has failed. */
@@ -523,6 +528,12 @@ export class McpManager {
       conn.description =
         info?.description?.trim() || info?.title?.trim() || undefined;
 
+      const iconUrls = pickServerIcons(info?.icons);
+      conn.iconUrls = iconUrls.length > 0 ? iconUrls : undefined;
+      const websiteUrl = info?.websiteUrl?.trim();
+      conn.websiteUrl =
+        websiteUrl && isPublicHttpsUrl(websiteUrl) ? websiteUrl : undefined;
+
       conn.state = 'connected';
 
       client.onclose = () => {
@@ -542,7 +553,7 @@ export class McpManager {
         conn.state = 'needs-auth';
       } else {
         conn.state = 'error';
-        conn.error = withStderr(describeError(err), stderr);
+        conn.error = withStderr(describeError(err, config.url), stderr);
       }
 
       await conn.client?.close().catch(() => {});
@@ -742,7 +753,16 @@ function needsSignInMessage(
     : `The ${server} MCP server needs a sign-in. Call ${APP_TOOLS.mcp} (in the werk namespace) with action "sign_in" and name "${server}" to give the user a Sign in card here, then retry once it connects.`;
 }
 
-function describeError(err: unknown): string {
+function scrubUrlQuery(message: string, url?: string): string {
+  if (!url?.includes('?')) return message;
+  const parsed = URL.parse(url);
+  if (!parsed?.search) return message;
+  const clean = `${parsed.origin}${parsed.pathname}`;
+
+  return message.replaceAll(url, clean).replaceAll(parsed.search, '');
+}
+
+function describeError(err: unknown, url?: string): string {
   let message = err instanceof Error ? err.message : String(err);
 
   // Negotiation keeps the refusal in data.text instead of the error message.
@@ -761,10 +781,11 @@ function describeError(err: unknown): string {
     return `Command not found. ${message}`;
   if (/connection closed/i.test(message))
     return "The command exited without starting an MCP server. Check it's the server itself, not an installer or setup wizard.";
-  if (isUnauthorized(err) || /\b401\b|unauthorized/i.test(message))
-    return `${message}. The server didn't accept the credentials: check the Authorization header's token.`;
+  const safe = scrubUrlQuery(message, url);
+  if (isUnauthorized(err) || /\b401\b|unauthorized/i.test(safe))
+    return `${safe}. The server didn't accept the credentials: check the Authorization header's token.`;
 
-  return message;
+  return safe;
 }
 
 function withStderr(message: string, stderr: string): string {

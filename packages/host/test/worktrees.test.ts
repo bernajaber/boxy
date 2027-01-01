@@ -294,6 +294,68 @@ test('a worktree whose folder was deleted can still be removed, and is reported 
   assert.ok(!(await listWorktrees(root)).some(w => w.path === r!.path));
 });
 
+test('a worktree with unbound paths or a deleted repo folder can still be removed', async () => {
+  const {root, dir} = repo();
+  const [r] = await createWorktrees([root], dir('gone-repo'), 'feat');
+  execFileSync('rm', ['-rf', root, r!.path]);
+
+  const unbound = {
+    repoRoot: '',
+    path: '',
+    branch: 'feat/from-other-host',
+    baseBranch: 'origin/main',
+    baseCommit: 'deadbeef',
+  };
+
+  assert.equal((await branchStatus([unbound])).missing, true);
+  assert.deepEqual(
+    await removeWorktrees([unbound], {deleteBranch: true, force: false}),
+    {warnings: [], conflicts: []},
+  );
+
+  assert.deepEqual(
+    await removeWorktrees([r!], {deleteBranch: true, force: false}),
+    {warnings: [], conflicts: []},
+  );
+});
+
+test('operational git or WSL failures still reject removeWorktrees instead of skipping cleanup', async () => {
+  const {Git} = await import('../src/git/git.ts');
+  const {localGit} = await import('../src/git/git-host.ts');
+  const failingGit = new Git({
+    ...localGit,
+    async exists() {
+      return false;
+    },
+    async git() {
+      throw new Error(
+        'wsl(Ubuntu) git rev-parse failed (exit 1): WSL timed out',
+      );
+    },
+    async gitRaw() {
+      throw new Error(
+        'wsl(Ubuntu) git rev-parse failed (exit 1): WSL timed out',
+      );
+    },
+  });
+
+  await assert.rejects(
+    removeWorktrees(
+      [
+        {
+          repoRoot: '/mnt/c/repo',
+          path: '/mnt/c/worktrees/feat',
+          branch: 'feat/wsl',
+          baseBranch: 'main',
+        },
+      ],
+      {deleteBranch: true, force: false},
+      failingGit,
+    ),
+    /WSL timed out/,
+  );
+});
+
 test("a thread in a worktree mounts the worktree's copy of each git folder, and shares the others", async () => {
   const {base, root, dir} = repo();
   execFileSync('mkdir', ['-p', path.join(root, 'pkg')]);

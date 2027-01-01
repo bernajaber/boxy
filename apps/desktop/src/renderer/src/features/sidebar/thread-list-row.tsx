@@ -3,8 +3,6 @@ import {
   ArchiveIcon,
   CopyIcon,
   FolderInputIcon,
-  Link2OffIcon,
-  LinkIcon,
   Loader2Icon,
   PencilIcon,
   PinIcon,
@@ -13,7 +11,6 @@ import {
 import {memo, type ReactNode, useContext, useRef, useState} from 'react';
 
 import {ComposeIcon, MoreIcon} from '@/components/icons';
-import {SourceIcon} from '@/components/source-icons';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -26,9 +23,12 @@ import {
 } from '@/components/ui/dropdown-menu';
 import {menuMetaClass} from '@/components/ui/menu-styles';
 import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
+import {ownerStatus} from '@/features/bots/bot-owner';
+import {useThreadOwner} from '@/features/bots/bot-owner-context';
 import {activeThreadLinks, linkedTaskKey} from '@/features/issues/issue-link';
 import {IssueLinkDialog} from '@/features/issues/issue-link-dialog';
 import {IssueChip, TaskChip} from '@/features/issues/linear';
+import {TaskSubmenu} from '@/features/issues/task-submenu';
 import {WorkspaceIssuesContext} from '@/features/issues/use-project-issues';
 import {
   isModEnabledForWorkspace,
@@ -112,17 +112,23 @@ export const ThreadListRow = memo(function ThreadListRow({
   const from = thread.workspaceGroupId ?? 'default';
   const item = {id: thread.id, name: thread.title, thread: true};
   const mark = hasMark(thread);
+  const owner = useThreadOwner(thread);
+  const markLabel =
+    (owner && ownerStatus(owner, thread)) ?? sideNeed([thread])?.label;
+
   // Every mark but the spinner is something for you to see to (an answer, a restart, a finished turn), so its title
   // stands out; a running thread needs nothing yet, and the open one is lit by its row already.
   const needsYou = mark && thread.status !== 'running' && !active;
   const mainRef = useRef<HTMLButtonElement>(null);
   const [renaming, setRenaming] = useState(false);
   const [linking, setLinking] = useState(false);
-  const [dropdownMounted, setDropdownMounted] = useState(false);
-  const [dropdownOpen, setDropdownOpen] = useState(false);
-  const [contextAnchor, setContextAnchor] = useState<{
-    x: number;
-    y: number;
+  // Both the hover ⋯ button and right-click share one lazily mounted DropdownMenu so a
+  // DropdownMenuTrigger is always present; without a trigger, Base UI leaves the root's
+  // floatingNodeId undefined and opening any submenu (e.g. Task) closes the menu as a sibling.
+  const [menu, setMenu] = useState<{
+    open: boolean;
+    kind: 'button' | 'context';
+    anchor?: {getBoundingClientRect: () => DOMRect};
   } | null>(null);
 
   const topicHover = useThreadTopicHover(thread, renaming);
@@ -186,7 +192,6 @@ export const ThreadListRow = memo(function ThreadListRow({
   const extraOwnTaskCount = ownTaskLinks.length - visibleOwnTaskLinks.length;
 
   const allTaskLinks = activeThreadLinks(thread);
-  const totalLinks = (issueId ? 1 : 0) + allTaskLinks.length;
 
   const unlinkIssue = () =>
     void host
@@ -256,63 +261,13 @@ export const ThreadListRow = memo(function ThreadListRow({
           <CopyIcon size={13} />
           Copy thread ID
         </Item>
-        {totalLinks === 1 && issueId && (
-          <Item variant="destructive" onClick={unlinkIssue}>
-            <Link2OffIcon size={13} />
-            Unlink {issueId}
-          </Item>
-        )}
-        {totalLinks === 1 && !issueId && allTaskLinks[0] && (
-          <Item
-            variant="destructive"
-            onClick={() => unlinkTask(allTaskLinks[0]!)}
-          >
-            <Link2OffIcon size={13} />
-            <span className="max-w-44 truncate">
-              Unlink {allTaskLinks[0].key ?? allTaskLinks[0].id}
-            </span>
-          </Item>
-        )}
-        {totalLinks > 1 && (
-          <Sub>
-            <SubTrigger>
-              <Link2OffIcon size={13} />
-              Unlink task
-            </SubTrigger>
-            <SubContent className="min-w-44">
-              {issueId && (
-                <Item variant="destructive" onClick={unlinkIssue}>
-                  <SourceIcon source="linear" size={12} className="shrink-0" />
-                  <span className="font-mono text-[11px]">{issueId}</span>
-                </Item>
-              )}
-              {allTaskLinks.map(link => {
-                const key = link.key ?? link.id;
-
-                return (
-                  <Item
-                    key={linkedTaskKey(link.source, link.id)}
-                    variant="destructive"
-                    onClick={() => unlinkTask(link)}
-                  >
-                    <SourceIcon
-                      source={link.source}
-                      size={12}
-                      className="shrink-0"
-                    />
-                    <span className="max-w-40 truncate font-mono text-[11px]">
-                      {key}
-                    </span>
-                  </Item>
-                );
-              })}
-            </SubContent>
-          </Sub>
-        )}
-        <Item onClick={() => setLinking(true)}>
-          <LinkIcon size={13} />
-          Link task…
-        </Item>
+        <TaskSubmenu
+          onLink={() => setLinking(true)}
+          issueId={issueId}
+          onUnlinkIssue={unlinkIssue}
+          taskLinks={allTaskLinks}
+          onUnlinkTask={unlinkTask}
+        />
         {modMenus.length > 0 && (
           <>
             <Separator />
@@ -358,7 +313,7 @@ export const ThreadListRow = memo(function ThreadListRow({
           ref={mainRef}
           data-thread-row=""
           aria-current={active ? 'page' : undefined}
-          aria-description={mark ? sideNeed([thread])?.label : undefined}
+          aria-description={mark ? markLabel : undefined}
           className="gap-2 pr-1 focus-visible:outline-none"
           title={topicHover.hasTopics ? undefined : title}
           onClick={open}
@@ -465,12 +420,17 @@ export const ThreadListRow = memo(function ThreadListRow({
         <PinIcon size={11} />
       </button>
       <SidebarRowActions inline>
-        {dropdownMounted ? (
+        {menu ? (
           <DropdownMenu
-            open={dropdownOpen}
+            open={menu.open}
             onOpenChange={open => {
-              setDropdownOpen(open);
-              if (!open) setDropdownMounted(false);
+              setMenu(m =>
+                open
+                  ? {open: true, kind: 'button'}
+                  : m
+                    ? {...m, open: false}
+                    : {open: false, kind: 'button'},
+              );
             }}
           >
             <DropdownMenuTrigger
@@ -484,22 +444,21 @@ export const ThreadListRow = memo(function ThreadListRow({
               <MoreIcon size={14} />
             </DropdownMenuTrigger>
             <DropdownMenuContent
-              align="end"
-              sideOffset={6}
+              anchor={menu.kind === 'context' ? menu.anchor : undefined}
+              align={menu.kind === 'context' ? 'start' : 'end'}
+              side="bottom"
+              sideOffset={menu.kind === 'context' ? 0 : 6}
               finalFocus={false}
               className="min-w-48"
             >
-              {dropdownOpen ? menuItems() : null}
+              {menuItems()}
             </DropdownMenuContent>
           </DropdownMenu>
         ) : (
           <SidebarAction
             title="Thread actions"
             aria-label={`Actions for ${thread.title}`}
-            onClick={() => {
-              setDropdownMounted(true);
-              setDropdownOpen(true);
-            }}
+            onClick={() => setMenu({open: true, kind: 'button'})}
           >
             <MoreIcon size={14} />
           </SidebarAction>
@@ -536,37 +495,18 @@ export const ThreadListRow = memo(function ThreadListRow({
         if (renaming) return;
         e.preventDefault();
         e.stopPropagation();
-        setContextAnchor({x: e.clientX, y: e.clientY});
+        const {clientX: x, clientY: y} = e;
+        setMenu({
+          open: true,
+          kind: 'context',
+          anchor: {
+            getBoundingClientRect: () =>
+              DOMRect.fromRect({x, y, width: 0, height: 0}),
+          },
+        });
       }}
     >
       {row}
-      {contextAnchor && (
-        <DropdownMenu
-          open
-          onOpenChange={open => {
-            if (!open) setContextAnchor(null);
-          }}
-        >
-          <DropdownMenuContent
-            anchor={{
-              getBoundingClientRect: () =>
-                DOMRect.fromRect({
-                  x: contextAnchor.x,
-                  y: contextAnchor.y,
-                  width: 0,
-                  height: 0,
-                }),
-            }}
-            align="start"
-            side="bottom"
-            sideOffset={0}
-            finalFocus={false}
-            className="min-w-48"
-          >
-            {menuItems()}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      )}
       {topicHover.open && topicHover.pos && (
         <ThreadTopicHoverCard
           thread={thread}

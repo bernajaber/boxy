@@ -1271,7 +1271,277 @@ const pickerModelSchema = z.object({
   value: z.string().min(1).max(200),
   resolvedModel: z.string().min(1).max(200).optional(),
   displayName: z.string().max(200).optional(),
+  supportsEffort: z.boolean().optional(),
+  supportedEffortLevels: z.array(z.string().min(1).max(40)).optional(),
+  supportsAdaptiveThinking: z.boolean().optional(),
 });
+
+const CLAUDE_CLI_NPM_LATEST_URL =
+  'https://registry.npmjs.org/@anthropic-ai/claude-code/latest';
+
+const LATEST_VERSION_TTL_MS = 30 * 60_000;
+const LATEST_VERSION_TIMEOUT_MS = 5_000;
+const NON_REASONING_EFFORT_LEVELS = new Set(['none', 'minimal', 'off']);
+const BARE_MODEL_ALIASES = new Set(['default', 'opus', 'sonnet', 'haiku']);
+
+let latestVersionCache:
+  | {version: string | null; checkedAt: number; url: string}
+  | undefined;
+
+export interface ClaudeCliVersionInfo {
+  installedVersion: string | null;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+}
+
+function parseSemver(text: string): number[] | undefined {
+  const match = /(\d+)\.(\d+)\.(\d+)/.exec(text);
+
+  return match ? match.slice(1, 4).map(Number) : undefined;
+}
+
+function isNewerSemver(latest: number[], installed: number[]): boolean {
+  for (
+    let index = 0;
+    index < Math.max(latest.length, installed.length);
+    index++
+  ) {
+    const l = latest[index] ?? 0;
+    const i = installed[index] ?? 0;
+    if (l !== i) return l > i;
+  }
+
+  return false;
+}
+
+async function fetchLatestClaudeCliVersion(options?: {
+  forceRefresh?: boolean;
+  signal?: AbortSignal;
+  registryUrl?: string;
+}): Promise<string | null> {
+  const url = options?.registryUrl ?? CLAUDE_CLI_NPM_LATEST_URL;
+  const now = Date.now();
+
+  if (
+    !options?.forceRefresh &&
+    latestVersionCache &&
+    latestVersionCache.url === url &&
+    now - latestVersionCache.checkedAt < LATEST_VERSION_TTL_MS
+  ) {
+    return latestVersionCache.version;
+  }
+
+  const timeoutSignal = AbortSignal.timeout(LATEST_VERSION_TIMEOUT_MS);
+  const signal = options?.signal
+    ? AbortSignal.any([options.signal, timeoutSignal])
+    : timeoutSignal;
+
+  try {
+    const res = await fetch(url, {
+      headers: {accept: 'application/json'},
+      signal,
+    });
+
+    if (!res.ok) return null;
+    const data = (await res.json()) as {version?: unknown};
+    const raw = typeof data.version === 'string' ? data.version.trim() : '';
+    const parsed = parseSemver(raw);
+    const version = parsed ? parsed.join('.') : null;
+    latestVersionCache = {version, checkedAt: Date.now(), url};
+
+    return version;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Checks the installed local Claude Code CLI version against the latest published npm release.
+ * Returns `null` when the Claude Code CLI binary is not installed.
+ */
+export async function claudeCliVersionInfo(options?: {
+  command?: string;
+  forceRefresh?: boolean;
+  signal?: AbortSignal;
+  registryUrl?: string;
+}): Promise<ClaudeCliVersionInfo | null> {
+  const command =
+    options?.command ??
+    (await resolveClaudeCliAsync(
+      process.env,
+      process.platform,
+      options?.signal,
+    ));
+
+  if (!command || options?.signal?.aborted) return null;
+
+  const [installedParts, latestVersion] = await Promise.all([
+    cliVersionAsync(command, options?.signal),
+    fetchLatestClaudeCliVersion(options),
+  ]);
+
+  const installedVersion = installedParts ? installedParts.join('.') : null;
+  const latestParts = latestVersion ? parseSemver(latestVersion) : undefined;
+  const updateAvailable = Boolean(
+    installedParts && latestParts && isNewerSemver(latestParts, installedParts),
+  );
+
+  return {
+    installedVersion,
+    latestVersion,
+    updateAvailable,
+  };
+}
+
+/**
+ * Runs `claude update` on the local Claude Code CLI, clears cached binary/version probes,
+ * and returns the updated version status.
+ */
+export async function updateClaudeCli(options?: {
+  command?: string;
+  signal?: AbortSignal;
+  registryUrl?: string;
+}): Promise<ClaudeCliVersionInfo> {
+  const command =
+    options?.command ??
+    (await resolveClaudeCliAsync(
+      process.env,
+      process.platform,
+      options?.signal,
+    ));
+
+  if (!command) throw new ClaudeCliError('missing', claudeInstallHint());
+
+  const env = claudeChildEnv();
+  delete env.DISABLE_AUTOUPDATER;
+  delete env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC;
+
+  const {stdout, stderr, code} = await runClaude(
+    command,
+    ['update'],
+    env,
+    120_000,
+    options?.signal,
+  );
+
+  // Always clear cached binary/version probes so the next check reads the updated binary.
+  versionCache.clear();
+  resolvedCliCache = undefined;
+
+  if (code !== 0) {
+    const combined = [stderr.trim(), stdout.trim()].filter(Boolean).join('\n');
+    const summary =
+      combined
+        .split('\n')
+        .find(line => line.trim().length > 0)
+        ?.trim() ?? `claude update exited with code ${code ?? 'unknown'}.`;
+
+    throw new HostError(
+      `Could not update Claude Code CLI automatically. ${summary}`,
+      {
+        code: 'claude-cli-update-failed',
+        detail: combined.slice(-2000) || undefined,
+      },
+    );
+  }
+
+  const info = await claudeCliVersionInfo({
+    command: options?.command,
+    forceRefresh: true,
+    signal: options?.signal,
+    registryUrl: options?.registryUrl,
+  });
+
+  return (
+    info ?? {
+      installedVersion: null,
+      latestVersion: null,
+      updateAvailable: false,
+    }
+  );
+}
+
+function parseContextHint(raw: string | undefined): number {
+  if (!raw) return 200_000;
+  const match = /\[(\d+)([km])\]$/i.exec(raw);
+  if (!match) return 200_000;
+  const amount = Number(match[1]);
+  const unit = match[2]!.toLowerCase();
+
+  return unit === 'm' ? amount * 1_000_000 : amount * 1_000;
+}
+
+function formatModelNameFromId(id: string): string {
+  const withoutDate = id.replace(/-\d{8}$/, '');
+  const parts = withoutDate.split('-').filter(Boolean);
+  const words: string[] = [];
+
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]!;
+    const next = parts[i + 1];
+
+    if (/^\d+$/.test(part) && next && /^\d+$/.test(next)) {
+      words.push(`${part}.${next}`);
+      i++;
+    } else {
+      words.push(part.charAt(0).toUpperCase() + part.slice(1));
+    }
+  }
+
+  return words.join(' ');
+}
+
+function synthesizeClaudeCatalogModel(
+  picker: ClaudePickerModel,
+  id: string,
+  rawWithSuffix: string,
+): CatalogModel {
+  const rawDisplay = picker.displayName?.trim() ?? '';
+  const hasUsableDisplay =
+    rawDisplay.length > 0 &&
+    /[a-z]/i.test(rawDisplay) &&
+    !/^default\b/i.test(rawDisplay);
+
+  const name = hasUsableDisplay
+    ? /^claude\b/i.test(rawDisplay)
+      ? rawDisplay
+      : `Claude ${rawDisplay}`
+    : formatModelNameFromId(id);
+
+  const levels = (picker.supportedEffortLevels ?? []).filter(
+    level => !NON_REASONING_EFFORT_LEVELS.has(level.toLowerCase()),
+  );
+
+  const reasoning =
+    levels.length > 0
+      ? {via: 'effort' as const, levels}
+      : picker.supportsEffort || picker.supportsAdaptiveThinking
+        ? {via: 'effort' as const, levels: ['low', 'medium', 'high', 'max']}
+        : null;
+
+  const selector = rawWithSuffix.trim();
+
+  return {
+    id,
+    ...(selector && selector !== id ? {cliModelId: selector} : {}),
+    name,
+    providerId: 'anthropic',
+    contextWindow: parseContextHint(rawWithSuffix),
+    maxOutput: 64_000,
+    reasoning,
+    releaseDate: '',
+    input: ['text', 'image', 'pdf'],
+    lab: 'anthropic',
+    capabilities: {
+      tools: true,
+      vision: true,
+      pdf: true,
+      reasoning: Boolean(reasoning),
+      structuredOutput: true,
+      streaming: true,
+    },
+  };
+}
 
 export type ClaudePickerModel = z.infer<typeof pickerModelSchema>;
 
@@ -1384,29 +1654,54 @@ export async function discoverClaudeSubscriptionModels(
   options: {command?: string; signal?: AbortSignal} = {},
 ): Promise<CatalogModel[] | undefined> {
   const local = catalog.anthropic?.models ?? [];
-  if (!local.length) return undefined;
   const offered = await claudePickerModels(configDir, options);
   if (!offered?.length) return undefined;
-  const localIds = new Set(local.map(model => model.id));
-  const ids = new Set<string>();
 
-  for (const model of offered) {
-    for (const raw of [model.value, model.resolvedModel]) {
+  const localById = new Map(local.map(model => [model.id, model]));
+  const matchedCatalogIds = new Set<string>();
+  const synthesized = new Map<string, CatalogModel>();
+
+  for (const picker of offered) {
+    let matchedInCatalog = false;
+
+    for (const raw of [picker.resolvedModel, picker.value]) {
       if (!raw) continue;
       const stripped = raw.replace(/\[\d+[km]\]$/i, '');
-      ids.add(raw);
-      ids.add(stripped);
       const undated = stripped.replace(/-\d{8}$/, '');
 
-      if (undated !== stripped && localIds.has(undated)) {
-        ids.add(undated);
+      for (const candidate of [raw, stripped, undated]) {
+        if (localById.has(candidate)) {
+          matchedCatalogIds.add(candidate);
+          matchedInCatalog = true;
+        }
       }
+    }
+
+    if (matchedInCatalog) continue;
+
+    // Preserve CLI-advertised models that aren't in the models.dev catalog yet
+    // (e.g. brand-new releases or offline/stale catalog snapshots).
+    const rawPrimary = picker.resolvedModel ?? picker.value;
+    const strippedId = rawPrimary.replace(/\[\d+[km]\]$/i, '').trim();
+
+    if (!strippedId || BARE_MODEL_ALIASES.has(strippedId.toLowerCase())) {
+      continue;
+    }
+
+    const isDefaultAlias = picker.value.toLowerCase() === 'default';
+
+    if (!synthesized.has(strippedId) || !isDefaultAlias) {
+      synthesized.set(
+        strippedId,
+        synthesizeClaudeCatalogModel(picker, strippedId, rawPrimary),
+      );
     }
   }
 
-  const matched = local.filter(model => ids.has(model.id));
+  const matched = local.filter(model => matchedCatalogIds.has(model.id));
+  const combined = [...matched, ...synthesized.values()];
 
-  return matched.length ? matched : local;
+  return combined.length ? combined : local.length ? local : undefined;
 }
 
 type Block = Record<string, unknown>;

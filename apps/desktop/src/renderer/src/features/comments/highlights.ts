@@ -6,6 +6,7 @@
 import type {SavedQuote} from '@n8n-werk/protocol/host-api/review';
 
 import {reducedMotion} from '../../lib/accessibility';
+import {showDiagramSource} from '../../lib/mermaid-source';
 import {scrollBehavior} from '../../lib/motion';
 import {clippingAncestors, visibleBounds} from './position';
 import {findAnchor, itemElements, stillThere} from './sources';
@@ -152,6 +153,15 @@ let flashTimer = 0;
  */
 export function reveal(q: SavedQuote): void {
   refresh();
+  const quoted = ranges.get(q.id);
+
+  // Text of a diagram's source has no place on screen while the diagram is shown instead.
+  if (quoted) {
+    showDiagramSource(quoted.startContainer);
+    showDiagramSource(quoted.endContainer);
+    refresh();
+  }
+
   const range = ranges.get(q.id);
   const el = range
     ? range.startContainer instanceof Element

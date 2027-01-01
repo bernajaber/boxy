@@ -497,6 +497,37 @@ export interface TelemetryEventMap {
   context_page_viewed: {
     turn_count: number;
   };
+  /** User changed how a workspace's Threads list is grouped (Worktree/Threads, Issue status, PR status). */
+  sidebar_group_by_changed: {
+    group_by: 'worktree' | 'threads' | 'issue_status' | 'pr_status';
+    previous_group_by: 'worktree' | 'threads' | 'issue_status' | 'pr_status';
+    placement: 'local' | 'cloud';
+    is_git: boolean;
+    source: 'header' | 'menu';
+  };
+  /** User clicked an item in the left icon rail. Workspace clicks also include the workspace's default sidebar state. */
+  rail_item_clicked: {
+    item:
+      | 'bots'
+      | 'home'
+      | 'workspace'
+      | 'overflow'
+      | 'new_workspace'
+      | 'todos'
+      | 'memory'
+      | 'scratchpad'
+      | 'mod'
+      | 'keep_awake'
+      | 'settings'
+      | 'account';
+    already_active?: boolean;
+    /** Workspace rail item only: whether the workspace opens on Local or Cloud. */
+    placement?: 'local' | 'cloud';
+    /** Workspace rail item only: the effective Threads list grouping when opened. */
+    group_by?: 'worktree' | 'threads' | 'issue_status' | 'pr_status';
+    /** Workspace rail item only: whether the sidebar Bots section is currently expanded. */
+    bots_expanded?: boolean;
+  };
 
   // Auto-updater
   update_available: {

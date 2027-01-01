@@ -100,6 +100,8 @@ export function WindowBar({
 
   const sidebarTitle = sidebarOpen ? 'Hide sidebar' : 'Show sidebar';
   const sidebarToggleShortcut = shortcutHint('toggle-sidebar');
+  const backShortcut = shortcutHint('nav-back');
+  const forwardShortcut = shortcutHint('nav-forward');
   const panelToggleShortcut = panelShortcutLabel('toggle', IS_MAC);
   const side = panelDock === 'bottom' ? 'bottom' : 'right';
   const toggleTitle = `${panelOpen ? 'Hide' : 'Show'} ${side} panel`;
@@ -136,22 +138,42 @@ export function WindowBar({
             )}
           </TooltipContent>
         </Tooltip>
-        <BarButton
-          onClick={history?.back}
-          disabled={!history?.canGoBack}
-          title="Back"
-          aria-label="Back"
-        >
-          <ChevronLeftIcon size={15} />
-        </BarButton>
-        <BarButton
-          onClick={history?.forward}
-          disabled={!history?.canGoForward}
-          title="Forward"
-          aria-label="Forward"
-        >
-          <ChevronRightIcon size={15} />
-        </BarButton>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <BarButton
+                onClick={history?.back}
+                disabled={!history?.canGoBack}
+                aria-label="Back"
+              />
+            }
+          >
+            <ChevronLeftIcon size={15} />
+          </TooltipTrigger>
+          <TooltipContent side="bottom">
+            <span>Back</span>
+            {backShortcut && <TooltipShortcut>{backShortcut}</TooltipShortcut>}
+          </TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <BarButton
+                onClick={history?.forward}
+                disabled={!history?.canGoForward}
+                aria-label="Forward"
+              />
+            }
+          >
+            <ChevronRightIcon size={15} />
+          </TooltipTrigger>
+          <TooltipContent side="bottom">
+            <span>Forward</span>
+            {forwardShortcut && (
+              <TooltipShortcut>{forwardShortcut}</TooltipShortcut>
+            )}
+          </TooltipContent>
+        </Tooltip>
       </div>
       <div className="flex min-w-0 flex-1 items-center pl-2">{children}</div>
       <div className="flex h-full shrink-0 items-center gap-0.5">

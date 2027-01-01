@@ -1,4 +1,4 @@
-import {useEffect} from 'react';
+import {useEffect, useRef} from 'react';
 
 import {local} from '@/lib/host';
 import {IS_MAC} from '@/lib/platform';
@@ -21,12 +21,22 @@ function selectedText(): string {
 }
 
 /**
- * Cmd+F (Ctrl+F elsewhere) opens the find bar over the window; Cmd+G and Cmd+Shift+G step through its matches. In a
+ * Cmd+F (Ctrl+F elsewhere) opens the find bar over the window; Cmd+G / Cmd+Shift+G (Ctrl and F3 / Shift+F3
+ * elsewhere) step through its matches. In a
  * code editor it searches the editor's whole file, in place of Monaco's own find.
  * `view` names what the window shows; when it changes, an open search runs again over the new content.
  * Only on the user's own machine: the find bar is a view main lays over the window.
  */
-export function useFindShortcut(view: string): void {
+export function useFindShortcut(
+  view: string,
+  onOpenOverride?: () => boolean,
+): void {
+  const overrideRef = useRef(onOpenOverride);
+
+  useEffect(() => {
+    overrideRef.current = onOpenOverride;
+  }, [onOpenOverride]);
+
   useEffect(() => {
     const api = local();
     if (!api) return;
@@ -39,6 +49,7 @@ export function useFindShortcut(view: string): void {
       e.preventDefault();
       e.stopPropagation();
       if (action !== 'open') return void api.findStep(action === 'next');
+      if (overrideRef.current?.()) return;
       const editor = focusedEditor();
 
       if (editor) {

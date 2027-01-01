@@ -245,13 +245,208 @@ describe('Plain adapter safety & parsing', () => {
       }),
     } as never;
 
-    const errRes = await TODO_ADAPTERS.plain.sync(noUserMcp, {
+    const fallbackRes = await TODO_ADAPTERS.plain.sync(noUserMcp, {
       ...SOURCE_META.plain.defaultConfig,
       scope: 'assigned-to-me',
     });
 
+    assert.equal(fallbackRes.connectionState, 'connected');
+    assert.deepEqual(
+      fallbackRes.items.map(i => i.externalId),
+      ['th_other'],
+    );
+
+    assert.match(fallbackRes.error ?? '', /showing all threads/i);
+  });
+
+  it('defaults Plain scope to all so servers without a current-user tool sync cleanly without errors', async () => {
+    assert.equal(SOURCE_META.plain.defaultConfig.scope, 'all');
+
+    const calls: Array<{tool: string; args: Record<string, unknown>}> = [];
+    const fakeMcp = {
+      server: () => ({tools: [{name: 'list_threads'}]}),
+      callToolRaw: async (
+        _srv: string,
+        tool: string,
+        args: Record<string, unknown>,
+      ) => {
+        calls.push({tool, args});
+
+        return {
+          ok: true,
+          text: JSON.stringify({
+            threads: [
+              {id: 'th_1', ref: 'T-1', title: 'First thread', status: 'TODO'},
+              {id: 'th_2', ref: 'T-2', title: 'Second thread', status: 'TODO'},
+            ],
+          }),
+        };
+      },
+    } as never;
+
+    const synced = await TODO_ADAPTERS.plain.sync(
+      fakeMcp,
+      SOURCE_META.plain.defaultConfig,
+    );
+
+    assert.equal(synced.connectionState, 'connected');
+    assert.equal(synced.error, undefined);
+    assert.deepEqual(
+      synced.items.map(i => i.externalId),
+      ['th_1', 'th_2'],
+    );
+
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.tool, 'list_threads');
+  });
+
+  it('retries with empty args when a strict Plain MCP server rejects parameter aliases', async () => {
+    const calls: Array<{tool: string; args: Record<string, unknown>}> = [];
+    const strictMcp = {
+      server: () => ({
+        tools: [{name: 'my_user'}, {name: 'list_threads'}],
+      }),
+      callToolRaw: async (
+        _srv: string,
+        tool: string,
+        args: Record<string, unknown>,
+      ) => {
+        calls.push({tool, args});
+
+        if (tool === 'my_user') {
+          return {
+            ok: true,
+            text: JSON.stringify({data: {me: {id: 'u_me', name: 'Sam'}}}),
+          };
+        }
+
+        if (Object.keys(args).length > 0) {
+          return {
+            ok: false,
+            error: 'Invalid arguments: unrecognized keys in object',
+          };
+        }
+
+        return {
+          ok: true,
+          text: JSON.stringify({
+            threads: [
+              {
+                id: 'th_mine',
+                title: 'Assigned to Sam',
+                status: 'TODO',
+                assignedTo: {id: 'u_me'},
+              },
+              {
+                id: 'th_other',
+                title: 'Assigned to Alex',
+                status: 'TODO',
+                assignedTo: {id: 'u_other'},
+              },
+            ],
+          }),
+        };
+      },
+    } as never;
+
+    const synced = await TODO_ADAPTERS.plain.sync(strictMcp, {
+      ...SOURCE_META.plain.defaultConfig,
+      scope: 'assigned-to-me',
+    });
+
+    assert.equal(synced.connectionState, 'connected');
+    assert.equal(synced.error, undefined);
+    assert.deepEqual(
+      synced.items.map(i => i.externalId),
+      ['th_mine'],
+    );
+
+    assert.equal(calls.filter(c => c.tool === 'list_threads').length, 2);
+  });
+
+  it('preserves custom scope query when retrying after unsupported paging args', async () => {
+    const calls: Array<{tool: string; args: Record<string, unknown>}> = [];
+    const strictQueryMcp = {
+      server: () => ({
+        tools: [{name: 'list_threads'}],
+      }),
+      callToolRaw: async (
+        _srv: string,
+        tool: string,
+        args: Record<string, unknown>,
+      ) => {
+        calls.push({tool, args});
+
+        if ('first' in args || 'limit' in args) {
+          return {
+            ok: false,
+            error: 'Invalid arguments: unrecognized keys first, limit',
+          };
+        }
+
+        return {
+          ok: true,
+          text: JSON.stringify({
+            threads: [
+              {
+                id: 'th_urgent',
+                title: 'Urgent escalation',
+                status: 'TODO',
+              },
+            ],
+          }),
+        };
+      },
+    } as never;
+
+    const synced = await TODO_ADAPTERS.plain.sync(strictQueryMcp, {
+      ...SOURCE_META.plain.defaultConfig,
+      scope: 'priority:urgent',
+    });
+
+    assert.equal(synced.connectionState, 'connected');
+    assert.deepEqual(
+      synced.items.map(i => i.externalId),
+      ['th_urgent'],
+    );
+
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1]?.args, {query: 'priority:urgent'});
+  });
+
+  it('returns error or needs-auth when list_threads fails', async () => {
+    const failingMcp = {
+      server: () => ({tools: [{name: 'list_threads'}]}),
+      callToolRaw: async () => ({
+        ok: false,
+        error: 'Upstream 500 error',
+      }),
+    } as never;
+
+    const errRes = await TODO_ADAPTERS.plain.sync(
+      failingMcp,
+      SOURCE_META.plain.defaultConfig,
+    );
+
     assert.equal(errRes.connectionState, 'error');
+    assert.equal(errRes.error, 'Upstream 500 error');
     assert.deepEqual(errRes.items, []);
+
+    const authMcp = {
+      server: () => ({tools: [{name: 'list_threads'}]}),
+      callToolRaw: async () => ({
+        ok: false,
+        needsAuth: true,
+        error: 'Token expired',
+      }),
+    } as never;
+
+    const authRes = await TODO_ADAPTERS.plain.sync(
+      authMcp,
+      SOURCE_META.plain.defaultConfig,
+    );
+
+    assert.equal(authRes.connectionState, 'needs-auth');
   });
 });
 

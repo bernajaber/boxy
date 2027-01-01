@@ -26,6 +26,8 @@ export type StoredWorkspace = Omit<
   sources: StoredSource[];
   /** Absent in projects saved before worktrees existed. */
   worktrees?: StoredWorktree[];
+  /** Worktree ids removed on this host without local paths, so sync keeps them hidden on this host. */
+  dismissedWorktrees?: string[];
   /** Absent until the project's Cloud is set up. */
   cloud?: StoredCloud;
 };

@@ -11,6 +11,8 @@ import {catalogTools, type ToolNamespace} from './tools/tool-catalog.ts';
 export interface ToolProvider {
   /** Offered to the model with every request. */
   tools: Tools;
+  /** Only these tools and instructions are shared with subagents, including read-only ones. */
+  subagent?: Pick<ToolProvider, 'tools' | 'sections'>;
   /** Loaded only when the model looks them up in the tool catalog. */
   deferred?: ToolNamespace[];
   /**
@@ -67,6 +69,7 @@ function clashes(sets: readonly Tools[]): string[] {
 export function mergeProviders(...parts: ToolProvider[]): ToolProvider {
   const dupes = clashes(parts.map(p => p.tools));
   if (dupes.length) throw new ToolNameClash(dupes);
+  const subagents = parts.flatMap(p => (p.subagent ? [p.subagent] : []));
   const sections = parts.flatMap(p => p.sections ?? []);
   const deferred = parts.flatMap(p => p.deferred ?? []);
   const liveDeferreds = parts.flatMap(p =>
@@ -78,6 +81,7 @@ export function mergeProviders(...parts: ToolProvider[]): ToolProvider {
 
   return {
     tools: Object.assign({}, ...parts.map(p => p.tools)),
+    ...(subagents.length ? {subagent: mergeProviders(...subagents)} : {}),
     ...(deferred.length ? {deferred} : {}),
     ...(liveDeferreds.length
       ? {liveDeferred: () => liveDeferreds.flatMap(fn => fn())}

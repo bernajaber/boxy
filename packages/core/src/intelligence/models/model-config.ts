@@ -7,6 +7,7 @@ import {BIFROST_PROVIDER_ID, bifrostModelLookup} from './bifrost.ts';
 import {
   type AdapterId,
   type Catalog,
+  type CatalogModel,
   defaultEffort,
   type ModelMode,
   type ReasoningControl,
@@ -28,8 +29,10 @@ export interface ModelConfig {
   /** models.dev provider id, or "custom". */
   providerId: string;
   providerName: string;
-  /** The id sent to the provider's API. */
+  /** The canonical model id (also sent to the provider's API unless `cliModelId` overrides it for Claude CLI). */
   modelId: string;
+  /** Original Claude CLI model selector (e.g. `claude-opus-6-0[1m]`) when it differs from canonical `modelId`. */
+  cliModelId?: string;
   name: string;
   adapter: AdapterId;
   baseURL?: string;
@@ -126,6 +129,8 @@ export interface ModelKeys {
   subscription?: ModelSubscription;
   /** Explicit opt-in for keyless custom OpenAI-compatible endpoints (e.g. local Ollama/LM Studio). */
   keyless?: boolean;
+  /** Custom HTTP headers from the model's credential, sent with every request. */
+  headers?: Record<string, string>;
 }
 
 export interface ResolvedModel {
@@ -245,6 +250,38 @@ function defaultContextLimit(contextWindow: number): {contextLimit?: number} {
     : {};
 }
 
+/** Builds a config for a catalog or discovered model, starting at its default effort and context cap. */
+export function configFromCatalogModel(
+  provider: {
+    id: string;
+    name: string;
+    adapter: AdapterId;
+    baseURL?: string;
+    env?: string[];
+  },
+  model: CatalogModel,
+): ModelConfig {
+  return {
+    id: `${provider.id}/${model.id}`,
+    source: 'catalog',
+    providerId: provider.id,
+    providerName: provider.name,
+    modelId: model.id,
+    ...(model.cliModelId ? {cliModelId: model.cliModelId} : {}),
+    name: model.name,
+    adapter: provider.adapter,
+    baseURL: provider.baseURL,
+    envKey: provider.env?.[0],
+    contextWindow: model.contextWindow,
+    ...defaultContextLimit(model.contextWindow),
+    maxOutput: model.maxOutput,
+    reasoning: model.reasoning,
+    effort: defaultEffort(model.reasoning),
+    ...(model.fastMode ? {fastMode: model.fastMode} : {}),
+    ...(model.capabilities ? {capabilities: model.capabilities} : {}),
+  };
+}
+
 /** Builds a config for a catalog model, starting at its default effort and context cap. */
 export function configFromCatalog(
   catalog: Catalog,
@@ -255,23 +292,7 @@ export function configFromCatalog(
   const model = provider?.models.find(m => m.id === modelId);
   if (!provider || !model) return undefined;
 
-  return {
-    id: `${provider.id}/${model.id}`,
-    source: 'catalog',
-    providerId: provider.id,
-    providerName: provider.name,
-    modelId: model.id,
-    name: model.name,
-    adapter: provider.adapter,
-    baseURL: provider.baseURL,
-    envKey: provider.env[0],
-    contextWindow: model.contextWindow,
-    ...defaultContextLimit(model.contextWindow),
-    maxOutput: model.maxOutput,
-    reasoning: model.reasoning,
-    effort: defaultEffort(model.reasoning),
-    ...(model.fastMode ? {fastMode: model.fastMode} : {}),
-  };
+  return configFromCatalogModel(provider, model);
 }
 
 export interface CustomModelInput {
