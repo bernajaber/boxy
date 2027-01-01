@@ -1324,34 +1324,45 @@ test('removing a worktree with archive preserves thread recovery snapshots and e
       /not feat\/wrong-branch/,
     );
 
-    // Clean-only removal (force: false) refuses late uncommitted changes injected AFTER removal starts (during
-    // worktree:archive hook, exercising clean-only `git worktree remove` without `--force`).
+    // Clean-only removal (force: false) refuses late uncommitted changes injected AFTER `changedFiles` precheck
+    // has already passed (proving `git worktree remove` runs without `--force` and preserves the on-disk edit).
+    const {removeWorktrees} = await import('../src/worktrees/worktrees.ts');
+    const {Git, localRepos} = await import('../src/git/git.ts');
     const dirtyFile = join(wtPath, 'late-edit.txt');
-    const origRunHooks = ctx.scripts.runHooksForTrigger.bind(ctx.scripts);
+    let injected = false;
+    const lateEditGit = new Git({
+      ...localRepos.host,
+      async gitRaw(cwd, args, env, opts) {
+        if (!injected && args[0] === 'worktree' && args[1] === 'remove') {
+          injected = true;
+          writeFileSync(dirtyFile, 'late change after precheck\n');
+        }
 
-    (ctx.scripts as any).runHooksForTrigger = async (
-      place: unknown,
-      trigger: string,
-    ) => {
-      if (trigger === 'worktree:archive') {
-        writeFileSync(dirtyFile, 'late change after precheck\n');
-      }
-
-      return origRunHooks(place as any, trigger as any);
-    };
+        return localRepos.host.gitRaw(cwd, args, env, opts);
+      },
+    });
 
     await assert.rejects(
       async () =>
-        service.remove(workspaceId, wtId, {
-          threads: 'archive',
-          force: false,
-          expectedBranch: 'feat/archive-keep-snap',
-          expectedHead: head,
-        }),
-      /uncommitted changes|modified or untracked/i,
+        removeWorktrees(
+          stored(wtId)!.repos,
+          {deleteBranch: true, force: false},
+          lateEditGit,
+        ),
+      /modified or untracked|uncommitted changes/i,
     );
 
-    (ctx.scripts as any).runHooksForTrigger = origRunHooks;
+    assert.equal(
+      injected,
+      true,
+      'late edit must be injected right before git worktree remove',
+    );
+
+    assert.equal(
+      readFileSync(dirtyFile, 'utf8'),
+      'late change after precheck\n',
+      'clean-only git worktree remove must preserve the late on-disk edit',
+    );
 
     assert.ok(
       stored(wtId),
@@ -1409,7 +1420,7 @@ test('removing a worktree with archive preserves thread recovery snapshots and e
   }
 });
 
-test('merged-PR cleanup rejects mismatched expectedPrUrl repository even when forge returns a matching PR number and headSha', async () => {
+test('merged-PR cleanup rejects mismatched expectedPrUrl repository even when forge returns a matching PR object and headSha', async () => {
   const {chmodSync, rmSync} = await import('node:fs');
   const {work, ctx, workspaceId, stored, host} = await setup();
   const fakeBin = mkdtempSync(join(tmpdir(), 'werk-fake-gh-'));
@@ -1425,6 +1436,15 @@ test('merged-PR cleanup rejects mismatched expectedPrUrl repository even when fo
     const wtId = created.worktreeId!;
     const wtPath = stored(wtId)!.repos[0]!.path;
     const headSha = git(wtPath, 'rev-parse', 'HEAD');
+    const localBareOrigin = git(work, 'remote', 'get-url', 'origin');
+    // Keep git fetches 100% local via insteadOf while giving origin a canonical GitHub URL.
+    git(
+      work,
+      'config',
+      `url.${localBareOrigin}.insteadOf`,
+      'https://github.com/acme/actual-repo.git',
+    );
+
     git(
       work,
       'remote',
@@ -1433,23 +1453,38 @@ test('merged-PR cleanup rejects mismatched expectedPrUrl repository even when fo
       'https://github.com/acme/actual-repo.git',
     );
 
-    // Deterministic fake `gh` returning a merged PR #42 with matching headSha for a DIFFERENT repository,
-    // so an implementation that ignores expectedPrUrl would actually delete the worktree.
-    const ghStub = join(fakeBin, 'gh');
-    const prPayload = JSON.stringify([
-      {
-        number: 42,
-        title: 'Merged PR',
-        url: 'https://github.com/acme/other-repo/pull/42',
-        state: 'MERGED',
-        baseRefName: 'main',
-        headRefOid: headSha,
-      },
-    ]);
+    // Deterministic fake `gh` returning a valid JSON OBJECT (as `parsePr` expects) for a merged PR #42
+    // with matching headSha in a DIFFERENT repository, so removing the expectedPrUrl guard actually removes the worktree.
+    const prPayload = JSON.stringify({
+      number: 42,
+      title: 'Merged PR',
+      url: 'https://github.com/acme/other-repo/pull/42',
+      state: 'MERGED',
+      baseRefName: 'main',
+      headRefOid: headSha,
+    });
 
-    writeFileSync(ghStub, `#!/bin/sh\necho '${prPayload}'\n`);
+    const ghScript = join(fakeBin, 'gh-stub.mjs');
+    writeFileSync(
+      ghScript,
+      `process.stdout.write(${JSON.stringify(prPayload)});\n`,
+    );
 
-    chmodSync(ghStub, 0o755);
+    if (process.platform === 'win32') {
+      writeFileSync(
+        join(fakeBin, 'gh.cmd'),
+        `@echo off\r\n"${process.execPath}" "${ghScript}" %*\r\n`,
+      );
+    } else {
+      const ghStub = join(fakeBin, 'gh');
+      writeFileSync(
+        ghStub,
+        `#!/bin/sh\nexec "${process.execPath}" "${ghScript}" "$@"\n`,
+      );
+
+      chmodSync(ghStub, 0o755);
+    }
+
     process.env.PATH = `${fakeBin}${delimiter}${origPath ?? ''}`;
 
     await assert.rejects(
@@ -1709,6 +1744,40 @@ test('fresh-worktree send activates the new thread, and retrying after failed se
       [namedWtId],
       'retrying a named-project draft after failed setup must keep the worktree in that project',
     );
+
+    // 4. A throwing onWorktreeCreated callback (e.g. failing project assignment) must abort and settle the setup
+    // barrier so subsequent admission or retry settles instead of hanging forever.
+    const {awaitWorktreeReady, ensureWorktreeReadyForSend} =
+      await import('../src/worktrees/worktree-service.ts');
+
+    const service = worktreeService(ctx);
+    let strandedId = '';
+    await assert.rejects(
+      () =>
+        service.createForNewThread(
+          workspaceId,
+          'local',
+          'Throwing group write',
+          'throw-group',
+          undefined,
+          id => {
+            strandedId = id;
+            throw new Error('simulated project write failure');
+          },
+        ),
+      /simulated project write failure/,
+    );
+
+    assert.ok(strandedId.length > 0);
+    await assert.rejects(
+      () => awaitWorktreeReady(ctx, workspaceId, strandedId),
+      /simulated project write failure/,
+    );
+
+    // A subsequent retry via ensureWorktreeReadyForSend settles cleanly once hooks succeed.
+    hookFail = false;
+    await ensureWorktreeReadyForSend(ctx, workspaceId, strandedId);
+    await awaitWorktreeReady(ctx, workspaceId, strandedId);
   } finally {
     host.dispose();
   }

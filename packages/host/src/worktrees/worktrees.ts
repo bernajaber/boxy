@@ -1332,10 +1332,6 @@ async function cleanupTempRefs(
 }
 
 /**
- * Whether `branch` is currently checked out, mid-rebase, or mid-bisect in any worktree of `repoRoot`.
- * Fails closed (`true`) if worktree enumeration or git-dir inspection fails.
- */
-/**
  * Reads a git metadata file directly via `readFile`, returning `missing` only when the error reports
  * `ENOENT`/`ENOTDIR` (either via typed `errno` code or WSL/cloud adapter error text) and `error` for any
  * permission, I/O, or unknown failure.

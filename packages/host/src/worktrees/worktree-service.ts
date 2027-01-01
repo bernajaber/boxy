@@ -1917,7 +1917,14 @@ export function worktreeService(ctx: AppContext) {
     );
 
     if (!created) return null;
-    onWorktreeCreated?.(created.id);
+
+    try {
+      onWorktreeCreated?.(created.id);
+    } catch (err) {
+      created.setup?.abort(err instanceof Error ? err.message : String(err));
+      throw err;
+    }
+
     if (created.setup) await created.setup.run();
 
     return created.id;
