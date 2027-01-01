@@ -1494,7 +1494,14 @@ test('merged-PR cleanup invokes fresh host-scoped PR lookup, rejects wrong-repos
       'worktree must remain intact when live PR response belongs to a different repository',
     );
 
-    // 2. Matching PR response, but an archive hook rewrites `origin` before final verification -> refused and worktree preserved.
+    // 2. Matching PR response, but an archive hook rewrites `origin` before final verification -> refused with checkout and thread intact.
+    const prThread = ctx.store.createThread(
+      workspaceId,
+      'PR thread',
+      undefined,
+      wtId,
+    );
+
     currentPayload = JSON.stringify({
       number: 42,
       title: 'Matching PR',
@@ -1552,6 +1559,18 @@ test('merged-PR cleanup invokes fresh host-scoped PR lookup, rejects wrong-repos
     assert.ok(
       stored(wtId),
       'worktree must remain intact when an archive hook changes origin before final verification',
+    );
+
+    assert.equal(
+      ctx.store.thread(prThread.id)?.worktreeId,
+      wtId,
+      'thread must remain attached to the worktree when post-hook origin check refuses removal',
+    );
+
+    assert.equal(
+      Boolean(ctx.store.thread(prThread.id)?.archivedAt),
+      false,
+      'thread must not be archived when post-hook origin check refuses removal',
     );
 
     // 3. Matching merged PR object for `acme/actual-repo` with intact origin -> lookup passes and worktree is removed locally (zero network).

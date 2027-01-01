@@ -1898,13 +1898,13 @@ test('removeWorktrees scopes prBaseBranchesByRoot per repository and preserves s
   );
 });
 
-test('removeWorktrees local branch delete preserves tips moved after final rev-parse, rejects mid-rebase merged branches via native branch -D, and fails closed on unreadable worktree enumeration', async () => {
+test('removeWorktrees local branch delete keeps tips moved before deletion, rejects mid-rebase merged branches via native branch -D, and fails closed on unreadable worktree enumeration', async () => {
   const runGit = (cwd: string, ...args: string[]) =>
     execFileSync('git', args, {cwd, encoding: 'utf8'}).trim();
 
   const {root, dir} = repo();
 
-  // 1. Tip moved AFTER the final rev-parse check (immediately before `branch -D`) must preserve the new OID.
+  // 1. Tip moved after merge proof before pre-delete rev-parse must be kept intact (never deleted).
   const wtDir = dir('wt-moved-tip');
   runGit(root, 'worktree', 'add', '-b', 'feat/moved-tip', wtDir, 'main');
   writeFileSync(path.join(wtDir, 'm.txt'), 'v1\n');
@@ -1912,36 +1912,39 @@ test('removeWorktrees local branch delete preserves tips moved after final rev-p
   runGit(wtDir, 'commit', '-m', 'v1');
   runGit(root, 'merge', '--ff-only', 'feat/moved-tip');
 
-  let movedAfterRevParse = false;
+  let movedBeforeDelete = false;
+  let revParseCount = 0;
   let extraSha = '';
   const racingGit = new Git({
     ...localRepos.host,
     async gitRaw(cwd, args, env, opts) {
       if (
-        !movedAfterRevParse &&
-        args.includes('branch') &&
-        args.includes('-D') &&
-        args.includes('feat/moved-tip')
+        args[0] === 'rev-parse' &&
+        args.includes('refs/heads/feat/moved-tip')
       ) {
-        movedAfterRevParse = true;
-        const tree = runGit(
-          root,
-          'rev-parse',
-          'refs/heads/feat/moved-tip^{tree}',
-        );
+        revParseCount++;
 
-        const parent = runGit(root, 'rev-parse', 'refs/heads/feat/moved-tip');
-        extraSha = runGit(
-          root,
-          'commit-tree',
-          tree,
-          '-p',
-          parent,
-          '-m',
-          'concurrent commit after final rev-parse',
-        );
+        if (revParseCount === 2 && !movedBeforeDelete) {
+          movedBeforeDelete = true;
+          const tree = runGit(
+            root,
+            'rev-parse',
+            'refs/heads/feat/moved-tip^{tree}',
+          );
 
-        runGit(root, 'update-ref', 'refs/heads/feat/moved-tip', extraSha);
+          const parent = runGit(root, 'rev-parse', 'refs/heads/feat/moved-tip');
+          extraSha = runGit(
+            root,
+            'commit-tree',
+            tree,
+            '-p',
+            parent,
+            '-m',
+            'concurrent commit after merge proof',
+          );
+
+          runGit(root, 'update-ref', 'refs/heads/feat/moved-tip', extraSha);
+        }
       }
 
       return localRepos.host.gitRaw(cwd, args, env, opts);
@@ -1961,12 +1964,12 @@ test('removeWorktrees local branch delete preserves tips moved after final rev-p
     racingGit,
   );
 
-  assert.equal(movedAfterRevParse, true);
+  assert.equal(movedBeforeDelete, true);
   assert.ok(extraSha.length >= 40);
   assert.equal(
     runGit(root, 'rev-parse', 'refs/heads/feat/moved-tip'),
     extraSha,
-    'new commit OID added after final rev-parse must survive on the branch',
+    'new commit OID added after merge proof must be kept intact',
   );
 
   assert.ok(movedReport.warnings.some(w => /feat\/moved-tip.*kept/i.test(w)));
@@ -2157,4 +2160,73 @@ test('fetchDefaultBranches bounds initiating caller on a held provider reply whi
   );
 
   holder.release?.();
+});
+
+test('fetchDefaultBranches bounds held discovery replies (symbolic-ref and git-common-dir) within caller budget and skips late fetch', async () => {
+  const {root} = repo();
+  let fetchStarted = 0;
+
+  const heldSymbolicRefGit = new Git({
+    ...localRepos.host,
+    async gitRaw(cwd, args, env, opts) {
+      if (args[0] === 'symbolic-ref') {
+        return new Promise<string>(resolve => {
+          const timer = setTimeout(() => resolve('origin/main\n'), 600);
+          timer.unref();
+        });
+      }
+
+      if (args[0] === 'fetch') {
+        fetchStarted++;
+      }
+
+      return localRepos.host.gitRaw(cwd, args, env, opts);
+    },
+  });
+
+  const symStart = Date.now();
+  await fetchDefaultBranches([root], heldSymbolicRefGit, {timeoutMs: 80});
+  const symElapsed = Date.now() - symStart;
+  assert.ok(
+    symElapsed < 450,
+    `held symbolic-ref discovery must return within budget, took ${symElapsed}ms`,
+  );
+
+  assert.equal(
+    fetchStarted,
+    0,
+    'expired symbolic-ref discovery must not launch a late git fetch',
+  );
+
+  const heldCommonDirGit = new Git({
+    ...localRepos.host,
+    async gitRaw(cwd, args, env, opts) {
+      if (args[0] === 'rev-parse' && args.includes('--git-common-dir')) {
+        return new Promise<string>(resolve => {
+          const timer = setTimeout(() => resolve(`${root}/.git\n`), 600);
+          timer.unref();
+        });
+      }
+
+      if (args[0] === 'fetch') {
+        fetchStarted++;
+      }
+
+      return localRepos.host.gitRaw(cwd, args, env, opts);
+    },
+  });
+
+  const dirStart = Date.now();
+  await fetchDefaultBranches([root], heldCommonDirGit, {timeoutMs: 80});
+  const dirElapsed = Date.now() - dirStart;
+  assert.ok(
+    dirElapsed < 450,
+    `held git-common-dir discovery must return within budget, took ${dirElapsed}ms`,
+  );
+
+  assert.equal(
+    fetchStarted,
+    0,
+    'expired git-common-dir discovery must not launch a late git fetch',
+  );
 });

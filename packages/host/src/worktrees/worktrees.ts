@@ -64,6 +64,36 @@ function withWarnings(err: unknown, report: Report): unknown {
  * Quietly fetches each repository's default branch from `origin` so new worktrees start from the latest remote commit
  * without touching the local checkout. Never prompts and never throws when offline or when no `origin` exists.
  */
+async function awaitWithinBudget<T>(
+  promise: Promise<T>,
+  budgetMs: number | undefined,
+  fallback: T,
+): Promise<T> {
+  if (budgetMs === undefined) {
+    return promise.catch(() => fallback);
+  }
+
+  if (budgetMs <= 0) {
+    promise.catch(() => {});
+
+    return fallback;
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  try {
+    return await Promise.race([
+      promise.catch(() => fallback),
+      new Promise<T>(resolve => {
+        timer = setTimeout(() => resolve(fallback), budgetMs);
+        timer.unref();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function fetchDefaultBranches(
   roots: string[],
   g: Git = localRepos,
@@ -79,43 +109,47 @@ export async function fetchDefaultBranches(
   const deadlineAt =
     timeoutMs !== undefined ? Date.now() + timeoutMs : undefined;
 
+  const remainingMs = () =>
+    deadlineAt !== undefined ? deadlineAt - Date.now() : undefined;
+
   await Promise.all(
     roots.map(async root => {
-      const defBudget =
-        deadlineAt !== undefined
-          ? Math.max(1, deadlineAt - Date.now())
-          : undefined;
+      const symBudget = remainingMs();
+      if (symBudget !== undefined && symBudget <= 0) return;
 
-      const def = await g
-        .git(
-          root,
-          ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
-          undefined,
-          defBudget !== undefined ? {timeoutMs: defBudget} : undefined,
-        )
-        .then(out => out.trim().replace(/^origin\//, '') || null)
-        .catch(() => {
-          const fallbackBudget =
-            deadlineAt !== undefined ? deadlineAt - Date.now() : undefined;
+      let def = await awaitWithinBudget(
+        g
+          .git(
+            root,
+            ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
+            undefined,
+            symBudget !== undefined ? {timeoutMs: symBudget} : undefined,
+          )
+          .then(out => out.trim().replace(/^origin\//, '') || null),
+        symBudget,
+        null,
+      );
 
-          if (fallbackBudget !== undefined && fallbackBudget <= 0) return null;
+      if (!def) {
+        const fallbackBudget = remainingMs();
+        if (fallbackBudget !== undefined && fallbackBudget <= 0) return;
 
-          return g
-            .defaultBranch(
-              root,
-              fallbackBudget !== undefined
-                ? {timeoutMs: fallbackBudget}
-                : undefined,
-            )
-            .catch(() => null);
-        });
+        def = await awaitWithinBudget(
+          g.defaultBranch(
+            root,
+            fallbackBudget !== undefined
+              ? {timeoutMs: fallbackBudget}
+              : undefined,
+          ),
+          fallbackBudget,
+          null,
+        );
+      }
 
       if (!def) return;
-      const remaining =
-        deadlineAt !== undefined ? deadlineAt - Date.now() : undefined;
-
-      if (remaining !== undefined && remaining <= 0) return;
-      await sharedFetch(g, root, def, remaining);
+      const fetchBudget = remainingMs();
+      if (fetchBudget !== undefined && fetchBudget <= 0) return;
+      await sharedFetch(g, root, def, fetchBudget);
     }),
   );
 }
@@ -169,19 +203,22 @@ async function sharedFetch(
   timeoutMs?: number,
 ): Promise<void> {
   const effectiveTimeoutMs = timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
-  const startedAt = Date.now();
-  const repo = await g
-    .git(
-      root,
-      ['rev-parse', '--path-format=absolute', '--git-common-dir'],
-      undefined,
-      {timeoutMs: effectiveTimeoutMs},
-    )
-    .then(out => out.trim())
-    .catch(() => root);
+  const deadlineAt = Date.now() + effectiveTimeoutMs;
+  const repo = await awaitWithinBudget(
+    g
+      .git(
+        root,
+        ['rev-parse', '--path-format=absolute', '--git-common-dir'],
+        undefined,
+        {timeoutMs: effectiveTimeoutMs},
+      )
+      .then(out => out.trim() || root),
+    effectiveTimeoutMs,
+    null,
+  );
 
-  const remainingForJoin = effectiveTimeoutMs - (Date.now() - startedAt);
-  if (remainingForJoin <= 0) return;
+  const remainingForJoin = deadlineAt - Date.now();
+  if (!repo || remainingForJoin <= 0) return;
 
   const key = `${repo}\0${branch}`;
   let inFlight = fetching.get(g.host);
@@ -191,19 +228,7 @@ async function sharedFetch(
 
   if (running) {
     // Cap a shorter waiter without evicting the shared in-flight entry so no overlapping retry can start.
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    try {
-      await Promise.race([
-        running,
-        new Promise<void>(resolve => {
-          timer = setTimeout(resolve, remainingForJoin);
-          timer.unref();
-        }),
-      ]);
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
+    await awaitWithinBudget(running, remainingForJoin, undefined);
 
     return;
   }
@@ -228,19 +253,7 @@ async function sharedFetch(
 
   // Bound the initiating caller by its budget too (e.g. if a Cloud provider holds an HTTP reply past timeoutMs)
   // without dropping the in-flight entry until `fetchPromise` actually settles so no retry can overlap it.
-  let timer: ReturnType<typeof setTimeout> | undefined;
-
-  try {
-    await Promise.race([
-      fetchPromise,
-      new Promise<void>(resolve => {
-        timer = setTimeout(resolve, remainingForJoin);
-        timer.unref();
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
+  await awaitWithinBudget(fetchPromise, remainingForJoin, undefined);
 }
 
 /**
@@ -1408,11 +1421,9 @@ export async function removeWorktrees(
 
     await g.removeWorktree(r.repoRoot, r.path, options.force);
 
-    // The default branch is never deleted. We verify worktree enumeration and the proved tip immediately before
-    // strictly local `git -c core.abbrev=no branch -D` (no push transport, no receive hooks) so Git's native
-    // worktree/rebase/bisect safeguards protect in-use branches. If another Git client moved the branch after the
-    // final `rev-parse` read, the full deleted OID reported by Git differs from `branchSha` and is immediately
-    // restored via create-only `update-ref` so unproved commits are never lost.
+    // The default branch is never deleted. Verify worktree enumeration and the proved tip right before strictly local
+    // `git branch -D` (zero push transport, zero receive hooks) so Git's native worktree/rebase/bisect safeguards
+    // protect in-use branches and branches that moved prior to deletion are kept.
     const defBranch = await g.defaultBranch(r.repoRoot);
     const repoPrBase =
       options.prBaseBranchesByRoot?.get(r.repoRoot) ?? options.prBaseBranch;
@@ -1460,31 +1471,7 @@ export async function removeWorktrees(
           );
         } else {
           try {
-            const out = await g.git(r.repoRoot, [
-              '-c',
-              'core.abbrev=no',
-              'branch',
-              '-D',
-              '--',
-              r.branch,
-            ]);
-
-            const deletedSha = /\(was ([0-9a-f]{40,64})\)/i.exec(out)?.[1];
-
-            if (deletedSha && deletedSha !== branchSha) {
-              await g
-                .git(r.repoRoot, [
-                  'update-ref',
-                  `refs/heads/${r.branch}`,
-                  deletedSha,
-                  '0'.repeat(deletedSha.length),
-                ])
-                .catch(() => {});
-
-              report.warnings.push(
-                `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it moved after merge verification.`,
-              );
-            }
+            await g.git(r.repoRoot, ['branch', '-D', '--', r.branch]);
           } catch {
             report.warnings.push(
               `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it is checked out, rebasing, or bisecting in another worktree.`,
