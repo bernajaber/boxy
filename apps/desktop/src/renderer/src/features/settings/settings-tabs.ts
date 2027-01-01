@@ -139,7 +139,10 @@ export const SETTINGS_TABS = [
 
 export type SettingsTabId = (typeof SETTINGS_TABS)[number]['id'];
 
-/** The tabs to offer now: those behind a feature flag that's off, or desktop-only on web, are left out. */
+/**
+ * The tabs to offer now: those behind a feature flag that's off (except Account & Cloud while already signed in),
+ * or desktop-only on web, are left out.
+ */
 export function useSettingsTabs(): (typeof SETTINGS_TABS)[number][] {
   const flags = useFeatureFlags();
   const account = useAccountStatus();

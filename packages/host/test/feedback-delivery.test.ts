@@ -349,6 +349,15 @@ describe('user interview sign-ups', () => {
       isInterviewDeliveryEnabled({WERK_INTERVIEW_URL: DEFAULT_INTERVIEW_URL}),
       true,
     );
+
+    // Manual delivery creation still surfaces invalid-URL diagnostics instead of silently disabling.
+    assert.throws(
+      () =>
+        createInterviewDelivery({
+          WERK_INTERVIEW_URL: 'http://insecure.example/interview',
+        }),
+      {code: 'FEEDBACK_URL_INVALID'},
+    );
   });
 
   it('trims details and rejects an invalid email', () => {

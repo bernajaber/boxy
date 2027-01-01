@@ -330,13 +330,25 @@ export function parseScratchpadDeepLink(
 
   if (!matchedPrefix) return null;
 
-  // Validate raw path before URL dot-segment normalization can redirect to another pad.
+  // Validate every raw path segment (including percent-encoded dot segments) before URL normalization.
   const afterPrefix = trimmed.slice(matchedPrefix.length);
   const queryOrHashIdx = afterPrefix.search(/[?#]/);
   const rawAfterPrefix =
     queryOrHashIdx === -1 ? afterPrefix : afterPrefix.slice(0, queryOrHashIdx);
 
-  if (/(?:^|\/)\.{1,2}(?:\/|$)/.test(rawAfterPrefix)) return null;
+  for (const segment of rawAfterPrefix.split('/')) {
+    if (!segment) continue;
+
+    let decodedSegment: string;
+
+    try {
+      decodedSegment = decodeURIComponent(segment);
+    } catch {
+      return null;
+    }
+
+    if (decodedSegment === '.' || decodedSegment === '..') return null;
+  }
 
   let parsed: URL;
 

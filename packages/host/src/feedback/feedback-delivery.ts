@@ -445,14 +445,8 @@ export function createFeedbackDelivery(
 export function isInterviewDeliveryEnabled(
   env: Record<string, string | undefined> = process.env,
 ): boolean {
-  if (!env.WERK_INTERVIEW_URL || env.WERK_FEEDBACK_ENABLED === 'false') {
-    return false;
-  }
-
   try {
-    parseFeedbackUrl(env.WERK_INTERVIEW_URL);
-
-    return true;
+    return createInterviewDelivery(env).configured;
   } catch {
     return false;
   }
@@ -467,7 +461,8 @@ export function createInterviewDelivery(
   request?: typeof fetch,
 ): FeedbackDelivery<InterviewEnvelope> {
   return createN8nFeedback<InterviewEnvelope>({
-    enabled: isInterviewDeliveryEnabled(env),
+    enabled:
+      Boolean(env.WERK_INTERVIEW_URL) && env.WERK_FEEDBACK_ENABLED !== 'false',
     url: env.WERK_INTERVIEW_URL,
     token: env.WERK_INTERVIEW_TOKEN,
     request,
