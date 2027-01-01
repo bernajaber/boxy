@@ -73,33 +73,31 @@ function compareTagNames(a, b) {
 }
 
 /**
- * Counts conflict records from `git merge-tree --write-tree` under `LC_ALL=C`,
- * handling directory-rename conflicts (no staged entries) and multi-stage renames.
+ * Counts conflict records from `git merge-tree --write-tree -z` NUL-delimited output,
+ * handling directory-rename conflicts, submodule conflicts, and multi-stage renames.
  */
 function countMergeTreeConflicts(stdout) {
-  const lines = stdout.split('\n');
-  let blankIndex = lines.indexOf('');
+  const tokens = stdout.split('\0');
+  let i = 1; // skip tree OID
 
-  if (blankIndex === -1) blankIndex = 0;
+  while (i < tokens.length && tokens[i] !== '') i++;
+  i++; // skip empty separator between staged entries and conflict records
 
-  let conflictRecords = 0;
+  let conflicts = 0;
 
-  for (let i = blankIndex + 1; i < lines.length; i++) {
-    if (/^CONFLICT \([^)]+\):/.test(lines[i])) conflictRecords++;
+  while (i < tokens.length && tokens[i] !== '') {
+    const pathCount = Number(tokens[i]);
+
+    if (!Number.isInteger(pathCount) || pathCount < 0) break;
+
+    i += 1 + pathCount;
+    const conflictType = tokens[i] ?? '';
+    i += 2; // skip conflictType and conflictMessage
+
+    if (conflictType && conflictType !== 'Auto-merging') conflicts++;
   }
 
-  if (conflictRecords > 0) return conflictRecords;
-
-  const stagedPaths = new Set();
-
-  for (let i = 1; i < lines.length; i++) {
-    if (lines[i] === '') break;
-
-    const match = /^\d+\s+[0-9a-f]+\s+[123]\t(.+)$/.exec(lines[i]);
-    if (match) stagedPaths.add(match[1]);
-  }
-
-  return stagedPaths.size;
+  return conflicts;
 }
 
 function measureMergeTarget({cwd, mergeBase, headRef, targetRef, label}) {
@@ -110,7 +108,7 @@ function measureMergeTarget({cwd, mergeBase, headRef, targetRef, label}) {
     }).stdout.trim(),
   );
 
-  const tree = git(['merge-tree', '--write-tree', headRef, targetRef], {
+  const tree = git(['merge-tree', '--write-tree', '-z', headRef, targetRef], {
     cwd,
     allowFailure: true,
   });
@@ -422,7 +420,9 @@ function verifyCliBinEntry(rootDir) {
 
   const cliBuildPath = join(rootDir, 'apps/cli/scripts/build.mjs');
 
-  if (!existsSync(cliBuildPath)) return;
+  if (!existsSync(cliBuildPath)) {
+    throw new Error('Missing required file: apps/cli/scripts/build.mjs');
+  }
 
   const cliBuildAst = parseTsSource(
     'apps/cli/scripts/build.mjs',
@@ -490,21 +490,33 @@ function verifyReleaseDestinations(rootDir, mainBuilder) {
     );
   }
 
-  const releasesPageUrlDecl = findVariableDeclaration(
-    updaterAst,
-    'RELEASES_PAGE_URL',
+  const updatesTabPath = join(
+    rootDir,
+    'apps/desktop/src/renderer/src/features/settings/updates-tab.tsx',
   );
 
-  if (
-    releasesPageUrlDecl &&
-    (!releasesPageUrlDecl.initializer ||
-      !ts.isStringLiteral(releasesPageUrlDecl.initializer) ||
-      releasesPageUrlDecl.initializer.text !==
-        'https://github.com/bernajaber/boxy/releases')
-  ) {
-    throw new Error(
-      'apps/desktop/src/main/updater.ts RELEASES_PAGE_URL must point to https://github.com/bernajaber/boxy/releases',
+  if (existsSync(updatesTabPath)) {
+    const updatesTabAst = parseTsSource(
+      'apps/desktop/src/renderer/src/features/settings/updates-tab.tsx',
+      readFileSync(updatesTabPath, 'utf8'),
     );
+
+    const releasesPageUrlDecl = findVariableDeclaration(
+      updatesTabAst,
+      'RELEASES_PAGE_URL',
+    );
+
+    if (
+      releasesPageUrlDecl &&
+      (!releasesPageUrlDecl.initializer ||
+        !ts.isStringLiteral(releasesPageUrlDecl.initializer) ||
+        releasesPageUrlDecl.initializer.text !==
+          'https://github.com/bernajaber/boxy/releases')
+    ) {
+      throw new Error(
+        'apps/desktop/src/renderer/src/features/settings/updates-tab.tsx RELEASES_PAGE_URL must point to https://github.com/bernajaber/boxy/releases',
+      );
+    }
   }
 
   const releaseGithubAst = parseTsSource(
@@ -676,7 +688,7 @@ export function verifyForkInvariants({
       telemetryPath,
       `
       import assert from 'node:assert/strict';
-      import {DEFAULT_POSTHOG_KEY, resolveNodeTelemetryConfig, resolveBrowserTelemetryConfig} from '__MODULE_URL__';
+      const {DEFAULT_POSTHOG_KEY, resolveNodeTelemetryConfig, resolveBrowserTelemetryConfig} = await import('__MODULE_URL__');
       assert.equal(DEFAULT_POSTHOG_KEY, '');
       assert.equal(resolveNodeTelemetryConfig({isProduction: true, env: {}}).enabled, false);
       assert.equal(resolveBrowserTelemetryConfig({isProduction: true, env: {}}).enabled, false);
@@ -696,7 +708,7 @@ export function verifyForkInvariants({
       feedbackPath,
       `
       import assert from 'node:assert/strict';
-      import {createFeedbackDelivery, createInterviewDelivery} from '__MODULE_URL__';
+      const {createFeedbackDelivery, createInterviewDelivery} = await import('__MODULE_URL__');
 
       const calls = [];
       const request = async url => {

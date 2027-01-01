@@ -29,6 +29,7 @@ const VERIFY_FILES = [
   'apps/desktop/electron-builder.yml',
   'apps/desktop/src/main/index.ts',
   'apps/desktop/src/main/updater.ts',
+  'apps/desktop/src/renderer/src/features/settings/updates-tab.tsx',
   'apps/cli/package.json',
   'apps/cli/scripts/build.mjs',
   'packages/protocol/src/constants/paths.ts',
@@ -49,36 +50,42 @@ const ISOLATED_GIT_ENV = {
 
 function createVerifyFixture() {
   const dir = mkdtempSync(join(tmpdir(), 'boxy-sync-verify-'));
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
 
-  for (const rel of VERIFY_FILES) {
-    const dest = join(dir, rel);
-    mkdirSync(dirname(dest), {recursive: true});
-    cpSync(join(repoRoot, rel), dest);
-  }
+  try {
+    for (const rel of VERIFY_FILES) {
+      const dest = join(dir, rel);
+      mkdirSync(dirname(dest), {recursive: true});
+      cpSync(join(repoRoot, rel), dest);
+    }
 
-  // Link workspace dependencies so probes in disposable fixtures resolve @n8n-werk/* imports.
-  const rootNodeModules = join(repoRoot, 'node_modules');
-  const hostNodeModules = join(repoRoot, 'packages/host/node_modules');
+    // Link workspace dependencies so probes in disposable fixtures resolve @n8n-werk/* imports without admin rights.
+    const rootNodeModules = join(repoRoot, 'node_modules');
+    const hostNodeModules = join(repoRoot, 'packages/host/node_modules');
 
-  if (existsSync(rootNodeModules)) {
-    symlinkSync(rootNodeModules, join(dir, 'node_modules'), 'dir');
-  }
+    if (existsSync(rootNodeModules)) {
+      symlinkSync(rootNodeModules, join(dir, 'node_modules'), linkType);
+    }
 
-  if (existsSync(hostNodeModules)) {
-    symlinkSync(
-      hostNodeModules,
-      join(dir, 'packages/host/node_modules'),
-      'dir',
+    if (existsSync(hostNodeModules)) {
+      symlinkSync(
+        hostNodeModules,
+        join(dir, 'packages/host/node_modules'),
+        linkType,
+      );
+    }
+
+    // Stub brand.mjs so fixture tests can exercise --verify end-to-end.
+    writeFileSync(
+      join(dir, 'scripts/brand.mjs'),
+      "if (!process.argv.includes('--check')) process.exit(1);\n",
     );
+
+    return dir;
+  } catch (err) {
+    rmSync(dir, {recursive: true, force: true});
+    throw err;
   }
-
-  // Stub brand.mjs so fixture tests can exercise --verify end-to-end.
-  writeFileSync(
-    join(dir, 'scripts/brand.mjs'),
-    "if (!process.argv.includes('--check')) process.exit(1);\n",
-  );
-
-  return dir;
 }
 
 function mutateFile(rootDir, relPath, transform) {
@@ -248,12 +255,12 @@ test('rejects each of the 7 broken fork invariants, inactive comment decoys, and
         ),
     },
     {
-      name: '5c: updater.ts RELEASES_PAGE_URL points to n8n-io/werk',
+      name: '5c: updates-tab.tsx RELEASES_PAGE_URL points to n8n-io/werk',
       expectedId: '5-release-feed-and-cli-bin',
       mutate: dir =>
         mutateFile(
           dir,
-          'apps/desktop/src/main/updater.ts',
+          'apps/desktop/src/renderer/src/features/settings/updates-tab.tsx',
           s =>
             `${s}\nconst RELEASES_PAGE_URL = 'https://github.com/n8n-io/werk/releases';\n`,
         ),

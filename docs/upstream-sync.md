@@ -25,13 +25,15 @@ node scripts/check-upstream-sync.mjs --detect
 
 ### 2. Fetch the exact target commit and merge with `--no-ff`
 
-Create a branch from clean `main`, fetch the exact tag from `n8n-io/werk` (without relying on preexisting local tags), verify that the peeled commit matches the `<expected-commit-sha>` printed by `--detect`, and only then merge `FETCH_HEAD` with `--no-ff`:
+Create a branch from clean `main`, fetch the exact tag from `n8n-io/werk` (without relying on preexisting local tags), verify that the peeled commit matches the `<expected-commit-sha>` printed by `--detect`, and pass that exact immutable commit ID to `git merge --no-ff`:
 
 ```sh
-git checkout -b sync/werk-v0.1.113 &&
-git fetch --no-tags https://github.com/n8n-io/werk.git refs/tags/<tag> &&
-test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "<expected-commit-sha>" &&
-git merge --no-ff FETCH_HEAD
+TARGET_TAG=v0.1.113
+EXPECTED_SHA=0000000000000000000000000000000000000000 # replace with the 40-char SHA from --detect
+git checkout -b "sync/werk-$TARGET_TAG" &&
+git fetch --no-tags https://github.com/n8n-io/werk.git "refs/tags/$TARGET_TAG" &&
+test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$EXPECTED_SHA" &&
+git merge --no-ff "$EXPECTED_SHA"
 ```
 
 ### 3. Resolve conflicts using the 3-class playbook
@@ -72,6 +74,6 @@ Push the branch, open a pull request, wait for `Boxy CI` and human review, and m
 2. **Isolated data directory**: `APP_DATA_DIR` is `'.boxy'` in `packages/protocol/src/constants/paths.ts` and `apps/desktop/src/main/index.ts` does not reference `user-data-migration`.
 3. **Telemetry off by default**: `DEFAULT_POSTHOG_KEY` is `''` and `resolveNodeTelemetryConfig` / `resolveBrowserTelemetryConfig` return `enabled: false` in `packages/telemetry/src/config.ts`.
 4. **Opt-in feedback only**: `createFeedbackDelivery` and `createInterviewDelivery` in `packages/host/src/feedback/feedback-delivery.ts` send zero requests when unset or when `WERK_FEEDBACK_ENABLED='false'`, and send only to the opted-in URL when configured.
-5. **Release feed, links, and CLI binary**: `apps/desktop/electron-builder.yml`, `apps/desktop/src/main/updater.ts` (`RELEASES_URL` and `RELEASES_PAGE_URL` if present), `scripts/release-github.mjs`, `scripts/release-candidate.mjs`, and `scripts/install-linux.sh` point to `bernajaber/boxy`, and `apps/cli/package.json` maps `bin.boxy` to the built CLI entry.
+5. **Release feed, links, and CLI binary**: `apps/desktop/electron-builder.yml`, `apps/desktop/src/main/updater.ts` (`RELEASES_URL`), `apps/desktop/src/renderer/src/features/settings/updates-tab.tsx` (`RELEASES_PAGE_URL` if present), `scripts/release-github.mjs`, `scripts/release-candidate.mjs`, and `scripts/install-linux.sh` point to `bernajaber/boxy`, and `apps/cli/package.json` maps `bin.boxy` to the entry built by `apps/cli/scripts/build.mjs`.
 6. **Deep-link protocols**: `apps/desktop/electron-builder.yml` registers exactly `[boxy, werk]` schemes.
 7. **Windows lock, smoke installer, and signing**: `WINDOWS_HOLDER_IMAGE` in `packages/host/src/data-lock.ts` matches `Boxy.exe`/`boxy.exe` and rejects `n8n Werk.exe`, `scripts/smoke-win.mjs` launches `Boxy.exe` and cleans up with `Uninstall Boxy.exe`, and `apps/desktop/electron-builder*.yml` contains no `signtoolOptions`.
