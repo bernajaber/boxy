@@ -997,17 +997,30 @@ test('legacy imported client migrates to localAuth without moving or deleting am
 
   assert.equal(service.server('gmail')?.signedIn, false);
 
-  // Malformed JSON import throws before touching existing local clients or retiring unrelated providers.
+  // Malformed JSON import throws before touching existing local clients or aborting active sign-ins.
   await service.handle({
     type: 'mcp.setClient',
     client: 'slack',
     clientId: 'slack-own-id',
   });
 
+  const pendingSignIn = service.signIn('gmail');
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(service.server('gmail')?.state, 'authorizing');
+
   await assert.rejects(
     service.handle({type: 'mcp.importClients', file: '{not valid json'}),
     /isn't JSON/,
   );
+
+  assert.equal(
+    service.server('gmail')?.state,
+    'authorizing',
+    'invalid JSON import must not abort active sign-ins',
+  );
+
+  await service.handle({type: 'mcp.cancelSignIn', name: 'gmail'});
+  await pendingSignIn.catch(() => {});
 
   assert.deepEqual(service.view().localClients, [
     {client: 'slack', clientId: 'slack-own-id', hasSecret: false},

@@ -1169,42 +1169,6 @@ export function transformAuthJson(
       return out;
     };
 
-    const mapMcpAuth = (rec?: Record<string, string>) => {
-      if (!rec) return rec;
-      const legacyProviders = new Set(
-        Object.keys(rec)
-          .filter(k => k.startsWith('client:'))
-          .map(k => k.slice('client:'.length)),
-      );
-
-      const out: Record<string, string> = {};
-
-      for (const [k, v] of Object.entries(rec)) {
-        // Never export legacy own-client credentials (`client:*`) into cloud sync payloads.
-        if (k.startsWith('client:')) continue;
-
-        // When a legacy `client:<provider>` sits beside an untagged `signin:<provider>`, omit the
-        // ambiguous grant from sync export so it cannot be rebound to the shared broker on another host.
-        if (k.startsWith('signin:')) {
-          const provider = k.slice('signin:'.length);
-
-          if (legacyProviders.has(provider)) {
-            try {
-              const decoded = JSON.parse(v) as {presetClientId?: unknown};
-              if (!decoded?.presetClientId) continue;
-            } catch {
-              // Encrypted or non-JSON value beside a legacy client has unverifiable ownership; omit.
-              continue;
-            }
-          }
-        }
-
-        out[k] = transform(v);
-      }
-
-      return out;
-    };
-
     const next = {
       ...parsed,
       ...(parsed.credentials && {credentials: mapRecord(parsed.credentials)}),
@@ -1220,10 +1184,59 @@ export function transformAuthJson(
         },
       }),
       ...(parsed.mcpSecrets && {mcpSecrets: mapRecord(parsed.mcpSecrets)}),
-      ...(parsed.mcpAuth && {mcpAuth: mapMcpAuth(parsed.mcpAuth)}),
+      ...(parsed.mcpAuth && {mcpAuth: mapRecord(parsed.mcpAuth)}),
     };
 
     return JSON.stringify(next, null, 2) + '\n';
+  } catch {
+    return text;
+  }
+}
+
+/**
+ * Strips legacy own-client credentials (`client:*`) and untagged ambiguous `signin:<provider>` grants
+ * sitting beside a legacy `client:<provider>` from decoded plaintext `auth.json` at the sync boundary,
+ * while preserving tagged known broker grants and unrelated broker grants.
+ */
+export function stripLegacyMcpClientsForSync(text: string): string {
+  try {
+    const parsed = JSON.parse(text) as {
+      mcpAuth?: Record<string, string>;
+      [key: string]: unknown;
+    };
+
+    if (!parsed.mcpAuth || typeof parsed.mcpAuth !== 'object') return text;
+
+    const legacyProviders = new Set(
+      Object.keys(parsed.mcpAuth)
+        .filter(k => k.startsWith('client:'))
+        .map(k => k.slice('client:'.length)),
+    );
+
+    if (legacyProviders.size === 0) return text;
+
+    const filtered: Record<string, string> = {};
+
+    for (const [k, v] of Object.entries(parsed.mcpAuth)) {
+      if (k.startsWith('client:')) continue;
+
+      if (k.startsWith('signin:')) {
+        const provider = k.slice('signin:'.length);
+
+        if (legacyProviders.has(provider)) {
+          try {
+            const decoded = JSON.parse(v) as {presetClientId?: unknown};
+            if (!decoded?.presetClientId) continue;
+          } catch {
+            continue;
+          }
+        }
+      }
+
+      filtered[k] = v;
+    }
+
+    return JSON.stringify({...parsed, mcpAuth: filtered}, null, 2) + '\n';
   } catch {
     return text;
   }
@@ -1681,8 +1694,14 @@ export async function exportSyncMeta(
     const text = await source.documents.read(name);
     if (text === undefined) continue;
     documents[name] =
-      name === 'auth.json' && decrypt
-        ? transformAuthJson(text, v => unwrapPlain(decrypt.decrypt(v) ?? v))
+      name === 'auth.json'
+        ? stripLegacyMcpClientsForSync(
+            decrypt
+              ? transformAuthJson(text, v =>
+                  unwrapPlain(decrypt.decrypt(v) ?? v),
+                )
+              : transformAuthJson(text, v => unwrapPlain(v)),
+          )
         : name === 'mod-secrets.json' && decrypt
           ? transformModSecretsJson(text, v =>
               unwrapPlain(decrypt.decrypt(v) ?? v),
@@ -1889,14 +1908,21 @@ export async function importSyncMeta(
         )
           continue;
         processedDocNames.add(name);
+        const cleanRawText =
+          name === 'auth.json'
+            ? stripLegacyMcpClientsForSync(rawText)
+            : rawText;
+
         const text =
           name === 'auth.json' && encrypt
-            ? transformAuthJson(rawText, v => encrypt.encrypt(unwrapPlain(v)))
+            ? transformAuthJson(cleanRawText, v =>
+                encrypt.encrypt(unwrapPlain(v)),
+              )
             : name === 'mod-secrets.json' && encrypt
-              ? transformModSecretsJson(rawText, v =>
+              ? transformModSecretsJson(cleanRawText, v =>
                   encrypt.encrypt(unwrapPlain(v)),
                 )
-              : rawText;
+              : cleanRawText;
 
         if (mode === 'merge') {
           const existing = await rawDocs.read(name);
