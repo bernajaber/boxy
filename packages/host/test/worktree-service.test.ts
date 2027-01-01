@@ -1214,3 +1214,76 @@ test("a pull request whose branch can't be written stops with git's error", asyn
   assert.equal(git(work, 'branch', '--format=%(refname:short)'), 'main');
   assert.equal(ctx.store.workspace(workspaceId)!.worktrees?.length ?? 0, 0);
 });
+
+test('createForNewThread awaits fetchDefaultBranches so new branch starts from latest origin/main', async () => {
+  const {dir, origin, ctx, workspaceId, stored, host} = await setup();
+
+  try {
+    // Advance origin/main from another clone while local main and origin/main remain stale.
+    const other = join(dir, 'other-remote-advance');
+    git(dir, 'clone', '-q', origin, other);
+    commit(other, 'upstream-latest.txt', 'fresh\n');
+    git(other, 'push', '-q', 'origin', 'main');
+    const latestRemoteHead = git(other, 'rev-parse', 'HEAD');
+
+    const wtId = await worktreeService(ctx).createForNewThread(
+      workspaceId,
+      'local',
+      'Fresh base task',
+      'fresh-base',
+    );
+
+    assert.ok(wtId);
+    const wtPath = stored(wtId)!.repos[0]!.path;
+    assert.equal(
+      git(wtPath, 'rev-parse', 'HEAD'),
+      latestRemoteHead,
+      'new worktree should cut from fetched origin/main, not stale local origin/main',
+    );
+  } finally {
+    host.dispose();
+  }
+});
+
+test('create and createForNewThread await worktree:create hooks before returning', async () => {
+  const {ctx, workspaceId, stored, host} = await setup();
+
+  try {
+    ctx.store.addWorkspaceHook(workspaceId, {
+      trigger: 'worktree:create',
+      command:
+        "node -e \"setTimeout(() => require('node:fs').writeFileSync('.hook-ran', 'ok'), 150)\"",
+    });
+
+    const service = worktreeService(ctx);
+    const created = await service.create(workspaceId, {
+      branch: 'feat/hook-create',
+      placement: 'local',
+    });
+
+    assert.ok(created.worktreeId);
+    const createdPath = stored(created.worktreeId)!.repos[0]!.path;
+    assert.equal(
+      existsSync(join(createdPath, '.hook-ran')),
+      true,
+      'create() must await worktree:create hook before resolving',
+    );
+
+    const newThreadWtId = await service.createForNewThread(
+      workspaceId,
+      'local',
+      'Hook before turn',
+      'hook-new-thread',
+    );
+
+    assert.ok(newThreadWtId);
+    const newThreadPath = stored(newThreadWtId)!.repos[0]!.path;
+    assert.equal(
+      existsSync(join(newThreadPath, '.hook-ran')),
+      true,
+      'createForNewThread() must await worktree:create hook before resolving',
+    );
+  } finally {
+    host.dispose();
+  }
+});

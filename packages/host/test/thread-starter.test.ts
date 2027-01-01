@@ -218,6 +218,9 @@ async function setup(
       ofWorkspace: (id: string) => bots.find(b => b.workspaceId === id),
     },
     broadcastWorkspace: () => {},
+    scripts: {
+      runHooksForTrigger: async () => {},
+    },
     threadRoutines,
     startTurn: (
       threadId: string,
@@ -1110,4 +1113,75 @@ test('a thread started in a new worktree from a board card keeps startedBy linke
   await host.start({domain: 'thread', ...plan});
   const child = store.thread(plan.threadId)!;
   assert.equal(child.startedBy, parent.id);
+});
+
+test('parallel start calls creating new worktrees serialize with wait=true and await worktree:create hooks before startTurn', async () => {
+  const {host, store, app, started, ctx} = await setup();
+  const order: string[] = [];
+
+  (
+    ctx as unknown as {
+      scripts: {
+        runHooksForTrigger: (
+          place: {worktreeId: string | null},
+          trigger: string,
+        ) => Promise<void>;
+      };
+    }
+  ).scripts = {
+    runHooksForTrigger: async (place, trigger) => {
+      await new Promise(r => setTimeout(r, 30));
+      order.push(`hook:${trigger}:${place.worktreeId}`);
+    },
+  };
+
+  const origStartTurn = ctx.startTurn;
+
+  ctx.startTurn = (threadId, m) => {
+    const wtId = store.thread(threadId)?.worktreeId;
+    order.push(`turn:${wtId}`);
+
+    return origStartTurn(threadId, m);
+  };
+
+  const plan1 = await host.plan({
+    title: 'Parallel one',
+    prompt: 'First parallel task.',
+    branch: 'feat/parallel-one',
+  });
+
+  const plan2 = await host.plan({
+    title: 'Parallel two',
+    prompt: 'Second parallel task.',
+    branch: 'feat/parallel-two',
+  });
+
+  const results = await Promise.all([
+    host.start({domain: 'thread', ...plan1}),
+    host.start({domain: 'thread', ...plan2}),
+  ]);
+
+  assert.equal(results.length, 2);
+  assert.equal(started.length, 2);
+  const wts = (store.workspace(app.id)!.worktrees ?? []).filter(w =>
+    ['feat/parallel-one', 'feat/parallel-two'].includes(
+      w.repos[0]?.branch ?? '',
+    ),
+  );
+
+  assert.equal(
+    wts.length,
+    2,
+    'both concurrent worktree creations must succeed without lock contention failure',
+  );
+
+  for (const w of wts) {
+    const hookIdx = order.indexOf(`hook:worktree:create:${w.id}`);
+    const turnIdx = order.indexOf(`turn:${w.id}`);
+    assert.ok(hookIdx >= 0, 'worktree:create hook must run');
+    assert.ok(
+      turnIdx > hookIdx,
+      'worktree:create hook must finish before startTurn',
+    );
+  }
 });

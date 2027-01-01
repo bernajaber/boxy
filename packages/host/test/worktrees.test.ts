@@ -1405,3 +1405,102 @@ test('a merge that conflicts is left to resolve on the target, with the uncommit
   assert.equal(await localRepos.integrationInProgress(root), 'merge');
   assert.notEqual(stashList(root), '');
 });
+
+test('removeWorktrees deletes a squash-merged branch and temp refs while keeping genuinely unmerged branches', async () => {
+  const {root, dir} = repo();
+  const [sq] = await createWorktrees([root], dir('squash'), 'feat/squash');
+  commit(sq!.path, 'feature.txt', 'hello\n');
+  commit(sq!.path, 'feature2.txt', 'world\n');
+
+  // Simulate GitHub Squash & Merge onto main (new commit with combined diff, no merge parent).
+  sh(root, 'merge', '--squash', 'feat/squash');
+  sh(
+    root,
+    '-c',
+    'user.email=t@t',
+    '-c',
+    'user.name=t',
+    'commit',
+    '-qm',
+    'feat: squash (#42)',
+  );
+
+  // Attach temporary PR ref pointing at the squash-merged branch tip, plus thread snapshot refs.
+  const tip = sh(root, 'rev-parse', 'feat/squash');
+  sh(root, 'update-ref', 'refs/werk/pull/42', tip);
+  sh(root, 'update-ref', 'refs/rokura/thread-sq', tip);
+  sh(root, 'update-ref', 'refs/rokura-turns/thread-sq/1', tip);
+
+  const report = await removeWorktrees([sq!], {
+    deleteBranch: true,
+    force: false,
+    threadIds: ['thread-sq'],
+  });
+
+  assert.deepEqual(report.warnings, []);
+  assert.equal(
+    sh(root, 'branch', '--list', 'feat/squash'),
+    '',
+    'squash-merged local branch should be deleted',
+  );
+
+  assert.equal(
+    sh(root, 'for-each-ref', 'refs/werk/pull/42'),
+    '',
+    'temporary PR ref for removed branch should be cleaned up',
+  );
+
+  assert.equal(
+    sh(root, 'for-each-ref', 'refs/rokura/thread-sq'),
+    '',
+    'thread snapshot ref should be cleaned up',
+  );
+
+  assert.equal(
+    sh(root, 'for-each-ref', 'refs/rokura-turns/thread-sq'),
+    '',
+    'thread turn snapshot refs should be cleaned up',
+  );
+
+  // A genuinely unmerged branch must still be kept with a warning.
+  const [unmerged] = await createWorktrees([root], dir('unmerged'), 'feat/wip');
+  commit(unmerged!.path, 'wip-only.txt', 'not merged\n');
+
+  const keepReport = await removeWorktrees([unmerged!], {
+    deleteBranch: true,
+    force: false,
+  });
+
+  assert.equal(keepReport.warnings.length, 1);
+  assert.match(sh(root, 'branch', '--list', 'feat/wip'), /feat\/wip/);
+});
+
+test('fetchDefaultBranches respects timeoutMs when a remote fetch is slow', async () => {
+  const {Git} = await import('../src/git/git.ts');
+  const {localGit} = await import('../src/git/git-host.ts');
+  let releaseFetch!: () => void;
+  const slowGit = new Git({
+    ...localGit,
+    git: async (_cwd, args) => {
+      if (args[0] === 'rev-parse' && args.includes('--git-common-dir')) {
+        return '/tmp/slow-repo/.git\n';
+      }
+
+      if (args[0] === 'fetch') {
+        await new Promise<void>(resolve => {
+          releaseFetch = resolve;
+        });
+
+        return '';
+      }
+
+      return 'refs/remotes/origin/main\n';
+    },
+  });
+
+  const startedAt = Date.now();
+  await fetchDefaultBranches(['/tmp/slow-repo'], slowGit, {timeoutMs: 60});
+  const elapsed = Date.now() - startedAt;
+  assert.ok(elapsed < 1000, `expected bounded wait, got ${elapsed}ms`);
+  releaseFetch?.();
+});

@@ -90,6 +90,25 @@ const worktreeResult = (
 /** Minimum free disk space (KiB) required on a cloud machine before creating a new worktree (512 MiB). */
 const MIN_CLOUD_FREE_KIB = 512 * 1024;
 
+/** Short timeout (ms) for refreshing `origin/<default>` before cutting a new thread's worktree branch. */
+export const NEW_THREAD_FETCH_TIMEOUT_MS = 4_000;
+
+/** Runs and awaits `worktree:create` hooks for a newly created local worktree before the first agent turn begins. */
+export async function runWorktreeCreateHooks(
+  ctx: Pick<AppContext, 'scripts'>,
+  place: {workspaceId: string; worktreeId: string; placement: Placement},
+): Promise<void> {
+  if (place.placement !== 'local') return;
+  await ctx.scripts?.runHooksForTrigger(
+    {
+      workspaceId: place.workspaceId,
+      worktreeId: place.worktreeId,
+      placement: 'local',
+    },
+    'worktree:create',
+  );
+}
+
 const result = worktreeResult;
 
 /** Classifies cloud git authentication failures into an actionable message. */
@@ -585,12 +604,32 @@ export function worktreeService(ctx: AppContext) {
     if (w.adopted)
       ctx.scripts.stopPlace({workspaceId, worktreeId, placement: 'local'});
 
+    const threads = threadsIn(workspaceId, worktreeId);
+
+    // Refresh origin/<default> briefly before removal so a recently squash-merged PR is recognized locally.
+    if (!w.adopted && !input.keepBranch) {
+      const repoRoots = [
+        ...new Set(w.repos.map(r => r.repoRoot).filter(Boolean)),
+      ];
+
+      if (repoRoots.length > 0) {
+        await wt
+          .fetchDefaultBranches(repoRoots, m.g, {timeoutMs: 3_000})
+          .catch(() => {});
+      }
+    }
+
     // One added from disk isn't Boxy's to delete: it only leaves the sidebar, its folder and branch stay.
     const removed = w.adopted
       ? {warnings: [], conflicts: []}
       : await wt.removeWorktrees(
           w.repos,
-          {deleteBranch: !input.keepBranch, force: input.force},
+          {
+            deleteBranch: !input.keepBranch,
+            force: input.force,
+            ...(input.threads === 'archive' &&
+              !input.keepBranch && {threadIds: threads.map(t => t.id)}),
+          },
           m.g,
         );
 
@@ -598,7 +637,6 @@ export function worktreeService(ctx: AppContext) {
     if (m.placement === 'local')
       ctx.places?.closePlace({workspaceId, worktreeId});
     else ctx.terminals.closePlace({workspaceId, worktreeId});
-    const threads = threadsIn(workspaceId, worktreeId);
     const activeThread = store.activeThreadId;
 
     if (input.threads === 'archive') {
@@ -1076,7 +1114,7 @@ export function worktreeService(ctx: AppContext) {
     ];
   }
 
-  const create = (
+  const create = async (
     workspaceId: string,
     input: Parameters<Handlers['createWorktree']>[1],
     activate = true,
@@ -1084,7 +1122,7 @@ export function worktreeService(ctx: AppContext) {
     const placement =
       input.placement ?? (ctx.env.cloudOnly ? 'cloud' : 'local');
 
-    return exclusive(
+    const created = await exclusive(
       workspaceId,
       placement,
       async () => {
@@ -1175,35 +1213,38 @@ export function worktreeService(ctx: AppContext) {
 
         if (activate) ctx.activate(workspaceId, null, id, placement);
 
-        // Its setup is whoever made it's business: the hooks are for worktrees Boxy makes.
-        if (placement === 'local' && !input.adopt) {
-          void ctx.scripts.runHooksForTrigger(
-            {workspaceId, worktreeId: id, placement: 'local'},
-            'worktree:create',
-          );
-        }
-
         const tracking =
           input.existing && on !== input.existing
             ? `, tracking ${input.existing}`
             : '';
 
-        if (input.adopt)
-          return result(`Added ${name ?? on} from ${repos[0]?.path}.`, {
-            worktreeId: id,
-          });
+        const out = input.adopt
+          ? result(`Added ${name ?? on} from ${repos[0]?.path}.`, {
+              worktreeId: id,
+            })
+          : input.pr
+            ? result(`Checked out PR #${input.pr} on ${on}.`, {
+                worktreeId: id,
+              })
+            : result(`Created ${name ?? 'a worktree'} on ${on}${tracking}.`, {
+                worktreeId: id,
+              });
 
-        if (input.pr)
-          return result(`Checked out PR #${input.pr} on ${on}.`, {
-            worktreeId: id,
-          });
-
-        return result(`Created ${name ?? 'a worktree'} on ${on}${tracking}.`, {
-          worktreeId: id,
-        });
+        return {id, out};
       },
       true,
     );
+
+    // Run setup hooks after releasing the project git lock so parallel creations aren't blocked by dependency installs.
+    if (placement === 'local' && !input.adopt) {
+      await runWorktreeCreateHooks(ctx, {
+        workspaceId,
+        worktreeId: created.id,
+        placement: 'local',
+      });
+    }
+
+    return created.out;
   };
 
   /**
@@ -1345,6 +1386,7 @@ export function worktreeService(ctx: AppContext) {
     text: string,
     /** A name for the branch a model wrote (or a callback that fetches it once repos are confirmed); falls back to the first words of `text`. */
     suggestedSlug?: string | null | (() => Promise<string | null>),
+    fetchTimeoutMs = NEW_THREAD_FETCH_TIMEOUT_MS,
   ): Promise<string | null> => {
     const m = machineFor(workspaceId, placement);
     if ((await m.roots()).length === 0) return null;
@@ -1355,7 +1397,7 @@ export function worktreeService(ctx: AppContext) {
         ? await suggestedSlug()
         : suggestedSlug;
 
-    return withGitPriority('high', () =>
+    const id = await withGitPriority('high', () =>
       exclusive(
         workspaceId,
         placement,
@@ -1365,24 +1407,24 @@ export function worktreeService(ctx: AppContext) {
           if (!first) return null;
           if (placement === 'cloud') await checkCloudDiskSpace(workspaceId);
 
-          const id = randomUUID();
-          // Refresh remote-tracking refs in the background at normal priority so creating a new worktree doesn't block on network git fetch.
-          void withGitPriority('normal', () =>
-            wt.fetchDefaultBranches(roots, m.g),
+          const worktreeId = randomUUID();
+          // Await a bounded fetch of origin/<default> so new branches start from the latest remote commit without hanging offline.
+          await withGitPriority('normal', () =>
+            wt.fetchDefaultBranches(roots, m.g, {timeoutMs: fetchTimeoutMs}),
           ).catch(() => {});
 
           const slug =
             (suggested ? cleanBranchSlug(suggested) : null) ??
             cleanBranchSlug(text);
 
-          const branch = await pickBranch(roots, m.g, slug, id);
+          const branch = await pickBranch(roots, m.g, slug, worktreeId);
 
           let repos: WorktreeRepo[];
 
           try {
             repos = await wt.createWorktrees(
               roots,
-              m.placeFor(id, branch),
+              m.placeFor(worktreeId, branch),
               branch,
               undefined,
               m.g,
@@ -1394,24 +1436,27 @@ export function worktreeService(ctx: AppContext) {
           }
 
           store.addWorktree(workspaceId, {
-            id,
+            id: worktreeId,
             createdAt: Date.now(),
             repos,
             ...(placement === 'cloud' && {placement: 'cloud' as const}),
           });
 
-          if (placement === 'local') {
-            void ctx.scripts.runHooksForTrigger(
-              {workspaceId, worktreeId: id, placement: 'local'},
-              'worktree:create',
-            );
-          }
-
-          return id;
+          return worktreeId;
         },
         true,
       ),
     );
+
+    if (id && placement === 'local') {
+      await runWorktreeCreateHooks(ctx, {
+        workspaceId,
+        worktreeId: id,
+        placement: 'local',
+      });
+    }
+
+    return id;
   };
 
   const fetch: Handlers['fetchBranches'] = async (workspaceId, placement) => {

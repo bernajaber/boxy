@@ -12,6 +12,7 @@ import {
   type Strategy,
   unfinishedMessage,
 } from '../git/git';
+import {dropSnapshot} from '../git/snapshot';
 import {logger} from '../log';
 
 const log = logger('worktrees');
@@ -66,14 +67,41 @@ function withWarnings(err: unknown, report: Report): unknown {
 export async function fetchDefaultBranches(
   roots: string[],
   g: Git = localRepos,
+  options?: {timeoutMs?: number},
 ): Promise<void> {
-  await Promise.all(
+  const fetchAll = Promise.all(
     roots.map(async root => {
       const def = await g.defaultBranch(root).catch(() => null);
       if (!def) return;
       await sharedFetch(g, root, def);
     }),
-  );
+  ).then(() => {});
+
+  const timeoutMs = options?.timeoutMs;
+
+  if (
+    timeoutMs === undefined ||
+    !Number.isFinite(timeoutMs) ||
+    timeoutMs <= 0
+  ) {
+    await fetchAll;
+
+    return;
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  try {
+    await Promise.race([
+      fetchAll,
+      new Promise<void>(resolve => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /**
@@ -1004,13 +1032,172 @@ async function isRepoMissing(g: Git, repoRoot: string): Promise<boolean> {
   }
 }
 
+const SQUASH_CHECK_IDENTITY = {
+  GIT_AUTHOR_NAME: 'Boxy',
+  GIT_AUTHOR_EMAIL: 'boxy@n8n-werk.invalid',
+  GIT_COMMITTER_NAME: 'Boxy',
+  GIT_COMMITTER_EMAIL: 'boxy@n8n-werk.invalid',
+};
+
+/**
+ * Checks whether all changes on `branch` are already present in its base/default branch via a squash-merge
+ * (where `git branch -d` fails because the branch tip is not an ancestor commit).
+ */
+async function isBranchSquashMerged(
+  g: Git,
+  repoRoot: string,
+  branch: string,
+  defaultBranch: string | null,
+  baseBranch: string | null,
+): Promise<boolean> {
+  const candidates = new Set<string>();
+
+  if (defaultBranch) {
+    candidates.add(`origin/${defaultBranch}`);
+    candidates.add(defaultBranch);
+  }
+
+  if (baseBranch && baseBranch !== branch) {
+    candidates.add(baseBranch);
+  }
+
+  for (const target of candidates) {
+    const targetExists = await g
+      .git(repoRoot, ['rev-parse', '--verify', '--quiet', `${target}^{commit}`])
+      .then(
+        () => true,
+        () => false,
+      );
+
+    if (!targetExists) continue;
+
+    // Fast path: 0 commits ahead of target (e.g. merged into origin/main while HEAD is elsewhere).
+    const ahead = await g
+      .git(repoRoot, ['rev-list', '--count', `${target}..refs/heads/${branch}`])
+      .then(out => Number(out.trim()))
+      .catch(() => NaN);
+
+    if (ahead === 0) return true;
+
+    const mergeBase = await g
+      .git(repoRoot, ['merge-base', target, `refs/heads/${branch}`])
+      .then(out => out.trim())
+      .catch(() => '');
+
+    if (!mergeBase) continue;
+
+    const tree = await g
+      .git(repoRoot, ['rev-parse', `refs/heads/${branch}^{tree}`])
+      .then(out => out.trim())
+      .catch(() => '');
+
+    if (!tree) continue;
+
+    // Build a dangling single-commit squash of `mergeBase..branch` and ask `git cherry` whether target has it.
+    const tempCommit = await g
+      .git(
+        repoRoot,
+        ['commit-tree', tree, '-p', mergeBase, '-m', 'squash-merge-check'],
+        SQUASH_CHECK_IDENTITY,
+      )
+      .then(out => out.trim())
+      .catch(() => '');
+
+    if (!tempCommit) continue;
+
+    const cherry = await g
+      .git(repoRoot, ['cherry', target, tempCommit])
+      .then(out => out.trim())
+      .catch(() => '');
+
+    if (cherry.startsWith('-')) return true;
+  }
+
+  return false;
+}
+
+/**
+ * Deletes temporary `refs/werk/pull/*` refs associated with a removed branch (when no remaining worktree still uses
+ * them) and `refs/rokura/*` / `refs/rokura-turns/*` snapshot refs for any specified thread IDs.
+ */
+async function cleanupTempRefs(
+  g: Git,
+  repoRoot: string,
+  branch: string,
+  branchSha: string,
+  threadIds?: readonly string[],
+): Promise<void> {
+  const prMatch = /^pr-(\d+)(?:-\d+)?$/.exec(branch);
+  const prRefName = prMatch ? `refs/werk/pull/${prMatch[1]}` : null;
+
+  const prRefsRaw = await g
+    .git(repoRoot, [
+      'for-each-ref',
+      '--format=%(refname) %(objectname)',
+      'refs/werk/pull',
+    ])
+    .catch(() => '');
+
+  const prRefs = prRefsRaw
+    .split('\n')
+    .map(line => line.trim())
+    .filter(Boolean)
+    .map(line => {
+      const [ref, sha] = line.split(' ') as [string, string];
+
+      return {ref, sha};
+    });
+
+  if (prRefs.length > 0 && (branchSha || prRefName)) {
+    const remaining = await g.listWorktrees(repoRoot).catch(() => []);
+    const activeHeads = new Set(
+      (
+        await Promise.all(
+          remaining.map(w => g.headCommit(w.path).catch(() => '')),
+        )
+      ).filter(Boolean),
+    );
+
+    const activeBranches = new Set(
+      remaining.map(w => w.branch).filter(Boolean),
+    );
+
+    for (const {ref, sha} of prRefs) {
+      const matchesSha = Boolean(branchSha && sha === branchSha);
+      const matchesPrName = Boolean(prRefName && ref === prRefName);
+      if (!matchesSha && !matchesPrName) continue;
+      if (sha && activeHeads.has(sha)) continue;
+      if (
+        prMatch &&
+        [...activeBranches].some(
+          b => b === `pr-${prMatch[1]}` || b?.startsWith(`pr-${prMatch[1]}-`),
+        )
+      )
+        continue;
+
+      await g.git(repoRoot, ['update-ref', '-d', ref]).catch(() => {});
+    }
+  }
+
+  if (threadIds?.length) {
+    for (const threadId of threadIds) {
+      await dropSnapshot(repoRoot, threadId, g.host).catch(() => {});
+    }
+  }
+}
+
 /**
  * Removes worktrees. Without `force`, one with uncommitted changes stops it before anything is removed. Commits that are
  * on no branch get one.
  */
 export async function removeWorktrees(
   repos: WorktreeRepo[],
-  options: {deleteBranch: boolean; force: boolean},
+  options: {
+    deleteBranch: boolean;
+    force: boolean;
+    /** Archived/closed thread IDs whose temporary `refs/rokura/*` snapshot refs should be cleaned up. */
+    threadIds?: readonly string[];
+  },
   g: Git = localRepos,
 ): Promise<Report> {
   const report: Report = {warnings: [], conflicts: []};
@@ -1048,34 +1235,61 @@ export async function removeWorktrees(
       );
     }
 
+    const branchSha = await g
+      .git(r.repoRoot, [
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        `refs/heads/${r.branch}`,
+      ])
+      .then(out => out.trim())
+      .catch(() => '');
+
     await g.removeWorktree(r.repoRoot, r.path);
 
     // The default branch is never deleted: `-d` would allow it whenever it matches its upstream, e.g. for a worktree an
     // older version of the app left holding it.
-    if (
-      options.deleteBranch &&
-      r.branch !== (await g.defaultBranch(r.repoRoot)) &&
-      (await g
-        .git(r.repoRoot, [
-          'rev-parse',
-          '--verify',
-          '--quiet',
-          `refs/heads/${r.branch}`,
-        ])
-        .then(
-          () => true,
-          () => false,
-        ))
-    ) {
-      // -d refuses a branch that isn't merged, which is what keeps unlanded commits from being lost.
-      await g
-        .git(r.repoRoot, ['branch', '-d', r.branch])
-        .catch(() =>
+    const defBranch = await g.defaultBranch(r.repoRoot);
+
+    if (options.deleteBranch && r.branch !== defBranch && branchSha) {
+      // -d refuses a branch that isn't merged; if -d fails, also allow safe deletion when squash-merged into base/default.
+      const deleted = await g.git(r.repoRoot, ['branch', '-d', r.branch]).then(
+        () => true,
+        () => false,
+      );
+
+      if (!deleted) {
+        const squashMerged = await isBranchSquashMerged(
+          g,
+          r.repoRoot,
+          r.branch,
+          defBranch,
+          r.baseBranch,
+        );
+
+        if (squashMerged) {
+          await g
+            .git(r.repoRoot, ['branch', '-D', r.branch])
+            .catch(() =>
+              report.warnings.push(
+                `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it has commits that aren't merged.`,
+              ),
+            );
+        } else {
           report.warnings.push(
             `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it has commits that aren't merged.`,
-          ),
-        );
+          );
+        }
+      }
     }
+
+    await cleanupTempRefs(
+      g,
+      r.repoRoot,
+      r.branch,
+      branchSha,
+      options.threadIds,
+    );
   }
 
   return report;

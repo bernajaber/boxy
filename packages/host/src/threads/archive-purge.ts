@@ -59,7 +59,7 @@ export interface OrphanSweepResult {
 export interface ArchivePurgeOptions {
   /** Current timestamp in ms (defaults to `Date.now()`). */
   now?: number;
-  /** Retention window in ms (defaults to `ctx.settings.archiveRetentionDays` days, 3 days by default). */
+  /** Retention window in ms (defaults to `ctx.settings.archiveRetentionDays` days; 0 by default, which disables auto-purge). */
   retentionMs?: number;
   /** Removes a worktree. Never forced, so one with unsaved work is kept. */
   removeWorktree: Handlers['removeWorktree'];
@@ -274,7 +274,7 @@ export async function releaseArchivedWorktrees(
 
 /**
  * Deletes every non-bot, idle thread whose `archivedAt` is older than `retentionMs` (defaults to the configured
- * `archiveRetentionDays` setting, 3 days by default; 0 disables auto-purge), including its database rows,
+ * `archiveRetentionDays` setting, 0 by default to disable auto-purge), including its database rows,
  * local/legacy files, cloud blobs, snapshots, drafts, and any worktrees left with zero threads.
  */
 export async function purgeExpiredArchivedThreads(

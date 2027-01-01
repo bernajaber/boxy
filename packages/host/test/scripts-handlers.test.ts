@@ -385,3 +385,54 @@ test('script output keeps characters split between two reads whole', async () =>
     await s.cleanup();
   }
 });
+
+test('worktree:create hook awaits completion, exposes runningCreateHooks, and unblocks immediately on stop()', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'loop-create-hook-'));
+
+  try {
+    const store = await WorkspaceStore.open(null, join(dir, 'data'));
+    const project = store.createWorkspace({
+      name: 'Hook Project',
+      sources: [{kind: 'folder', path: dir}],
+    });
+
+    store.addWorktree(project.id, {
+      id: 'wt-1',
+      createdAt: Date.now(),
+      repos: [{repoRoot: dir, path: dir, branch: 'feat/x', baseBranch: 'main'}],
+    });
+
+    const place: Place = {
+      workspaceId: project.id,
+      worktreeId: 'wt-1',
+      placement: 'local',
+    };
+
+    const runner = new ScriptRunner(store, () => {});
+    const hook = store.addWorkspaceHook(project.id, {
+      trigger: 'worktree:create',
+      command: 'echo "installing deps" && sleep 10',
+    });
+
+    const startedAt = Date.now();
+    const pending = runner.runHooksForTrigger(place, 'worktree:create');
+
+    await waitFor(() => runner.runningCreateHooks(project.id).length === 1);
+    const active = runner.runningCreateHooks(project.id);
+    assert.equal(active[0]!.worktreeId, 'wt-1');
+    assert.equal(active[0]!.hookId, hook.id);
+
+    assert.equal(runner.stop(place, hook.id), true);
+    await pending;
+    assert.ok(
+      Date.now() - startedAt < 5000,
+      'stop() should unblock worktree:create immediately',
+    );
+
+    assert.equal(runner.runningCreateHooks(project.id).length, 0);
+    runner.shutdown();
+    await store.flush();
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});

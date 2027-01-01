@@ -33,7 +33,10 @@ import type {AppContext} from '../app-context';
 import type {StoredWorktree} from '../sources';
 import type {StoredWorkspace, ThreadMeta} from '../stores/workspace-store';
 import {threadOwnSettings} from '../threads/thread-defaults';
-import {worktreePlaces} from '../worktrees/worktree-service';
+import {
+  runWorktreeCreateHooks,
+  worktreePlaces,
+} from '../worktrees/worktree-service';
 import * as wt from '../worktrees/worktrees';
 
 const STOP_WORDS = new Set([
@@ -285,49 +288,67 @@ async function createBoardWorktree(
 
   const {machineFor, exclusive} = worktreePlaces(ctx);
 
-  return exclusive(project.id, placement, async () => {
-    const m = machineFor(project.id, placement);
-    const roots = await m.roots();
-    if (roots.length === 0) return null;
+  const stored = await exclusive(
+    project.id,
+    placement,
+    async () => {
+      const m = machineFor(project.id, placement);
+      const roots = await m.roots();
+      if (roots.length === 0) return null;
 
-    if (opts?.allowCreation === false) {
-      throw new Error(
-        'Creating a git worktree requires fresh user confirmation because the workspace repository state changed.',
+      if (opts?.allowCreation === false) {
+        throw new Error(
+          'Creating a git worktree requires fresh user confirmation because the workspace repository state changed.',
+        );
+      }
+
+      const existing = new Set<string>(
+        (project.worktrees ?? []).flatMap(w => w.repos.map(r => r.branch)),
       );
-    }
 
-    const existing = new Set<string>(
-      (project.worktrees ?? []).flatMap(w => w.repos.map(r => r.branch)),
-    );
+      const branch = await makeBranchName(
+        title,
+        existing,
+        roots,
+        (root, name) => m.g.branchExists(root, name),
+      );
 
-    const branch = await makeBranchName(title, existing, roots, (root, name) =>
-      m.g.branchExists(root, name),
-    );
+      const id = randomUUID();
+      await wt.fetchDefaultBranches(roots, m.g);
+      const repos = await wt.createWorktrees(
+        roots,
+        m.placeFor(id, branch),
+        branch,
+        undefined,
+        m.g,
+        m.copy,
+        {preferRemoteDefault: true},
+      );
 
-    const id = randomUUID();
-    await wt.fetchDefaultBranches(roots, m.g);
-    const repos = await wt.createWorktrees(
-      roots,
-      m.placeFor(id, branch),
-      branch,
-      undefined,
-      m.g,
-      m.copy,
-      {preferRemoteDefault: true},
-    );
+      const next: StoredWorktree = {
+        id,
+        createdAt: Date.now(),
+        repos,
+        boardManaged: true,
+        ...(placement === 'cloud' && {placement: 'cloud' as const}),
+      };
 
-    const stored: StoredWorktree = {
-      id,
-      createdAt: Date.now(),
-      repos,
-      boardManaged: true,
-      ...(placement === 'cloud' && {placement: 'cloud' as const}),
-    };
+      ctx.store.addWorktree(project.id, next, 'board');
 
-    ctx.store.addWorktree(project.id, stored, 'board');
+      return next;
+    },
+    true,
+  );
 
-    return stored;
-  });
+  if (stored && placement === 'local') {
+    await runWorktreeCreateHooks(ctx, {
+      workspaceId: project.id,
+      worktreeId: stored.id,
+      placement: 'local',
+    });
+  }
+
+  return stored;
 }
 
 function queueStagePrompt(

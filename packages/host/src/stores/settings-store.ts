@@ -211,9 +211,9 @@ interface StoredSettings {
   messageWhileRunning?: MessageWhileRunning;
   /** Memory changes wait for the user's approval; saved at once when absent. */
   memoryAskFirst?: boolean;
-  /** The agent moves its thread into worktrees without a card; off when absent. */
+  /** The agent moves its thread into worktrees without a card; on when absent. */
   autoWorktrees?: boolean;
-  /** The agent starts new threads without a card; off when absent. */
+  /** The agent starts new threads without a card; on when absent. */
   autoThreads?: boolean;
   /** Where new threads in a git project start; the main checkout when absent. */
   startThreadsIn?: 'checkout' | 'worktree';

@@ -22,6 +22,7 @@ import {
   Loader2Icon,
   MessageSquareIcon,
   SparklesIcon,
+  Trash2Icon,
   XCircleIcon,
 } from 'lucide-react';
 import {type FormEvent, type ReactNode, useState} from 'react';
@@ -669,6 +670,35 @@ export function SourceControlPrTab({
   onReviewBranch?: () => void;
 }) {
   const {view, loadError, error, act} = checks;
+  const [cleaningUp, setCleaningUp] = useState(false);
+  const [cleanupError, setCleanupError] = useState<string | null>(null);
+
+  const cleanupWorktree = async () => {
+    if (!place?.worktreeId || cleaningUp) return;
+
+    const force = uncommittedCount > 0;
+    if (
+      force &&
+      !confirm(
+        `This worktree has ${uncommittedCount} uncommitted ${uncommittedCount === 1 ? 'change' : 'changes'} that will be lost. Remove it anyway?`,
+      )
+    )
+      return;
+
+    setCleaningUp(true);
+    setCleanupError(null);
+
+    try {
+      await host.removeWorktree(place.workspaceId, place.worktreeId, {
+        threads: 'archive',
+        force,
+      });
+    } catch (err) {
+      setCleanupError(ipcErrorMessage(err));
+    } finally {
+      setCleaningUp(false);
+    }
+  };
 
   if (!place) {
     if (branchPr) {
@@ -884,6 +914,40 @@ export function SourceControlPrTab({
                 {summary.openThreads}
               </div>
             </div>
+          </div>
+        )}
+
+        {pr.state === 'MERGED' && place.worktreeId && (
+          <div className="space-y-2 rounded-(--radius-sm) bg-surface px-3 py-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[12px] font-medium text-ink">
+                  Pull request merged
+                </p>
+                <p className="text-[11.5px] text-muted-soft">
+                  Remove this worktree and its local branch.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={cleaningUp}
+                onClick={() => void cleanupWorktree()}
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-(--radius-xs) bg-ink px-2.5 text-[11.5px] font-medium text-surface transition-colors hover:bg-ink/85 disabled:pointer-events-none disabled:opacity-40"
+              >
+                {cleaningUp ? (
+                  <>
+                    <Loader2Icon size={12} className="animate-spin" />
+                    Cleaning up…
+                  </>
+                ) : (
+                  <>
+                    <Trash2Icon size={12} />
+                    Clean up worktree
+                  </>
+                )}
+              </button>
+            </div>
+            {cleanupError && <PrErrorBanner message={cleanupError} />}
           </div>
         )}
 

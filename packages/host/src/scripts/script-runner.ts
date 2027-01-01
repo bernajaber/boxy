@@ -2,6 +2,7 @@ import type {ChildProcess} from 'node:child_process';
 
 import type {Place} from '@n8n-werk/protocol/host-api/inputs';
 import type {
+  ActiveSetupHook,
   HookTrigger,
   ScriptRunState,
 } from '@n8n-werk/protocol/host-api/scripts';
@@ -22,6 +23,8 @@ const TRUNCATED_SUFFIX = '… [truncated]';
 const STREAM_PUSH_MS = 80;
 /** Max wait (ms) for a worktree:archive hook before proceeding with removal. */
 const ARCHIVE_HOOK_TIMEOUT_MS = 60_000;
+/** Max wait (ms) for a worktree:create hook before proceeding to the first agent turn. */
+const CREATE_HOOK_TIMEOUT_MS = 5 * 60_000;
 /** Max pending event-driven hook runs queued per (place, hookId). */
 const MAX_QUEUED_HOOK_RUNS = 32;
 
@@ -47,12 +50,16 @@ function placeKey(place: Place): string {
 }
 
 interface ActiveRun {
+  place: Place;
+  command: string;
+  trigger?: HookTrigger;
   state: ScriptRunState;
   child: ChildProcess | null;
   partial: string;
   partialTruncated: boolean;
   outputChars: number;
   done: Promise<ScriptRunState>;
+  resolveDone: (state: ScriptRunState) => void;
 }
 
 interface QueuedHookRun {
@@ -102,6 +109,34 @@ export class ScriptRunner {
     return result;
   }
 
+  /** Currently running `worktree:create` hooks across any worktree in `workspaceId`. */
+  runningCreateHooks(workspaceId: string): ActiveSetupHook[] {
+    const out: ActiveSetupHook[] = [];
+
+    for (const entry of this.runs.values()) {
+      if (
+        entry.place.workspaceId !== workspaceId ||
+        !entry.place.worktreeId ||
+        entry.trigger !== 'worktree:create' ||
+        entry.state.status !== 'running'
+      )
+        continue;
+
+      const lastOutput = [...entry.state.output]
+        .reverse()
+        .find(line => line.trim().length > 0 && !line.startsWith('$ '));
+
+      out.push({
+        worktreeId: entry.place.worktreeId,
+        hookId: entry.state.id,
+        command: entry.command,
+        ...(lastOutput ? {lastLine: lastOutput} : {}),
+      });
+    }
+
+    return out;
+  }
+
   /** Starts (or restarts) a script or hook in `place` and returns its initial running state. */
   run(
     place: Place,
@@ -145,6 +180,7 @@ export class ScriptRunner {
     entry.state.status = 'stopped';
     entry.state.finishedAt = Date.now();
     this.notifyNow(place.workspaceId);
+    entry.resolveDone(entry.state);
 
     return true;
   }
@@ -182,6 +218,12 @@ export class ScriptRunner {
         entry.child = null;
       }
 
+      if (entry.state.status === 'running') {
+        entry.state.status = 'stopped';
+        entry.state.finishedAt = Date.now();
+      }
+
+      entry.resolveDone(entry.state);
       this.runs.delete(key);
       changed = true;
     }
@@ -217,12 +259,14 @@ export class ScriptRunner {
   /**
    * Runs every enabled hook on `place.workspaceId` matching `trigger`.
    * Event-driven runs for the same `(place, hookId)` are queued FIFO rather than killing an in-flight run.
-   * For `worktree:archive`, awaits completion (bounded by timeout) so cleanup finishes before the folder disappears.
+   * For `worktree:create` and `worktree:archive`, awaits completion (bounded by timeout) so setup finishes before
+   * the first turn and cleanup finishes before the folder disappears.
    */
   async runHooksForTrigger(
     place: Place,
     trigger: HookTrigger,
     extraEnv?: Record<string, string>,
+    options?: {timeoutMs?: number},
   ): Promise<void> {
     const project = this.store.workspace(place.workspaceId);
     const matching = (project?.hooks ?? []).filter(
@@ -274,14 +318,23 @@ export class ScriptRunner {
       );
     }
 
-    if (trigger === 'worktree:archive' && dones.length > 0) {
+    if (
+      (trigger === 'worktree:archive' || trigger === 'worktree:create') &&
+      dones.length > 0
+    ) {
+      const timeoutMs =
+        options?.timeoutMs ??
+        (trigger === 'worktree:archive'
+          ? ARCHIVE_HOOK_TIMEOUT_MS
+          : CREATE_HOOK_TIMEOUT_MS);
+
       let timer: ReturnType<typeof setTimeout> | undefined;
 
       try {
         await Promise.race([
           Promise.allSettled(dones),
           new Promise<void>(resolve => {
-            timer = setTimeout(resolve, ARCHIVE_HOOK_TIMEOUT_MS);
+            timer = setTimeout(resolve, timeoutMs);
             timer.unref();
           }),
         ]);
@@ -318,6 +371,7 @@ export class ScriptRunner {
         'hook',
         item.command,
         item.env,
+        item.trigger,
       );
     } catch (err) {
       console.error(
@@ -366,6 +420,7 @@ export class ScriptRunner {
     kind: 'script' | 'hook',
     command: string,
     extraEnv?: Record<string, string>,
+    trigger?: HookTrigger,
   ): ActiveRun {
     const mounts = this.store.checkoutMounts(place);
     const cwd = mounts[0]?.path;
@@ -417,12 +472,16 @@ export class ScriptRunner {
     });
 
     const entry: ActiveRun = {
+      place,
+      command,
+      trigger,
       state,
       child,
       partial: '',
       partialTruncated: false,
       outputChars: headerLine.length,
       done,
+      resolveDone,
     };
 
     this.runs.set(key, entry);
