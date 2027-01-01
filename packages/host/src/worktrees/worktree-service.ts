@@ -145,11 +145,16 @@ export function beginWorktreeSetup(
     startSetup = resolve;
   });
 
+  const setPersistedSetupError = (msg: string | undefined) => {
+    ctx.store.setWorktreeSetupError?.(place.workspaceId, place.worktreeId, msg);
+  };
+
   const barrier = (async () => {
     const abortReason = await started;
 
     if (abortReason) {
       guards.failedSetup.set(key, abortReason);
+      setPersistedSetupError(abortReason);
       throw new Error(abortReason);
     }
 
@@ -181,10 +186,12 @@ export function beginWorktreeSetup(
             : `Worktree setup hook failed${outcome.failedHooks.length ? `: ${outcome.failedHooks.join(', ')}` : '.'}`;
 
       guards.failedSetup.set(key, msg);
+      setPersistedSetupError(msg);
       throw new Error(msg);
     }
 
     guards.failedSetup.delete(key);
+    setPersistedSetupError(undefined);
   })().finally(() => {
     if (guards.setup.get(key) === barrier) guards.setup.delete(key);
   });
@@ -227,7 +234,20 @@ export async function awaitWorktreeReady(
     await pending;
   }
 
-  const failed = guards.failedSetup.get(key);
+  const wt = ctx.store
+    .workspace(workspaceId)
+    ?.worktrees?.find(w => w.id === worktreeId);
+
+  if (!wt) {
+    throw new Error('This worktree is no longer available.');
+  }
+
+  // If the user retried the hook in Scripts and it succeeded, `wt.setupError` was cleared, so clear the in-memory guard too.
+  if (!wt.setupError && guards.failedSetup.has(key)) {
+    guards.failedSetup.delete(key);
+  }
+
+  const failed = wt.setupError ?? guards.failedSetup.get(key);
 
   if (failed) {
     throw new Error(failed);
@@ -235,14 +255,6 @@ export async function awaitWorktreeReady(
 
   if (guards.closing.has(key)) {
     throw new Error('This worktree is being removed.');
-  }
-
-  const exists = ctx.store
-    .workspace(workspaceId)
-    ?.worktrees?.some(w => w.id === worktreeId);
-
-  if (!exists) {
-    throw new Error('This worktree is no longer available.');
   }
 }
 

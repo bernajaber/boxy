@@ -734,15 +734,38 @@ export function boardService(ctx: AppContext) {
         );
 
         if (created) {
-          // Revalidate live thread, project, placement, stage, and running state after async worktree creation & setup.
-          const liveThread = requireThread(thread.id);
-          const liveProject = requireProject(liveThread.workspaceId);
-          const liveStage = resolveStage(
-            workspaceBoardStages(liveProject.board),
-            input.stageId,
-          );
+          // Revalidate live thread, workspace, project, placement, stage, and running state after async worktree creation & setup.
+          const unmakeCreated = async () => {
+            const {machineFor} = worktreePlaces(ctx);
+            const m = machineFor(project.id, placement);
+            await ctx.mcp?.closeWorktree?.(project.id, created.id);
+            store.removeWorktree(project.id, created.id);
+            await wt
+              .removeWorktrees(
+                created.repos,
+                {deleteBranch: true, force: false},
+                m.g,
+              )
+              .catch(() => {});
+          };
+
+          const liveThread = store.thread(thread.id);
+          const liveProject = liveThread
+            ? store.workspace(liveThread.workspaceId)
+            : undefined;
+
+          const liveStage = liveProject
+            ? resolveStage(
+                workspaceBoardStages(liveProject.board),
+                input.stageId,
+              )
+            : undefined;
 
           if (
+            !liveThread ||
+            !liveProject ||
+            !liveStage ||
+            liveThread.workspaceId !== project.id ||
             liveThread.archivedAt ||
             liveThread.board ||
             liveThread.worktreeId ||
@@ -750,6 +773,7 @@ export function boardService(ctx: AppContext) {
             ctx.threads.running?.(liveThread.id) ||
             liveStage.id !== stage.id
           ) {
+            await unmakeCreated();
             throw new Error(
               'This thread or board stage changed while setting up its worktree. Try again.',
             );
@@ -830,8 +854,39 @@ export function boardService(ctx: AppContext) {
       {allowCreation: opts?.allowWorktreeCreation},
     );
 
-    const boardModel = project.board?.model
-      ? ctx.settings.model(project.board.model)
+    // Revalidate project, placement, and stage after async worktree creation & setup.
+    const liveProject = store.workspace(project.id);
+    const liveStage = liveProject
+      ? resolveStage(workspaceBoardStages(liveProject.board), input.stageId)
+      : undefined;
+
+    if (
+      !liveProject ||
+      !liveStage ||
+      liveStage.id !== stage.id ||
+      resolveNewCardPlacement(liveProject, input.placement) !== placement
+    ) {
+      if (worktree) {
+        const {machineFor} = worktreePlaces(ctx);
+        const m = machineFor(project.id, placement);
+        await ctx.mcp?.closeWorktree?.(project.id, worktree.id);
+        store.removeWorktree(project.id, worktree.id);
+        await wt
+          .removeWorktrees(
+            worktree.repos,
+            {deleteBranch: true, force: false},
+            m.g,
+          )
+          .catch(() => {});
+      }
+
+      throw new Error(
+        'The board project or stage changed while setting up the worktree. Try again.',
+      );
+    }
+
+    const boardModel = liveProject.board?.model
+      ? ctx.settings.model(liveProject.board.model)
       : undefined;
 
     const model = boardModel ?? ctx.settings.modelFor(null);

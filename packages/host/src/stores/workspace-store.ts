@@ -361,6 +361,14 @@ export class WorkspaceStore {
     this.workspaceRepo.markWorktreeBoardManaged(workspaceId, worktreeId);
   }
 
+  setWorktreeSetupError(
+    workspaceId: string,
+    worktreeId: string,
+    error: string | undefined,
+  ): void {
+    this.workspaceRepo.setWorktreeSetupError(workspaceId, worktreeId, error);
+  }
+
   /** Resolve Default to an omitted membership, and reject foreign project ids. */
   threadGroup(workspaceId: string, groupId: string): string | undefined {
     const project = this.workspace(workspaceId);

@@ -2651,6 +2651,15 @@ test('board sendToBoard coalesces duplicate concurrent sends and serializes para
     const {GitLocks} = await import('../src/git/git-locks');
     const {ctx, threads} = makeFakeContext();
     (ctx as any).gitLocks = new GitLocks();
+
+    (ctx.store as any).removeWorktree = (wsId: string, wtId: string) => {
+      const ws = ctx.store.workspace(wsId);
+
+      if (ws?.worktrees) {
+        ws.worktrees = ws.worktrees.filter(w => w.id !== wtId);
+      }
+    };
+
     (ctx.env as any).dataDir = wtDir;
     (ctx.env as any).worktreesDir = wtDir;
     ctx.store.workspace('p1')!.sources = [
@@ -2712,19 +2721,53 @@ test('board sendToBoard coalesces duplicate concurrent sends and serializes para
       'all three distinct board worktree creations must run worktree:create hooks',
     );
 
-    // Downstream stage prompt queueing must occur AFTER worktree:create finishes for each card.
-    for (const wtId of [card1.worktreeId, card2.worktreeId]) {
+    // Downstream stage prompt queueing must occur unconditionally AFTER worktree:create finishes for all three cards.
+    for (const wtId of [dup1.worktreeId, card1.worktreeId, card2.worktreeId]) {
       const hookIdx = events.indexOf(`hook:worktree:create:${wtId}`);
       const queueIdx = events.indexOf(`queue:${wtId}`);
-      assert.ok(hookIdx >= 0);
-
-      if (queueIdx >= 0) {
-        assert.ok(
-          queueIdx > hookIdx,
-          'board stage queue must wait for worktree:create hook',
-        );
-      }
+      assert.ok(hookIdx >= 0, 'worktree:create hook must have run');
+      assert.ok(queueIdx >= 0, 'stage prompt must have been queued');
+      assert.ok(
+        queueIdx > hookIdx,
+        'board stage queue must wait for worktree:create hook',
+      );
     }
+
+    // A stale/conflicting send where the thread gets archived during setup must reject and clean up its unused worktree.
+    const staleThread = ctx.store.createThread(
+      'p1',
+      'Thread archived mid-setup',
+      'model-1',
+      undefined,
+      'local',
+    );
+
+    const wtsBeforeStale = (ctx.store.workspace('p1')!.worktrees ?? []).length;
+    const origRun = (ctx as any).scripts.runHooksForTrigger;
+
+    (ctx as any).scripts.runHooksForTrigger = async (
+      place: {worktreeId: string | null},
+      trigger: string,
+    ) => {
+      const res = await origRun(place, trigger);
+
+      if (trigger === 'worktree:create') {
+        threads.get(staleThread.id).archivedAt = Date.now();
+      }
+
+      return res;
+    };
+
+    await assert.rejects(
+      () => svc.sendToBoard({threadId: staleThread.id}),
+      /changed while setting up/,
+    );
+
+    assert.equal(
+      (ctx.store.workspace('p1')!.worktrees ?? []).length,
+      wtsBeforeStale,
+      'unused worktree from rejected stale board send must be cleaned up',
+    );
   } finally {
     rmSync(tmp, {recursive: true, force: true});
   }

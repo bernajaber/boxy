@@ -1806,9 +1806,15 @@ export class AppContext {
     this.editing.add(threadId);
 
     try {
-      await this.whileStarting(threadId, () =>
-        edit(message => this.begin(threadId, outgoingItem(message))),
-      );
+      await this.whileStarting(threadId, async () => {
+        const thread = this.store.thread(threadId);
+
+        if (thread?.worktreeId) {
+          await awaitWorktreeReady(this, thread.workspaceId, thread.worktreeId);
+        }
+
+        await edit(message => this.begin(threadId, outgoingItem(message)));
+      });
     } finally {
       this.editing.delete(threadId);
       this.queue.resume(threadId);

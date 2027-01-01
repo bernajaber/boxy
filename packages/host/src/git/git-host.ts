@@ -79,7 +79,10 @@ let activeGit = 0;
 const highGitWaiters: (() => void)[] = [];
 const normalGitWaiters: (() => void)[] = [];
 
-export async function withGitSlot<T>(work: () => Promise<T>): Promise<T> {
+export async function withGitSlot<T>(
+  work: () => Promise<T>,
+  timeoutMs?: number,
+): Promise<T> {
   const high = gitPriority.getStore() === 'high';
   const limit = high
     ? MAX_CONCURRENT_GIT + HIGH_PRIORITY_EXTRA
@@ -88,9 +91,37 @@ export async function withGitSlot<T>(work: () => Promise<T>): Promise<T> {
   if (activeGit < limit) {
     activeGit++;
   } else {
-    await new Promise<void>(resolve =>
-      (high ? highGitWaiters : normalGitWaiters).push(resolve),
-    );
+    const queue = high ? highGitWaiters : normalGitWaiters;
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+
+      const waiter = () => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        resolve();
+      };
+
+      queue.push(waiter);
+
+      if (
+        timeoutMs !== undefined &&
+        Number.isFinite(timeoutMs) &&
+        timeoutMs > 0
+      ) {
+        timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          const idx = queue.indexOf(waiter);
+          if (idx >= 0) queue.splice(idx, 1);
+          reject(new Error(`Git slot wait timed out after ${timeoutMs}ms.`));
+        }, timeoutMs);
+
+        timer.unref();
+      }
+    });
   }
 
   try {
@@ -213,28 +244,44 @@ export const localGit: GitHost = {
     const wsl = wslHostFor(cwd);
     if (wsl) return wsl.git(cwd, args, env, options);
 
+    const deadline = options?.timeoutMs ?? gitTimeoutMs(args);
+    const startedAt = Date.now();
+
     return withGitSlot(async () => {
+      const remaining =
+        deadline !== undefined
+          ? Math.max(1, deadline - (Date.now() - startedAt))
+          : undefined;
+
       const {stdout} = await run('git', gitArgs(['-C', cwd, ...args]), {
         env: gitEnv(args, env),
         maxBuffer: 256 * 1024 * 1024,
-        timeout: options?.timeoutMs ?? gitTimeoutMs(args),
+        timeout: remaining,
         windowsHide: true,
       });
 
       return stdout.trim();
-    });
+    }, options?.timeoutMs);
   },
   async gitRaw(cwd, args, env, options) {
     const wsl = wslHostFor(cwd);
     if (wsl) return wsl.gitRaw(cwd, args, env, options);
 
+    const deadline = options?.timeoutMs ?? gitTimeoutMs(args);
+    const startedAt = Date.now();
+
     return withGitSlot(async () => {
       try {
+        const remaining =
+          deadline !== undefined
+            ? Math.max(1, deadline - (Date.now() - startedAt))
+            : undefined;
+
         const {stdout} = await run('git', gitArgs(args), {
           cwd,
           maxBuffer: 20 * 1024 * 1024,
           env: gitEnv(args, env),
-          timeout: options?.timeoutMs ?? gitTimeoutMs(args),
+          timeout: remaining,
           windowsHide: true,
         });
 

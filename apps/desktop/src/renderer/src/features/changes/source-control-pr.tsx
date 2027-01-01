@@ -686,16 +686,8 @@ export function SourceControlPrTab({
   }) => {
     if (!place?.worktreeId || cleaningUp || adopted) return;
 
-    const confirmedDirty = dirtyFiles ? [...dirtyFiles] : undefined;
-    const dirtyTotal = confirmedDirty?.length ?? uncommittedCount;
-    const force = dirtyTotal > 0;
-    if (
-      force &&
-      !confirm(
-        `This worktree has ${dirtyTotal} uncommitted ${dirtyTotal === 1 ? 'change' : 'changes'}${confirmedDirty?.length ? ` (${confirmedDirty.slice(0, 3).join(', ')}${confirmedDirty.length > 3 ? ', …' : ''})` : ''} that will be lost. Remove it anyway?`,
-      )
-    )
-      return;
+    const dirtyTotal = dirtyFiles?.length ?? uncommittedCount;
+    if (dirtyTotal > 0) return;
 
     setCleaningUp(true);
     setCleanupError(null);
@@ -708,11 +700,10 @@ export function SourceControlPrTab({
         place.worktreeId,
         {
           threads: 'archive',
-          force,
+          force: false,
           ...(targetBranch && {expectedBranch: targetBranch}),
           ...(headCommit && {expectedHead: headCommit}),
           ...(prInfo?.baseRefName && {prBaseBranch: prInfo.baseRefName}),
-          ...(force && confirmedDirty && {expectedDirtyFiles: confirmedDirty}),
         },
       );
 
@@ -949,12 +940,15 @@ export function SourceControlPrTab({
           <div className="space-y-2 rounded-(--radius-sm) bg-surface px-3 py-2.5">
             <div className="flex items-center justify-between gap-2">
               <p className="min-w-0 text-[11.5px] leading-snug text-muted-soft">
-                Archive its threads and remove this worktree and its merged
-                branch.
+                {(dirtyFiles?.length ?? uncommittedCount) > 0
+                  ? 'Commit or discard uncommitted changes before cleaning up this worktree.'
+                  : 'Archive its threads and remove this worktree and its merged branch.'}
               </p>
               <button
                 type="button"
-                disabled={cleaningUp}
+                disabled={
+                  cleaningUp || (dirtyFiles?.length ?? uncommittedCount) > 0
+                }
                 onClick={() =>
                   void cleanupWorktree({
                     headRefName: pr.headRefName,

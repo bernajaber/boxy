@@ -464,21 +464,32 @@ test('worktree:create hook blocks until child exits on stop() or timeout, and st
       'cancelled hook child must stop writing before bootstrap resolves',
     );
 
-    // Timeout must kill the hook, wait for exit, stop writes, and return timed-out.
-    const timedOut = await runner.runHooksForTrigger(
+    // Timeout must kill the hook, wait for exit, stop writes on an independent marker, and return timed-out.
+    const marker2 = join(dir, 'ticks-timeout.log');
+    const timedOutPromise = runner.runHooksForTrigger(
       place,
       'worktree:create',
-      {MARKER: marker},
-      {timeoutMs: 120},
+      {MARKER: marker2},
+      {timeoutMs: 180},
     );
 
+    await waitFor(
+      () => existsSync(marker2) && readFileSync(marker2, 'utf8').length > 0,
+    );
+
+    const timedOut = await timedOutPromise;
     assert.equal(timedOut.ok, false);
     assert.equal(timedOut.status, 'timed-out');
     assert.equal(runner.runningCreateHooks(project.id).length, 0);
-    const sizeAfterTimeout = readFileSync(marker, 'utf8').length;
+    const sizeAfterTimeout = readFileSync(marker2, 'utf8').length;
+    assert.ok(
+      sizeAfterTimeout > 0,
+      'timed-out hook must have started writing before deadline',
+    );
+
     await new Promise(r => setTimeout(r, 120));
     assert.equal(
-      readFileSync(marker, 'utf8').length,
+      readFileSync(marker2, 'utf8').length,
       sizeAfterTimeout,
       'timed-out hook child must stop writing before bootstrap resolves',
     );

@@ -184,6 +184,8 @@ export type StoredWorktree = Omit<
   placement?: 'cloud';
   /** Pull request ref fetched specifically for this checkout, used to scope safe ref cleanup on removal. */
   prRef?: {repoRoot: string; pr: number; oid: string};
+  /** Persisted reason when `worktree:create` setup failed/cancelled so restarts do not silently admit turns. */
+  setupError?: string;
 };
 
 const realOrSelf = (p: string) => {

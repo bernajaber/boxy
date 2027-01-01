@@ -1451,7 +1451,7 @@ test('removeWorktrees deletes an exact squash-merged branch and owned refs while
     'explicitly owned PR ref matching recorded OID should be cleaned up',
   );
 
-  // Replaced PR ref (different OID than recorded at checkout) MUST NOT be deleted.
+  // Replaced PR ref pointing to an orphan commit OID NOT held by any checkout MUST still be kept by the OID guard.
   const [sq2] = await createWorktrees([root], dir('squash-2'), 'feat/squash-2');
   commit(sq2!.path, 'f3.txt', 'v3\n');
   const tip2 = sh(root, 'rev-parse', 'feat/squash-2');
@@ -1467,8 +1467,20 @@ test('removeWorktrees deletes an exact squash-merged branch and owned refs while
     'feat: squash 2',
   );
 
-  const mainHeadNow = sh(root, 'rev-parse', 'main');
-  sh(root, 'update-ref', 'refs/werk/pull/43', mainHeadNow);
+  const orphanTree = sh(root, 'rev-parse', 'main^{tree}');
+  const orphanOid = sh(
+    root,
+    '-c',
+    'user.email=t@t',
+    '-c',
+    'user.name=t',
+    'commit-tree',
+    orphanTree,
+    '-m',
+    'replaced PR ref target',
+  );
+
+  sh(root, 'update-ref', 'refs/werk/pull/43', orphanOid);
 
   await removeWorktrees([sq2!], {
     deleteBranch: true,
@@ -1479,7 +1491,7 @@ test('removeWorktrees deletes an exact squash-merged branch and owned refs while
   assert.notEqual(
     sh(root, 'for-each-ref', 'refs/werk/pull/43'),
     '',
-    'replaced PR ref with different OID must be kept',
+    'replaced PR ref with different orphan OID must be kept by OID ownership check',
   );
 
   // Whitespace-only difference MUST NOT be treated as squash-merged (exact content containment).
@@ -1614,9 +1626,19 @@ test('fetchDefaultBranches enforces timeoutMs on git fetch without overlapping r
 
   assert.ok(elapsed < 1000, `expected bounded wait, got ${elapsed}ms`);
 
-  // Second call starts a fresh fetch with zero overlap against the terminated first fetch.
-  await fetchDefaultBranches(['/tmp/slow-repo'], slowGit, {timeoutMs: 200});
-  assert.equal(fetchCount, 2, 'subsequent call must retry cleanly');
+  // Second call starts a fresh fetch with zero overlap against the terminated first fetch;
+  // a concurrent third call joins the bounded in-flight fetch without overlapping either.
+  await Promise.all([
+    fetchDefaultBranches(['/tmp/slow-repo'], slowGit, {timeoutMs: 200}),
+    fetchDefaultBranches(['/tmp/slow-repo'], slowGit, {timeoutMs: 200}),
+  ]);
+
+  assert.equal(
+    fetchCount,
+    2,
+    'concurrent callers share one bounded retry fetch',
+  );
+
   assert.equal(
     maxConcurrentFetches,
     1,

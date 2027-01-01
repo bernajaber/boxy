@@ -113,6 +113,9 @@ export async function fetchRemoteBranches(
   );
 }
 
+/** Default upper bound (ms) on background/default-branch fetches so a shared fetch can never hang unboundedly. */
+const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
+
 /** Fetches under way, per machine, by repository (its shared git folder) and branch. */
 const fetching = new WeakMap<Git, Map<string, Promise<void>>>();
 
@@ -120,8 +123,8 @@ const fetching = new WeakMap<Git, Map<string, Promise<void>>>();
  * Fetches a branch from `origin`, or joins the fetch of it already running for the same repository. Every checkout of
  * a repository (the main one and its worktrees) shares its remote-tracking refs, so two fetches of the same branch at
  * once would fight over the same ref lock; the second just waits for the first's result instead.
- * When `timeoutMs` is set, the underlying git process is bounded and a timed-out entry is evicted so later callers
- * can retry cleanly instead of joining a stalled promise.
+ * Every shared fetch is bounded by a real command deadline (`timeoutMs` or `DEFAULT_FETCH_TIMEOUT_MS`) and keeps its
+ * in-flight entry until the git process settles so retries never overlap stale work.
  */
 async function sharedFetch(
   g: Git,
@@ -129,6 +132,7 @@ async function sharedFetch(
   branch: string,
   timeoutMs?: number,
 ): Promise<void> {
+  const effectiveTimeoutMs = timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   const repo = await g
     .git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
     .then(out => out.trim())
@@ -146,7 +150,7 @@ async function sharedFetch(
       root,
       ['fetch', '-q', 'origin', branch],
       {GIT_TERMINAL_PROMPT: '0'},
-      timeoutMs ? {timeoutMs} : undefined,
+      {timeoutMs: effectiveTimeoutMs},
     )
     // Offline or no `origin`: nothing to do, as before.
     .then(
@@ -1082,11 +1086,22 @@ async function isBranchSquashMerged(
   baseBranch: string | null,
   prBaseBranch?: string,
 ): Promise<boolean> {
+  // Exclude legacy self-upstream baseBranch (e.g. `origin/<same branch>`) so a branch is never compared to itself.
+  let effectiveBase = baseBranch && baseBranch !== branch ? baseBranch : null;
+
+  if (effectiveBase && effectiveBase.endsWith(`/${branch}`)) {
+    const remote = await g.splitRemoteBranch(repoRoot, effectiveBase);
+    if (remote?.branch === branch) effectiveBase = null;
+  }
+
   const targets = qualifiedTargetRefs(
     defaultBranch,
-    baseBranch && baseBranch !== branch ? baseBranch : null,
+    effectiveBase,
     prBaseBranch && prBaseBranch !== branch ? prBaseBranch : undefined,
-  ).filter(ref => ref !== `refs/heads/${branch}`);
+  ).filter(
+    ref =>
+      ref !== `refs/heads/${branch}` && ref !== `refs/remotes/origin/${branch}`,
+  );
 
   for (const target of targets) {
     const targetSha = await g
@@ -1339,19 +1354,31 @@ export async function removeWorktrees(
         );
 
         if (safelyMerged) {
-          // Atomic compare-and-delete: only deletes if the branch still points to the verified tip.
-          await g
+          // Verify the branch tip hasn't moved, then use `git branch -D` so Git preserves its full in-use protection
+          // (refusing branches checked out OR mid-rebase in any worktree).
+          const liveTip = await g
             .git(r.repoRoot, [
-              'update-ref',
-              '-d',
+              'rev-parse',
+              '--verify',
+              '--quiet',
               `refs/heads/${r.branch}`,
-              branchSha,
             ])
-            .catch(() =>
-              report.warnings.push(
-                `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it has commits that aren't merged.`,
-              ),
+            .then(out => out.trim())
+            .catch(() => '');
+
+          if (liveTip === branchSha) {
+            await g
+              .git(r.repoRoot, ['branch', '-D', '--', r.branch])
+              .catch(() =>
+                report.warnings.push(
+                  `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it has commits that aren't merged or is in use.`,
+                ),
+              );
+          } else {
+            report.warnings.push(
+              `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it moved during removal.`,
             );
+          }
         } else {
           report.warnings.push(
             `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it has commits that aren't merged.`,

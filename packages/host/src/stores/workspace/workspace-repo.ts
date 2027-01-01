@@ -382,6 +382,26 @@ export class WorkspaceRepo {
     this.file.save();
   }
 
+  setWorktreeSetupError(
+    workspaceId: string,
+    worktreeId: string,
+    error: string | undefined,
+  ): void {
+    this.file.refresh();
+    const worktree = this.worktree(workspaceId, worktreeId);
+    if (!worktree) return;
+
+    if (error) {
+      if (worktree.setupError === error) return;
+      worktree.setupError = error;
+    } else {
+      if (!worktree.setupError) return;
+      delete worktree.setupError;
+    }
+
+    this.file.save();
+  }
+
   /** Membership changes never rewrite a caller's stale copy of a project's notes or links. */
   moveWorktreesToGroup(
     workspaceId: string,
