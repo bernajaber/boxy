@@ -36,7 +36,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - run: node --test scripts/release*.test.mjs
+      - run: node --test scripts/release*.test.mjs scripts/test-shard.test.mjs
       - run: pnpm lint
       - run: pnpm boundaries
       - name: Cache Turborepo outputs
@@ -74,7 +74,7 @@ jobs:
         working-directory: packages/host
         run: |
           eval "$NAME_HUNG_TESTS"
-          node --import tsx --import ./raw-loader.mjs --test --test-shard=${{ matrix.shard }}/3 'test/**/*.test.ts'
+          node ../../scripts/test-shard.mjs --shard "${{ matrix.shard }}/3" -- node --import tsx --import ./raw-loader.mjs --test
 
   test-host:
     needs: test-host-shard
@@ -102,7 +102,7 @@ jobs:
         working-directory: packages/core
         run: |
           eval "$NAME_HUNG_TESTS"
-          node --import tsx --test --test-shard=${{ matrix.shard }}/2 'test/**/*.test.ts'
+          node ../../scripts/test-shard.mjs --shard "${{ matrix.shard }}/2" -- node --import tsx --test
 
   test-workspaces-rest:
     runs-on: ubuntu-24.04

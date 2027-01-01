@@ -30,6 +30,9 @@ import {
   syncThreadMarks,
 } from '../src/data/sync.ts';
 import {WorkspaceRecords} from '../src/stores/workspace/workspace-records.ts';
+import {sharePostgresForFile} from './shared-postgres.ts';
+
+sharePostgresForFile();
 
 /** A computer and the cloud each keep a thread and run turns on it; what syncs between them must not cost either one a turn. */
 
@@ -229,7 +232,8 @@ async function pair(
   seed?: string[],
   {marks, theirs}: {marks?: number; theirs?: string} = {},
 ) {
-  const [raw, remote] = await Promise.all([open(), open()]);
+  const raw = await open();
+  const remote = await open();
   const id = `t${++ids}`;
   for (const text of seed ?? []) await turn(raw, id, text);
   if (seed) await remote.threadLog.write(id, await raw.threadLog.read(id));
@@ -258,6 +262,8 @@ async function pair(
       onRemoteApplied: async scope => {
         if (typeof scope === 'object') applied.push(scope.threadId);
       },
+      flushDebounceMs: 60,
+      retryBaseMs: 700,
     });
 
     engine.start();
@@ -687,6 +693,8 @@ test('what was synced with one account says nothing about another', async () => 
     onProgress: () => {},
     onState: () => {},
     onRemoteApplied: async () => {},
+    flushDebounceMs: 60,
+    retryBaseMs: 700,
   });
 
   closers.push(() => engine.stop());
