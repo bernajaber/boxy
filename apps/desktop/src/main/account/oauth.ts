@@ -6,13 +6,9 @@ import {
   type ServerResponse,
 } from 'node:http';
 import {hostname} from 'node:os';
-import {promisify} from 'node:util';
-import {gzip} from 'node:zlib';
 
 import {oauthCallbackPage} from '@n8n-werk/host';
 import {shell} from 'electron';
-
-export const gzipAsync = promisify(gzip);
 
 const SIGN_IN_TIMEOUT_MS = 3 * 60 * 1000;
 
@@ -36,68 +32,6 @@ export function base64url(buf: Buffer): string {
 
 export function sha256Hex(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
-}
-
-/** Retries transient network/5xx errors with exponential backoff (up to `attempts` tries). */
-export async function withRetry<T>(
-  fn: () => Promise<T>,
-  attempts = 3,
-  signal?: AbortSignal,
-): Promise<T> {
-  let lastErr: unknown;
-
-  for (let i = 0; i < attempts; i++) {
-    if (signal?.aborted) {
-      throw new DOMException('Aborted', 'AbortError');
-    }
-
-    try {
-      return await fn();
-    } catch (err) {
-      lastErr = err;
-      if (
-        signal?.aborted ||
-        (err as {nonRetryable?: boolean})?.nonRetryable ||
-        i + 1 >= attempts
-      )
-        break;
-
-      await new Promise<void>(resolve => {
-        const timer = setTimeout(resolve, 400 * 2 ** i);
-        signal?.addEventListener(
-          'abort',
-          () => {
-            clearTimeout(timer);
-            resolve();
-          },
-          {once: true},
-        );
-      });
-    }
-  }
-
-  throw lastErr;
-}
-
-/** Runs `worker` across `items` with at most `limit` concurrent promises. */
-export async function runWithConcurrency<T>(
-  items: readonly T[],
-  limit: number,
-  worker: (item: T) => Promise<void>,
-): Promise<void> {
-  let cursor = 0;
-
-  const workers = Array.from(
-    {length: Math.min(limit, items.length)},
-    async () => {
-      while (cursor < items.length) {
-        const idx = cursor++;
-        await worker(items[idx]!);
-      }
-    },
-  );
-
-  await Promise.all(workers);
 }
 
 export function readGhToken(): Promise<string | null> {

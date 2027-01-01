@@ -223,8 +223,6 @@ export interface ModWorkspaceInfo {
   dirs: string[];
 }
 
-export type ModProjectInfo = ModWorkspaceInfo;
-
 interface ModStorageBucket {
   get<T = unknown>(key: string): T | undefined;
   set(key: string, value: unknown): void;
@@ -248,7 +246,7 @@ export interface ModThreadInfo {
   updatedAt: number;
 }
 
-export interface ModMcpToolInfo {
+interface ModMcpToolInfo {
   name: string;
   description?: string;
   readOnly: boolean;
@@ -275,7 +273,7 @@ export interface ModMcpCallOptions {
   signal?: AbortSignal;
 }
 
-export interface ModMcpResourceInfo {
+interface ModMcpResourceInfo {
   uri: string;
   name: string;
   description?: string;
@@ -297,7 +295,7 @@ export interface ModMcpResourceResult {
   error?: string;
 }
 
-export interface ModRailSidebarSlotDef {
+interface ModRailSidebarSlotDef {
   title?: string;
   render?: (
     context: ModRenderContext,

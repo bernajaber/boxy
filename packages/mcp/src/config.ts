@@ -188,7 +188,7 @@ export interface ResolvedServer {
 }
 
 /** The servers a config file defines. */
-export function fileServers(file: McpFile): ResolvedServer[] {
+function fileServers(file: McpFile): ResolvedServer[] {
   return Object.entries(file.servers).map(([name, config]) => ({
     name,
     scope: 'global',

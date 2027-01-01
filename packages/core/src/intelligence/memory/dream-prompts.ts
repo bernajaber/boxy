@@ -4,7 +4,7 @@ import {MEMORY_MOMENTS, type MemoryScope} from '@n8n-werk/protocol';
  * The dreaming pass's prompt (see dreaming.ts); the verbs it lists are parsed in dream-verbs.ts.
  */
 
-export const DREAM_SYSTEM = `You maintain an agent's long-term memory: short facts about a user and their codebases, kept between conversations.
+const DREAM_SYSTEM = `You maintain an agent's long-term memory: short facts about a user and their codebases, kept between conversations.
 
 You get the entries of one scope, one per line as "<id> | <topic> | <text>", followed by [from <where it was read>], [read <n>x], [seen in <n> conversations], [cues: <words>], [when: <moments>] and [gone from the code: <names>] when known, where the text may end in {key: value; ...} with the entry's exact details. Details are kept for you (a merge combines them), so write only the summary text, never the {...} part. Change what an entry says only where it makes memory cleaner or more correct; filing (RETOPIC, CUES) is for every entry that needs it:
 - MERGE entries that say the same thing, or that belong together, into one: "MERGE <id>, <id>, ... | <topic> | <merged text>". The first id is kept and rewritten; the others are removed. Never merge entries about different packages, apps or tools (how one package runs its tests is not how another does), and keep every command and value of each in the merged text.

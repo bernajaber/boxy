@@ -2,7 +2,7 @@ import type {
   CommentOp,
   CommentThread,
 } from '@n8n-werk/protocol/host-api/comments';
-import {useEffect, useState, useSyncExternalStore} from 'react';
+import {useEffect, useSyncExternalStore} from 'react';
 
 import {host} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
@@ -69,19 +69,4 @@ export async function editThreadComments(
 
     return null;
   }
-}
-
-const SEND_NOW_KEY = 'loop.commentSendNow';
-
-/** The "Send to Loop" tick in the comment box: on by default, and kept as the user last left it. */
-export function useSendNow(): [boolean, (v: boolean) => void] {
-  const [v, setV] = useState(() => localStorage.getItem(SEND_NOW_KEY) !== '0');
-
-  return [
-    v,
-    next => {
-      localStorage.setItem(SEND_NOW_KEY, next ? '1' : '0');
-      setV(next);
-    },
-  ];
 }

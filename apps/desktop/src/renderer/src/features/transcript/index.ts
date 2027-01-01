@@ -8,12 +8,10 @@ export {
   type Action,
   type Answer,
   type Transcript,
-  type TranscriptSnapshots,
   awaitingUser,
   emptyTranscript,
   type Item,
   reduce,
-  snapshotsOf,
 } from './transcript-reducer';
 export {type BotLook, TranscriptView} from './transcript-view';
 export {UserMessageText} from './user-message-text';

@@ -9,7 +9,7 @@ export const PLATFORM: 'darwin' | 'linux' | 'win32' = IS_MAC
     ? 'win32'
     : 'linux';
 
-export interface ShellPreset {
+interface ShellPreset {
   value: string;
   label: string;
 }

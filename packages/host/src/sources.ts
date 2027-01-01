@@ -153,12 +153,6 @@ function cachedExists(p: string): boolean {
   return ok;
 }
 
-/** Clears cached source/worktree existence and realpath checks (used by tests or after FS mutations). */
-export function clearSourcePathCache(): void {
-  existsCache.clear();
-  realCache.clear();
-}
-
 export function sourceProblem(a: StoredSource): string | null {
   switch (a.kind) {
     case 'folder':

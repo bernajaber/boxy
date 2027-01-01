@@ -30,7 +30,7 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-export function getRailScratchpad(): boolean {
+function getRailScratchpad(): boolean {
   const value = read();
 
   if (value === '1') return true;

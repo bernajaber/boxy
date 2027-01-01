@@ -56,7 +56,7 @@ export function getPinnedWorkspaces(): readonly string[] {
 }
 
 /** Replaces the pinned workspace list and persists it to host view state. */
-export function setPinnedWorkspaces(ids: readonly string[]): void {
+function setPinnedWorkspaces(ids: readonly string[]): void {
   const next = parsePinned(ids);
   const current = getPinnedWorkspaces();
   if (

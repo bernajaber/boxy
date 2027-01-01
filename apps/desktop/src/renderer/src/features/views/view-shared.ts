@@ -53,7 +53,7 @@ import {lucideIcon} from '@/lib/lucide-icons';
 
 export type Tone = 'good' | 'warn' | 'bad';
 
-export const ICONS: Record<(typeof VIEW_ICONS)[number], LucideIcon> = {
+const ICONS: Record<(typeof VIEW_ICONS)[number], LucideIcon> = {
   plane: PlaneIcon,
   hotel: HotelIcon,
   bed: BedDoubleIcon,

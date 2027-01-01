@@ -31,7 +31,7 @@ export type StoppedBy = 'user' | 'agent';
  */
 const MAX_RUNNING_JOBS = 4;
 /** How long a job can print nothing before a wait on it returns early: it may be stuck on a prompt it can't answer. */
-export const QUIET_MS = 120_000;
+const QUIET_MS = 120_000;
 /** Most of a command's output kept in memory while it runs in the foreground, to save whole when it ends. */
 const MAX_KEPT_CHARS = 16 * 1024 * 1024;
 /** Most unread output kept for the agent's next read; beyond it, the middle is dropped (the log file has it all). */

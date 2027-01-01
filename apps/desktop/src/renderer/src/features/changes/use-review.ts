@@ -548,8 +548,6 @@ function findingComment(
   };
 }
 
-export type ReviewStore = ReturnType<typeof useReviewStore>;
-
 function useReviewStore(threadId: string | null) {
   const [state, setState] = useState<{
     threadId: string | null;

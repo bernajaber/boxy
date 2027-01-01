@@ -40,15 +40,6 @@ export function activeThreadLinks(
   return out;
 }
 
-/** Whether a thread has any linked issue or task (Linear, Plain, or any Todo source). */
-export function threadHasAnyLink(
-  thread: Pick<ThreadSummary, 'issue' | 'links'> | null | undefined,
-): boolean {
-  if (!thread) return false;
-
-  return Boolean(thread.issue?.id) || activeThreadLinks(thread).length > 0;
-}
-
 /** Deduped non-Linear task links across a worktree's threads, oldest thread first. */
 export function worktreeTaskLinks(
   threads: readonly Pick<ThreadSummary, 'createdAt' | 'links'>[],

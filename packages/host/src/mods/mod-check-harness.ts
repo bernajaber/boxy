@@ -4,7 +4,7 @@ import {createServer, type Server} from 'node:http';
 import {z} from 'zod';
 
 /** Prefix emitted via console.debug by the diagnostic harness and intercepted by Electron's page-inspector. */
-export const MOD_CHECK_RPC_PREFIX = '__WERK_CHECK_RPC__';
+const MOD_CHECK_RPC_PREFIX = '__WERK_CHECK_RPC__';
 
 /** One optional interactive step executed inside a mod HTML slot during `werk_mods check`. */
 export const ModCheckStepSchema = z
@@ -49,10 +49,7 @@ export type ModCheckStep = z.infer<typeof ModCheckStepSchema>;
 export type ModCheckTheme = 'dark' | 'light';
 
 /** Werk's real CSS theme tokens for offscreen dark/light mod checks. */
-export const MOD_CHECK_THEME_VARS: Record<
-  ModCheckTheme,
-  Record<string, string>
-> = {
+const MOD_CHECK_THEME_VARS: Record<ModCheckTheme, Record<string, string>> = {
   dark: {
     '--color-canvas': 'oklch(27% 0 89.88)',
     '--color-floor': 'oklch(27% 0 89.88)',

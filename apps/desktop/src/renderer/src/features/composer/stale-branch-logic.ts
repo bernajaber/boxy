@@ -36,7 +36,7 @@ export function formatStaleAge(
   return `${Math.floor(ageMs / HOUR_MS)}h old`;
 }
 
-export function blockedNoteFor(
+function blockedNoteFor(
   blocked: boolean,
   integration: 'merge' | 'rebase' | null,
   conflicted: boolean,
@@ -48,7 +48,7 @@ export function blockedNoteFor(
   return 'merge or rebase in progress';
 }
 
-export function autoPullNoteFor(
+function autoPullNoteFor(
   autoPull: boolean,
   dirty: boolean,
   diverged: boolean,

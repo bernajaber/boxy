@@ -39,7 +39,7 @@ import type {ContextBudget} from './context-budget.ts';
  * known context window, the shares never apply: turns aren't observed (unless one would overrun), the log is never
  * reflected, and an expired cache always resumes from what observations there are.
  */
-export interface MemoryOptions extends Partial<MemoryPolicy> {
+interface MemoryOptions extends Partial<MemoryPolicy> {
   /** The model the Observer and Reflector run on; the session's own by default. A cheap, fast one is best. */
   model?: MemoryModel;
   /** Long-term memory as rendered for the prompt, shown to the Observer so it doesn't suggest keeping it again. */

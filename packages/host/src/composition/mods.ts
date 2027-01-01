@@ -34,7 +34,7 @@ function resolveDefaultModProjectId(ctx: AppContext): string | undefined {
 }
 
 /** Creates a native Werk thread owned by a mod in the chosen or default workspace. */
-export function createModThread(
+function createModThread(
   ctx: AppContext,
   input: ModCreateThreadInput,
 ): ModCreatedThreadInfo {

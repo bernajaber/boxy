@@ -14,7 +14,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 export const DEFAULT_GROUP_ID = 'general';
 
-export const DEFAULT_MOD_GROUPS: readonly ModGroup[] = [
+const DEFAULT_MOD_GROUPS: readonly ModGroup[] = [
   {id: 'general', name: 'General'},
   {id: 'notifications', name: 'Notifications'},
   {id: 'workspace', name: 'Workspace'},

@@ -1,4 +1,4 @@
-export interface PageCommentItem {
+interface PageCommentItem {
   n: number;
   where: string;
   text: string;

@@ -191,7 +191,7 @@ function buildCheckCountItems(
   return items;
 }
 
-export function PrTooltipContent({pr}: {pr: BranchPr}): ReactNode {
+function PrTooltipContent({pr}: {pr: BranchPr}): ReactNode {
   const open = pr.state === 'open' || pr.state === 'draft';
   const review = visiblePrReview(pr);
   const counts = open ? pr.checkCounts : undefined;

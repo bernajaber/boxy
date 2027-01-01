@@ -10,7 +10,7 @@ import type {CommittedInfo} from './loop-source';
 const COMMIT_WATCH_DEBOUNCE_MS = 150;
 
 /** Max repositories given native `fs.watch` handles (~2 handles each, staying within OS inotify/FD limits). */
-export const MAX_NATIVE_WATCHED_REPOS = 64;
+const MAX_NATIVE_WATCHED_REPOS = 64;
 
 /** How often overflow repositories beyond `MAX_NATIVE_WATCHED_REPOS` are polled for new commits. */
 const OVERFLOW_POLL_INTERVAL_MS = 30_000;

@@ -8,7 +8,7 @@ let canvasCtx: CanvasRenderingContext2D | null | undefined;
  * Resolves any CSS colour (including `oklch(...)` and `color-mix(...)` tokens) to `#rrggbb` hex
  * so Electron's `titleBarOverlay` matches the active theme pixel-for-pixel.
  */
-export function resolveCssColorToHex(cssColor: string): string | undefined {
+function resolveCssColorToHex(cssColor: string): string | undefined {
   const trimmed = cssColor.trim();
   if (!trimmed) return undefined;
 
@@ -48,9 +48,7 @@ export function resolveCssColorToHex(cssColor: string): string | undefined {
  * Pushes the resolved top-bar floor and symbol colours to Electron main so the native
  * Windows/Linux Window Controls Overlay stays in sync with light, dark, and custom themes.
  */
-export function syncNativeTitleBarOverlay(
-  dark = getColorMode() === 'dark',
-): void {
+function syncNativeTitleBarOverlay(dark = getColorMode() === 'dark'): void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
   if (!(window.n8nWerk ?? window.n8nLoop)) return;
   if (host.platform === 'darwin' || host.platform === 'web') return;

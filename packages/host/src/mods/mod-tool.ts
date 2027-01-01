@@ -18,7 +18,7 @@ import {
 } from './mod-check-harness';
 import type {ModManager} from './mod-manager';
 
-export const MODS_TOOL = 'werk_mods';
+const MODS_TOOL = 'werk_mods';
 const MAX_RPC_OUTPUT_CHARS = 64_000;
 const TRUNCATED_PREVIEW_CHARS = 4_000;
 const MAX_CHECK_TEXT_CHARS = 1_500;

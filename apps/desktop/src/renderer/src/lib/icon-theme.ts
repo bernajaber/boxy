@@ -47,7 +47,7 @@ export function getUserIconThemes(): UserIconTheme[] {
   return userIconThemes;
 }
 
-export function getActiveIconTheme(): UserIconTheme | null {
+function getActiveIconTheme(): UserIconTheme | null {
   if (iconThemeId === BUILT_IN_ICON_THEME) return null;
 
   return userIconThemes.find(t => t.id === iconThemeId) ?? null;
@@ -195,14 +195,4 @@ export function useActiveIconTheme(): UserIconTheme | null {
     getActiveIconTheme,
     getActiveIconTheme,
   );
-}
-
-/** Test-only helper to reset module state between unit tests. */
-export function resetIconThemeForTest(): void {
-  listeners.clear();
-  iconThemeId = BUILT_IN_ICON_THEME;
-  userIconThemes = [];
-  loaded = false;
-  initialized = false;
-  chosen = undefined;
 }

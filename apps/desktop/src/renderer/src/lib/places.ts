@@ -321,7 +321,7 @@ export async function returnToPlace(
 }
 
 /** What the agent is asked when a merge or rebase hit conflicts, from the sidebar's notice or the conflicts page. */
-export const RESOLVE_CONFLICTS_PROMPT =
+const RESOLVE_CONFLICTS_PROMPT =
   "A merge or rebase here hit conflicts. Resolve them: look at `git status`, fix each conflicted file, stage them and finish the merge or rebase. Don't discard either side's changes without saying so.";
 
 /**

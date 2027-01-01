@@ -5,13 +5,13 @@ import {OPENCODE_GO_PROVIDER_ID} from './catalog.ts';
 import type {UsageTags} from './usage/meter.ts';
 
 /** Context passed to provider header builders when resolving a model. */
-export interface ProviderHeaderContext {
+interface ProviderHeaderContext {
   apiKey?: string;
   /** Stable per conversation when a thread, bot, or agent ID is known; generated per resolve otherwise. */
   sessionId: string;
 }
 
-export type ProviderHeaderBuilder = (
+type ProviderHeaderBuilder = (
   ctx: ProviderHeaderContext,
 ) => Record<string, string>;
 
@@ -26,7 +26,7 @@ export function sessionIdForTags(tags: UsageTags = {}): string {
 }
 
 /** Custom HTTP headers keyed by provider ID. */
-export const PROVIDER_HEADERS: Record<string, ProviderHeaderBuilder> = {
+const PROVIDER_HEADERS: Record<string, ProviderHeaderBuilder> = {
   [BIFROST_PROVIDER_ID]: (ctx): Record<string, string> =>
     ctx.apiKey ? {'x-bf-vk': ctx.apiKey} : {},
   [OPENCODE_GO_PROVIDER_ID]: ctx => ({

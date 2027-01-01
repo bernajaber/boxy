@@ -113,7 +113,7 @@ const PaneToolInput = z.object({
     ),
 });
 
-export interface PaneCommandResult {
+interface PaneCommandResult {
   ok: boolean;
   error?: string;
 }

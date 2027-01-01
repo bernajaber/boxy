@@ -6,7 +6,7 @@ export const DOC_SYNC_META = 'doc-sync-meta.json';
 /** Keep deletion tombstones for 30 days, matching workspace record tombstone retention. */
 export const DOC_TOMBSTONE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
-export interface DocSyncEntry {
+interface DocSyncEntry {
   /** Key/item path -> monotonic epoch ms when it was last written. */
   updatedAt?: Record<string, number>;
   /** Key/item path -> monotonic epoch ms when it was deleted. */
@@ -39,7 +39,7 @@ export const MERGEABLE_COLLECTION_DOCS = new Set([
 ]);
 
 /** Documents whose key/item diffs and tombstones are tracked in `doc-sync-meta.json`. */
-export const TRACKED_SYNC_DOCS = new Set<string>([
+const TRACKED_SYNC_DOCS = new Set<string>([
   'settings.json',
   'auth.json',
   'mod-secrets.json',
@@ -49,7 +49,7 @@ export const TRACKED_SYNC_DOCS = new Set<string>([
 ]);
 
 /** Known array-of-id fields in collection documents (so even an empty array is treated as an id-array). */
-export const KNOWN_ID_ARRAY_FIELDS = new Set([
+const KNOWN_ID_ARRAY_FIELDS = new Set([
   'bots',
   'localTasks',
   'groups',
@@ -187,7 +187,7 @@ function maxEntryTimestamp(entry: DocSyncEntry | undefined): number {
   return max;
 }
 
-export function pruneDocSyncEntry(
+function pruneDocSyncEntry(
   entry: DocSyncEntry,
   now = Date.now(),
 ): DocSyncEntry {
@@ -274,7 +274,7 @@ export function mergeDocSyncMeta(
  * Extracts canonical `key -> serializedValue` units for a tracked document so writes can be diffed
  * without storing any secret values in `doc-sync-meta.json`.
  */
-export function extractDocumentUnits(
+function extractDocumentUnits(
   name: string,
   text: string | undefined,
 ): Map<string, string> | null {
@@ -431,7 +431,7 @@ export function extractDocumentUnits(
  * When `prevText === undefined` (initial file creation), returns `null` so default boilerplate
  * created on a fresh device never clobbers an existing cloud account's settings on first sign-in.
  */
-export function recordDocumentDiff(
+function recordDocumentDiff(
   name: string,
   prevText: string | undefined,
   nextText: string,

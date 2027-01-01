@@ -5,11 +5,11 @@ export const COMPOSER_INPUT = '[data-composer-input]';
 export const PANE_CONTENT = '[data-pane-content]';
 
 /** Open modal dialogs whose focus must not be stolen by background pane or transcript updates. */
-export const MODAL_SELECTOR =
+const MODAL_SELECTOR =
   '[role="dialog"][aria-modal="true"], [role="alertdialog"], [data-slot="dialog-content"]';
 
 /** Open non-modal popups (popovers, menus, selects) whose active focus must not be stolen (e.g. model search). */
-export const POPUP_SELECTOR =
+const POPUP_SELECTOR =
   '[data-slot="popover-content"], [data-slot="dropdown-menu-content"], [data-slot="select-content"], [role="menu"], [role="listbox"]';
 
 function isActiveOverlayElement(el: Element): boolean {

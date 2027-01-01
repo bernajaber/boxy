@@ -142,7 +142,7 @@ function deliveryOrDisabled<T extends {submissionId: string}>(
 }
 
 /** Builds an anonymized diagnostic report with runtime metadata, scrubbed startup.log tail, and scrubbed active-thread trace. */
-export async function collectDiagnosticReport(
+async function collectDiagnosticReport(
   ctx: AppContext,
 ): Promise<FeedbackDiagnosticReport> {
   const credentials = ctx.settings?.credentials ?? [];

@@ -16,7 +16,7 @@ export interface ModArtifactTab {
 
 const PREFIX = 'mod-artifact:';
 
-export function modArtifactTabId(
+function modArtifactTabId(
   modId: string,
   artifactId: string,
   instanceKey?: string,
