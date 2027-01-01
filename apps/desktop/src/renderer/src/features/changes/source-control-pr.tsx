@@ -948,7 +948,7 @@ export function SourceControlPrTab({
               <p className="min-w-0 text-[11.5px] leading-snug text-muted-soft">
                 {(dirtyFiles?.length ?? uncommittedCount) > 0
                   ? 'Commit or discard uncommitted changes before cleaning up this worktree.'
-                  : 'Archive its threads and remove this worktree and its merged branch.'}
+                  : 'Archive its threads and remove this clean worktree; local branches not directly merged into HEAD are kept.'}
               </p>
               <button
                 type="button"

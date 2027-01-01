@@ -1114,176 +1114,6 @@ async function isRepoMissing(g: Git, repoRoot: string): Promise<boolean> {
   }
 }
 
-function qualifiedTargetRefs(
-  defaultBranch: string | null,
-  baseBranch: string | null,
-  prBaseBranch?: string,
-): string[] {
-  const refs = new Set<string>();
-
-  const addName = (raw: string | null | undefined) => {
-    const trimmed = raw?.trim();
-    if (!trimmed) return;
-
-    if (trimmed.startsWith('refs/')) {
-      refs.add(trimmed);
-
-      return;
-    }
-
-    if (trimmed.startsWith('origin/')) {
-      const short = trimmed.slice('origin/'.length);
-
-      if (short) {
-        refs.add(`refs/remotes/origin/${short}`);
-        refs.add(`refs/heads/${short}`);
-      }
-
-      return;
-    }
-
-    refs.add(`refs/remotes/origin/${trimmed}`);
-    refs.add(`refs/heads/${trimmed}`);
-  };
-
-  addName(prBaseBranch);
-  addName(defaultBranch);
-  addName(baseBranch);
-
-  return [...refs];
-}
-
-/**
- * Checks whether all changes at `branchSha` are contained byte-for-byte in a qualified base/default ref
- * (either as an ancestor commit or via a squash-merge whose 3-way merge into the target produces the exact same tree).
- */
-async function isBranchSquashMerged(
-  g: Git,
-  repoRoot: string,
-  branch: string,
-  branchSha: string,
-  defaultBranch: string | null,
-  baseBranch: string | null,
-  prBaseBranch?: string,
-): Promise<boolean> {
-  // Exclude legacy self-upstream baseBranch (e.g. `origin/<same branch>`) so a branch is never compared to itself.
-  let effectiveBase = baseBranch && baseBranch !== branch ? baseBranch : null;
-
-  if (effectiveBase && effectiveBase.endsWith(`/${branch}`)) {
-    const remote = await g.splitRemoteBranch(repoRoot, effectiveBase);
-    if (remote?.branch === branch) effectiveBase = null;
-  }
-
-  const targets = qualifiedTargetRefs(
-    defaultBranch,
-    effectiveBase,
-    prBaseBranch && prBaseBranch !== branch ? prBaseBranch : undefined,
-  ).filter(
-    ref =>
-      ref !== `refs/heads/${branch}` && ref !== `refs/remotes/origin/${branch}`,
-  );
-
-  for (const target of targets) {
-    const targetSha = await g
-      .git(repoRoot, ['rev-parse', '--verify', '--quiet', `${target}^{commit}`])
-      .then(out => out.trim())
-      .catch(() => '');
-
-    if (!targetSha) continue;
-
-    // Exact ancestry containment (handles branches merged into origin/<default> when HEAD is elsewhere).
-    const isAncestor = await g
-      .git(repoRoot, ['merge-base', '--is-ancestor', branchSha, targetSha])
-      .then(
-        () => true,
-        () => false,
-      );
-
-    if (isAncestor) return true;
-
-    const mergeBase = await g
-      .git(repoRoot, ['merge-base', targetSha, branchSha])
-      .then(out => out.trim())
-      .catch(() => '');
-
-    // A squash-merge requires target to have advanced past the merge-base with the squashed commit.
-    if (!mergeBase || mergeBase === targetSha) continue;
-
-    const [targetTree, branchTree, mergeBaseTree] = await Promise.all([
-      g
-        .git(repoRoot, [
-          'rev-parse',
-          '--verify',
-          '--quiet',
-          `${targetSha}^{tree}`,
-        ])
-        .then(out => out.trim())
-        .catch(() => ''),
-      g
-        .git(repoRoot, [
-          'rev-parse',
-          '--verify',
-          '--quiet',
-          `${branchSha}^{tree}`,
-        ])
-        .then(out => out.trim())
-        .catch(() => ''),
-      g
-        .git(repoRoot, [
-          'rev-parse',
-          '--verify',
-          '--quiet',
-          `${mergeBase}^{tree}`,
-        ])
-        .then(out => out.trim())
-        .catch(() => ''),
-    ]);
-
-    // An empty-commit-only branch (same tree as merge-base) was not squash-merged; preserve its unlanded commits.
-    if (!targetTree || !branchTree || !mergeBaseTree) continue;
-    if (branchTree === mergeBaseTree) continue;
-
-    // Exact tree equality: zero byte difference between branch and target.
-    if (branchTree === targetTree) return true;
-
-    // Exact 3-way in-memory merge: if merging `branchSha` into `targetSha` succeeds with zero conflicts
-    // AND produces the exact `targetTree` OID AND every path changed on `mergeBase..branchSha` is byte-for-byte
-    // identical between `targetSha` and `branchSha` (protecting against custom `.gitattributes` merge drivers),
-    // then every byte of `branchSha`'s changes is already in `targetSha`.
-    const mergedTree = await g
-      .git(repoRoot, ['merge-tree', '--write-tree', targetSha, branchSha])
-      .then(out => out.trim().split('\n')[0]?.trim() ?? '')
-      .catch(() => '');
-
-    if (!mergedTree || mergedTree !== targetTree) continue;
-
-    const changedPathsRaw = await g
-      .git(repoRoot, ['diff', '--name-only', '-z', mergeBase, branchSha])
-      .catch(() => '');
-
-    const changedPaths = changedPathsRaw.split('\0').filter(Boolean);
-    if (changedPaths.length === 0) continue;
-
-    const allPathsIdentical = await g
-      .git(repoRoot, [
-        'diff',
-        '--quiet',
-        targetSha,
-        branchSha,
-        '--',
-        ...changedPaths,
-      ])
-      .then(
-        () => true,
-        () => false,
-      );
-
-    if (allPathsIdentical) return true;
-  }
-
-  return false;
-}
-
 /**
  * Deletes only explicitly owned `refs/werk/pull/<pr>` refs in their recorded repository when no remaining worktree
  * uses them and the ref still points to its recorded OID (keeping the ref if worktree enumeration fails or the ref
@@ -1355,10 +1185,6 @@ export async function removeWorktrees(
   options: {
     deleteBranch: boolean;
     force: boolean;
-    /** Base branch a merged PR targeted, checked alongside the repository default branch. */
-    prBaseBranch?: string;
-    /** Per-repository verified PR base branches keyed by `repoRoot`, so sibling repos never inherit another repo's PR proof. */
-    prBaseBranchesByRoot?: ReadonlyMap<string, string>;
     /** Pull request refs explicitly owned by this worktree checkout and no other active worktree. */
     prRefs?: readonly {repoRoot: string; pr: number; oid: string}[];
   },
@@ -1411,62 +1237,35 @@ export async function removeWorktrees(
 
     await g.removeWorktree(r.repoRoot, r.path, options.force);
 
-    // The default branch is never deleted. Verify worktree enumeration and the proved tip right before strictly local
-    // `git branch -D` (zero push transport, zero receive hooks) so Git's native worktree/rebase/bisect safeguards
-    // protect in-use branches and branches that moved prior to deletion are kept.
+    // The default branch is never deleted. Never run forced `branch -D`: require the branch to be an ancestor of
+    // HEAD (so upstream-only and squash-merged branches are kept for manual cleanup) and rely on non-forced
+    // `git branch -d` so Git rejects any unmerged, checked-out, rebasing, or bisecting branch it observes.
     const defBranch = await g.defaultBranch(r.repoRoot);
-    const repoPrBase =
-      options.prBaseBranchesByRoot?.get(r.repoRoot) ?? options.prBaseBranch;
 
     if (options.deleteBranch && r.branch !== defBranch && branchSha) {
-      const safelyMerged = await isBranchSquashMerged(
-        g,
-        r.repoRoot,
-        r.branch,
-        branchSha,
-        defBranch,
-        r.baseBranch,
-        repoPrBase,
-      );
+      const mergedIntoHead = await g
+        .git(r.repoRoot, [
+          'merge-base',
+          '--is-ancestor',
+          `refs/heads/${r.branch}`,
+          'HEAD',
+        ])
+        .then(
+          () => true,
+          () => false,
+        );
 
-      if (!safelyMerged) {
+      if (!mergedIntoHead) {
         report.warnings.push(
-          `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it has commits that aren't merged.`,
+          `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it isn't directly merged into HEAD.`,
         );
       } else {
-        const worktreesKnown = await g
-          .listWorktrees(r.repoRoot)
-          .then(list => !list.some(w => w.branch === r.branch))
-          .catch(() => false);
-
-        const currentSha = worktreesKnown
-          ? await g
-              .git(r.repoRoot, [
-                'rev-parse',
-                '--verify',
-                '--quiet',
-                `refs/heads/${r.branch}`,
-              ])
-              .then(out => out.trim())
-              .catch(() => '')
-          : '';
-
-        if (!worktreesKnown) {
+        try {
+          await g.git(r.repoRoot, ['branch', '-d', '--', r.branch]);
+        } catch {
           report.warnings.push(
-            `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it is in use or worktree state could not be verified.`,
+            `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it has unmerged commits or is in use in another worktree.`,
           );
-        } else if (!currentSha || currentSha !== branchSha) {
-          report.warnings.push(
-            `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it moved after merge verification.`,
-          );
-        } else {
-          try {
-            await g.git(r.repoRoot, ['branch', '-D', '--', r.branch]);
-          } catch {
-            report.warnings.push(
-              `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it is checked out, rebasing, or bisecting in another worktree.`,
-            );
-          }
         }
       }
     }

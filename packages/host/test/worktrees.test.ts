@@ -1407,7 +1407,7 @@ test('a merge that conflicts is left to resolve on the target, with the uncommit
   assert.notEqual(stashList(root), '');
 });
 
-test('removeWorktrees deletes an exact squash-merged branch and owned refs while keeping unmerged and whitespace-diff branches', async () => {
+test('removeWorktrees keeps squash-merged and unmerged branches while removing clean worktrees and owned PR refs', async () => {
   const {root, dir} = repo();
   const [sq] = await createWorktrees([root], dir('squash'), 'feat/squash');
   commit(sq!.path, 'feature.txt', 'hello\n');
@@ -1426,9 +1426,6 @@ test('removeWorktrees deletes an exact squash-merged branch and owned refs while
     'feat: squash (#42)',
   );
 
-  // Advance main with another unrelated commit after the squash-merge.
-  commit(root, 'other-after-squash.txt', 'later\n');
-
   // Attach explicitly owned PR ref with its exact recorded OID.
   const tip = sh(root, 'rev-parse', 'feat/squash');
   sh(root, 'update-ref', 'refs/werk/pull/42', tip);
@@ -1439,11 +1436,22 @@ test('removeWorktrees deletes an exact squash-merged branch and owned refs while
     prRefs: [{repoRoot: root, pr: 42, oid: tip}],
   });
 
-  assert.deepEqual(report.warnings, []);
   assert.equal(
+    existsSync(sq!.path),
+    false,
+    'clean worktree checkout should be removed',
+  );
+
+  assert.equal(
+    report.warnings.length,
+    1,
+    'kept squash-merged branch should be reported in warnings',
+  );
+
+  assert.match(
     sh(root, 'branch', '--list', 'feat/squash'),
-    '',
-    'exact squash-merged local branch should be deleted',
+    /feat\/squash/,
+    'squash-merged local branch must be kept for manual cleanup',
   );
 
   assert.equal(
@@ -1456,18 +1464,6 @@ test('removeWorktrees deletes an exact squash-merged branch and owned refs while
   const [sq2] = await createWorktrees([root], dir('squash-2'), 'feat/squash-2');
   commit(sq2!.path, 'f3.txt', 'v3\n');
   const tip2 = sh(root, 'rev-parse', 'feat/squash-2');
-  sh(root, 'merge', '--squash', 'feat/squash-2');
-  sh(
-    root,
-    '-c',
-    'user.email=t@t',
-    '-c',
-    'user.name=t',
-    'commit',
-    '-qm',
-    'feat: squash 2',
-  );
-
   const orphanTree = sh(root, 'rev-parse', 'main^{tree}');
   const orphanOid = sh(
     root,
@@ -1495,67 +1491,15 @@ test('removeWorktrees deletes an exact squash-merged branch and owned refs while
     'replaced PR ref with different orphan OID must be kept by OID ownership check',
   );
 
-  // Whitespace-only difference MUST NOT be treated as squash-merged (exact content containment).
-  const [wsDiff] = await createWorktrees([root], dir('ws-diff'), 'feat/ws');
-  commit(wsDiff!.path, 'ws.txt', 'line with trailing space   \n');
-  commit(root, 'ws.txt', 'line with trailing space\n');
-  sh(root, 'update-ref', 'refs/werk/pull/99', sh(root, 'rev-parse', 'feat/ws'));
-
-  const wsReport = await removeWorktrees([wsDiff!], {
-    deleteBranch: true,
-    force: false,
-  });
-
-  assert.equal(wsReport.warnings.length, 1);
-  assert.match(
-    sh(root, 'branch', '--list', 'feat/ws'),
-    /feat\/ws/,
-    'branch with whitespace-only unmerged difference must be kept',
-  );
-
-  assert.notEqual(
-    sh(root, 'for-each-ref', 'refs/werk/pull/99'),
-    '',
-    'unowned PR ref must not be deleted',
-  );
-
-  // Squash-merge into a non-default PR base branch is deleted when prBaseBranch is supplied.
-  sh(root, 'branch', 'release', 'main');
-  const [rel] = await createWorktrees(
-    [root],
-    dir('rel-wt'),
-    'feat/rel',
-    'release',
-  );
-
-  commit(rel!.path, 'rel.txt', 'release change\n');
-  sh(root, 'checkout', '-q', 'release');
-  sh(root, 'merge', '--squash', 'feat/rel');
-  sh(
-    root,
-    '-c',
-    'user.email=t@t',
-    '-c',
-    'user.name=t',
-    'commit',
-    '-qm',
-    'feat: rel squash',
-  );
-
-  sh(root, 'checkout', '-q', 'main');
-
-  const relReport = await removeWorktrees([rel!], {
-    deleteBranch: true,
-    force: false,
-    prBaseBranch: 'release',
-  });
-
-  assert.deepEqual(relReport.warnings, []);
-  assert.equal(sh(root, 'branch', '--list', 'feat/rel'), '');
-
-  // A genuinely unmerged branch must still be kept with a warning.
+  // Unowned PR ref and unmerged branch must both be kept.
   const [unmerged] = await createWorktrees([root], dir('unmerged'), 'feat/wip');
   commit(unmerged!.path, 'wip-only.txt', 'not merged\n');
+  sh(
+    root,
+    'update-ref',
+    'refs/werk/pull/99',
+    sh(root, 'rev-parse', 'feat/wip'),
+  );
 
   const keepReport = await removeWorktrees([unmerged!], {
     deleteBranch: true,
@@ -1564,6 +1508,11 @@ test('removeWorktrees deletes an exact squash-merged branch and owned refs while
 
   assert.equal(keepReport.warnings.length, 1);
   assert.match(sh(root, 'branch', '--list', 'feat/wip'), /feat\/wip/);
+  assert.notEqual(
+    sh(root, 'for-each-ref', 'refs/werk/pull/99'),
+    '',
+    'unowned PR ref must not be deleted',
+  );
 });
 
 test('fetchDefaultBranches enforces timeoutMs on git fetch without overlapping retries', async () => {
@@ -1823,88 +1772,14 @@ test('fetchDefaultBranches enforces timeoutMs on git fetch without overlapping r
   }
 });
 
-test('removeWorktrees scopes prBaseBranchesByRoot per repository and preserves sibling unmerged branches', async () => {
-  const runGit = (cwd: string, ...args: string[]) =>
-    execFileSync('git', args, {cwd, encoding: 'utf8'}).trim();
-
-  const repoA = repo();
-  const repoB = repo();
-  const wtA = repoA.dir('wt-a');
-  const wtB = repoB.dir('wt-b');
-
-  // Repo A: create non-default base `release`, squash-merge `feat/multi` into `release` only.
-  runGit(repoA.root, 'checkout', '-b', 'release');
-  runGit(repoA.root, 'checkout', 'main');
-  runGit(repoA.root, 'worktree', 'add', '-b', 'feat/multi', wtA, 'release');
-  writeFileSync(path.join(wtA, 'a.txt'), 'merged into release\n');
-  runGit(wtA, 'add', '.');
-  runGit(wtA, 'commit', '-m', 'feat a');
-  runGit(repoA.root, 'checkout', 'release');
-  runGit(repoA.root, 'merge', '--squash', 'feat/multi');
-  runGit(repoA.root, 'commit', '-m', 'squash feat a');
-  runGit(repoA.root, 'checkout', 'main');
-
-  // Repo B: also has a branch named `release` containing the feature, plus `feat/multi` unmerged into `main`,
-  // but PR proof was ONLY for Repo A.
-  runGit(repoB.root, 'checkout', '-b', 'release');
-  runGit(repoB.root, 'checkout', 'main');
-  runGit(repoB.root, 'worktree', 'add', '-b', 'feat/multi', wtB, 'release');
-  writeFileSync(path.join(wtB, 'b.txt'), 'unverified sibling\n');
-  runGit(wtB, 'add', '.');
-  runGit(wtB, 'commit', '-m', 'feat b');
-  runGit(repoB.root, 'checkout', 'release');
-  runGit(repoB.root, 'merge', '--squash', 'feat/multi');
-  runGit(repoB.root, 'commit', '-m', 'squash feat b');
-  runGit(repoB.root, 'checkout', 'main');
-
-  const report = await removeWorktrees(
-    [
-      {
-        repoRoot: repoA.root,
-        path: wtA,
-        branch: 'feat/multi',
-        baseBranch: 'main',
-      },
-      {
-        repoRoot: repoB.root,
-        path: wtB,
-        branch: 'feat/multi',
-        baseBranch: 'main',
-      },
-    ],
-    {
-      deleteBranch: true,
-      force: false,
-      prBaseBranchesByRoot: new Map([[repoA.root, 'release']]),
-    },
-    localRepos,
-  );
-
-  assert.equal(
-    runGit(repoA.root, 'branch', '--list', 'feat/multi'),
-    '',
-    'verified repo A branch merged into its PR base must be deleted',
-  );
-
-  assert.equal(
-    runGit(repoB.root, 'branch', '--list', 'feat/multi'),
-    'feat/multi',
-    'sibling repo B branch without its own PR proof must be kept',
-  );
-
-  assert.ok(
-    report.warnings.some(w => /feat\/multi.*kept/i.test(w)),
-    'warning must report kept sibling branch',
-  );
-});
-
-test('removeWorktrees local branch delete keeps tips moved before deletion, rejects mid-rebase merged branches via native branch -D, and fails closed on unreadable worktree enumeration', async () => {
+test('removeWorktrees uses non-forced branch -d only for direct HEAD ancestors, keeps moved unmerged and mid-rebase branches, and never calls branch -D', async () => {
   const runGit = (cwd: string, ...args: string[]) =>
     execFileSync('git', args, {cwd, encoding: 'utf8'}).trim();
 
   const {root, dir} = repo();
+  let forceDeleteCalled = false;
 
-  // 1. Tip moved after merge proof before pre-delete rev-parse must be kept intact (never deleted).
+  // 1. Tip moved to an unmerged commit right before `branch -d` must be rejected by native non-forced `branch -d`.
   const wtDir = dir('wt-moved-tip');
   runGit(root, 'worktree', 'add', '-b', 'feat/moved-tip', wtDir, 'main');
   writeFileSync(path.join(wtDir, 'm.txt'), 'v1\n');
@@ -1912,39 +1787,40 @@ test('removeWorktrees local branch delete keeps tips moved before deletion, reje
   runGit(wtDir, 'commit', '-m', 'v1');
   runGit(root, 'merge', '--ff-only', 'feat/moved-tip');
 
-  let movedBeforeDelete = false;
-  let revParseCount = 0;
+  let movedBeforeBranchD = false;
   let extraSha = '';
   const racingGit = new Git({
     ...localRepos.host,
     async gitRaw(cwd, args, env, opts) {
+      if (args.includes('branch') && args.includes('-D')) {
+        forceDeleteCalled = true;
+      }
+
       if (
-        args[0] === 'rev-parse' &&
-        args.includes('refs/heads/feat/moved-tip')
+        !movedBeforeBranchD &&
+        args.includes('branch') &&
+        args.includes('-d') &&
+        args.includes('feat/moved-tip')
       ) {
-        revParseCount++;
+        movedBeforeBranchD = true;
+        const tree = runGit(
+          root,
+          'rev-parse',
+          'refs/heads/feat/moved-tip^{tree}',
+        );
 
-        if (revParseCount === 2 && !movedBeforeDelete) {
-          movedBeforeDelete = true;
-          const tree = runGit(
-            root,
-            'rev-parse',
-            'refs/heads/feat/moved-tip^{tree}',
-          );
+        const parent = runGit(root, 'rev-parse', 'refs/heads/feat/moved-tip');
+        extraSha = runGit(
+          root,
+          'commit-tree',
+          tree,
+          '-p',
+          parent,
+          '-m',
+          'unmerged commit before branch -d',
+        );
 
-          const parent = runGit(root, 'rev-parse', 'refs/heads/feat/moved-tip');
-          extraSha = runGit(
-            root,
-            'commit-tree',
-            tree,
-            '-p',
-            parent,
-            '-m',
-            'concurrent commit after merge proof',
-          );
-
-          runGit(root, 'update-ref', 'refs/heads/feat/moved-tip', extraSha);
-        }
+        runGit(root, 'update-ref', 'refs/heads/feat/moved-tip', extraSha);
       }
 
       return localRepos.host.gitRaw(cwd, args, env, opts);
@@ -1964,26 +1840,24 @@ test('removeWorktrees local branch delete keeps tips moved before deletion, reje
     racingGit,
   );
 
-  assert.equal(movedBeforeDelete, true);
-  assert.ok(extraSha.length >= 40);
+  assert.equal(forceDeleteCalled, false, 'forced branch -D must never be used');
+  assert.equal(movedBeforeBranchD, true);
   assert.equal(
     runGit(root, 'rev-parse', 'refs/heads/feat/moved-tip'),
     extraSha,
-    'new commit OID added after merge proof must be kept intact',
+    'non-forced git branch -d must keep a newer unmerged tip it observes',
   );
 
   assert.ok(movedReport.warnings.some(w => /feat\/moved-tip.*kept/i.test(w)));
 
-  // 2. Independently proved merged branch paused mid-rebase in a sibling worktree must reach native `branch -D` and be kept.
+  // 2. Direct HEAD ancestor paused mid-rebase in a sibling worktree must reach native `branch -d` and be kept.
   const wtRebase = dir('wt-rebasing');
   const wtDummy = dir('wt-dummy');
   runGit(root, 'worktree', 'add', '-b', 'feat/rebasing', wtRebase, 'main');
   writeFileSync(path.join(wtRebase, 'r.txt'), 'branch-content\n');
   runGit(wtRebase, 'add', '.');
   runGit(wtRebase, 'commit', '-m', 'branch-content');
-  // Merge feat/rebasing into main so isBranchSquashMerged proves it merged into main.
   runGit(root, 'merge', '--ff-only', 'feat/rebasing');
-  // Create a conflicting target branch `other-base` and pause a real rebase of feat/rebasing onto `other-base`.
   runGit(root, 'checkout', '-b', 'other-base', 'HEAD~1');
   writeFileSync(path.join(root, 'r.txt'), 'other-base-conflict\n');
   runGit(root, 'add', '.');
@@ -2010,9 +1884,13 @@ test('removeWorktrees local branch delete keeps tips moved before deletion, reje
   const spyDeleteGit = new Git({
     ...localRepos.host,
     async gitRaw(cwd, args, env, opts) {
+      if (args.includes('branch') && args.includes('-D')) {
+        forceDeleteCalled = true;
+      }
+
       if (
         args.includes('branch') &&
-        args.includes('-D') &&
+        args.includes('-d') &&
         args.includes('feat/rebasing')
       ) {
         nativeDeleteCalled = true;
@@ -2036,58 +1914,51 @@ test('removeWorktrees local branch delete keeps tips moved before deletion, reje
     spyDeleteGit,
   );
 
+  assert.equal(forceDeleteCalled, false);
   assert.equal(
     nativeDeleteCalled,
     true,
-    'merged mid-rebase branch must reach native git branch -D',
+    'merged mid-rebase branch must reach native git branch -d',
   );
 
   assert.ok(
     runGit(root, 'branch', '--list', 'feat/rebasing').includes('feat/rebasing'),
-    'branch mid-rebase in a sibling worktree must be kept by native git branch -D',
+    'branch mid-rebase in a sibling worktree must be kept by native git branch -d',
   );
 
   assert.ok(rebaseReport.warnings.some(w => /feat\/rebasing.*kept/i.test(w)));
 
-  // 3. Unreadable worktree enumeration (`worktree list` failure) must fail closed and keep the branch.
-  const wtEnumErr = dir('wt-enum-err');
-  runGit(root, 'worktree', 'add', '-b', 'feat/enum-err', wtEnumErr, 'main');
-  writeFileSync(path.join(wtEnumErr, 'e.txt'), 'e\n');
-  runGit(wtEnumErr, 'add', '.');
-  runGit(wtEnumErr, 'commit', '-m', 'e');
-  runGit(root, 'merge', '--ff-only', 'feat/enum-err');
+  // 3. Branch pushed only to its own upstream (not merged into HEAD) must be kept.
+  const bareOrigin = dir('origin-upstream-only.git');
+  runGit(root, 'init', '--bare', bareOrigin);
+  runGit(root, 'remote', 'add', 'origin', bareOrigin);
+  const wtUp = dir('wt-upstream-only');
+  runGit(root, 'worktree', 'add', '-b', 'feat/upstream-only', wtUp, 'main');
+  writeFileSync(path.join(wtUp, 'u.txt'), 'upstream only\n');
+  runGit(wtUp, 'add', '.');
+  runGit(wtUp, 'commit', '-m', 'upstream only');
+  runGit(wtUp, 'push', '-u', 'origin', 'feat/upstream-only');
 
-  const failingListGit = new Git({
-    ...localRepos.host,
-    async gitRaw(cwd, args, env, opts) {
-      if (args[0] === 'worktree' && args[1] === 'list') {
-        throw new Error('EACCES: cannot enumerate worktrees');
-      }
-
-      return localRepos.host.gitRaw(cwd, args, env, opts);
-    },
-  });
-
-  const enumReport = await removeWorktrees(
+  const upReport = await removeWorktrees(
     [
       {
         repoRoot: root,
-        path: wtEnumErr,
-        branch: 'feat/enum-err',
+        path: wtUp,
+        branch: 'feat/upstream-only',
         baseBranch: 'main',
       },
     ],
     {deleteBranch: true, force: false},
-    failingListGit,
+    localRepos,
   );
 
   assert.equal(
-    runGit(root, 'branch', '--list', 'feat/enum-err'),
-    'feat/enum-err',
-    'branch must be kept when worktree enumeration fails',
+    runGit(root, 'branch', '--list', 'feat/upstream-only'),
+    'feat/upstream-only',
+    'branch pushed only to its own upstream must be kept',
   );
 
-  assert.ok(enumReport.warnings.some(w => /feat\/enum-err.*kept/i.test(w)));
+  assert.ok(upReport.warnings.some(w => /feat\/upstream-only.*kept/i.test(w)));
 });
 
 test('fetchDefaultBranches bounds initiating caller on a held provider reply while keeping in-flight ownership until provider settles', async () => {

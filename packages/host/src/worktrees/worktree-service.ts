@@ -850,7 +850,6 @@ export function worktreeService(ctx: AppContext) {
     let targetRepo: WorktreeRepo | undefined = w.repos[0];
     let verifiedPrRepo: string | undefined;
     let verifiedPrHeadSha: string | undefined;
-    let verifiedPrBaseBranches: Map<string, string> | undefined;
 
     const readConfiguredOrigin = async (repoRoot: string): Promise<string> =>
       m.g
@@ -940,13 +939,10 @@ export function worktreeService(ctx: AppContext) {
 
       verifiedPrRepo = wantRepo;
       verifiedPrHeadSha = resolvedPr.headSha;
-      verifiedPrBaseBranches = new Map([
-        [targetRepo.repoRoot, resolvedPr.baseRefName],
-      ]);
     }
 
-    // Refresh origin/<default> (and verified PR base branch on its matched repo only) BEFORE asserting idle or
-    // reserving removal, so network I/O never opens a window for new turns or threads to race deletion.
+    // Refresh origin/<default> BEFORE asserting idle or reserving removal, so network I/O never opens a window for
+    // new turns or threads to race deletion.
     if (!w.adopted && !input.keepBranch) {
       const repoRoots = [
         ...new Set(w.repos.map(r => r.repoRoot).filter(Boolean)),
@@ -956,19 +952,6 @@ export function worktreeService(ctx: AppContext) {
         await wt
           .fetchDefaultBranches(repoRoots, m.g, {timeoutMs: 3_000})
           .catch(() => {});
-
-        if (verifiedPrBaseBranches && verifiedPrBaseBranches.size > 0) {
-          await wt
-            .fetchRemoteBranches(
-              [...verifiedPrBaseBranches.entries()].map(([root, branch]) => ({
-                root,
-                branch,
-              })),
-              m.g,
-              {timeoutMs: 3_000},
-            )
-            .catch(() => {});
-        }
       }
     }
 
@@ -1123,9 +1106,6 @@ export function worktreeService(ctx: AppContext) {
             {
               deleteBranch: !input.keepBranch,
               force: input.force,
-              ...(verifiedPrBaseBranches && {
-                prBaseBranchesByRoot: verifiedPrBaseBranches,
-              }),
               ...(ownedPrRefs && {prRefs: ownedPrRefs}),
             },
             m.g,
