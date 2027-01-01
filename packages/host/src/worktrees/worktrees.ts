@@ -1394,9 +1394,10 @@ export async function removeWorktrees(
 
     await g.removeWorktree(r.repoRoot, r.path, options.force);
 
-    // The default branch is never deleted; merged branches are deleted via a single atomic local push
-    // (`--force-with-lease` + `receive.denyDeleteCurrent=refuse` / `receive.denyCurrentBranch=refuse`), which
-    // atomically enforces both the proved tip SHA and Git's native worktree/rebase/bisect in-use protection.
+    // The default branch is never deleted. Git has no single local command that atomically checks both worktree
+    // occupancy and an expected OID; we verify worktree enumeration and the proved tip immediately before strictly
+    // local `git branch -D` (no push transport, no receive hooks) so Git's native worktree/rebase/bisect safeguards
+    // protect in-use branches, and keep moved, in-use, or uncertain branches with a warning.
     const defBranch = await g.defaultBranch(r.repoRoot);
     const repoPrBase =
       options.prBaseBranchesByRoot?.get(r.repoRoot) ?? options.prBaseBranch;
@@ -1417,20 +1418,40 @@ export async function removeWorktrees(
           `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it has commits that aren't merged.`,
         );
       } else {
-        await g
-          .git(r.repoRoot, [
-            'push',
-            '--no-verify',
-            '--receive-pack=git -c receive.denyDeleteCurrent=refuse -c receive.denyCurrentBranch=refuse receive-pack',
-            '.',
-            `:refs/heads/${r.branch}`,
-            `--force-with-lease=refs/heads/${r.branch}:${branchSha}`,
-          ])
-          .catch(() =>
-            report.warnings.push(
-              `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it moved or is checked out, rebasing, or bisecting in another worktree.`,
-            ),
+        const worktreesKnown = await g
+          .listWorktrees(r.repoRoot)
+          .then(list => !list.some(w => w.branch === r.branch))
+          .catch(() => false);
+
+        const currentSha = worktreesKnown
+          ? await g
+              .git(r.repoRoot, [
+                'rev-parse',
+                '--verify',
+                '--quiet',
+                `refs/heads/${r.branch}`,
+              ])
+              .then(out => out.trim())
+              .catch(() => '')
+          : '';
+
+        if (!worktreesKnown) {
+          report.warnings.push(
+            `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it is in use or worktree state could not be verified.`,
           );
+        } else if (!currentSha || currentSha !== branchSha) {
+          report.warnings.push(
+            `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it moved after merge verification.`,
+          );
+        } else {
+          await g
+            .git(r.repoRoot, ['branch', '-D', '--', r.branch])
+            .catch(() =>
+              report.warnings.push(
+                `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it is checked out, rebasing, or bisecting in another worktree.`,
+              ),
+            );
+        }
       }
     }
 

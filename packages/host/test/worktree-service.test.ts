@@ -1434,7 +1434,15 @@ test(
       const wtId = created.worktreeId!;
       const wtPath = stored(wtId)!.repos[0]!.path;
       const headSha = git(wtPath, 'rev-parse', 'HEAD');
-      // Set canonical GitHub URL directly without insteadOf so `git remote get-url origin` reports the exact identity.
+      const localBareOrigin = git(work, 'remote', 'get-url', 'origin');
+      // Keep git fetch transport 100% local via insteadOf while `config --get remote.origin.url` preserves canonical identity.
+      git(
+        work,
+        'config',
+        `url.${localBareOrigin}.insteadOf`,
+        'https://github.com/acme/actual-repo.git',
+      );
+
       git(
         work,
         'remote',
@@ -1464,7 +1472,7 @@ test(
       chmodSync(ghStub, 0o755);
       process.env.PATH = `${fakeBin}${delimiter}${origPath ?? ''}`;
 
-      // 1. Repository matches `expectedPrUrl`, so lookup runs; forge returns a valid PR object for a DIFFERENT repo -> refused.
+      // 1. Repository matches `expectedPrUrl`, so lookup runs scoped with `-R acme/actual-repo`; forge returns a valid PR object for a DIFFERENT repo -> refused.
       writeFileSync(
         payloadFile,
         JSON.stringify({
@@ -1494,12 +1502,18 @@ test(
         'fresh PR lookup must have actually invoked gh',
       );
 
+      assert.match(
+        readFileSync(callsFile, 'utf8'),
+        /-R acme\/actual-repo/,
+        'local fresh PR lookup must scope gh with -R <displayed repo>',
+      );
+
       assert.ok(
         stored(wtId),
         'worktree must remain intact when live PR response belongs to a different repository',
       );
 
-      // 2. Forge returns a matching merged PR object for `acme/actual-repo` -> lookup passes and worktree is removed.
+      // 2. Forge returns a matching merged PR object for `acme/actual-repo` -> lookup passes and worktree is removed locally (zero network).
       writeFileSync(
         payloadFile,
         JSON.stringify({

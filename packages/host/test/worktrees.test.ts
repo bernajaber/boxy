@@ -1898,11 +1898,13 @@ test('removeWorktrees scopes prBaseBranchesByRoot per repository and preserves s
   );
 });
 
-test('removeWorktrees atomic branch delete keeps moved tips and checked-out/rebasing branches', async () => {
+test('removeWorktrees local branch delete keeps moved tips, checked-out/rebasing sibling branches, and fails closed on unreadable worktree enumeration', async () => {
   const runGit = (cwd: string, ...args: string[]) =>
     execFileSync('git', args, {cwd, encoding: 'utf8'}).trim();
 
   const {root, dir} = repo();
+
+  // 1. Moved tip between merge proof and delete must be kept.
   const wtDir = dir('wt-moved-tip');
   runGit(root, 'worktree', 'add', '-b', 'feat/moved-tip', wtDir, 'main');
   writeFileSync(path.join(wtDir, 'm.txt'), 'v1\n');
@@ -1910,18 +1912,23 @@ test('removeWorktrees atomic branch delete keeps moved tips and checked-out/reba
   runGit(wtDir, 'commit', '-m', 'v1');
   runGit(root, 'merge', '--ff-only', 'feat/moved-tip');
 
-  // Advance refs/heads/feat/moved-tip right before the atomic delete push runs (simulating a concurrent commit/push).
   let movedBeforeDelete = false;
   const racingGit = new Git({
     ...localRepos.host,
     async gitRaw(cwd, args, env, opts) {
-      if (!movedBeforeDelete && args[0] === 'push') {
+      if (
+        !movedBeforeDelete &&
+        args[0] === 'rev-parse' &&
+        args.includes('refs/heads/feat/moved-tip') &&
+        !existsSync(wtDir)
+      ) {
         movedBeforeDelete = true;
         const tree = runGit(
           root,
           'rev-parse',
           'refs/heads/feat/moved-tip^{tree}',
         );
+
         const parent = runGit(root, 'rev-parse', 'refs/heads/feat/moved-tip');
         const extra = runGit(
           root,
@@ -1940,7 +1947,7 @@ test('removeWorktrees atomic branch delete keeps moved tips and checked-out/reba
     },
   });
 
-  const report = await removeWorktrees(
+  const movedReport = await removeWorktrees(
     [
       {
         repoRoot: root,
@@ -1957,8 +1964,84 @@ test('removeWorktrees atomic branch delete keeps moved tips and checked-out/reba
   assert.equal(
     runGit(root, 'branch', '--list', 'feat/moved-tip'),
     'feat/moved-tip',
-    'branch whose tip moved before delete must be kept atomically',
+    'branch whose tip moved before delete must be kept',
   );
 
-  assert.ok(report.warnings.some(w => /feat\/moved-tip.*kept/i.test(w)));
+  assert.ok(movedReport.warnings.some(w => /feat\/moved-tip.*kept/i.test(w)));
+
+  // 2. Branch mid-rebase in a sibling worktree must be kept by native local `git branch -D`.
+  const wtRebase = dir('wt-rebasing');
+  const wtDummy = dir('wt-dummy');
+  runGit(root, 'worktree', 'add', '-b', 'feat/rebasing', wtRebase, 'main');
+  writeFileSync(path.join(wtRebase, 'm.txt'), 'conflict-branch\n');
+  runGit(wtRebase, 'add', '.');
+  runGit(wtRebase, 'commit', '-m', 'conflict-branch');
+  writeFileSync(path.join(root, 'm.txt'), 'conflict-main\n');
+  runGit(root, 'add', '.');
+  runGit(root, 'commit', '-m', 'conflict-main');
+
+  try {
+    runGit(wtRebase, 'rebase', 'main');
+  } catch {}
+
+  runGit(root, 'worktree', 'add', '--detach', wtDummy, 'main');
+  const rebaseReport = await removeWorktrees(
+    [
+      {
+        repoRoot: root,
+        path: wtDummy,
+        branch: 'feat/rebasing',
+        baseBranch: 'main',
+      },
+    ],
+    {deleteBranch: true, force: false},
+    localRepos,
+  );
+
+  assert.ok(
+    runGit(root, 'branch', '--list', 'feat/rebasing').includes('feat/rebasing'),
+    'branch mid-rebase in a sibling worktree must be kept',
+  );
+
+  assert.ok(rebaseReport.warnings.some(w => /feat\/rebasing.*kept/i.test(w)));
+
+  // 3. Unreadable worktree enumeration (`worktree list` failure) must fail closed and keep the branch.
+  const wtEnumErr = dir('wt-enum-err');
+  runGit(root, 'worktree', 'add', '-b', 'feat/enum-err', wtEnumErr, 'main');
+  writeFileSync(path.join(wtEnumErr, 'e.txt'), 'e\n');
+  runGit(wtEnumErr, 'add', '.');
+  runGit(wtEnumErr, 'commit', '-m', 'e');
+  runGit(root, 'merge', '--ff-only', 'feat/enum-err');
+
+  const failingListGit = new Git({
+    ...localRepos.host,
+    async gitRaw(cwd, args, env, opts) {
+      if (args[0] === 'worktree' && args[1] === 'list') {
+        throw new Error('EACCES: cannot enumerate worktrees');
+      }
+
+      return localRepos.host.gitRaw(cwd, args, env, opts);
+    },
+  });
+
+  const enumReport = await removeWorktrees(
+    [
+      {
+        repoRoot: root,
+        path: wtEnumErr,
+        branch: 'feat/enum-err',
+        baseBranch: 'main',
+      },
+    ],
+    {deleteBranch: true, force: false},
+    failingListGit,
+  );
+
+  assert.equal(
+    runGit(root, 'branch', '--list', 'feat/enum-err'),
+    'feat/enum-err',
+    'branch must be kept when worktree enumeration fails',
+  );
+
+  assert.ok(enumReport.warnings.some(w => /feat\/enum-err.*kept/i.test(w)));
 });

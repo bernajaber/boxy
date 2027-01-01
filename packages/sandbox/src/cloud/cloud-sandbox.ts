@@ -167,7 +167,12 @@ export class CloudSandbox implements Sandbox {
               ? Date.now() + options.timeoutMs
               : undefined;
 
-          await this.raceDeadline(this.ensureMountsReady(), deadlineAt);
+          await this.raceDeadline(
+            () => this.ensureMountsReady(),
+            deadlineAt,
+            options?.timeoutMs,
+          );
+
           const remaining = this.remainingBudget(
             deadlineAt,
             options?.timeoutMs,
@@ -188,7 +193,12 @@ export class CloudSandbox implements Sandbox {
               ? Date.now() + options.timeoutMs
               : undefined;
 
-          await this.raceDeadline(this.ensureMountsReady(), deadlineAt);
+          await this.raceDeadline(
+            () => this.ensureMountsReady(),
+            deadlineAt,
+            options?.timeoutMs,
+          );
+
           const remaining = this.remainingBudget(
             deadlineAt,
             options?.timeoutMs,
@@ -440,17 +450,20 @@ export class CloudSandbox implements Sandbox {
   }
 
   private async raceDeadline<T>(
-    promise: Promise<T>,
+    start: () => Promise<T>,
     deadlineAt: number | undefined,
     originalTimeoutMs?: number,
   ): Promise<T> {
-    if (deadlineAt === undefined) return promise;
+    if (deadlineAt === undefined) return start();
     const left = this.remainingBudget(deadlineAt, originalTimeoutMs)!;
+    const inner = start();
+    // Prevent an unobserved rejection if the timer wins and `inner` rejects later.
+    inner.catch(() => {});
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     try {
       return await Promise.race([
-        promise,
+        inner,
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
             reject(
@@ -479,32 +492,43 @@ export class CloudSandbox implements Sandbox {
         : undefined;
 
     const root = this.parent ?? this;
-    const id = await this.raceDeadline(root.ready(), deadlineAt, timeoutMs);
-    await this.raceDeadline(this.ensureMountsReady(id), deadlineAt, timeoutMs);
+    const id = await this.raceDeadline(
+      () => root.ready(),
+      deadlineAt,
+      timeoutMs,
+    );
+
+    await this.raceDeadline(
+      () => this.ensureMountsReady(id),
+      deadlineAt,
+      timeoutMs,
+    );
 
     try {
+      // Check expiry before launching provider.exec, and await provider.exec directly (with remaining timeoutMs)
+      // so shared-fetch callers keep ownership until the provider call settles instead of overlapping it.
       const rem = this.remainingBudget(deadlineAt, timeoutMs);
 
-      return await this.raceDeadline(fn(id, rem), deadlineAt, timeoutMs);
+      return await fn(id, rem);
     } catch (err) {
       if (!isBoxStoppedError(err, root.opts.provider)) throw err;
       this.remainingBudget(deadlineAt, timeoutMs);
       root.invalidate();
       const nextId = await this.raceDeadline(
-        root.ready(),
+        () => root.ready(),
         deadlineAt,
         timeoutMs,
       );
 
       await this.raceDeadline(
-        this.ensureMountsReady(nextId),
+        () => this.ensureMountsReady(nextId),
         deadlineAt,
         timeoutMs,
       );
 
       const rem = this.remainingBudget(deadlineAt, timeoutMs);
 
-      return this.raceDeadline(fn(nextId, rem), deadlineAt, timeoutMs);
+      return fn(nextId, rem);
     }
   }
 

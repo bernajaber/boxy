@@ -848,8 +848,16 @@ export function worktreeService(ctx: AppContext) {
     const m = machineFor(workspaceId, placementOf(w));
 
     let targetRepo: WorktreeRepo | undefined = w.repos[0];
+    let verifiedPrRepo: string | undefined;
     let verifiedPrHeadSha: string | undefined;
     let verifiedPrBaseBranches: Map<string, string> | undefined;
+
+    const readConfiguredOrigin = async (repoRoot: string): Promise<string> =>
+      m.g
+        .git(repoRoot, ['config', '--get', 'remote.origin.url'])
+        .catch(() =>
+          m.g.git(repoRoot, ['remote', 'get-url', 'origin']).catch(() => ''),
+        );
 
     // Bind displayed merged PR identity (repository, PR number, actual base branch, and merged head SHA) to ONLY
     // its matching repository so sibling repos in a multi-repo worktree are verified independently.
@@ -868,13 +876,7 @@ export function worktreeService(ctx: AppContext) {
 
       for (const repo of w.repos) {
         const remoteUrl = repo.repoRoot
-          ? await m.g
-              .git(repo.repoRoot, ['config', '--get', 'remote.origin.url'])
-              .catch(() =>
-                m.g
-                  .git(repo.repoRoot, ['remote', 'get-url', 'origin'])
-                  .catch(() => ''),
-              )
+          ? await readConfiguredOrigin(repo.repoRoot)
           : '';
 
         if (
@@ -893,6 +895,10 @@ export function worktreeService(ctx: AppContext) {
       }
 
       targetRepo = matched;
+
+      const ghRepoTarget = wantRepo.startsWith('github.com/')
+        ? wantRepo.slice('github.com/'.length)
+        : wantRepo;
 
       const livePr =
         m.placement === 'cloud'
@@ -914,6 +920,7 @@ export function worktreeService(ctx: AppContext) {
             ? lookUpPullRequestFresh(
                 targetRepo.repoRoot,
                 input.expectedPrNumber,
+                ghRepoTarget,
               ).catch(() => undefined)
             : Promise.resolve(undefined);
 
@@ -935,6 +942,7 @@ export function worktreeService(ctx: AppContext) {
         );
       }
 
+      verifiedPrRepo = wantRepo;
       verifiedPrHeadSha = resolvedPr.headSha;
       verifiedPrBaseBranches = new Map([
         [targetRepo.repoRoot, resolvedPr.baseRefName],
@@ -996,6 +1004,21 @@ export function worktreeService(ctx: AppContext) {
     // Validate caller-confirmed target binding against LIVE git state AFTER lookup and again AFTER archive hooks.
     const verifyCheckoutState = async () => {
       const checkoutPath = bindingRepo?.path;
+
+      if (verifiedPrRepo) {
+        const liveOrigin = bindingRepo?.repoRoot
+          ? await readConfiguredOrigin(bindingRepo.repoRoot)
+          : '';
+
+        if (
+          !liveOrigin ||
+          canonicalRemote(liveOrigin).toLowerCase() !== verifiedPrRepo
+        ) {
+          throw new Error(
+            `This worktree's repository no longer matches merged PR #${input.expectedPrNumber}. Refresh and confirm again.`,
+          );
+        }
+      }
 
       if (input.expectedBranch) {
         const liveBranch = checkoutPath

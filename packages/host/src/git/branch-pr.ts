@@ -99,13 +99,23 @@ const FULL_GH_FIELDS = `${BASE_GH_FIELDS},reviewDecision,statusCheckRollup`;
 
 function runGhPr(
   root: string,
-  branch: string,
+  ref: string,
   fields: string,
+  repo?: string,
 ): Promise<{pr: BranchPr | null; stderr: string; failed: boolean}> {
+  const args = [
+    'pr',
+    'view',
+    ref,
+    ...(repo ? ['-R', repo] : []),
+    '--json',
+    fields,
+  ];
+
   return new Promise(done =>
     execFile(
       'gh',
-      ['pr', 'view', branch, '--json', fields],
+      args,
       {cwd: root, timeout: GH_TIMEOUT_MS, env: commandEnv(process.env)},
       (error, stdout, stderr) =>
         done(
@@ -124,13 +134,13 @@ const NO_PR = /no (open )?pull requests? found/i;
 export const failedAnswer = (stderr: string) =>
   NO_PR.test(stderr) ? null : undefined;
 
-async function ghPr(root: string, branch: string): Lookup {
-  const full = await runGhPr(root, branch, FULL_GH_FIELDS);
+async function ghPr(root: string, ref: string, repo?: string): Lookup {
+  const full = await runGhPr(root, ref, FULL_GH_FIELDS, repo);
   if (!full.failed) return full.pr;
 
   // Restricted tokens or older GitHub servers can reject optional review/check fields; keep the PR itself.
   if (/statusCheckRollup|reviewDecision|not accessible/i.test(full.stderr)) {
-    const base = await runGhPr(root, branch, BASE_GH_FIELDS);
+    const base = await runGhPr(root, ref, BASE_GH_FIELDS, repo);
 
     return base.failed ? failedAnswer(base.stderr) : base.pr;
   }
@@ -138,9 +148,13 @@ async function ghPr(root: string, branch: string): Lookup {
   return failedAnswer(full.stderr);
 }
 
-/** Fresh, uncached lookup of a specific pull request number via `gh pr view <number>` (for destructive cleanup verification). */
-export function lookUpPullRequestFresh(root: string, prNumber: number): Lookup {
-  return ghPr(root, String(prNumber));
+/** Fresh, uncached lookup of a specific pull request number via `gh pr view <number> -R <repo>` (for destructive cleanup verification). */
+export function lookUpPullRequestFresh(
+  root: string,
+  prNumber: number,
+  repo?: string,
+): Lookup {
+  return ghPr(root, String(prNumber), repo);
 }
 
 /**
