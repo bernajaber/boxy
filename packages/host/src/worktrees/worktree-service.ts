@@ -1066,9 +1066,8 @@ export function worktreeService(ctx: AppContext) {
       assertIdle(workspaceId, [worktreeId]);
       await verifyCheckoutState();
 
-      // Only clean up a PR ref when this worktree explicitly fetched it and NO other worktree across ANY workspace
-      // Only delete this checkout's temporary PR ref when `keepBranch` isn't requested (kept in protocol for
-      // callers that also preserve owned PR refs) and no other worktree shares the same repository + PR ref.
+      // Compatibility: local branches are always kept, while `keepBranch` still retains an explicitly owned
+      // temporary PR ref; otherwise delete the PR ref only when no other worktree shares the same repo and PR.
       const ownedPrRefs =
         !w.adopted &&
         !input.keepBranch &&
