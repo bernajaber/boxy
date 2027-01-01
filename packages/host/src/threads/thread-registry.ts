@@ -299,8 +299,8 @@ export class ThreadRegistry {
   private readonly expiries = new Map<string, NodeJS.Timeout>();
   /** Network access level each Session was created with, to close unsafe background approvals on downgrade. */
   private readonly sessionNetwork = new WeakMap<Session, string>();
-  /** Effective network access each running detached shell job was started under, so downgrades stop only unsafe jobs. */
-  private readonly jobNetwork = new Map<string, string>();
+  /** Immutable launch-time network access each Sandbox was created with, so job revocation never depends on emitter. */
+  private readonly sandboxNetwork = new WeakMap<Runtime['sandbox'], string>();
 
   constructor(private readonly deps: ThreadRegistryDeps) {
     const {store} = deps;
@@ -1783,10 +1783,11 @@ export class ThreadRegistry {
       ...(meta.reviewOf && reviewerSession),
     });
 
-    this.sessionNetwork.set(
-      created,
-      meta.network ?? this.deps.settings.network ?? 'full',
-    );
+    const effectiveNetwork =
+      meta.network ?? this.deps.settings.network ?? 'full';
+
+    this.sessionNetwork.set(created, effectiveNetwork);
+    this.sandboxNetwork.set(sandbox, effectiveNetwork);
 
     t.session = created;
     t.open = undefined;
@@ -1901,18 +1902,18 @@ export class ThreadRegistry {
 
   /** Stops a thread's background commands, e.g. when it's archived. */
   stopJobs(id: string): void {
-    const jobs = this.jobs.get(id);
-
-    if (jobs) {
-      for (const job of jobs.running()) this.jobNetwork.delete(job.id);
-      jobs.stopAll();
-    }
+    this.jobs.get(id)?.stopAll();
 
     const live = this.live.get(id);
 
     if (live) {
-      for (const s of Array.from(live.activeBgScripts.keys()))
-        s.stopBackgroundScripts();
+      const aborted = Array.from(live.activeBgScripts.keys());
+      for (const s of aborted) s.stopBackgroundScripts();
+
+      if (live.session && aborted.includes(live.session)) {
+        if (live.session.running) live.stale = true;
+        else this.retire(live);
+      }
     }
   }
 
@@ -2485,15 +2486,16 @@ export class ThreadRegistry {
       this.deps.onThreadEvent?.(threadId, event);
     }
 
-    if (event.type === 'job.updated') {
-      if (event.state === 'running') {
-        if (!this.jobNetwork.has(event.jobId)) {
-          const net = session ? this.sessionNetwork.get(session) : undefined;
-          if (net !== undefined) this.jobNetwork.set(event.jobId, net);
-        }
-      } else {
-        this.jobNetwork.delete(event.jobId);
-      }
+    if (event.type === 'job.updated' && event.state === 'running') {
+      const job = this.jobs.get(threadId)?.get(event.jobId);
+      const launched = job ? this.sandboxNetwork.get(job.sandbox) : undefined;
+      const currentNetwork =
+        this.deps.store.thread(threadId)?.network ??
+        this.deps.settings.network ??
+        'full';
+
+      if (launched !== undefined && networkNarrowed(launched, currentNetwork))
+        job?.stop();
     }
 
     // A background command's output and endings arrive between turns too; they don't make the thread busy.
@@ -2894,14 +2896,13 @@ export class ThreadRegistry {
 
     if (jobs) {
       for (const job of jobs.running()) {
-        const launched = this.jobNetwork.get(job.id);
+        const launched = this.sandboxNetwork.get(job.sandbox);
         if (
           launched === undefined ||
           !networkNarrowed(launched, currentNetwork)
         )
           continue;
         job.stop();
-        this.jobNetwork.delete(job.id);
       }
     }
 

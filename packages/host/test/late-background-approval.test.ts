@@ -2312,8 +2312,14 @@ test('a second eligible worker cannot steal the thread at turn end while the ori
     'competing worker with an unread inbox item must not steal the thread lease while the original host background script is active',
   );
 
-  // Withdraw the probe message so it does not trigger an extra turn when Host A finishes.
-  await hostB.context.store.runs.withdraw(thread.id, stealMsgId);
+  // Owner-mediated withdrawal of the probe message so it cannot wake Host A and start an extra turn.
+  const ownerA = hostA.context.threads.runs.owner(thread.id);
+  assert.ok(ownerA);
+  assert.equal(
+    await hostA.context.store.runs.withdraw(thread.id, stealMsgId, ownerA),
+    true,
+    'owner-mediated withdrawal of the contender probe must succeed',
+  );
 
   await hostB.context.pickUp();
   assert.equal(hostB.context.threads.runs.owner(thread.id), undefined);
@@ -2353,9 +2359,9 @@ test('a second eligible worker cannot steal the thread at turn end while the ori
   assert.equal(hostA.context.threads.status(thread.id), 'idle');
 });
 
-test('narrowing thread network access stops detached shell jobs from a broader sandbox while keeping safe jobs running', async t => {
+test('narrowing thread network access stops detached shell jobs from a broader sandbox while keeping concurrent safe jobs running across differing-settings rebuilds', async t => {
   const s = await realHost(t);
-  // Auto-approve shell commands so the script immediately detaches a long-running shell job.
+  // Auto-approve shell commands so scripts immediately detach long-running shell jobs.
   applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'yolo'});
 
   const thread = s.ctx.store.createThread(
@@ -2371,7 +2377,43 @@ test('narrowing thread network access stops detached shell jobs from a broader s
 
   t.after(unsub);
 
-  // 1. Start a detached shell job under default `network: 'full'`.
+  // 1. Start a concurrent SAFE detached job under `network: 'off'`.
+  applySettings(s.ctx, {
+    type: 'settings.setThreadAccess',
+    threadId: thread.id,
+    network: 'off',
+  });
+
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Detach safe job',
+      code: 'const r = await sh("sleep 30", {timeoutMs: 100}); return {job: r.job?.id ?? null};',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'detach safe', attachments: []});
+  await waitFor(
+    () =>
+      events.some(e => e.type === 'job.updated' && e.state === 'running') &&
+      events.some(e => e.type === 'turn.finished'),
+    'safe detached job running',
+  );
+
+  const safeJobId = events.find(
+    (e): e is Extract<CoreEvent, {type: 'job.updated'}> =>
+      e.type === 'job.updated' && e.state === 'running',
+  )?.jobId;
+
+  assert.ok(safeJobId);
+
+  // 2. Widen thread access to `git` (safe job keeps running) and start a concurrent UNSAFE job under `git`.
+  applySettings(s.ctx, {
+    type: 'settings.setThreadAccess',
+    threadId: thread.id,
+    network: 'git',
+  });
+
   s.model.call = {
     toolName: 'run_script',
     input: {
@@ -2383,36 +2425,56 @@ test('narrowing thread network access stops detached shell jobs from a broader s
   await s.ctx.startTurn(thread.id, {text: 'detach unsafe', attachments: []});
   await waitFor(
     () =>
-      events.some(e => e.type === 'job.updated' && e.state === 'running') &&
-      events.some(e => e.type === 'turn.finished'),
+      events.some(
+        e =>
+          e.type === 'job.updated' &&
+          e.state === 'running' &&
+          e.jobId !== safeJobId,
+      ) && events.filter(e => e.type === 'turn.finished').length === 2,
     'unsafe detached job running',
   );
 
   const unsafeJobId = events.find(
     (e): e is Extract<CoreEvent, {type: 'job.updated'}> =>
-      e.type === 'job.updated' && e.state === 'running',
+      e.type === 'job.updated' &&
+      e.state === 'running' &&
+      e.jobId !== safeJobId,
   )?.jobId;
 
   assert.ok(unsafeJobId);
 
-  // Rebuild session (harmless invalidation) and interact with the detached job through the replacement session
-  // (e.g. bg.wait emitting job.updated on the new session): launch-time 'full' provenance must remain immutable.
-  s.ctx.threads.invalidate(thread.id);
+  // 3. Rebuild session with DIFFERENT settings (`network: 'full'`) and interact with the unsafe job via bg.wait.
+  applySettings(s.ctx, {
+    type: 'settings.setThreadAccess',
+    threadId: thread.id,
+    network: 'full',
+  });
+
+  const updatesBeforeWait = events.filter(
+    e => e.type === 'job.updated' && e.jobId === unsafeJobId,
+  ).length;
+
   s.model.call = {
     toolName: 'run_script',
     input: {
-      title: 'Inspect detached job from rebuilt session',
+      title: 'Inspect detached job from full-network replacement session',
       code: `await bg.wait(${JSON.stringify(unsafeJobId)}, 100); return "waited";`,
     },
   };
 
   await s.ctx.startTurn(thread.id, {text: 'wait on job', attachments: []});
   await waitFor(
-    () => events.filter(e => e.type === 'turn.finished').length === 2,
-    'turn 2 finished after bg.wait on rebuilt session',
+    () => events.filter(e => e.type === 'turn.finished').length === 3,
+    'turn 3 finished after bg.wait on rebuilt session',
   );
 
-  // Narrow network access: the unsafe detached job must STILL stop even after emitter replacement!
+  assert.ok(
+    events.filter(e => e.type === 'job.updated' && e.jobId === unsafeJobId)
+      .length >= updatesBeforeWait,
+    'unsafe job remained tracked across replacement session',
+  );
+
+  // 4. Downgrade to `network: 'off'`: the concurrent unsafe job must stop while the concurrent safe job stays running!
   applySettings(s.ctx, {
     type: 'settings.setThreadAccess',
     threadId: thread.id,
@@ -2430,43 +2492,6 @@ test('narrowing thread network access stops detached shell jobs from a broader s
     'unsafe detached job stopped on network downgrade',
   );
 
-  // 2. Start a second detached shell job under the already-narrowed `network: 'off'` policy.
-  s.model.call = {
-    toolName: 'run_script',
-    input: {
-      title: 'Detach safe job',
-      code: 'const r = await sh("sleep 30", {timeoutMs: 100}); return {job: r.job?.id ?? null};',
-    },
-  };
-
-  await s.ctx.startTurn(thread.id, {text: 'detach safe', attachments: []});
-  await waitFor(
-    () =>
-      events.some(
-        e =>
-          e.type === 'job.updated' &&
-          e.state === 'running' &&
-          e.jobId !== unsafeJobId,
-      ) && events.filter(e => e.type === 'turn.finished').length === 3,
-    'safe detached job running',
-  );
-
-  const safeJobId = events.find(
-    (e): e is Extract<CoreEvent, {type: 'job.updated'}> =>
-      e.type === 'job.updated' &&
-      e.state === 'running' &&
-      e.jobId !== unsafeJobId,
-  )?.jobId;
-
-  assert.ok(safeJobId);
-
-  // Re-applying the same narrowed network policy (not narrowing further) must keep the safe job running!
-  applySettings(s.ctx, {
-    type: 'settings.setThreadAccess',
-    threadId: thread.id,
-    network: 'off',
-  });
-
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(
     events.some(
@@ -2476,7 +2501,7 @@ test('narrowing thread network access stops detached shell jobs from a broader s
         e.state !== 'running',
     ),
     false,
-    'safe detached job within the current network limit must remain running',
+    'concurrent safe detached job launched under network off must remain running',
   );
 
   s.ctx.threads.stopJobs(thread.id);
@@ -2484,7 +2509,7 @@ test('narrowing thread network access stops detached shell jobs from a broader s
 
 test('stopping or archiving an idle thread whose background script is suspended on an unabortable promise still releases the lease', async t => {
   const s = await realHost(t);
-  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'ask'});
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
 
   const thread = s.ctx.store.createThread(
     s.project.id,
@@ -2521,13 +2546,47 @@ test('stopping or archiving an idle thread whose background script is suspended 
   // Archive/discard cleanup calls stopJobs(threadId) even when foreground status is 'idle'.
   s.ctx.threads.stopJobs(thread.id);
 
+  assert.equal(
+    s.ctx.threads.liveSession(thread.id),
+    null,
+    'stopJobs must retire the cancelled session so reopening does not reuse an aborted bgSignal',
+  );
+
   await waitFor(
     () => s.ctx.threads.runs.owner(thread.id) === undefined,
     'lease released after stopJobs on unabortable background script',
   );
 
+  await s.ctx.threads.flush(thread.id);
   const runAfter = await s.ctx.store.runs.run(thread.id);
   assert.equal(runAfter?.state, 'idle');
+
+  // Continuing the thread after archive/stopJobs without changing settings must build a fresh Session
+  // whose background scripts are NOT aborted.
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Fresh bg script after archive/reopen',
+      background: true,
+      code: 'await fs.write("after-archive.txt", "fresh-ok"); return "done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {
+    text: 'continue after archive',
+    attachments: [],
+  });
+
+  await waitForFileContent(
+    join(s.folder, 'after-archive.txt'),
+    'fresh-ok',
+    'fresh background script output after archive/stopJobs',
+  );
+
+  await waitFor(
+    () => s.ctx.threads.runs.owner(thread.id) === undefined,
+    'lease released after fresh script completes',
+  );
 });
 
 test('finishing the last background script while a newer foreground turn is parked preserves the parked turn options on reload', async t => {
@@ -2785,6 +2844,33 @@ test('rewinding an idle-looking thread while a background script holds the lease
 
   const runAfter = await s.ctx.store.runs.run(thread.id);
   assert.equal(runAfter?.state, 'idle');
+
+  // Continuing the thread after archive/stopJobs must build a fresh Session whose background scripts are NOT aborted.
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Fresh bg script after archive/reopen',
+      background: true,
+      code: 'await fs.write("after-archive.txt", "fresh-ok"); return "done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {
+    text: 'continue after archive',
+    attachments: [],
+  });
+
+  await waitForFileContent(
+    join(s.folder, 'after-archive.txt'),
+    'fresh-ok',
+    'fresh background script output after archive/stopJobs',
+  );
+
+  await waitFor(
+    () => s.ctx.threads.runs.owner(thread.id) === undefined,
+    'lease released after fresh script completes',
+  );
 });
 
 test('an idle MCP notice written under a held background-script lease is not overtaken by a concurrent late approval in push or catch-up order', async t => {
@@ -2866,15 +2952,26 @@ test('an idle MCP notice written under a held background-script lease is not ove
   try {
     await waitFor(() => mcpHeld, 'mcp.update write held');
 
-    // Trigger the late approval.request WHILE mcp.update is blocked committing.
+    // Trigger the late approval.request WHILE mcp.update is blocked committing, and wait on an observable
+    // gate proving approval.request actually arrived inside ThreadRegistry while mcp.update is still held.
     writeFileSync(join(s.folder, '.go'), '1');
-    await new Promise(resolve => setTimeout(resolve, 120));
+    await waitFor(
+      () => s.ctx.threads.status(thread.id) === 'waiting',
+      'late approval arrived inside ThreadRegistry while mcp.update write is held',
+    );
 
-    // approval.request must NOT overtake mcp.update in pushed events!
+    // approval.request must NOT overtake mcp.update in pushed events or in eventsSince catch-up!
     assert.equal(
       events.some(e => e.type === 'approval.request'),
       false,
       'approval.request must not be pushed ahead of an earlier uncommitted mcp.update',
+    );
+
+    const catchUpWhileHeld = await s.ctx.threads.eventsSince(thread.id, -1);
+    assert.equal(
+      catchUpWhileHeld.events.some(e => e.type === 'approval.request'),
+      false,
+      'approval.request must not appear in eventsSince catch-up ahead of an uncommitted mcp.update',
     );
   } finally {
     releaseMcp();
