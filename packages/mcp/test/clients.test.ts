@@ -1019,16 +1019,51 @@ test('legacy imported client migrates to localAuth without moving or deleting am
     'broker-off service must reject legacy grant when no active client is configured',
   );
 
+  // Signing out on a broker-off service with an unowned legacy grant must NOT send it to Google revocation.
+  const origFetch = globalThis.fetch;
+  let revokeCalls = 0;
+
+  globalThis.fetch = (async (input, init) => {
+    if (String(input).includes('oauth2.googleapis.com/revoke')) {
+      revokeCalls += 1;
+
+      return new Response(null, {status: 200});
+    }
+
+    return origFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    await brokerOffService.handle({type: 'mcp.signOut', name: 'gmail'});
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  assert.equal(
+    revokeCalls,
+    0,
+    'broker-off signOut must not revoke an unowned legacy grant',
+  );
+
   // Malformed JSON import throws before touching existing local clients or aborting active sign-ins
-  // (using a bounded held local callback fixture that pauses at reserve() without any network calls or sleeps).
+  // (using a local callback fixture bounded by a 5s safety timer so it never hangs or hits the network).
   let callbackEntered!: () => void;
   const enteredReady = new Promise<void>(r => {
     callbackEntered = r;
   });
 
   let releaseReserve!: () => void;
-  const reserveGate = new Promise<void>(r => {
-    releaseReserve = r;
+  let reserveTimer: ReturnType<typeof setTimeout> | undefined;
+  const reserveGate = new Promise<void>((resolve, reject) => {
+    releaseReserve = () => {
+      clearTimeout(reserveTimer);
+      resolve();
+    };
+
+    reserveTimer = setTimeout(
+      () => reject(new Error('held callback reserve timed out')),
+      5_000,
+    );
   });
 
   const heldCallback = {
@@ -1266,4 +1301,145 @@ test('preset grants are intrinsically bound to client_id, refresh slots retire w
   });
 
   assert.equal(stale401.status, 401);
+});
+
+test('McpService.setClient retires active provider generations, clears refresh slots, and blocks post-await 401 retries', async () => {
+  const base = mkdtempSync(path.join(tmpdir(), 'loop-service-retire-'));
+  const globalFile = path.join(base, 'home', 'mcp.json');
+  mkdirSync(path.dirname(globalFile), {recursive: true});
+  writeFileSync(
+    globalFile,
+    JSON.stringify({
+      mcpServers: {
+        gmail: {url: 'https://gmailmcp.googleapis.com/mcp/v1'},
+      },
+    }),
+  );
+
+  const localAuth = new FileAuthStore(path.join(base, 'local.json'));
+  const service = new McpService({
+    globalFile,
+    auth: new FileAuthStore(path.join(base, 'synced.json')),
+    localAuth,
+    oauthBrokerUrl: null,
+  });
+
+  services.push(service);
+
+  await service.handle({
+    type: 'mcp.setClient',
+    client: 'google',
+    clientId: 'svc-own-1',
+    clientSecret: 'svc-sec-1',
+  });
+
+  localAuth.set(
+    localClientAuthKey('google'),
+    JSON.stringify({
+      presetClientId: 'svc-own-1',
+      redirectUrl: 'http://127.0.0.1:33418/oauth/callback',
+      tokens: {
+        access_token: 'svc-tok-1',
+        refresh_token: 'svc-ref-1',
+        token_type: 'Bearer',
+      },
+    }),
+  );
+
+  // Obtain real service-wired providers so retirement flows through McpService.handle('mcp.setClient').
+  const getProvider = () =>
+    (
+      service as unknown as {
+        authProviderFor(launch: {
+          config: {url: string};
+        }): OAuthProvider | undefined;
+      }
+    ).authProviderFor({
+      config: {url: 'https://gmailmcp.googleapis.com/mcp/v1'},
+    });
+
+  const p1 = getProvider();
+  const p2 = getProvider();
+  assert.ok(p1 && p2);
+
+  let refreshCalls = 0;
+  let releaseRefresh!: () => void;
+  let gateTimer: ReturnType<typeof setTimeout> | undefined;
+  const gate = new Promise<void>((resolve, reject) => {
+    releaseRefresh = () => {
+      clearTimeout(gateTimer);
+      resolve();
+    };
+
+    gateTimer = setTimeout(
+      () => reject(new Error('refresh gate timed out')),
+      5_000,
+    );
+  });
+
+  const baseFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+
+    if (url.includes('/token')) {
+      refreshCalls += 1;
+      const n = refreshCalls;
+      if (n === 1) await gate;
+
+      return Response.json({
+        access_token: `svc-tok-${n + 1}`,
+        refresh_token: `svc-ref-${n + 1}`,
+        token_type: 'Bearer',
+      });
+    }
+
+    const authHeader = new Headers(init?.headers).get('authorization');
+    if (authHeader === 'Bearer svc-tok-1')
+      return new Response(null, {status: 401});
+
+    return Response.json({ok: true, auth: authHeader});
+  };
+
+  const f1 = singleFlightRefreshFetch(p1, baseFetch);
+  const f2 = singleFlightRefreshFetch(p2, baseFetch);
+  const refreshBody = new URLSearchParams({
+    grant_type: 'refresh_token',
+    refresh_token: 'svc-ref-1',
+  });
+
+  const pendingRefresh = f1('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    body: refreshBody,
+  });
+
+  const pending401 = f2('https://gmailmcp.googleapis.com/mcp/v1', {
+    headers: {Authorization: 'Bearer svc-tok-1'},
+  });
+
+  await Promise.resolve();
+  await Promise.resolve();
+
+  // Drive replacement through McpService (NOT manual clearRefreshCache / stale flag).
+  await service.handle({
+    type: 'mcp.setClient',
+    client: 'google',
+    clientId: 'svc-own-2',
+    clientSecret: 'svc-sec-2',
+  });
+
+  releaseRefresh();
+
+  const [refreshRes, retried401] = await Promise.all([
+    pendingRefresh,
+    pending401,
+  ]);
+
+  assert.equal(refreshRes.status, 200);
+  assert.equal(
+    retried401.status,
+    401,
+    'McpService.setClient must retire the provider so post-await 401 does not retry',
+  );
+
+  assert.equal(p1.tokens(), undefined);
+  assert.equal(refreshCalls, 1);
 });

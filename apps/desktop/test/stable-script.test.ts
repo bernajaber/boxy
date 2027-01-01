@@ -216,16 +216,42 @@ test('runStable serializes stale mutex recovery and stops spawned child if PID p
   // The competing contender must NOT have deleted the mutex while recovery was serialized.
   assert.equal(existsSync(mutexDir), true);
 
-  // Once recovery gate is clear, stale mutex recovery succeeds.
+  // If a live successor has already taken ownership of `.stable.mutex` before a contender runs,
+  // the contender must detect the live owner inside the recovery gate and leave `.stable.mutex` intact.
+  const {rmSync} = await import('node:fs');
+  rmSync(recoverDir, {recursive: true, force: true});
+  writeFileSync(join(mutexDir, 'owner'), '555555:live-successor\n');
+
+  assert.throws(
+    () =>
+      runStable({
+        argv: [],
+        rootDir,
+        stableDir,
+        pkg,
+        electronBinary: process.execPath,
+        buildFn: () => {
+          throw new Error('must not build while a live successor holds mutex');
+        },
+        isAlive: (pid: number) => pid === 555555,
+      }),
+    /already in progress \(pid 555555\)/,
+  );
+
+  assert.equal(existsSync(mutexDir), true);
+  assert.equal(
+    readFileSync(join(mutexDir, 'owner'), 'utf8').trim(),
+    '555555:live-successor',
+  );
+
+  // Restore dead owner so stale recovery runs, and verify PID publication failure stops the spawned child.
+  writeFileSync(join(mutexDir, 'owner'), '999991:old-token\n');
   mkdirSync(join(stableDir, 'out', 'main'), {recursive: true});
   writeFileSync(
     join(stableDir, 'package.json'),
     JSON.stringify({name: 'Boxy', main: './out/main/index.js'}),
   );
 
-  // Remove recovery gate and test PID publication failure: make `.stable.lock` a directory so renameSync fails.
-  const {rmSync} = await import('node:fs');
-  rmSync(recoverDir, {recursive: true, force: true});
   mkdirSync(`${stableDir}.lock`, {recursive: true});
 
   let spawnedChild: ReturnType<typeof spawn> | undefined;
