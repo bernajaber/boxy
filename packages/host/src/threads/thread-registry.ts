@@ -172,8 +172,10 @@ interface LiveThread {
   pendingWrites: number;
   /** Release deferred until the final queued write on `writeQueue` commits. */
   pendingRelease?: 'finish' | 'wait';
-  /** Incremented on every committed rewind cut so pre-rewind event snapshots never append after the cut. */
+  /** Incremented on every committed rewind cut so pre-rewind event snapshots filter out discarded events. */
   rewindEpoch: number;
+  /** Event sequence numbers discarded by `rewind()` so queued pre-rewind snapshots never replay them after the cut. */
+  discardedSeqs?: Set<number>;
   /** Set while a write is in flight so eviction waits for it to land. */
   writing: boolean;
   /** Just created empty on this host; avoids redundant DB reads before its first turn. */
@@ -1504,9 +1506,55 @@ export class ThreadRegistry {
 
         t.turnQuestions.clear();
         t.minNextSeq = Math.max(t.minNextSeq ?? -1, prevMaxSeq);
-        t.events = cut.events;
+
+        // Distinguish events belonging to retained earlier-turn scripts from events belonging to discarded turns so
+        // pre-rewind snapshots keep retained approvals/acks durable while discarding cut-turn events.
+        const keptCallIds = new Set(
+          cut.events
+            .filter(
+              (e): e is Extract<CoreEvent, {type: 'tool.started'}> =>
+                e.type === 'tool.started' && typeof e.callId === 'string',
+            )
+            .map(e => e.callId),
+        );
+
+        const keptRequestIds = new Set(
+          cut.events
+            .filter(
+              (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+                e.type === 'approval.request',
+            )
+            .map(e => e.requestId),
+        );
+
+        const droppedEvents = t.events.slice(cut.events.length);
+
+        for (const ev of droppedEvents) {
+          if (
+            ev.type === 'approval.request' &&
+            typeof ev.callId === 'string' &&
+            keptCallIds.has(ev.callId)
+          ) {
+            keptRequestIds.add(ev.requestId);
+          }
+        }
+
+        const discardedSeqs = (t.discardedSeqs ??= new Set());
+        const retainedLateEvents: CoreEvent[] = [];
+
+        for (const ev of droppedEvents) {
+          const isRetained =
+            (ev.type === 'approval.request' ||
+              ev.type === 'approval.resolved') &&
+            keptRequestIds.has(ev.requestId);
+
+          if (isRetained) retainedLateEvents.push(ev);
+          else discardedSeqs.add(ev.seq);
+        }
+
+        t.events = [...cut.events, ...retainedLateEvents];
         t.history = cut.history;
-        t.saved = cut.events.length;
+        t.saved = t.events.length;
         t.rewindEpoch++;
         this.lastStatus.delete(threadId);
         this.deps.store.updateThread(threadId, {
@@ -2836,16 +2884,42 @@ export class ThreadRegistry {
 
     this.enqueue(threadId, t, async () => {
       if (t.unsaved !== undefined) return;
-      if (t.rewindEpoch !== epoch) return;
+
+      let toSave = entries;
+
+      if (t.rewindEpoch !== epoch && t.discardedSeqs?.size) {
+        toSave = [];
+
+        for (const e of entries) {
+          const kept = e.events?.filter(ev => !t.discardedSeqs!.has(ev.seq));
+          const hadEvents = (e.events?.length ?? 0) > 0;
+          const nextEntry: LogEntry = kept?.length
+            ? {...e, events: kept}
+            : hadEvents
+              ? {...e, events: undefined}
+              : e;
+
+          if (
+            (nextEntry.events?.length ?? 0) > 0 ||
+            nextEntry.messageId !== undefined ||
+            nextEntry.checkpoint !== undefined ||
+            nextEntry.toSeq !== undefined
+          ) {
+            toSave.push(nextEntry);
+          }
+        }
+
+        if (toSave.length === 0 && !release) return;
+      }
 
       try {
         if (!this.runs.owner(threadId)) {
-          if (!hasPayload) return;
+          if (!hasPayload || toSave.length === 0) return;
 
           const finishIdle =
             !t.session?.running && !openTurn(t) && kind === 'answer';
 
-          for (const e of entries) {
+          for (const e of toSave) {
             if (finishIdle) await this.changeOpen(threadId, t, e, 'finish');
             else await this.changeIdle(threadId, t, e);
           }
@@ -2866,7 +2940,7 @@ export class ThreadRegistry {
 
         const effectiveRelease = this.deferOrRelease(t, wantRelease);
 
-        const step = {entries: [...t.deferred, ...entries]};
+        const step = {entries: [...t.deferred, ...toSave]};
         const seq = await this.runs.append(threadId, {
           ...step,
           ...(effectiveRelease && {release: effectiveRelease}),

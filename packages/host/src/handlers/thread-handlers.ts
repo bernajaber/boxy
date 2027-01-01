@@ -464,11 +464,13 @@ export function threadHandlers(
 
       let hasAttachments = false;
       await ctx.holdForEdit(id, async start => {
+        // Snapshot pre-edit queued messages and clear them only after rewind succeeds so a refused edit
+        // preserves existing queued messages while keeping any messages queued during the edit.
+        const preEditQueuedIds = ctx.queue.list(id).map(m => m.id);
+        const {attachments} = await ctx.threads.rewind(id, turns);
         btwRuns.get(id)?.abort();
         btwRuns.delete(id);
-        ctx.queue.clear(id);
-
-        const {attachments} = await ctx.threads.rewind(id, turns);
+        for (const msgId of preEditQueuedIds) ctx.queue.remove(id, msgId);
         hasAttachments = attachments.length > 0;
 
         const patch: Partial<

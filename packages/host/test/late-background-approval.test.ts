@@ -4554,9 +4554,14 @@ test('discarded script events snapshotted while an earlier write blocks queued r
   };
 
   let rewindPromise: Promise<unknown>;
+  let turn2Promise: Promise<unknown>;
 
   try {
-    await s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
+    turn2Promise = s.ctx.startTurn(thread.id, {
+      text: 'turn 2',
+      attachments: [],
+    });
+
     await waitFor(
       () => events.filter(e => e.type === 'turn.finished').length === 2,
       'turn 2 finished',
@@ -4587,6 +4592,7 @@ test('discarded script events snapshotted while an earlier write blocks queued r
   }
 
   await rewindPromise;
+  await turn2Promise;
   await s.ctx.threads.flush(thread.id);
 
   const liveAfter = await s.ctx.threads.events(thread.id);
@@ -4605,5 +4611,305 @@ test('discarded script events snapshotted while an earlier write blocks queued r
     ),
     false,
     'discarded approval events must not reappear in folded storage after reload',
+  );
+});
+
+test('a retained script approved through the inbox while a queued rewind waits commits before executing, empties the inbox, and releases', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'ask'});
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Retained script inbox ack across rewind',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.client.on('event', e => {
+    if (e.sessionId === thread.id) events.push(e);
+  });
+
+  t.after(unsub);
+
+  // Turn 1 launches retained script S0.
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Retained script across rewind',
+      background: true,
+      code:
+        'let ready = false;\n' +
+        'for (let i = 0; i < 300; i++) {\n' +
+        '  try { await fs.read(".go-ret"); ready = true; break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        'if (!ready) throw new Error("marker .go-ret never appeared");\n' +
+        'await sh("echo retained-ok > retained-ok.txt");\n' +
+        'return "retained-done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 1,
+    'turn 1 finished',
+  );
+
+  await waitFor(() => !s.ctx.threads.running(thread.id), 'turn 1 idle');
+  await s.ctx.threads.flush(thread.id);
+
+  // Hold Turn 2's `end` append AND hold S0's `approval.resolved` append so we can prove no execution before commit.
+  let releaseEnd!: () => void;
+  const endGate = new Promise<void>(resolve => {
+    releaseEnd = resolve;
+  });
+
+  let releaseRes!: () => void;
+  const resGate = new Promise<void>(resolve => {
+    releaseRes = resolve;
+  });
+
+  let endHeld = false;
+  let resHeld = false;
+  t.after(() => {
+    releaseEnd();
+    releaseRes();
+  });
+
+  const origAppend = s.ctx.store.runs.append.bind(s.ctx.store.runs);
+
+  s.ctx.store.runs.append = async (id, owner, nextSeq, step) => {
+    if (id === thread.id) {
+      if (!endHeld && step.entries.some(e => e.kind === 'end')) {
+        endHeld = true;
+        await endGate;
+      }
+
+      if (
+        !resHeld &&
+        step.entries.some(e =>
+          e.events?.some(ev => ev.type === 'approval.resolved'),
+        )
+      ) {
+        resHeld = true;
+        await resGate;
+      }
+    }
+
+    return origAppend(id, owner, nextSeq, step);
+  };
+
+  s.model.call = undefined;
+  let rewindPromise: Promise<unknown>;
+  let turn2Promise: Promise<unknown>;
+  let sendPromise: Promise<unknown> | undefined;
+
+  try {
+    turn2Promise = s.ctx.startTurn(thread.id, {
+      text: 'turn 2',
+      attachments: [],
+    });
+
+    await waitFor(
+      () => events.filter(e => e.type === 'turn.finished').length === 2,
+      'turn 2 finished',
+    );
+
+    await waitFor(() => !s.ctx.threads.running(thread.id), 'turn 2 idle');
+    await waitFor(() => endHeld, 'turn 2 end append held');
+
+    // Queue rewind(1) behind Turn 2's held end append while status is idle.
+    rewindPromise = s.ctx.threads.rewind(thread.id, 1);
+    await new Promise(r => setTimeout(r, 20));
+
+    // While end append is still held, retained S0 asks and receives a real Allow reply through the inbox.
+    writeFileSync(join(s.folder, '.go-ret'), '1');
+    await waitFor(
+      () => events.some(e => e.type === 'approval.request'),
+      'retained S0 emitted approval.request',
+    );
+
+    const req = events.find(
+      (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+        e.type === 'approval.request',
+    );
+
+    assert.ok(req);
+    sendPromise = s.client.invoke('sendToThread', thread.id, {
+      type: 'approval.respond',
+      requestId: req.requestId,
+      decision: 'approve',
+    });
+
+    await waitFor(
+      () => events.some(e => e.type === 'approval.resolved'),
+      'retained S0 approval.resolved queued',
+    );
+  } finally {
+    releaseEnd();
+  }
+
+  await rewindPromise;
+
+  // S0's approval.resolved append MUST still reach storage (not be dropped by rewind), and S0 must NOT execute
+  // before that approval commit finishes.
+  await waitFor(
+    () => resHeld,
+    'retained S0 approval.resolved append reached storage after rewind',
+    2_000,
+  );
+
+  await new Promise(r => setTimeout(r, 60));
+  assert.equal(
+    existsSync(join(s.folder, 'retained-ok.txt')),
+    false,
+    'retained script must not execute before its approval.resolved commits',
+  );
+
+  releaseRes();
+  await sendPromise;
+  await turn2Promise;
+
+  await waitForFileContent(
+    join(s.folder, 'retained-ok.txt'),
+    'retained-ok',
+    'retained script executed after durable approval commit',
+  );
+
+  await waitFor(
+    () => s.ctx.threads.runs.owner(thread.id) === undefined,
+    'lease released with empty inbox after retained script finishes',
+    3_000,
+  );
+
+  const folded = await s.ctx.store.loadThread(thread.id);
+  assert.equal(
+    folded.events.some(
+      e => e.type === 'approval.resolved' && e.approved === true,
+    ),
+    true,
+    'folded storage must retain S0 approval.resolved',
+  );
+
+  const runAfter = await s.ctx.store.runs.run(thread.id);
+  assert.equal(runAfter?.state, 'idle');
+});
+
+test('rewindThread refused by a late background card preserves pre-existing queued messages', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'ask'});
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'RewindThread refusal keeps queue',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.client.on('event', e => {
+    if (e.sessionId === thread.id) events.push(e);
+  });
+
+  t.after(unsub);
+
+  // Turn 1 launches retained script S0.
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Retained script for rewindThread refusal',
+      background: true,
+      code:
+        'let ready = false;\n' +
+        'for (let i = 0; i < 300; i++) {\n' +
+        '  try { await fs.read(".go-q"); ready = true; break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        'if (!ready) throw new Error("marker .go-q never appeared");\n' +
+        'try { await sh("echo q > q.txt"); } catch {}\n' +
+        'return "done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 1,
+    'turn 1 finished',
+  );
+
+  s.model.call = undefined;
+  await s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 2,
+    'turn 2 finished',
+  );
+
+  await waitFor(() => !s.ctx.threads.running(thread.id), 'idle');
+  await s.ctx.threads.flush(thread.id);
+
+  // Add a pre-existing queued message before attempting rewindThread.
+  s.ctx.queue.add(
+    thread.id,
+    {text: 'queued before edit', attachments: []},
+    {hold: true},
+  );
+
+  assert.deepEqual(
+    s.ctx.queue.list(thread.id).map(m => m.text),
+    ['queued before edit'],
+  );
+
+  // Force cold history read during rewindThread so S0 publishes its late card during edit preparation.
+  const liveEntry = (
+    s.ctx.threads as unknown as {
+      live: Map<string, {history: unknown; session: unknown}>;
+    }
+  ).live.get(thread.id);
+
+  assert.ok(liveEntry);
+  liveEntry.history = null;
+  liveEntry.session = null;
+
+  const origPeekHistory = s.ctx.store.peekHistory.bind(s.ctx.store);
+
+  s.ctx.store.peekHistory = async id => {
+    const history = await origPeekHistory(id);
+
+    if (id === thread.id) {
+      writeFileSync(join(s.folder, '.go-q'), '1');
+      await waitFor(
+        () => events.some(e => e.type === 'approval.request'),
+        'S0 published late card during rewindThread preparation',
+      );
+    }
+
+    return history;
+  };
+
+  t.after(() => {
+    s.ctx.store.peekHistory = origPeekHistory;
+  });
+
+  await assert.rejects(
+    () => s.client.invoke('rewindThread', thread.id, 1, 'edited turn 2'),
+    /Wait for the agent to finish before editing/,
+  );
+
+  // Pre-existing queued message MUST NOT have been deleted by the refused edit!
+  assert.deepEqual(
+    s.ctx.queue.list(thread.id).map(m => m.text),
+    ['queued before edit'],
+    'refused rewindThread must preserve pre-existing queued messages',
+  );
+
+  s.ctx.threads.stopJobs(thread.id);
+  await waitFor(
+    () => s.ctx.threads.runs.owner(thread.id) === undefined,
+    'lease released',
   );
 });
