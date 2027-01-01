@@ -329,10 +329,26 @@ export const localGit: GitHost = {
  * the only places Boxy starts git, so how it's run (environment, buffers, error wording) is decided here.
  */
 
+/**
+ * Environment for Windows `wsl.exe` git launchers: scrubs secrets and sets `GIT_OPTIONAL_LOCKS=0` when
+ * appropriate, while leaving `LC_ALL`/`LC_CTYPE`/`LC_MESSAGES`/`LANGUAGE` untouched so `WSLENV` forwarding
+ * reaches the in-distro `wslLocaleGitArgs` wrapper intact.
+ */
+export function wslHostEnv(
+  args: readonly string[],
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const base = commandEnv(baseEnv);
+
+  return args.includes('core.untrackedCache=true')
+    ? osPlatform.mergeEnv(base)
+    : osPlatform.mergeEnv(base, {GIT_OPTIONAL_LOCKS: '0'});
+}
+
 function wslGitExec(
   cwd: string,
   args: readonly string[],
-): {cmd: string; argv: string[]; cwd?: string} {
+): {cmd: string; argv: string[]; cwd?: string; wsl: boolean} {
   const wsl = process.platform === 'win32' ? parseWslUncPath(cwd) : null;
 
   if (wsl) {
@@ -352,10 +368,11 @@ function wslGitExec(
         '--exec',
         ...wslLocaleGitArgs(['-C', wsl.linuxPath, ...mapped]),
       ],
+      wsl: true,
     };
   }
 
-  return {cmd: 'git', argv: gitArgs(args), cwd};
+  return {cmd: 'git', argv: gitArgs(args), cwd, wsl: false};
 }
 
 /** git's stdout as bytes, for binary output such as bundles and binary diffs. Fails with git's stderr. */
@@ -375,7 +392,7 @@ export function localGitBuffer(
             ...(spec.cwd ? {cwd: spec.cwd} : {}),
             encoding: 'buffer',
             maxBuffer: 512 * 1024 * 1024,
-            env: gitEnv(args),
+            env: spec.wsl ? wslHostEnv(args) : gitEnv(args),
             windowsHide: true,
           },
           (err, stdout, stderr) =>
@@ -400,7 +417,7 @@ export function localGitWithInput(
       new Promise((resolve, reject) => {
         const child = spawn(spec.cmd, spec.argv, {
           ...(spec.cwd ? {cwd: spec.cwd} : {}),
-          env: gitEnv(args),
+          env: spec.wsl ? wslHostEnv(args) : gitEnv(args),
           windowsHide: true,
         });
 
@@ -447,7 +464,11 @@ export function localGitProbe(
         execFile(
           cmd,
           argv,
-          {timeout: timeoutMs, env: gitEnv(args), windowsHide: true},
+          {
+            timeout: timeoutMs,
+            env: wsl ? wslHostEnv(args) : gitEnv(args),
+            windowsHide: true,
+          },
           (error, stdout) => {
             if (!error) return done({code: 0, stdout});
             const code = typeof error.code === 'number' ? error.code : null;

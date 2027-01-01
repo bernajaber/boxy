@@ -15,7 +15,9 @@ import {CappedBuffer} from './capped-buffer.ts';
 import {commandEnv} from './env.ts';
 import {killTree} from './kill-tree.ts';
 import {
-  loadLocalizedDenialCatalog,
+  CATALOG_LOAD_TIMEOUT_MS,
+  extractInlineLocaleDiscovery,
+  loadLocalizedDenialCatalogBounded,
   type LocalizedDenialCatalog,
   matchesProtectedGitConfigLock,
 } from './localized-errno.ts';
@@ -556,7 +558,10 @@ export class LocalSandbox implements Sandbox {
           return;
         }
 
-        void loadLocalizedDenialCatalog()
+        void loadLocalizedDenialCatalogBounded(
+          CATALOG_LOAD_TIMEOUT_MS,
+          extractInlineLocaleDiscovery(command),
+        )
           .then(catalog =>
             finish(
               isSandboxDenied(code, signal, text, catalog) ||
@@ -612,7 +617,7 @@ export class LocalSandbox implements Sandbox {
 
 /** How a write or nested-sandbox restriction refused by Seatbelt shows up in a command's output (git's own words too). */
 const DENIED =
-  /operation not permitted|\bEPERM\b|read-only file system|\bEROFS\b|sandbox-exec|sandbox_init|could not lock config file (?:['"`]?[^'"`\r\n]*[/\\])?\.git[/\\](?:config(?:\.worktree)?|worktrees[/\\][^/\\]+[/\\]config\.worktree)(?:['"`]?)(?:$|:|\s)|cannot apply sandbox|deny\(\d+\)|Bootstrap look up|kCGErrorFailure|mach_port|Seatbelt/i;
+  /operation not permitted|\bEPERM\b|read-only file system|\bEROFS\b|sandbox-exec|sandbox_init|could not lock config file (?:['"`]?[^'"`\r\n]*[/\\])?\.git[/\\](?:config(?:\.worktree)?|worktrees[/\\][^/\\]+[/\\]config\.worktree)(?:['"`]?)\s*(?:$|\r?\n)|cannot apply sandbox|deny\(\d+\)|Bootstrap look up|kCGErrorFailure|mach_port|Seatbelt/im;
 
 const LINUX_DENIED =
   /Permission denied|EACCES|Network is unreachable|Device or resource busy|EBUSY/i;

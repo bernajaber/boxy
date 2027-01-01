@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -17,7 +18,10 @@ import {
   isSandboxDenied,
 } from '../src/local-sandbox.ts';
 import {
+  EMPTY_LOCALIZED_CATALOG,
   loadLocalizedDenialCatalog,
+  loadLocalizedDenialCatalogBounded,
+  MAX_MO_BYTES,
   parseMoCatalog,
 } from '../src/localized-errno.ts';
 
@@ -136,9 +140,13 @@ function makeMoBuffer(
   return buf;
 }
 
-test('isSandboxDenied distinguishes localized git config lock failures from malformed or alternate config errors', async () => {
+test('isSandboxDenied distinguishes localized git config lock failures from malformed, alternate, or contended config errors', async () => {
   const localeRoot = realpathSync(
     mkdtempSync(path.join(tmpdir(), 'loop-gitmo-')),
+  );
+
+  const externalRoot = realpathSync(
+    mkdtempSync(path.join(tmpdir(), 'loop-extmo-')),
   );
 
   try {
@@ -172,15 +180,37 @@ test('isSandboxDenied distinguishes localized git config lock failures from malf
       writeFileSync(path.join(moDir, 'git.mo'), makeMoBuffer(entries));
     }
 
-    // Symlinked catalogs must be ignored by bounded regular-file reads.
-    const symDir = path.join(localeRoot, 'de', 'LC_MESSAGES');
-    mkdirSync(symDir, {recursive: true});
-    symlinkSync(
-      path.join(localeRoot, 'pt_BR', 'LC_MESSAGES', 'git.mo'),
-      path.join(symDir, 'git.mo'),
+    // Symlinked catalog pointing to a UNIQUE translation outside localeRoot must be ignored (O_NOFOLLOW).
+    const externalMo = path.join(externalRoot, 'unique-symlink.mo');
+    writeFileSync(
+      externalMo,
+      makeMoBuffer([
+        [
+          'could not lock config file %s',
+          'UNIQUE_SYMLINK_ONLY_LOCK_SENTINEL %s',
+        ],
+      ]),
     );
 
-    const catalog = await loadLocalizedDenialCatalog([localeRoot]);
+    const symDir = path.join(localeRoot, 'de', 'LC_MESSAGES');
+    mkdirSync(symDir, {recursive: true});
+    symlinkSync(externalMo, path.join(symDir, 'git.mo'));
+
+    // Oversized catalog (> MAX_MO_BYTES) must be ignored by bounded regular-file reads.
+    const bigDir = path.join(localeRoot, 'es', 'LC_MESSAGES');
+    mkdirSync(bigDir, {recursive: true});
+    const bigBuf = Buffer.concat([
+      makeMoBuffer([
+        ['could not lock config file %s', 'OVERSIZED_CATALOG_SENTINEL %s'],
+      ]),
+      Buffer.alloc(MAX_MO_BYTES + 16),
+    ]);
+
+    writeFileSync(path.join(bigDir, 'git.mo'), bigBuf);
+
+    const catalog = await loadLocalizedDenialCatalog({
+      localeDirs: [localeRoot],
+    });
 
     assert.equal(
       isSandboxDenied(
@@ -210,6 +240,48 @@ test('isSandboxDenied distinguishes localized git config lock failures from malf
         catalog,
       ),
       true,
+    );
+
+    // Symlink-only and oversized catalogs must NOT be loaded.
+    assert.equal(
+      isSandboxDenied(
+        128,
+        null,
+        'error: UNIQUE_SYMLINK_ONLY_LOCK_SENTINEL .git/config\n',
+        catalog,
+      ),
+      false,
+    );
+
+    assert.equal(
+      isSandboxDenied(
+        128,
+        null,
+        'error: OVERSIZED_CATALOG_SENTINEL .git/config\n',
+        catalog,
+      ),
+      false,
+    );
+
+    // Lock contention with an explicit non-denial reason (English and localized) must NOT trigger sandboxDenied.
+    assert.equal(
+      isSandboxDenied(
+        128,
+        null,
+        'error: could not lock config file .git/config: File exists\n',
+        catalog,
+      ),
+      false,
+    );
+
+    assert.equal(
+      isSandboxDenied(
+        128,
+        null,
+        'erro: não foi possível bloquear o arquivo de configuração .git/config: Arquivo existe\n',
+        catalog,
+      ),
+      false,
     );
 
     // Ordinary malformed config errors and generic write/lock errors on alternate config files must NOT trigger sandboxDenied.
@@ -274,6 +346,88 @@ test('isSandboxDenied distinguishes localized git config lock failures from malf
     );
   } finally {
     rmSync(localeRoot, {recursive: true, force: true});
+    rmSync(externalRoot, {recursive: true, force: true});
+  }
+});
+
+test('production catalog discovery finds non-default git prefix and GIT_TEXTDOMAINDIR and honors timeout fallback', async () => {
+  const customPrefix = realpathSync(
+    mkdtempSync(path.join(tmpdir(), 'loop-custom-git-')),
+  );
+
+  const customDomain = realpathSync(
+    mkdtempSync(path.join(tmpdir(), 'loop-textdomain-')),
+  );
+
+  try {
+    // 1. Custom PATH git prefix discovery (<prefix>/bin/git -> <prefix>/share/locale).
+    const binDir = path.join(customPrefix, 'bin');
+    const shareLocale = path.join(
+      customPrefix,
+      'share',
+      'locale',
+      'pt_BR',
+      'LC_MESSAGES',
+    );
+
+    mkdirSync(binDir, {recursive: true});
+    mkdirSync(shareLocale, {recursive: true});
+    const fakeGit = path.join(binDir, 'git');
+    writeFileSync(fakeGit, '#!/bin/sh\nexit 0\n');
+    chmodSync(fakeGit, 0o755);
+    writeFileSync(
+      path.join(shareLocale, 'git.mo'),
+      makeMoBuffer([
+        ['could not lock config file %s', 'CUSTOM_PREFIX_GIT_LOCK %s'],
+      ]),
+    );
+
+    // 2. Custom GIT_TEXTDOMAINDIR discovery.
+    const tdLocale = path.join(customDomain, 'pt_BR', 'LC_MESSAGES');
+    mkdirSync(tdLocale, {recursive: true});
+    writeFileSync(
+      path.join(tdLocale, 'git.mo'),
+      makeMoBuffer([
+        ['could not lock config file %s', 'CUSTOM_TEXTDOMAIN_GIT_LOCK %s'],
+      ]),
+    );
+
+    const discovered = await loadLocalizedDenialCatalog({
+      pathEnv: binDir,
+      textdomainDir: customDomain,
+    });
+
+    assert.equal(
+      isSandboxDenied(
+        128,
+        null,
+        'erro: CUSTOM_PREFIX_GIT_LOCK .git/config\n',
+        discovered,
+      ),
+      true,
+    );
+
+    assert.equal(
+      isSandboxDenied(
+        128,
+        null,
+        'erro: CUSTOM_TEXTDOMAIN_GIT_LOCK .git/config\n',
+        discovered,
+      ),
+      true,
+    );
+
+    // 3. Bounded timeout fallback returns EMPTY_LOCALIZED_CATALOG without throwing or stalling.
+    const slow = await loadLocalizedDenialCatalogBounded(
+      15,
+      {},
+      () => new Promise(() => {}),
+    );
+
+    assert.deepEqual(slow, EMPTY_LOCALIZED_CATALOG);
+  } finally {
+    rmSync(customPrefix, {recursive: true, force: true});
+    rmSync(customDomain, {recursive: true, force: true});
   }
 });
 
@@ -312,7 +466,9 @@ test('localized libc .mo catalog lookup detects non-English strerror messages in
     mkdirSync(moDir, {recursive: true});
     writeFileSync(path.join(moDir, 'libc.mo'), makeMoBuffer(entries));
 
-    const catalog = await loadLocalizedDenialCatalog([localeRoot]);
+    const catalog = await loadLocalizedDenialCatalog({
+      localeDirs: [localeRoot],
+    });
 
     // Detection must work regardless of the parent app's own locale (e.g. English parent, pt_BR child command).
     assert.equal(

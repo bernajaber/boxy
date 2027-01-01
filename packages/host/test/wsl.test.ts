@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {test} from 'node:test';
 
-import {localGit} from '../src/git/git-host.ts';
+import {localGit, wslHostEnv} from '../src/git/git-host.ts';
 import {locateFile} from '../src/locate-file.ts';
 import {wslGitHost, type WslRunner} from '../src/wsl/wsl-git-host.ts';
 import {
@@ -339,3 +339,19 @@ test(
     assert.match(out, /^CHARMAP=UTF-8$/m);
   },
 );
+
+test('wslHostEnv scrubs secrets and preserves LC_ALL for WSLENV forwarding into WSL', () => {
+  const env = wslHostEnv(['status'], {
+    PATH: '/usr/bin',
+    LC_ALL: 'pt_BR.UTF-8',
+    WSLENV: 'LC_ALL/u',
+    OPENAI_API_KEY: 'sk-secret',
+    N8N_WERK_LOCAL_PG_URL: 'postgres://secret',
+  });
+
+  assert.equal(env.LC_ALL, 'pt_BR.UTF-8');
+  assert.equal(env.WSLENV, 'LC_ALL/u');
+  assert.equal(env.GIT_OPTIONAL_LOCKS, '0');
+  assert.equal(env.OPENAI_API_KEY, undefined);
+  assert.equal(env.N8N_WERK_LOCAL_PG_URL, undefined);
+});

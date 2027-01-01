@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {
   chmodSync,
+  existsSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -13,6 +14,7 @@ import {test} from 'node:test';
 
 import {localGit} from '../src/git/git-host.ts';
 import {Git} from '../src/git/git.ts';
+import {realHost} from './real-host.ts';
 
 /**
  * A repo's own git config can run a program (here `diff.external`). It must not inherit Boxy's secrets: model API keys
@@ -133,27 +135,6 @@ test(
       delete process.env.LC_CTYPE;
       delete process.env.LC_MESSAGES;
 
-      // When host git includes pt_BR translations, verify unwrapped git emits the Portuguese missing-ref
-      // diagnostic while localGit.gitRaw emits English matching Git.revListCount's parser.
-      let rawStderr = '';
-
-      try {
-        execFileSync(
-          'git',
-          ['-C', dir, 'rev-list', '--count', 'nonexistent..HEAD'],
-          {
-            encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'pipe'],
-          },
-        );
-      } catch (err) {
-        rawStderr = String((err as {stderr?: string}).stderr ?? '');
-      }
-
-      if (/argumento ambíguo|revisão desconhecida/i.test(rawStderr)) {
-        assert.match(rawStderr, /argumento ambíguo|revisão desconhecida/i);
-      }
-
       await assert.rejects(
         localGit.gitRaw(dir, ['rev-list', '--count', 'nonexistent..HEAD']),
         /unknown revision|bad revision|ambiguous argument/i,
@@ -198,6 +179,201 @@ test(
       if (prevLcMessages === undefined) delete process.env.LC_MESSAGES;
       else process.env.LC_MESSAGES = prevLcMessages;
       rmSync(dir, {recursive: true, force: true});
+    }
+  },
+);
+
+test(
+  'host git forces English on a genuinely translating pt_BR git installation',
+  {
+    skip: process.platform === 'win32' && 'POSIX locale semantics test',
+  },
+  async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'loop-git-ptbr-'));
+    const utf8Locale = availableUtf8Locale();
+    const prevLanguage = process.env.LANGUAGE;
+    const prevLcAll = process.env.LC_ALL;
+
+    try {
+      const git = (...args: string[]) =>
+        execFileSync('git', ['-C', dir, ...args], {stdio: 'ignore'});
+
+      git('init', '-q', '-b', 'main');
+      git('config', 'user.email', 't@example.com');
+      git('config', 'user.name', 't');
+      writeFileSync(join(dir, 'a.txt'), 'one\n');
+      git('add', '.');
+      git('commit', '-qm', 'init');
+
+      process.env.LANGUAGE = 'pt_BR';
+      process.env.LC_ALL = utf8Locale;
+
+      let rawStderr = '';
+
+      try {
+        execFileSync(
+          'git',
+          ['-C', dir, 'rev-list', '--count', 'nonexistent..HEAD'],
+          {
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+          },
+        );
+      } catch (err) {
+        rawStderr = String((err as {stderr?: string}).stderr ?? '');
+      }
+
+      if (!/argumento ambíguo|revisão desconhecida/i.test(rawStderr)) {
+        if (process.env.BOXY_REQUIRE_PT_BR === '1') {
+          assert.fail(
+            `BOXY_REQUIRE_PT_BR=1 but unwrapped git did not emit Portuguese diagnostic: ${rawStderr}`,
+          );
+        }
+
+        t.skip('host git does not include pt_BR translations');
+
+        return;
+      }
+
+      assert.match(rawStderr, /argumento ambíguo|revisão desconhecida/i);
+
+      await assert.rejects(
+        localGit.gitRaw(dir, ['rev-list', '--count', 'nonexistent..HEAD']),
+        /unknown revision|bad revision|ambiguous argument/i,
+      );
+    } finally {
+      if (prevLanguage === undefined) delete process.env.LANGUAGE;
+      else process.env.LANGUAGE = prevLanguage;
+      if (prevLcAll === undefined) delete process.env.LC_ALL;
+      else process.env.LC_ALL = prevLcAll;
+      rmSync(dir, {recursive: true, force: true});
+    }
+  },
+);
+
+test(
+  'fake-model host session attaches DENIED_HINT on localized blocked git branch -m and omits it on ordinary failures',
+  {
+    skip:
+      !(process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec')) &&
+      'requires macOS Seatbelt sandbox',
+  },
+  async t => {
+    const s = await realHost(t, {isolation: 'seatbelt'});
+    const utf8Locale = availableUtf8Locale();
+
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-C', s.folder, ...args], {stdio: 'ignore'});
+
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.email', 't@example.com');
+    git('config', 'user.name', 't');
+    writeFileSync(join(s.folder, 'a.txt'), 'one\n');
+    git('add', '.');
+    git('commit', '-qm', 'init');
+    git('branch', 'one');
+
+    const prevLanguage = process.env.LANGUAGE;
+    const prevLcAll = process.env.LC_ALL;
+    process.env.LANGUAGE = 'pt_BR';
+    process.env.LC_ALL = utf8Locale;
+
+    try {
+      let rawStderr = '';
+
+      try {
+        execFileSync(
+          'git',
+          ['-C', s.folder, 'rev-list', '--count', 'nonexistent..HEAD'],
+          {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']},
+        );
+      } catch (err) {
+        rawStderr = String((err as {stderr?: string}).stderr ?? '');
+      }
+
+      if (!/argumento ambíguo|revisão desconhecida/i.test(rawStderr)) {
+        if (process.env.BOXY_REQUIRE_PT_BR === '1') {
+          assert.fail(
+            `BOXY_REQUIRE_PT_BR=1 but host git did not emit Portuguese diagnostic: ${rawStderr}`,
+          );
+        }
+
+        t.skip('host git does not include pt_BR translations');
+
+        return;
+      }
+
+      const threadId = s.ctx.store.createThread(
+        s.project.id,
+        'Locale hint',
+        s.modelId,
+      ).id;
+
+      s.ctx.store.updateThread(threadId, {policy: 'auto'});
+
+      const toolOutputs: string[] = [];
+      s.ctx.events.subscribe((name, payload) => {
+        if (name !== 'event') return;
+        const ev = payload as {
+          type?: string;
+          sessionId?: string;
+          output?: string;
+        };
+
+        if (
+          ev.sessionId === threadId &&
+          ev.type === 'tool.finished' &&
+          typeof ev.output === 'string'
+        ) {
+          toolOutputs.push(ev.output);
+        }
+      });
+
+      const runOne = async (command: string, label: string) => {
+        const before = toolOutputs.length;
+        s.model.call = {
+          toolName: 'run_script',
+          input: {
+            title: label,
+            code: `return await sh(${JSON.stringify(command)});`,
+          },
+        };
+
+        await s.ctx.startTurn(threadId, {text: label, attachments: []});
+        await s.until(() => toolOutputs.length > before && s.quiet(threadId));
+
+        return toolOutputs[before]!;
+      };
+
+      const deniedOutput = await runOne(
+        'git branch -m one two',
+        'rename branch',
+      );
+
+      assert.match(
+        deniedOutput,
+        /não foi possível bloquear o arquivo de configuração\s+\.git\/config/i,
+      );
+
+      assert.match(deniedOutput, /The sandbox may have blocked this:/);
+
+      const unknownRefOutput = await runOne('git log none', 'bad revision');
+      assert.doesNotMatch(
+        unknownRefOutput,
+        /The sandbox may have blocked this:/,
+      );
+
+      writeFileSync(join(s.folder, '.git', 'config'), '[core\n');
+      const malformedOutput = await runOne('git status', 'malformed config');
+      assert.doesNotMatch(
+        malformedOutput,
+        /The sandbox may have blocked this:/,
+      );
+    } finally {
+      if (prevLanguage === undefined) delete process.env.LANGUAGE;
+      else process.env.LANGUAGE = prevLanguage;
+      if (prevLcAll === undefined) delete process.env.LC_ALL;
+      else process.env.LC_ALL = prevLcAll;
     }
   },
 );

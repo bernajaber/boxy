@@ -354,6 +354,12 @@ test(
     assert.ok(!malformed.sandboxDenied, malformed.output);
 
     if (!gitTranslatesPtBr(utf8Locale, root)) {
+      if (process.env.BOXY_REQUIRE_PT_BR === '1') {
+        assert.fail(
+          'BOXY_REQUIRE_PT_BR=1 but host git does not emit pt_BR translations',
+        );
+      }
+
       t.skip('host git does not include pt_BR translations');
 
       return;
@@ -373,11 +379,18 @@ test(
     try {
       const configDenied = await run(root, 'git config a.b c');
       assert.equal(configDenied.sandboxDenied, true, configDenied.output);
+      assert.match(
+        configDenied.output,
+        /não é gravável|não foi possível bloquear/i,
+      );
 
       const renameDenied = await run(root, 'git branch -m one two');
       assert.equal(renameDenied.sandboxDenied, true, renameDenied.output);
       assert.doesNotMatch(renameDenied.output, /could not lock config file/i);
-      assert.match(renameDenied.output, /bloquear|configura/i);
+      assert.match(
+        renameDenied.output,
+        /não foi possível bloquear o arquivo de configuração\s+\.git\/config/i,
+      );
 
       assert.ok(!(await run(root, 'git log none')).sandboxDenied);
 
@@ -404,7 +417,10 @@ test(
         /could not lock config file/i,
       );
 
-      assert.match(childLocaleDenied.output, /bloquear|configura/i);
+      assert.match(
+        childLocaleDenied.output,
+        /não foi possível bloquear o arquivo de configuração\s+\.git\/config/i,
+      );
     } finally {
       if (prevLanguage === undefined) delete process.env.LANGUAGE;
       else process.env.LANGUAGE = prevLanguage;
@@ -422,6 +438,7 @@ test(
   async () => {
     const root = repository();
     const utf8Locale = availableUtf8Locale();
+    const requirePtBr = process.env.BOXY_REQUIRE_PT_BR === '1';
 
     const prevLanguage = process.env.LANGUAGE;
     const prevLcAll = process.env.LC_ALL;
@@ -435,8 +452,22 @@ test(
       const configDenied = await run(root, 'git config a.b c');
       assert.equal(configDenied.sandboxDenied, true, configDenied.output);
 
+      if (requirePtBr) {
+        assert.match(
+          configDenied.output,
+          /não é gravável|não foi possível bloquear/i,
+        );
+      }
+
       const fsDenied = await run(root, 'touch /etc/hosts');
       assert.equal(fsDenied.sandboxDenied, true, fsDenied.output);
+
+      if (requirePtBr) {
+        assert.match(
+          fsDenied.output,
+          /sistema de arquivos somente para leitura|permissão negada|operação não permitida/i,
+        );
+      }
 
       assert.ok(!(await run(root, 'git log none')).sandboxDenied);
 
