@@ -181,6 +181,10 @@ jobs:
       - uses: ./.github/actions/appimage
         with:
           upload: 'false'
+      - name: Verify pre-profile AppRun error link and README AppArmor profile relaunch
+        run: |
+          images=(apps/desktop/dist/*.AppImage)
+          timeout 180s node scripts/verify-apparmor-appimage.mjs "${images[0]}"
 
   linux-sandbox:
     runs-on: ubuntu-24.04
