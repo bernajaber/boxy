@@ -168,6 +168,10 @@ interface LiveThread {
   unsaved?: unknown;
   /** Serialized writes for this thread so they never reorder. */
   writeQueue: Promise<void>;
+  /** Number of queued/running writes on `writeQueue`; prevents releasing ownership ahead of a later queued write. */
+  pendingWrites: number;
+  /** Release deferred until the final queued write on `writeQueue` commits. */
+  pendingRelease?: 'finish' | 'wait';
   /** Set while a write is in flight so eviction waits for it to land. */
   writing: boolean;
   /** Just created empty on this host; avoids redundant DB reads before its first turn. */
@@ -400,41 +404,60 @@ export class ThreadRegistry {
     const t = this.live.get(threadId);
     if (!t || !this.runs.owner(threadId)) return;
 
+    t.pendingWrites++;
     const write = t.writeQueue.then(async () => {
-      if (this.live.get(threadId) !== t || !this.runs.owner(threadId)) return;
-      const open = openTurn(t);
+      try {
+        if (this.live.get(threadId) !== t || !this.runs.owner(threadId)) return;
+        const open = openTurn(t);
 
-      // Keep the owner lease while any live background script is running or awaiting approval (even if a newer
-      // foreground turn parked) so no competing worker steals it. Still schedule foreground expiry timers when parked.
-      if (hasLiveBgWork(t)) {
-        const took = t.took.splice(0);
-        const entries = [...t.deferred, ...took];
+        // Keep the owner lease while any live background script is running or awaiting approval (even if a newer
+        // foreground turn parked) so no competing worker steals it. Still schedule foreground expiry timers when parked.
+        if (hasLiveBgWork(t)) {
+          const took = t.took.splice(0);
+          const entries = [...t.deferred, ...took];
 
-        if (entries.length > 0) {
-          await this.runs.append(threadId, {entries});
-          t.deferred = [];
+          if (entries.length > 0) {
+            await this.runs.append(threadId, {entries});
+            t.deferred = [];
+          }
+
+          if (open) this.expireLater(threadId, t, Date.now());
+
+          return;
         }
 
-        if (open) this.expireLater(threadId, t, Date.now());
+        const effectiveRelease = this.deferOrRelease(
+          t,
+          open ? 'wait' : 'finish',
+        );
 
-        return;
+        const took = t.took.splice(0);
+        const step = {
+          entries: [
+            ...t.deferred,
+            ...took,
+            {kind: open ? ('question' as const) : ('end' as const)},
+          ],
+        };
+
+        const seq = await this.runs.append(threadId, {
+          ...step,
+          ...(effectiveRelease && {release: effectiveRelease}),
+        });
+
+        if (seq === null && effectiveRelease) {
+          t.took.unshift(...took);
+          this.deps.onWaiting?.(threadId);
+
+          return;
+        }
+
+        t.deferred = [];
+        if (seq !== null && effectiveRelease)
+          await this.released(threadId, t, seq);
+      } finally {
+        t.pendingWrites--;
       }
-
-      const took = t.took.splice(0);
-      const seq = await this.runs.append(threadId, {
-        entries: [...t.deferred, ...took, {kind: open ? 'question' : 'end'}],
-        release: open ? 'wait' : 'finish',
-      });
-
-      if (seq === null) {
-        t.took.unshift(...took);
-        this.deps.onWaiting?.(threadId);
-
-        return;
-      }
-
-      t.deferred = [];
-      await this.released(threadId, t, seq);
     });
 
     t.writing = true;
@@ -454,6 +477,7 @@ export class ThreadRegistry {
     t: LiveThread,
     seq: number,
   ): Promise<void> {
+    t.pendingRelease = undefined;
     t.nextSeq = seq;
     t.seen.clear();
     if (!t.session?.running)
@@ -1105,6 +1129,7 @@ export class ThreadRegistry {
               ...unrun(),
               bytes: tail.size ?? 0,
               writeQueue: Promise.resolve(),
+              pendingWrites: 0,
               writing: false,
             };
 
@@ -1405,104 +1430,126 @@ export class ThreadRegistry {
     // Wait for any in-flight memory observation from a dropped turn so it doesn't land after we truncate.
     const observing = t.session?.memorySettled;
     if (observing) await observing;
-    if (t.session?.running)
+    if (t.session?.running || t.status !== 'idle' || t.asking.size > 0)
       throw new Error('Wait for the agent to finish before editing.');
 
-    const turnStarts = t.events.filter(
-      (e): e is Extract<CoreEvent, {type: 'turn.started'}> =>
-        e.type === 'turn.started',
-    );
+    // Warm cold history before entering the serialized write queue; recheck idle/owner inside the queue so a late
+    // approval published during this read aborts cleanly with no partial cut.
+    if (!t.session) await this.ensureHistory(threadId, t);
 
-    const target = turnStarts[turns];
-    if (!target) throw new Error('That message was not found.');
-
-    const history = t.session
-      ? [...t.session.history]
-      : await this.ensureHistory(threadId, t);
-
-    const wasOpen = openTurn(t) !== undefined;
-    const cut = rewindThreadData({events: t.events, history}, turns);
-    const cutSeq = cut.events.at(-1)?.seq ?? -1;
-    const prevMaxSeq = t.events.at(-1)?.seq ?? -1;
-
-    // Stop only background scripts launched in discarded turns; keep earlier turns' scripts running without letting
-    // synchronous stop callbacks queue a lease release ahead of the rewind write.
-    t.rewinding = true;
-
-    try {
-      for (const [stop, info] of Array.from(t.activeBgScripts))
-        if (info.seq > cutSeq) stop();
-    } finally {
-      t.rewinding = false;
-    }
-
-    if (t.session) {
-      t.session.dispose();
-      t.session = null;
-    }
-
-    t.sandbox = undefined;
-    t.stale = false;
-    t.open = t.openOptions = t.shownEnd = undefined;
-    const keptRequests = new Set(
-      cut.events
-        .filter(
-          (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
-            e.type === 'approval.request',
-        )
-        .map(e => e.requestId),
-    );
-
-    for (const reqId of Array.from(t.asking)) {
-      if (!keptRequests.has(reqId)) {
-        t.asking.delete(reqId);
-        t.approvalSessions.delete(reqId);
-      }
-    }
-
-    t.turnQuestions.clear();
-    t.minNextSeq = Math.max(t.minNextSeq ?? -1, prevMaxSeq);
-    t.events = cut.events;
-    t.history = cut.history;
-    t.saved = cut.events.length;
-    this.lastStatus.delete(threadId);
-    this.deps.store.updateThread(threadId, {
-      catchUp: {
-        turn: cut.events.findLast(e => e.type === 'turn.started')?.seq ?? -1,
-      },
-    });
-
-    const entry: LogEntry = {
-      kind: 'rewind',
-      toSeq: cutSeq,
-      checkpoint: change(history, cut.history),
-    };
-
+    let attachments: Attachment[] = [];
+    t.pendingWrites++;
     const write = t.writeQueue.then(async () => {
-      if (this.runs.owner(threadId)) {
-        const step = {entries: [...t.deferred, entry]};
-        const keepLease = hasLiveBgWork(t);
-        const seq = await this.runs.append(threadId, {
-          ...step,
-          ...(keepLease ? {} : {release: 'finish' as const}),
+      try {
+        if (this.live.get(threadId) !== t) throw new ThreadMovedError(threadId);
+        if (t.session?.running || t.status !== 'idle' || t.asking.size > 0)
+          throw new Error('Wait for the agent to finish before editing.');
+
+        const turnStarts = t.events.filter(
+          (e): e is Extract<CoreEvent, {type: 'turn.started'}> =>
+            e.type === 'turn.started',
+        );
+
+        const target = turnStarts[turns];
+        if (!target) throw new Error('That message was not found.');
+
+        const history = t.session
+          ? [...t.session.history]
+          : await this.ensureHistory(threadId, t);
+
+        const wasOpen = openTurn(t) !== undefined;
+        const cut = rewindThreadData({events: t.events, history}, turns);
+        const cutSeq = cut.events.at(-1)?.seq ?? -1;
+        const prevMaxSeq = t.events.at(-1)?.seq ?? -1;
+
+        // Stop only background scripts launched in discarded turns; keep earlier turns' scripts running without letting
+        // synchronous stop callbacks queue a lease release ahead of the rewind write.
+        t.rewinding = true;
+
+        try {
+          for (const [stop, info] of Array.from(t.activeBgScripts))
+            if (info.seq > cutSeq) stop();
+        } finally {
+          t.rewinding = false;
+        }
+
+        if (t.session) {
+          t.session.dispose();
+          t.session = null;
+        }
+
+        t.sandbox = undefined;
+        t.stale = false;
+        t.open = t.openOptions = t.shownEnd = undefined;
+        const keptRequests = new Set(
+          cut.events
+            .filter(
+              (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+                e.type === 'approval.request',
+            )
+            .map(e => e.requestId),
+        );
+
+        for (const reqId of Array.from(t.asking)) {
+          if (!keptRequests.has(reqId)) {
+            t.asking.delete(reqId);
+            t.approvalSessions.delete(reqId);
+          }
+        }
+
+        t.turnQuestions.clear();
+        t.minNextSeq = Math.max(t.minNextSeq ?? -1, prevMaxSeq);
+        t.events = cut.events;
+        t.history = cut.history;
+        t.saved = cut.events.length;
+        this.lastStatus.delete(threadId);
+        this.deps.store.updateThread(threadId, {
+          catchUp: {
+            turn:
+              cut.events.findLast(e => e.type === 'turn.started')?.seq ?? -1,
+          },
         });
 
-        if (seq === null && !keepLease) {
-          await this.runs.append(threadId, step);
+        attachments = target.attachments ?? [];
+
+        const entry: LogEntry = {
+          kind: 'rewind',
+          toSeq: cutSeq,
+          checkpoint: change(history, cut.history),
+        };
+
+        if (this.runs.owner(threadId)) {
+          const step = {entries: [...t.deferred, entry]};
+          const effectiveRelease = this.deferOrRelease(
+            t,
+            hasLiveBgWork(t) ? undefined : 'finish',
+          );
+
+          const seq = await this.runs.append(threadId, {
+            ...step,
+            ...(effectiveRelease && {release: effectiveRelease}),
+          });
+
+          if (seq === null && effectiveRelease) {
+            await this.runs.append(threadId, step);
+            t.deferred = [];
+            this.deps.onWaiting?.(threadId);
+
+            return;
+          }
+
           t.deferred = [];
-          this.deps.onWaiting?.(threadId);
+          if (seq !== null && effectiveRelease)
+            await this.released(threadId, t, seq);
 
           return;
         }
 
-        t.deferred = [];
-        if (seq !== null && !keepLease) await this.released(threadId, t, seq);
-
-        return;
+        if (wasOpen) await this.changeOpen(threadId, t, entry);
+        else await this.changeIdle(threadId, t, entry);
+      } finally {
+        t.pendingWrites--;
       }
-
-      if (wasOpen) await this.changeOpen(threadId, t, entry);
-      else await this.changeIdle(threadId, t, entry);
     });
 
     t.writing = true;
@@ -1517,7 +1564,7 @@ export class ThreadRegistry {
     await write;
     this.deps.onThreadChanged(threadId);
 
-    return {attachments: target.attachments ?? []};
+    return {attachments};
   }
 
   /** The thread's session if already loaded in memory; null otherwise. */
@@ -1562,80 +1609,98 @@ export class ThreadRegistry {
 
     if (!ready()) return false;
     const t = await this.get(threadId);
+    t.pendingWrites++;
     const write = t.writeQueue.then(async () => {
-      if (
-        (await store.runsElsewhere(threadId)) ||
-        this.live.get(threadId) !== t ||
-        !ready()
-      )
-        return false;
-      if (t.events.some(e => e.type === 'mcp.update' && e.key === key))
-        return true;
-
-      const prevMinSeq = t.minNextSeq;
-      const event: CoreEvent = {
-        type: 'mcp.update',
-        ...(card && {card}),
-        sessionId: threadId,
-        key,
-        message,
-        seq: this.nextSeq(t),
-      };
-
-      const at = t.events.length;
-      t.events.push(event);
-      t.saved = t.events.length;
-      t.minNextSeq = Math.max(t.minNextSeq ?? -1, event.seq);
-      t.holdFrom = at;
-
-      const publishFrom = (includeNotice: boolean) => {
-        if (t.holdFrom === at) t.holdFrom = undefined;
-        if (this.live.get(threadId) !== t || this.quitting) return;
-
-        if (includeNotice && valid()) {
-          this.deps.onEvent(event);
-          this.deps.onAttention?.(threadId);
-        }
-
-        const restStart = includeNotice ? at + 1 : at;
-
-        for (let i = restStart; i < t.events.length; i++) {
-          const ev = t.events[i]!;
-          this.deps.onEvent(ev);
-          this.deps.onThreadEvent?.(threadId, ev);
-        }
-
-        if (t.events.length > restStart) this.deps.onStatusChanged();
-      };
-
       try {
-        const entry: LogEntry = {kind: 'notice', events: [event]};
+        if (
+          (await store.runsElsewhere(threadId)) ||
+          this.live.get(threadId) !== t ||
+          !ready()
+        )
+          return false;
+        if (t.events.some(e => e.type === 'mcp.update' && e.key === key))
+          return true;
 
-        if (this.runs.owner(threadId)) {
-          await this.runs.append(threadId, {entries: [...t.deferred, entry]});
-          t.deferred = [];
-        } else {
-          await this.changeIdle(threadId, t, entry);
+        const prevMinSeq = t.minNextSeq;
+        const event: CoreEvent = {
+          type: 'mcp.update',
+          ...(card && {card}),
+          sessionId: threadId,
+          key,
+          message,
+          seq: this.nextSeq(t),
+        };
+
+        const at = t.events.length;
+        t.events.push(event);
+        t.saved = t.events.length;
+        t.minNextSeq = Math.max(t.minNextSeq ?? -1, event.seq);
+        t.holdFrom = at;
+
+        const publishFrom = (includeNotice: boolean) => {
+          if (t.holdFrom === at) t.holdFrom = undefined;
+          if (this.live.get(threadId) !== t || this.quitting) return;
+
+          if (includeNotice && valid()) {
+            this.deps.onEvent(event);
+            this.deps.onAttention?.(threadId);
+          }
+
+          const restStart = includeNotice ? at + 1 : at;
+
+          for (let i = restStart; i < t.events.length; i++) {
+            const ev = t.events[i]!;
+            this.deps.onEvent(ev);
+            this.deps.onThreadEvent?.(threadId, ev);
+          }
+
+          if (t.events.length > restStart) this.deps.onStatusChanged();
+        };
+
+        try {
+          const entry: LogEntry = {kind: 'notice', events: [event]};
+
+          if (this.runs.owner(threadId)) {
+            const effectiveRelease = this.deferOrRelease(t, undefined);
+            const step = {entries: [...t.deferred, entry]};
+            const seq = await this.runs.append(threadId, {
+              ...step,
+              ...(effectiveRelease && {release: effectiveRelease}),
+            });
+
+            if (seq === null && effectiveRelease) {
+              await this.runs.append(threadId, step);
+              this.deps.onWaiting?.(threadId);
+            }
+
+            t.deferred = [];
+            if (seq !== null && effectiveRelease)
+              await this.released(threadId, t, seq);
+          } else {
+            await this.changeIdle(threadId, t, entry);
+          }
+        } catch (err) {
+          t.events.splice(at, 1);
+          t.saved = Math.max(0, t.saved - 1);
+          if (t.minNextSeq === event.seq) t.minNextSeq = prevMinSeq;
+          publishFrom(false);
+          if (!(err instanceof ThreadMovedError)) throw err;
+
+          return false;
         }
-      } catch (err) {
-        t.events.splice(at, 1);
-        t.saved = Math.max(0, t.saved - 1);
-        if (t.minNextSeq === event.seq) t.minNextSeq = prevMinSeq;
-        publishFrom(false);
-        if (!(err instanceof ThreadMovedError)) throw err;
 
-        return false;
+        if (!store.thread(threadId) || this.live.get(threadId) !== t) {
+          if (t.holdFrom === at) t.holdFrom = undefined;
+
+          return false;
+        }
+
+        publishFrom(true);
+
+        return true;
+      } finally {
+        t.pendingWrites--;
       }
-
-      if (!store.thread(threadId) || this.live.get(threadId) !== t) {
-        if (t.holdFrom === at) t.holdFrom = undefined;
-
-        return false;
-      }
-
-      publishFrom(true);
-
-      return true;
     });
 
     t.writing = true;
@@ -2199,6 +2264,7 @@ export class ThreadRegistry {
       ...unrun(),
       bytes: 0,
       writeQueue: Promise.resolve(),
+      pendingWrites: 0,
       writing: false,
       fresh: true,
     });
@@ -2230,26 +2296,32 @@ export class ThreadRegistry {
       ...unrun(),
       bytes: 0,
       writeQueue: Promise.resolve(),
+      pendingWrites: 0,
       writing: true,
     };
 
+    t.pendingWrites++;
     const next = t.writeQueue
       .then(async () => {
-        if (this.live.get(id) !== t || !this.deps.store.thread(id)) return;
-        await persistFork();
+        try {
+          if (this.live.get(id) !== t || !this.deps.store.thread(id)) return;
+          await persistFork();
 
-        if (this.live.get(id) !== t || !this.deps.store.thread(id)) {
-          // If the fork was deleted while its background persist was in flight, clean up the orphaned rows/files.
-          if (!this.deps.store.thread(id)) {
-            await this.deps.store.deleteThread(id).catch(() => {});
+          if (this.live.get(id) !== t || !this.deps.store.thread(id)) {
+            // If the fork was deleted while its background persist was in flight, clean up the orphaned rows/files.
+            if (!this.deps.store.thread(id)) {
+              await this.deps.store.deleteThread(id).catch(() => {});
+            }
+
+            return;
           }
 
-          return;
+          t.version = await this.deps.store.threadVersion(id);
+          t.bytes = await this.deps.store.threadSize(id);
+          t.saved = Math.max(t.saved, data.events.length);
+        } finally {
+          t.pendingWrites--;
         }
-
-        t.version = await this.deps.store.threadVersion(id);
-        t.bytes = await this.deps.store.threadSize(id);
-        t.saved = Math.max(t.saved, data.events.length);
       })
       .catch(err => {
         console.error(`Couldn't persist forked thread ${id}:`, err);
@@ -2409,6 +2481,7 @@ export class ThreadRegistry {
         ...(left && {shownEnd: shown.at(-1)!}),
         bytes: size,
         writeQueue: Promise.resolve(),
+        pendingWrites: 0,
         writing: false,
       };
 
@@ -2487,6 +2560,7 @@ export class ThreadRegistry {
     if (this.quitting || this.live.get(threadId) !== t) return;
 
     if (state === 'start') {
+      t.pendingRelease = undefined;
       t.activeBgScripts.set(stop, {session, seq: t.events.at(-1)?.seq ?? -1});
 
       return;
@@ -2623,6 +2697,7 @@ export class ThreadRegistry {
       status = 'running';
 
     if (event.type === 'turn.started') {
+      t.pendingRelease = undefined;
       t.catchUpBefore = this.deps.store.thread(threadId)?.catchUp;
       this.deps.store.updateThread(threadId, {
         updatedAt: Date.now(),
@@ -2641,10 +2716,12 @@ export class ThreadRegistry {
         this.deps.settings.network ??
         'full';
 
+      const launched = session ? this.sessionNetwork.get(session) : undefined;
       const unsafeAfterDowngrade =
         session !== null &&
         !session.asks(event.requestId) &&
-        networkNarrowed(this.sessionNetwork.get(session), currentNetwork);
+        launched !== undefined &&
+        networkNarrowed(launched, currentNetwork);
 
       this.append(
         threadId,
@@ -2765,20 +2842,18 @@ export class ThreadRegistry {
           return;
         }
 
-        let effectiveRelease = release;
-
-        // Keep the lease while any live background script is still active or awaiting approval.
-        if (effectiveRelease === 'finish' && hasLiveBgWork(t))
-          effectiveRelease = undefined;
+        let wantRelease = release;
 
         if (
-          !effectiveRelease &&
+          !wantRelease &&
           !t.session?.running &&
           kind === 'answer' &&
           !hasLiveBgWork(t)
         ) {
-          effectiveRelease = openTurn(t) ? 'wait' : 'finish';
+          wantRelease = openTurn(t) ? 'wait' : 'finish';
         }
+
+        const effectiveRelease = this.deferOrRelease(t, wantRelease);
 
         const step = {entries: [...t.deferred, ...entries]};
         const seq = await this.runs.append(threadId, {
@@ -2941,16 +3016,47 @@ export class ThreadRegistry {
     this.deps.onThreadChanged(threadId);
   }
 
+  /** Defers a lease release while later writes remain queued on `t.writeQueue` for the same owner. */
+  private deferOrRelease(
+    t: LiveThread,
+    release?: 'finish' | 'wait',
+  ): 'finish' | 'wait' | undefined {
+    let want =
+      release ??
+      (t.pendingRelease && !t.session?.running && !hasLiveBgWork(t)
+        ? openTurn(t)
+          ? 'wait'
+          : 'finish'
+        : undefined);
+
+    if (want === 'finish' && hasLiveBgWork(t)) want = undefined;
+
+    if (want && t.pendingWrites > 1) {
+      t.pendingRelease = want;
+
+      return undefined;
+    }
+
+    t.pendingRelease = undefined;
+
+    return want;
+  }
+
   /** Runs one write after the thread's others. */
   private enqueue(
     threadId: string,
     t: LiveThread,
     write: () => Promise<void>,
   ): void {
+    t.pendingWrites++;
     t.writing = true;
     const next = t.writeQueue
       .then(async () => {
-        if (this.live.get(threadId) === t) await write();
+        try {
+          if (this.live.get(threadId) === t) await write();
+        } finally {
+          t.pendingWrites--;
+        }
       })
       .catch(err => {
         if (!(err instanceof ThreadMovedError))
@@ -2977,7 +3083,8 @@ export class ThreadRegistry {
       if (!t.turnQuestions.has(requestId)) candidates.add(origin);
 
     for (const origin of candidates) {
-      if (!networkNarrowed(this.sessionNetwork.get(origin), currentNetwork))
+      const launched = this.sessionNetwork.get(origin);
+      if (launched === undefined || !networkNarrowed(launched, currentNetwork))
         continue;
       origin.stopBackgroundScripts();
     }

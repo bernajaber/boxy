@@ -2840,6 +2840,7 @@ test('rewinding an idle-looking thread while a background script holds the lease
 
   // Rewind to turn 0 without starting a follow-up turn.
   await s.ctx.threads.rewind(thread.id, 0);
+  await s.ctx.threads.flush(thread.id);
 
   const reloaded = await s.ctx.store.loadThread(thread.id);
   assert.equal(
@@ -3215,11 +3216,26 @@ test('approval resolution and script exit while mcp.update write is held stay du
       'approval events must not appear in eventsSince while mcp.update is uncommitted',
     );
 
-    // A competing worker at the same place cannot take over while mcp.update and approval.resolved are uncommitted.
+    // A competing worker at the same place (made eligible by staged unread work) cannot take over while
+    // mcp.update and approval.resolved are uncommitted.
+    const probeId = 'mcp-hold-probe';
+    const place = (await s.ctx.store.runs.run(thread.id))!.place;
+    await s.ctx.store.runs.put(
+      thread.id,
+      {messageId: probeId, body: null},
+      place,
+    );
+
     const stolen = await s.ctx.store.runs.take(
       thread.id,
-      s.ctx.store.hostId,
-      `${s.ctx.store.hostId}:competing-worker`,
+      `${place}:competing-worker`,
+      place,
+    );
+
+    await s.ctx.store.runs.withdraw(
+      thread.id,
+      probeId,
+      s.ctx.threads.runs.owner(thread.id),
     );
 
     assert.equal(
@@ -3392,11 +3408,26 @@ test('rewind keeps earlier turn background script running, stops discarded turn 
     'owner lease must remain held for kept earlier script S0',
   );
 
-  // A competing worker at the same place cannot steal ownership after rewind while Turn 1's kept script S0 runs.
+  // A competing worker at the same place (made eligible by staged unread work) cannot steal ownership after rewind
+  // while Turn 1's kept script S0 runs.
+  const rewindProbeId = 'rewind-kept-probe';
+  const rewindPlace = (await s.ctx.store.runs.run(thread.id))!.place;
+  await s.ctx.store.runs.put(
+    thread.id,
+    {messageId: rewindProbeId, body: null},
+    rewindPlace,
+  );
+
   const stolenAfterRewind = await s.ctx.store.runs.take(
     thread.id,
-    s.ctx.store.hostId,
-    `${s.ctx.store.hostId}:competing-worker`,
+    `${rewindPlace}:competing-worker`,
+    rewindPlace,
+  );
+
+  await s.ctx.store.runs.withdraw(
+    thread.id,
+    rewindProbeId,
+    s.ctx.threads.runs.owner(thread.id),
   );
 
   assert.equal(
@@ -3453,6 +3484,34 @@ test('rewind keeps earlier turn background script running, stops discarded turn 
     () => s.ctx.threads.runs.owner(thread.id) === undefined,
     'lease released once kept script S0 finishes',
   );
+
+  // Control claim: once S0 finishes and releases the lease, the same eligible competing worker CAN take over.
+  const controlProbeId = 'rewind-control-probe';
+  await s.ctx.store.runs.put(
+    thread.id,
+    {messageId: controlProbeId, body: null},
+    rewindPlace,
+  );
+
+  const controlClaim = await s.ctx.store.runs.take(
+    thread.id,
+    `${rewindPlace}:competing-worker`,
+    rewindPlace,
+  );
+
+  assert.notEqual(
+    controlClaim,
+    null,
+    'eligible competing worker control claim must succeed once lease is released',
+  );
+
+  if (controlClaim) {
+    await s.ctx.store.runs.withdraw(
+      thread.id,
+      controlProbeId,
+      `${rewindPlace}:competing-worker`,
+    );
+  }
 
   // Also verify rewind(0) (discarding all turns with a running script) commits rewind BEFORE releasing the lease.
   const thread2 = s.ctx.store.createThread(
@@ -3764,5 +3823,409 @@ test('app-wide network downgrade during session history load does not mislabel a
     runtimeCalls.at(-1),
     'off',
     `expected session() to rebuild with narrowed network 'off' after mid-load downgrade, got runtime calls ${JSON.stringify(runtimeCalls)}`,
+  );
+});
+
+test('two approval cancellations while mcp.update write is held both commit before lease release', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'ask'});
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Two-card MCP hold',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.client.on('event', e => {
+    if (e.sessionId === thread.id) events.push(e);
+  });
+
+  t.after(unsub);
+
+  const makeScript = (idx: number) => ({
+    toolName: 'run_script',
+    input: {
+      title: `Two-card bg script ${idx}`,
+      background: true,
+      code:
+        'let ready = false;\n' +
+        'for (let i = 0; i < 300; i++) {\n' +
+        '  try { await fs.read(".go"); ready = true; break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        'if (!ready) throw new Error("marker .go never appeared");\n' +
+        `try { await sh("echo two-${idx} > two-${idx}.txt"); } catch {}\n` +
+        `return "done-${idx}";`,
+    },
+  });
+
+  s.model.call = makeScript(1);
+  await s.ctx.startTurn(thread.id, {text: 'start 1', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 1,
+    'turn 1 finished',
+  );
+
+  s.model.call = makeScript(2);
+  await s.ctx.startTurn(thread.id, {text: 'start 2', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 2,
+    'turn 2 finished',
+  );
+
+  await waitFor(() => !s.ctx.threads.running(thread.id), 'not running');
+  await s.ctx.threads.flush(thread.id);
+
+  let releaseMcp!: () => void;
+  const mcpGate = new Promise<void>(resolve => {
+    releaseMcp = resolve;
+  });
+
+  let mcpHeld = false;
+  t.after(() => releaseMcp());
+
+  const savedSteps: Array<{
+    resolvedCount: number;
+    eventTypes: string[];
+    release?: string;
+  }> = [];
+
+  const origAppend = s.ctx.store.runs.append.bind(s.ctx.store.runs);
+
+  s.ctx.store.runs.append = async (id, owner, nextSeq, step) => {
+    if (id === thread.id) {
+      if (
+        !mcpHeld &&
+        step.entries.some(e => e.events?.some(ev => ev.type === 'mcp.update'))
+      ) {
+        mcpHeld = true;
+        await mcpGate;
+      }
+
+      const eventTypes = step.entries.flatMap(e =>
+        (e.events ?? []).map(ev => ev.type),
+      );
+
+      savedSteps.push({
+        resolvedCount: eventTypes.filter(et => et === 'approval.resolved')
+          .length,
+        eventTypes,
+        release: step.release,
+      });
+
+      const res = await origAppend(id, owner, nextSeq, step);
+
+      // As soon as a finish release commits, simulate an eligible competing worker taking over immediately.
+      if (step.release === 'finish' && res !== 'inbox-not-empty') {
+        const place = (await s.ctx.store.runs.run(thread.id))!.place;
+        await s.ctx.store.runs.put(
+          thread.id,
+          {messageId: 'contender-after-release', body: null},
+          place,
+        );
+
+        await s.ctx.store.runs.take(
+          thread.id,
+          `${place}:competing-worker`,
+          place,
+        );
+      }
+
+      return res;
+    }
+
+    return origAppend(id, owner, nextSeq, step);
+  };
+
+  const mcpPromise = s.ctx.threads.appendMcpUpdate(
+    thread.id,
+    'two-card-mcp-key',
+    'MCP updated with two cards',
+    () => true,
+  );
+
+  try {
+    await waitFor(() => mcpHeld, 'mcp.update write held');
+
+    writeFileSync(join(s.folder, '.go'), '1');
+    const liveMap = (
+      s.ctx.threads as unknown as {live: Map<string, {asking: Set<string>}>}
+    ).live;
+
+    await waitFor(
+      () => (liveMap.get(thread.id)?.asking.size ?? 0) === 2,
+      'both late approval.request cards arrived while mcp.update write is held',
+    );
+
+    // Cancel both cards while mcp.update is still held.
+    s.ctx.threads.stopJobs(thread.id);
+    await waitFor(
+      () => s.ctx.threads.status(thread.id) === 'idle',
+      'both cards resolved while mcp.update write is held',
+    );
+  } finally {
+    releaseMcp();
+  }
+
+  assert.equal(await mcpPromise, true);
+  await waitFor(
+    () => s.ctx.threads.runs.owner(thread.id) === undefined,
+    'lease released',
+  );
+
+  await s.ctx.threads.flush(thread.id);
+
+  const finishIdx = savedSteps.findIndex(st => st.release === 'finish');
+  assert.notEqual(finishIdx, -1, 'expected a finish release');
+  const resolvedThroughFinish = savedSteps
+    .slice(0, finishIdx + 1)
+    .reduce((sum, st) => sum + st.resolvedCount, 0);
+
+  assert.equal(
+    resolvedThroughFinish,
+    2,
+    `both approval.resolved events must commit before finish release; savedSteps=${JSON.stringify(savedSteps)}`,
+  );
+
+  const folded = await s.ctx.store.loadThread(thread.id);
+  assert.equal(
+    folded.events.filter(e => e.type === 'approval.resolved').length,
+    2,
+    'both approval.resolved events must survive competing takeover and reload',
+  );
+});
+
+test('a late card emitted by a retained script during rewind preparation aborts the edit without partial cut and stays answerable', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'ask'});
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Rewind preparation late card',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.client.on('event', e => {
+    if (e.sessionId === thread.id) events.push(e);
+  });
+
+  t.after(unsub);
+
+  // Turn 1 launches retained script S0.
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Retained bg script during rewind prep',
+      background: true,
+      code:
+        'let ready = false;\n' +
+        'for (let i = 0; i < 300; i++) {\n' +
+        '  try { await fs.read(".go0"); ready = true; break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        'if (!ready) throw new Error("marker .go0 never appeared");\n' +
+        'await sh("echo kept-prep > kept-prep.txt");\n' +
+        'return "s0-done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 1,
+    'turn 1 finished',
+  );
+
+  // Turn 2 finishes normally.
+  s.model.call = undefined;
+  await s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 2,
+    'turn 2 finished',
+  );
+
+  await waitFor(() => !s.ctx.threads.running(thread.id), 'idle');
+  await s.ctx.threads.flush(thread.id);
+
+  // Force rewind() to await a cold history read via peekHistory(), during which S0 publishes its late card.
+  const liveEntry = (
+    s.ctx.threads as unknown as {
+      live: Map<string, {history: unknown; session: unknown}>;
+    }
+  ).live.get(thread.id);
+
+  assert.ok(liveEntry);
+  liveEntry.history = null;
+  liveEntry.session = null;
+
+  const origPeekHistory = s.ctx.store.peekHistory.bind(s.ctx.store);
+
+  s.ctx.store.peekHistory = async id => {
+    const history = await origPeekHistory(id);
+
+    if (id === thread.id) {
+      writeFileSync(join(s.folder, '.go0'), '1');
+      await waitFor(
+        () => events.some(e => e.type === 'approval.request'),
+        'S0 published late approval.request during rewind history await',
+      );
+    }
+
+    return history;
+  };
+
+  t.after(() => {
+    s.ctx.store.peekHistory = origPeekHistory;
+  });
+
+  await assert.rejects(
+    () => s.ctx.threads.rewind(thread.id, 1),
+    /Wait for the agent to finish before editing/,
+    'rewind must reject when a late card arrives during edit preparation',
+  );
+
+  // No partial cut: Turn 2 must still exist in memory and storage.
+  const liveEvents = await s.ctx.threads.events(thread.id);
+  assert.equal(
+    liveEvents.filter(e => e.type === 'turn.started').length,
+    2,
+    'no partial cut in memory when rewind aborts',
+  );
+
+  const req = events.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request',
+  );
+
+  assert.ok(req);
+  assert.equal(s.ctx.threads.status(thread.id), 'waiting');
+
+  // The late card must remain answerable and execute cleanly.
+  await s.client.invoke('sendToThread', thread.id, {
+    type: 'approval.respond',
+    requestId: req.requestId,
+    decision: 'approve',
+  });
+
+  await waitForFileContent(
+    join(s.folder, 'kept-prep.txt'),
+    'kept-prep',
+    'retained script command executed after aborted rewind',
+  );
+
+  await waitFor(() => s.ctx.threads.status(thread.id) === 'idle', 'idle');
+  await waitFor(
+    () => s.ctx.threads.runs.owner(thread.id) === undefined,
+    'lease released',
+  );
+});
+
+test('a cloud-placement background script launched with local network off still emits and resolves its late approval', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'ask'});
+  s.ctx.settings.update({network: 'off'});
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Cloud bg script late approval',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.client.on('event', e => {
+    if (e.sessionId === thread.id) events.push(e);
+  });
+
+  t.after(unsub);
+
+  const {deps} = s.ctx.threads as unknown as {
+    deps: {runtime: (...args: unknown[]) => {placement?: string}};
+  };
+
+  const origRuntime = deps.runtime;
+
+  deps.runtime = (...args: unknown[]) => {
+    const rt = origRuntime(...args);
+    if (args[1] === thread.id) return {...rt, placement: 'cloud'};
+
+    return rt;
+  };
+
+  t.after(() => {
+    deps.runtime = origRuntime;
+  });
+
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Cloud bg script',
+      background: true,
+      code:
+        'let ready = false;\n' +
+        'for (let i = 0; i < 300; i++) {\n' +
+        '  try { await fs.read(".go-cloud"); ready = true; break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        'if (!ready) throw new Error("marker .go-cloud never appeared");\n' +
+        'await sh("echo cloud-bg-ok > cloud-bg-ok.txt");\n' +
+        'return "cloud-done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'start cloud bg', attachments: []});
+  await waitFor(
+    () => events.some(e => e.type === 'turn.finished'),
+    'turn finished',
+  );
+
+  await waitFor(() => !s.ctx.threads.running(thread.id), 'not running');
+  writeFileSync(join(s.folder, '.go-cloud'), '1');
+
+  await waitFor(
+    () => events.some(e => e.type === 'approval.request'),
+    'cloud bg script emitted late approval.request',
+  );
+
+  // Give synchronous cancellation a moment if broken; the card must stay waiting, not auto-cancelled.
+  await new Promise(r => setTimeout(r, 80));
+  assert.equal(
+    events.some(e => e.type === 'approval.resolved'),
+    false,
+    'cloud background script approval must not be cancelled by local network off',
+  );
+
+  const req = events.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request',
+  );
+
+  assert.ok(req);
+
+  await s.client.invoke('sendToThread', thread.id, {
+    type: 'approval.respond',
+    requestId: req.requestId,
+    decision: 'approve',
+  });
+
+  await waitForFileContent(
+    join(s.folder, 'cloud-bg-ok.txt'),
+    'cloud-bg-ok',
+    'cloud background script command ran after Allow',
+  );
+
+  await waitFor(() => s.ctx.threads.status(thread.id) === 'idle', 'idle');
+  await waitFor(
+    () => s.ctx.threads.runs.owner(thread.id) === undefined,
+    'lease released',
   );
 });
