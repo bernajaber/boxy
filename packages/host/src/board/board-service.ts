@@ -277,6 +277,12 @@ async function createBoardWorktree(
   placement: 'local' | 'cloud',
   opts?: {allowCreation?: boolean},
 ): Promise<StoredWorktree | null> {
+  if (placement === 'cloud' && opts?.allowCreation === false) {
+    throw new Error(
+      'Creating a git worktree requires fresh user confirmation because the workspace repository state changed.',
+    );
+  }
+
   const {machineFor, exclusive} = worktreePlaces(ctx);
 
   return exclusive(project.id, placement, async () => {

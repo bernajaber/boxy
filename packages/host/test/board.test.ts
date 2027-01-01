@@ -2184,6 +2184,24 @@ test('werk_board send prefers thread_id over title, enforces mandatory confirmat
 
       execFileSync(
         'git',
+        [...gitArgs, '-C', dir, 'config', 'core.hooksPath', hooksDir],
+        {stdio: 'pipe'},
+      );
+
+      execFileSync(
+        'git',
+        [...gitArgs, '-C', dir, 'config', 'commit.gpgsign', 'false'],
+        {stdio: 'pipe'},
+      );
+
+      execFileSync(
+        'git',
+        [...gitArgs, '-C', dir, 'config', 'tag.gpgsign', 'false'],
+        {stdio: 'pipe'},
+      );
+
+      execFileSync(
+        'git',
         [...gitArgs, '-C', dir, 'config', 'user.email', 'test@example.com'],
         {stdio: 'pipe'},
       );
@@ -2325,6 +2343,19 @@ test('werk_board send prefers thread_id over title, enforces mandatory confirmat
         ctx.store.workspace('p1')!.worktrees?.length ?? 0,
         beforeRefuseWts,
       );
+
+      // Verify Git itself still has only the main checkout (no linked worktree created).
+      const wtList = execFileSync(
+        'git',
+        ['-C', lateGitDir, 'worktree', 'list', '--porcelain'],
+        {encoding: 'utf8'},
+      );
+
+      const wtEntries = wtList
+        .split(/\r?\n/)
+        .filter(line => line.startsWith('worktree '));
+
+      assert.equal(wtEntries.length, 1);
     } finally {
       ctx.gitLocks.exclusive = origExclusive;
     }
@@ -2388,16 +2419,75 @@ test('werk_board send prefers thread_id over title, enforces mandatory confirmat
     assert.equal(cloudGitCalls, 0);
     assert.equal(cloudExistsCalls, 0);
 
-    // Unapproved/declined execution makes zero Cloud calls.
+    // Unapproved direct call makes zero Cloud calls.
     await assert.rejects(
       () =>
         tool.run(
           {action: 'send', thread_id: cloudOffBoard.id},
-          {toolCallId: 'tc-cloud-declined', emit: () => {}},
+          {toolCallId: 'tc-cloud-unapproved', emit: () => {}},
         ),
       /needs the user's approval/,
     );
 
+    assert.equal(cloudGitCalls, 0);
+    assert.equal(cloudExistsCalls, 0);
+
+    // Move on an unchecked Cloud off-board thread also requires mandatory confirmation with zero Cloud calls.
+    const cloudMoveApproval = await tool.policy.approval(
+      {action: 'move', thread_id: cloudOffBoard.id, stage: 'Build'},
+      {},
+    );
+
+    assert.equal(cloudMoveApproval.action.proposal.placement, 'cloud');
+    assert.equal(cloudMoveApproval.action.proposal.createsWorktree, true);
+    assert.equal(cloudMoveApproval.decision, 'ask');
+    assert.equal(cloudMoveApproval.noRemember, true);
+    assert.equal(cloudMoveApproval.needsUser, true);
+    assert.equal(cloudGitCalls, 0);
+    assert.equal(cloudExistsCalls, 0);
+
+    // Stale Cloud reuse fallback: an off-board thread initially in a known Cloud worktree is auto-allowed to reuse it,
+    // then the worktree is removed before run -> must reject BEFORE touching ctx.cloud.git or taking the Cloud Git lock.
+    ctx.store.workspace('p1')!.worktrees = [
+      {
+        id: 'cloud-wt-1',
+        createdAt: Date.now(),
+        placement: 'cloud',
+        repos: [],
+      },
+    ];
+
+    const cloudReuseThread = ctx.store.createThread(
+      'p1',
+      'Cloud reuse then gone',
+      'model-1',
+      'cloud-wt-1',
+      'cloud',
+    );
+
+    const reuseApproval = await tool.policy.approval(
+      {action: 'send', thread_id: cloudReuseThread.id},
+      {},
+    );
+
+    assert.equal(reuseApproval.decision, 'allow');
+    assert.equal(reuseApproval.action.proposal.createsWorktree, undefined);
+
+    // Simulate worktree disappearing before execution.
+    ctx.store.workspace('p1')!.worktrees = [];
+    threads.get(cloudReuseThread.id).worktreeId = null;
+
+    const staleReuseRes = await tool.run(
+      {action: 'send', thread_id: cloudReuseThread.id},
+      {
+        toolCallId: 'tc-cloud-stale-reuse',
+        emit: () => {},
+        approved: reuseApproval.action,
+      },
+    );
+
+    assert.equal(staleReuseRes.ok, false);
+    assert.match(staleReuseRes.output, /fresh user confirmation/);
     assert.equal(cloudGitCalls, 0);
     assert.equal(cloudExistsCalls, 0);
 
