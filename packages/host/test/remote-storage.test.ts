@@ -21,6 +21,9 @@ import {
 import {ScratchpadConflictError} from '../src/data/scratchpad-storage.ts';
 import type {Storage} from '../src/data/storage.ts';
 import {sessionView} from '../src/views/workspace.ts';
+import {sharePostgresForFile} from './shared-postgres.ts';
+
+sharePostgresForFile();
 
 const openDbs: Sql[] = [];
 

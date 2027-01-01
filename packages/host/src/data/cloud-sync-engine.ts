@@ -102,6 +102,10 @@ export interface CloudSyncEngineOptions {
   /** Logs that sync replaced with the server's longer copy, e.g. a month of usage; called before `onRemoteApplied`. */
   onLogsApplied?: (streams: string[]) => Promise<void>;
   fetch?: typeof fetch;
+  /** Override the local-write flush debounce window (ms); defaults to `FLUSH_DEBOUNCE_MS` (2_500). */
+  flushDebounceMs?: number;
+  /** Override the initial retry delay (ms); defaults to `RETRY_BASE_MS` (15_000). */
+  retryBaseMs?: number;
 }
 
 class HttpStatusError extends Error {
@@ -349,12 +353,18 @@ export class CloudSyncEngine {
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private remoteRetryTimer: ReturnType<typeof setTimeout> | undefined;
   private watcherRetryTimer: ReturnType<typeof setTimeout> | undefined;
-  private retryDelayMs = RETRY_BASE_MS;
-  private remoteRetryDelayMs = RETRY_BASE_MS;
+  private readonly flushDebounceMs: number;
+  private readonly retryBaseMs: number;
+  private retryDelayMs: number;
+  private remoteRetryDelayMs: number;
 
   constructor(private readonly opts: CloudSyncEngineOptions) {
     this.base = opts.account.serverUrl.replace(/\/+$/, '');
     this.fetchImpl = opts.fetch ?? globalThis.fetch;
+    this.flushDebounceMs = opts.flushDebounceMs ?? FLUSH_DEBOUNCE_MS;
+    this.retryBaseMs = opts.retryBaseMs ?? RETRY_BASE_MS;
+    this.retryDelayMs = this.retryBaseMs;
+    this.remoteRetryDelayMs = this.retryBaseMs;
   }
 
   start(): void {
@@ -418,7 +428,7 @@ export class CloudSyncEngine {
     this.flushTimer = setTimeout(() => {
       this.flushTimer = undefined;
       void this.flushDirty();
-    }, FLUSH_DEBOUNCE_MS);
+    }, this.flushDebounceMs);
 
     this.flushTimer.unref?.();
   }
@@ -454,7 +464,7 @@ export class CloudSyncEngine {
   }
 
   private resetRetry(): void {
-    this.retryDelayMs = RETRY_BASE_MS;
+    this.retryDelayMs = this.retryBaseMs;
 
     if (this.retryTimer) {
       clearTimeout(this.retryTimer);
@@ -484,7 +494,7 @@ export class CloudSyncEngine {
   }
 
   private resetRemoteRetry(): void {
-    this.remoteRetryDelayMs = RETRY_BASE_MS;
+    this.remoteRetryDelayMs = this.retryBaseMs;
 
     if (this.remoteRetryTimer) {
       clearTimeout(this.remoteRetryTimer);
@@ -512,7 +522,7 @@ export class CloudSyncEngine {
           void this.flushDirty();
         }
       }
-    }, RETRY_BASE_MS);
+    }, this.retryBaseMs);
 
     this.watcherRetryTimer.unref?.();
   }

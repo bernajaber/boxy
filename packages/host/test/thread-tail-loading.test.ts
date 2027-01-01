@@ -26,6 +26,9 @@ import {
   earlierEventsPage,
   INITIAL_EVENT_TAIL,
 } from '../src/views/workspace.ts';
+import {sharePostgresForFile} from './shared-postgres.ts';
+
+sharePostgresForFile();
 
 const openDbs: Sql[] = [];
 const openServers: Server[] = [];

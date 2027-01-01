@@ -5,6 +5,9 @@ import {openLocalPostgres} from '../src/data/pg/local-pg.ts';
 import {migrate} from '../src/data/pg/migrations.ts';
 import {PgThreadLog} from '../src/data/pg/pg-storage.ts';
 import type {Sql} from '../src/data/pg/sql.ts';
+import {sharePostgresForFile} from './shared-postgres.ts';
+
+sharePostgresForFile();
 
 const openDbs: Sql[] = [];
 
