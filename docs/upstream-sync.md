@@ -15,7 +15,7 @@ Boxy is a personal fork of [`n8n-io/werk`](https://github.com/n8n-io/werk). To k
 
 ### 1. Start from clean `main` and detect drift (read-only)
 
-Ensure you are on clean, up-to-date Boxy `main`, then run the detector. It fetches `n8n-io/werk` into temporary refs (`refs/tmp/upstream-sync/*`), measures `merge-base`, pending commits, and per-tag conflict counts via `git merge-tree --write-tree`, prints each target's full peeled 40-character commit SHA, alerts on sensitive areas (`ci.yml`, `electron-builder*.yml`, `telemetry`, `feedback`, `updater`), and cleans up without touching `FETCH_HEAD`, remote-tracking refs, local tags, or your checkout:
+Ensure you have **Git 2.39 or newer** (required for `git merge-tree --write-tree -z` typed conflict records) and are on clean, up-to-date Boxy `main`, then run the detector. It fetches `n8n-io/werk` into temporary refs (`refs/tmp/upstream-sync/*`), measures `merge-base`, pending commits, and per-tag conflict counts via `git merge-tree --write-tree -z`, prints each target's full peeled 40-character commit SHA, alerts on sensitive areas (`ci.yml`, `electron-builder*.yml`, `telemetry`, `feedback`, `updater`), and cleans up without touching `FETCH_HEAD`, remote-tracking refs, local tags, or your checkout:
 
 ```sh
 git checkout main

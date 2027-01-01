@@ -94,10 +94,28 @@ function countMergeTreeConflicts(stdout) {
     const conflictType = tokens[i] ?? '';
     i += 2; // skip conflictType and conflictMessage
 
-    if (conflictType && conflictType !== 'Auto-merging') conflicts++;
+    if (conflictType.startsWith('CONFLICT (')) conflicts++;
   }
 
   return conflicts;
+}
+
+function assertGitVersionAtLeast(cwd, minMajor, minMinor) {
+  const versionOut = git(['--version'], {cwd}).stdout.trim();
+  const match = /git version (\d+)\.(\d+)/.exec(versionOut);
+
+  if (!match) {
+    throw new Error(`Unable to parse git version from "${versionOut}"`);
+  }
+
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+
+  if (major < minMajor || (major === minMajor && minor < minMinor)) {
+    throw new Error(
+      `git >= ${minMajor}.${minMinor} is required for merge-tree -z conflict records (found ${major}.${minor})`,
+    );
+  }
 }
 
 function measureMergeTarget({cwd, mergeBase, headRef, targetRef, label}) {
@@ -174,6 +192,8 @@ export function detectUpstreamSync({
   const mainTempRef = `${tempPrefix}/heads/${branch}`;
   const tagsTempPrefix = `${tempPrefix}/tags`;
   const fetchSource = resolveUpstreamUrl(cwd, upstream);
+
+  assertGitVersionAtLeast(cwd, 2, 39);
 
   try {
     git(
@@ -377,12 +397,14 @@ function runIsolatedProbe(modulePath, scriptBody) {
   const prelude = `
     import http from 'node:http';
     import https from 'node:https';
+    import {syncBuiltinESMExports} from 'node:module';
     const blockAmbient = name => () => { throw new Error('ambient ' + name + ' blocked during probe'); };
     globalThis.fetch = blockAmbient('fetch');
     http.request = blockAmbient('http.request');
     http.get = blockAmbient('http.get');
     https.request = blockAmbient('https.request');
     https.get = blockAmbient('https.get');
+    syncBuiltinESMExports();
   `;
 
   execFileSync(
@@ -510,11 +532,12 @@ function verifyReleaseDestinations(rootDir, mainBuilder) {
       releasesPageUrlDecl &&
       (!releasesPageUrlDecl.initializer ||
         !ts.isStringLiteral(releasesPageUrlDecl.initializer) ||
-        releasesPageUrlDecl.initializer.text !==
-          'https://github.com/bernajaber/boxy/releases')
+        !/^https:\/\/github\.com\/bernajaber\/boxy\/releases(?:\/latest)?$/.test(
+          releasesPageUrlDecl.initializer.text,
+        ))
     ) {
       throw new Error(
-        'apps/desktop/src/renderer/src/features/settings/updates-tab.tsx RELEASES_PAGE_URL must point to https://github.com/bernajaber/boxy/releases',
+        'apps/desktop/src/renderer/src/features/settings/updates-tab.tsx RELEASES_PAGE_URL must point to bernajaber/boxy releases',
       );
     }
   }
@@ -547,16 +570,23 @@ function verifyReleaseDestinations(rootDir, mainBuilder) {
 
   visitAst(releaseCandidateAst, node => {
     if (
-      ts.isStringLiteral(node) &&
-      node.text.includes('https://github.com/bernajaber/boxy/releases')
+      ts.isFunctionDeclaration(node) &&
+      node.name?.text === 'automaticNotes'
     ) {
-      hasCandidateReleaseLink = true;
+      visitAst(node, inner => {
+        if (
+          ts.isStringLiteral(inner) &&
+          inner.text.includes('https://github.com/bernajaber/boxy/releases')
+        ) {
+          hasCandidateReleaseLink = true;
+        }
+      });
     }
   });
 
   if (!hasCandidateReleaseLink) {
     throw new Error(
-      'scripts/release-candidate.mjs must emit https://github.com/bernajaber/boxy/releases',
+      'scripts/release-candidate.mjs automaticNotes must emit https://github.com/bernajaber/boxy/releases',
     );
   }
 
@@ -567,6 +597,26 @@ function verifyReleaseDestinations(rootDir, mainBuilder) {
 
   if (!/^\s*REPO=(['"])bernajaber\/boxy\1/m.test(installLinux)) {
     throw new Error('scripts/install-linux.sh REPO must be bernajaber/boxy');
+  }
+
+  if (
+    !/^\s*APPIMAGE_URL=(['"])https:\/\/github\.com\/(?:\$REPO|\$\{REPO\}|bernajaber\/boxy)\/releases\//m.test(
+      installLinux,
+    )
+  ) {
+    throw new Error(
+      'scripts/install-linux.sh APPIMAGE_URL must download from bernajaber/boxy releases',
+    );
+  }
+
+  if (
+    !/^\s*ICON_URL=(['"])https:\/\/raw\.githubusercontent\.com\/(?:\$REPO|\$\{REPO\}|bernajaber\/boxy)\//m.test(
+      installLinux,
+    )
+  ) {
+    throw new Error(
+      'scripts/install-linux.sh ICON_URL must point to bernajaber/boxy',
+    );
   }
 
   verifyCliBinEntry(rootDir);

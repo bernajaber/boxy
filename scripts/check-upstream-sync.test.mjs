@@ -262,7 +262,12 @@ test('rejects each of the 7 broken fork invariants, inactive comment decoys, and
           dir,
           'apps/desktop/src/renderer/src/features/settings/updates-tab.tsx',
           s =>
-            `${s}\nconst RELEASES_PAGE_URL = 'https://github.com/n8n-io/werk/releases';\n`,
+            /const\s+RELEASES_PAGE_URL\s*=/.test(s)
+              ? s.replace(
+                  /const\s+RELEASES_PAGE_URL\s*=\s*['"][^'"]+['"]/,
+                  "const RELEASES_PAGE_URL = 'https://github.com/n8n-io/werk/releases'",
+                )
+              : `${s}\nconst RELEASES_PAGE_URL = 'https://github.com/n8n-io/werk/releases';\n`,
         ),
     },
     {
