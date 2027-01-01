@@ -298,10 +298,14 @@ test(
 );
 
 test(
-  'a refused change to git config is detected under a non-English locale while preserving the user locale',
+  'a refused change to git config is detected under a non-English locale while preserving the user locale and ignoring malformed config',
   any,
   async () => {
     const root = repository();
+    // Pre-create branch `one` on the host so the sandboxed command specifically exercises the config-lock step
+    // of `git branch -m` (under Bubblewrap, creating `one` inside the sandbox would fail before renaming).
+    git(root, 'branch', 'one');
+
     const prevLanguage = process.env.LANGUAGE;
     const prevLcAll = process.env.LC_ALL;
     const prevLang = process.env.LANG;
@@ -314,17 +318,46 @@ test(
       const configDenied = await run(root, 'git config a.b c');
       assert.equal(configDenied.sandboxDenied, true, configDenied.output);
 
-      const renameDenied = await run(
-        root,
-        'git branch one && git branch -m one two',
-      );
-
+      const renameDenied = await run(root, 'git branch -m one two');
       assert.equal(renameDenied.sandboxDenied, true, renameDenied.output);
-
-      const localeCheck = await run(root, 'printf "%s" "$LANGUAGE"');
-      assert.equal(localeCheck.output, 'pt_BR');
+      // Confirm git actually produced a localized Portuguese diagnostic (not English) so this test cannot
+      // pass trivially when git translations are absent.
+      assert.doesNotMatch(renameDenied.output, /could not lock config file/i);
+      assert.match(renameDenied.output, /bloquear|configura/i);
 
       assert.ok(!(await run(root, 'git log none')).sandboxDenied);
+
+      // Even when the host app runs in English, a child command that selects pt_BR for itself must still be
+      // recognized as sandbox-denied while keeping its own localized output.
+      process.env.LANGUAGE = 'en_US';
+      process.env.LC_ALL = 'en_US.UTF-8';
+      process.env.LANG = 'en_US.UTF-8';
+
+      git(root, 'branch', 'three');
+      const childLocaleDenied = await run(
+        root,
+        'LANGUAGE=pt_BR LC_ALL=pt_BR.UTF-8 git branch -m three four',
+      );
+
+      assert.equal(
+        childLocaleDenied.sandboxDenied,
+        true,
+        childLocaleDenied.output,
+      );
+
+      assert.doesNotMatch(
+        childLocaleDenied.output,
+        /could not lock config file/i,
+      );
+
+      assert.match(childLocaleDenied.output, /bloquear|configura/i);
+
+      // An ordinary malformed .git/config syntax error mentions `.git/config` but is NOT a sandbox denial.
+      const broken = repository();
+      writeFileSync(path.join(broken, '.git/config'), '[core\n');
+      const malformed = await run(broken, 'git status');
+      assert.notEqual(malformed.exitCode, 0);
+      assert.ok(!malformed.sandboxDenied, malformed.output);
     } finally {
       if (prevLanguage === undefined) delete process.env.LANGUAGE;
       else process.env.LANGUAGE = prevLanguage;

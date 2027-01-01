@@ -4,7 +4,7 @@ import {posix} from 'node:path';
 import {promisify} from 'node:util';
 
 import {type GitHost, gitTimeoutMs, withGitSlot} from '../git/git-host';
-import {parseWslUncPath, toWslUncPath} from './wsl';
+import {parseWslUncPath, toWslUncPath, wslLocaleGitArgs} from './wsl';
 
 const execFileAsync = promisify(execFile);
 
@@ -19,20 +19,16 @@ export type WslRunner = (
   opts?: {
     timeout?: number;
     maxBuffer?: number;
-    env?: Record<string, string | undefined>;
+    env?: Record<string, string>;
     input?: string | Buffer;
   },
 ) => Promise<WslExecResult>;
 
 const defaultWslRunner: WslRunner = async (distro, args, opts = {}) => {
-  const envArgs: string[] = [];
-
-  for (const [k, v] of Object.entries(opts.env ?? {})) {
-    if (v === undefined) envArgs.push('-u', k);
-    else envArgs.push(`${k}=${v}`);
-  }
-
-  const envPrefix = envArgs.length > 0 ? ['env', ...envArgs] : [];
+  const envPrefix =
+    opts.env && Object.keys(opts.env).length > 0
+      ? ['env', ...Object.entries(opts.env).map(([k, v]) => `${k}=${v}`)]
+      : [];
 
   const fullArgs = ['-d', distro, '--exec', ...envPrefix, ...args];
 
@@ -164,18 +160,13 @@ export function wslGitHost(
   const gitEnv = (
     args: readonly string[],
     env?: Record<string, string>,
-  ): Record<string, string | undefined> => {
+  ): Record<string, string> | undefined => {
     const mapped = mapEnv(env);
+    const base = args.includes('core.untrackedCache=true')
+      ? mapped
+      : {GIT_OPTIONAL_LOCKS: '0', ...mapped};
 
-    return {
-      LC_ALL: undefined,
-      LC_MESSAGES: 'C',
-      LANGUAGE: 'C',
-      ...(args.includes('core.untrackedCache=true')
-        ? {}
-        : {GIT_OPTIONAL_LOCKS: '0'}),
-      ...mapped,
-    };
+    return Object.keys(base).length > 0 ? base : undefined;
   };
 
   return {
@@ -185,7 +176,7 @@ export function wslGitHost(
       return withGitSlot(async () => {
         const {stdout} = await run(
           distro,
-          ['git', '-C', toLinux(cwd), ...mapArgs(args)],
+          wslLocaleGitArgs(['-C', toLinux(cwd), ...mapArgs(args)]),
           {
             env: gitEnv(args, env),
             timeout: gitTimeoutMs(args),
@@ -210,7 +201,7 @@ export function wslGitHost(
         try {
           const {stdout} = await run(
             distro,
-            ['git', '-C', toLinux(cwd), ...mapArgs(args)],
+            wslLocaleGitArgs(['-C', toLinux(cwd), ...mapArgs(args)]),
             {
               env: gitEnv(args, env),
               timeout: gitTimeoutMs(args),

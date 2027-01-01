@@ -114,42 +114,66 @@ test(
       delete process.env.LC_CTYPE;
       delete process.env.LC_MESSAGES;
 
-      const repo = new Git(localGit);
-      assert.equal(await repo.revListCount(dir, 'nonexistent..HEAD'), null);
+      // Confirm that unwrapped git genuinely translates its error under this locale so the assertions below
+      // cannot pass trivially on an English-only git installation.
+      let rawStderr = '';
 
+      try {
+        execFileSync(
+          'git',
+          ['-C', dir, 'rev-list', '--count', 'nonexistent..HEAD'],
+          {
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+          },
+        );
+      } catch (err) {
+        rawStderr = String((err as {stderr?: string}).stderr ?? '');
+      }
+
+      assert.doesNotMatch(
+        rawStderr,
+        /unknown revision|bad revision|ambiguous argument/i,
+        'expected unwrapped git to emit a translated error under pt_BR',
+      );
+
+      // Wrapped host git must emit English matching Git.revListCount's parser.
       await assert.rejects(
         localGit.gitRaw(dir, ['rev-list', '--count', 'nonexistent..HEAD']),
         /unknown revision|ambiguous argument/i,
       );
 
-      // UTF-8 LC_CTYPE must be preserved so accented filenames are handled without corruption.
-      writeFileSync(join(dir, 'café-ação.txt'), 'atualizado\n');
-      const status = await localGit.gitRaw(dir, [
-        '-c',
-        'core.quotepath=false',
-        'status',
-        '--porcelain',
-      ]);
+      // Prove revListCount returns null through its unknown-revision branch (caching null in byRefs) rather than
+      // falling through to the outer catch-all.
+      const repo = new Git(localGit);
+      assert.equal(await repo.revListCount(dir, 'nonexistent..HEAD'), null);
 
-      assert.match(status, /café-ação\.txt/);
-
-      // Verify the actual locale env passed to git hooks/subprocesses.
+      // Record only the four locale variables and a real LC_CTYPE-sensitive check (`locale charmap`) so unrelated
+      // inherited environment variables or credentials can never appear in test output on failure.
       const dumped = join(dir, 'locale-env.txt');
       const hook = join(dir, 'dump-locale.sh');
       writeFileSync(
         hook,
-        `#!/bin/sh\nenv > ${JSON.stringify(dumped)}\nexit 0\n`,
+        [
+          '#!/bin/sh',
+          `printf 'LC_MESSAGES=%s\\nLANGUAGE=%s\\nLC_CTYPE=%s\\nLC_ALL_SET=%s\\nCHARMAP=%s\\n' \\`,
+          '  "$LC_MESSAGES" "$LANGUAGE" "$LC_CTYPE" "${LC_ALL+yes}" "$(locale charmap)" \\',
+          `  > ${JSON.stringify(dumped)}`,
+          'exit 0',
+        ].join('\n') + '\n',
       );
 
       chmodSync(hook, 0o755);
       git('config', 'diff.external', hook);
+      writeFileSync(join(dir, 'café-ação.txt'), 'atualizado\n');
       await localGit.git(dir, ['diff']);
 
       const seen = readFileSync(dumped, 'utf8');
       assert.match(seen, /^LC_MESSAGES=C$/m);
       assert.match(seen, /^LANGUAGE=C$/m);
       assert.match(seen, /^LC_CTYPE=pt_BR\.UTF-8$/m);
-      assert.doesNotMatch(seen, /^LC_ALL=/m);
+      assert.match(seen, /^LC_ALL_SET=$/m);
+      assert.match(seen, /^CHARMAP=UTF-8$/m);
     } finally {
       if (prevLanguage === undefined) delete process.env.LANGUAGE;
       else process.env.LANGUAGE = prevLanguage;

@@ -14,7 +14,10 @@ import {LINUX_HELP, spawnBubblewrap} from './bubblewrap.ts';
 import {CappedBuffer} from './capped-buffer.ts';
 import {commandEnv} from './env.ts';
 import {killTree} from './kill-tree.ts';
-import {localizedErrnoMessages} from './localized-errno.ts';
+import {
+  localizedDenialCatalog,
+  matchesLocalizedTemplate,
+} from './localized-errno.ts';
 import {
   type NetworkMode,
   privateRules,
@@ -526,10 +529,10 @@ export class LocalSandbox implements Sandbox {
           truncated: output.truncated,
           ...(sandboxed &&
             !timedOut &&
-            (isSandboxDenied(code, signal, text, process.env) ||
+            (isSandboxDenied(code, signal, text) ||
               (linux &&
                 code !== 0 &&
-                (isLinuxSandboxDeniedOutput(text, process.env) ||
+                (isLinuxSandboxDeniedOutput(text) ||
                   (!text && runsGitStash(command))))) && {
               sandboxDenied: true,
             }),
@@ -582,14 +585,7 @@ export class LocalSandbox implements Sandbox {
 
 /** How a write or nested-sandbox restriction refused by Seatbelt shows up in a command's output (git's own words too). */
 const DENIED =
-  /operation not permitted|\bEPERM\b|read-only file system|\bEROFS\b|sandbox-exec|sandbox_init|could not lock config file|cannot apply sandbox|deny\(\d+\)|Bootstrap look up|kCGErrorFailure|mach_port|Seatbelt/i;
-
-/**
- * Git error/fatal lines naming a sandbox-protected config or lock file (e.g. `git branch -m` or `git config`
- * failing to lock `.git/config` under a non-English locale where git omits `strerror` and translates its message).
- */
-const GIT_CONFIG_DENIED =
-  /^[^\s:：]+(?:\s?:\s|：\s?).*(?:^|[\s'"`(/\\])\.git[\\/](?:config(?:\.worktree)?(?:\.lock)?|worktrees[\\/][^\s'"`\\/]+[\\/]config\.worktree(?:\.lock)?)(?:$|[\s'"`:.,)\r\n])/m;
+  /operation not permitted|\bEPERM\b|read-only file system|\bEROFS\b|sandbox-exec|sandbox_init|could not (?:lock|write) config file|cannot apply sandbox|deny\(\d+\)|Bootstrap look up|kCGErrorFailure|mach_port|Seatbelt/i;
 
 const LINUX_DENIED =
   /Permission denied|EACCES|Network is unreachable|Device or resource busy|EBUSY/i;
@@ -598,26 +594,21 @@ const LINUX_DENIED =
 const NESTED_SANDBOX_SIGNALS = new Set<NodeJS.Signals>(['SIGTRAP', 'SIGABRT']);
 
 function matchesAnyLocalized(
-  output: string,
+  lowerOutput: string,
   phrases: readonly string[],
 ): boolean {
-  if (phrases.length === 0) return false;
-  const lower = output.toLowerCase();
-
-  return phrases.some(phrase => lower.includes(phrase.toLowerCase()));
+  return phrases.some(phrase => lowerOutput.includes(phrase));
 }
 
 export function isLinuxSandboxDeniedOutput(
   output: string,
-  env: NodeJS.ProcessEnv = process.env,
   localeDirs?: readonly string[],
 ): boolean {
   if (LINUX_DENIED.test(output)) return true;
+  if (!output) return false;
+  const {linux} = localizedDenialCatalog(localeDirs);
 
-  return matchesAnyLocalized(
-    output,
-    localizedErrnoMessages(env, localeDirs).linux,
-  );
+  return linux.length > 0 && matchesAnyLocalized(output.toLowerCase(), linux);
 }
 
 /** Older versions of `git stash` say nothing when they can't write. A listing, or a search for the word, writes nothing. */
@@ -639,16 +630,24 @@ export function isSandboxDenied(
   exitCode: number | null,
   signal: NodeJS.Signals | null,
   output: string,
-  env: NodeJS.ProcessEnv = process.env,
   localeDirs?: readonly string[],
 ): boolean {
   if (exitCode === 0) return false;
-  if (DENIED.test(output) || GIT_CONFIG_DENIED.test(output)) return true;
+  if (DENIED.test(output)) return true;
 
-  if (
-    matchesAnyLocalized(output, localizedErrnoMessages(env, localeDirs).base)
-  ) {
-    return true;
+  if (output) {
+    const catalog = localizedDenialCatalog(localeDirs);
+
+    if (catalog.base.length > 0 || catalog.gitConfigRefusal.length > 0) {
+      const lower = output.toLowerCase();
+
+      if (
+        matchesAnyLocalized(lower, catalog.base) ||
+        matchesLocalizedTemplate(lower, catalog.gitConfigRefusal)
+      ) {
+        return true;
+      }
+    }
   }
 
   // Shell exits with 128 + signo (SIGTRAP=5 -> 133, SIGABRT=6 -> 134) when a child dies from that signal.

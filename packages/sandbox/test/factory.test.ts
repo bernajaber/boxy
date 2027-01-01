@@ -15,7 +15,7 @@ import {
   isLinuxSandboxDeniedOutput,
   isSandboxDenied,
 } from '../src/local-sandbox.ts';
-import {localeCandidates, parseMoCatalog} from '../src/localized-errno.ts';
+import {parseMoCatalog} from '../src/localized-errno.ts';
 
 test('an unisolated factory gives sandboxes on the requested folders, on any OS', async () => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'loop-fac-')));
@@ -132,41 +132,105 @@ function makeMoBuffer(
   return buf;
 }
 
-test('isSandboxDenied detects localized git config lock failures in any language', () => {
-  assert.equal(
-    isSandboxDenied(
-      128,
-      null,
-      'erro: não foi possível bloquear o arquivo de configuração .git/config\nfatal: o branch foi renomeado, mas a atualização do arquivo de configuração falhou\n',
-    ),
-    true,
+test('isSandboxDenied distinguishes localized git config lock failures from malformed config errors', () => {
+  const localeRoot = realpathSync(
+    mkdtempSync(path.join(tmpdir(), 'loop-gitmo-')),
   );
 
-  assert.equal(
-    isSandboxDenied(
-      128,
-      null,
-      'erreur : impossible de verrouiller le fichier de configuration /repo/.git/worktrees/wt/config.worktree\n',
-    ),
-    true,
-  );
+  try {
+    const gitCatalogs: ReadonlyArray<
+      readonly [string, ReadonlyArray<readonly [string, string]>]
+    > = [
+      [
+        'pt_BR',
+        [
+          [
+            'could not lock config file %s',
+            'não foi possível bloquear o arquivo de configuração %s',
+          ],
+        ],
+      ],
+      [
+        'fr',
+        [
+          [
+            'could not lock config file %s',
+            'impossible de verrouiller le fichier de configuration %s',
+          ],
+        ],
+      ],
+      ['zh_CN', [['could not lock config file %s', '无法锁定配置文件 %s']]],
+    ];
 
-  assert.equal(
-    isSandboxDenied(128, null, '错误：无法锁定配置文件 .git/config\n'),
-    true,
-  );
+    for (const [locale, entries] of gitCatalogs) {
+      const moDir = path.join(localeRoot, locale, 'LC_MESSAGES');
+      mkdirSync(moDir, {recursive: true});
+      writeFileSync(path.join(moDir, 'git.mo'), makeMoBuffer(entries));
+    }
 
-  assert.equal(
-    isSandboxDenied(
-      128,
-      null,
-      "fatal: argumento ambíguo 'none': revisão desconhecida ou caminho fora da árvore de trabalho.\n",
-    ),
-    false,
-  );
+    assert.equal(
+      isSandboxDenied(
+        128,
+        null,
+        'erro: não foi possível bloquear o arquivo de configuração .git/config\nfatal: o branch foi renomeado, mas a atualização do arquivo de configuração falhou\n',
+        [localeRoot],
+      ),
+      true,
+    );
+
+    assert.equal(
+      isSandboxDenied(
+        128,
+        null,
+        'erreur : impossible de verrouiller le fichier de configuration /repo/.git/worktrees/wt/config.worktree\n',
+        [localeRoot],
+      ),
+      true,
+    );
+
+    assert.equal(
+      isSandboxDenied(128, null, '错误：无法锁定配置文件 .git/config\n', [
+        localeRoot,
+      ]),
+      true,
+    );
+
+    // Ordinary malformed config errors mention `.git/config` but must NOT trigger sandboxDenied.
+    assert.equal(
+      isSandboxDenied(
+        128,
+        null,
+        'fatal: bad config line 1 in file .git/config\n',
+        [localeRoot],
+      ),
+      false,
+    );
+
+    assert.equal(
+      isSandboxDenied(
+        128,
+        null,
+        'fatal: linha de configuração inválida 1 no arquivo .git/config\n',
+        [localeRoot],
+      ),
+      false,
+    );
+
+    assert.equal(
+      isSandboxDenied(
+        128,
+        null,
+        "fatal: argumento ambíguo 'none': revisão desconhecida ou caminho fora da árvore de trabalho.\n",
+        [localeRoot],
+      ),
+      false,
+    );
+  } finally {
+    rmSync(localeRoot, {recursive: true, force: true});
+  }
 });
 
-test('localized libc .mo catalog lookup detects non-English strerror messages on Linux/POSIX', () => {
+test('localized libc .mo catalog lookup detects non-English strerror messages independently of parent env', () => {
   const entries = [
     ['Operation not permitted', 'Operação não permitida'],
     ['Read-only file system', 'Sistema de arquivos somente para leitura'],
@@ -194,13 +258,6 @@ test('localized libc .mo catalog lookup detects non-English strerror messages on
     assert.equal(parsed.get('Permission denied'), 'Permissão negada');
   }
 
-  assert.deepEqual(
-    localeCandidates({LANGUAGE: 'pt_BR:es_ES', LANG: 'pt_BR.UTF-8'}),
-    ['pt_BR', 'pt', 'es_ES', 'es'],
-  );
-
-  assert.deepEqual(localeCandidates({LC_ALL: 'C', LANGUAGE: 'pt_BR'}), []);
-
   const localeRoot = realpathSync(mkdtempSync(path.join(tmpdir(), 'loop-mo-')));
 
   try {
@@ -208,49 +265,45 @@ test('localized libc .mo catalog lookup detects non-English strerror messages on
     mkdirSync(moDir, {recursive: true});
     writeFileSync(path.join(moDir, 'libc.mo'), makeMoBuffer(entries));
 
-    const ptEnv = {LANGUAGE: 'pt_BR', LANG: 'pt_BR.UTF-8'};
-
+    // Detection must work regardless of the parent app's own locale (e.g. English parent, pt_BR child command).
     assert.equal(
       isSandboxDenied(
         1,
         null,
         'touch: /etc/hosts: Sistema de arquivos somente para leitura',
-        ptEnv,
         [localeRoot],
       ),
       true,
     );
 
     assert.equal(
-      isSandboxDenied(1, null, 'sh: 1: operação não permitida', ptEnv, [
+      isSandboxDenied(1, null, 'sh: 1: operação não permitida', [localeRoot]),
+      true,
+    );
+
+    assert.equal(
+      isLinuxSandboxDeniedOutput('bash: /etc/hosts: Permissão negada', [
         localeRoot,
       ]),
       true,
     );
 
     assert.equal(
-      isLinuxSandboxDeniedOutput('bash: /etc/hosts: Permissão negada', ptEnv, [
+      isLinuxSandboxDeniedOutput('curl: (7) A rede está inacessível', [
         localeRoot,
       ]),
       true,
     );
 
     assert.equal(
-      isLinuxSandboxDeniedOutput('curl: (7) A rede está inacessível', ptEnv, [
+      isLinuxSandboxDeniedOutput('mv: Dispositivo ou recurso ocupado', [
         localeRoot,
       ]),
       true,
     );
 
     assert.equal(
-      isLinuxSandboxDeniedOutput('mv: Dispositivo ou recurso ocupado', ptEnv, [
-        localeRoot,
-      ]),
-      true,
-    );
-
-    assert.equal(
-      isLinuxSandboxDeniedOutput('erro comum de teste', ptEnv, [localeRoot]),
+      isLinuxSandboxDeniedOutput('erro comum de teste', [localeRoot]),
       false,
     );
   } finally {

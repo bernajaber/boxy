@@ -1,4 +1,4 @@
-import {existsSync, readFileSync} from 'node:fs';
+import {existsSync, readdirSync, readFileSync} from 'node:fs';
 import path from 'node:path';
 
 /** Base POSIX `strerror` strings that signal a sandbox-blocked write on macOS/Linux. */
@@ -16,22 +16,41 @@ const LINUX_ERRNO_MSGIDS = [
 
 const ALL_ERRNO_MSGIDS = [...BASE_ERRNO_MSGIDS, ...LINUX_ERRNO_MSGIDS] as const;
 
+/** Git config lock/write refusal templates that may omit `strerror` in non-English locales. */
+const GIT_CONFIG_REFUSAL_MSGIDS = [
+  'could not lock config file %s',
+  'could not write config file %s',
+] as const;
+
 const DEFAULT_LOCALE_DIRS = [
   '/usr/share/locale-langpack',
   '/usr/share/locale',
+  '/opt/homebrew/share/locale',
+  '/usr/local/share/locale',
+  '/Library/Developer/CommandLineTools/usr/share/locale',
 ] as const;
 
 const MO_MAGIC_LE = 0x950412de;
 const MO_MAGIC_BE = 0xde120495;
 
-export interface LocalizedErrnoMessages {
-  readonly base: readonly string[];
-  readonly linux: readonly string[];
+export interface FormatTemplate {
+  readonly prefix: string;
+  readonly suffix: string;
 }
 
-const EMPTY: LocalizedErrnoMessages = {base: [], linux: []};
-const cache = new Map<string, LocalizedErrnoMessages>();
-const MAX_CACHE_ENTRIES = 32;
+export interface LocalizedDenialCatalog {
+  readonly base: readonly string[];
+  readonly linux: readonly string[];
+  readonly gitConfigRefusal: readonly FormatTemplate[];
+}
+
+const EMPTY: LocalizedDenialCatalog = {
+  base: [],
+  linux: [],
+  gitConfigRefusal: [],
+};
+
+let defaultCatalog: LocalizedDenialCatalog | undefined;
 
 /**
  * Parses a GNU gettext `.mo` binary catalog and returns translations for the requested English `msgids`.
@@ -89,124 +108,141 @@ export function parseMoCatalog(
   return result;
 }
 
-/** Expands a POSIX locale tag like `pt_BR.UTF-8@euro` into GNU gettext lookup directories (`['pt_BR', 'pt']`). */
-function expandLocale(raw: string): string[] {
-  const cleaned = raw.trim().replace(/\..*$/, '').replace(/@.*$/, '');
-  if (!cleaned || cleaned === 'C' || cleaned === 'POSIX') return [];
-  if (cleaned === 'en' || cleaned.startsWith('en_')) return [];
+function splitFormatTemplate(translated: string): FormatTemplate | undefined {
+  const idx = translated.indexOf('%s');
+  if (idx === -1) return undefined;
+  const prefix = translated.slice(0, idx).toLowerCase();
+  const suffix = translated.slice(idx + 2).toLowerCase();
+  // Require at least some literal translated text so a degenerate `%s`-only entry can't match arbitrary lines.
+  if (!prefix.trim() && !suffix.trim()) return undefined;
 
-  const sep = cleaned.indexOf('_');
-
-  return sep > 0 ? [cleaned, cleaned.slice(0, sep)] : [cleaned];
+  return {prefix, suffix};
 }
 
 /**
- * Returns non-English locale directory names in GNU gettext precedence order (`LANGUAGE`, then `LC_ALL` /
- * `LC_MESSAGES` / `LANG`). Returns empty when the active locale is `C`, `POSIX`, or English.
+ * Checks whether `lowerOutput` contains a line matching a localized `%s` format template (e.g. Git's
+ * `"could not lock config file %s"` in any installed locale) with a non-empty argument in place of `%s`.
  */
-export function localeCandidates(env: NodeJS.ProcessEnv): string[] {
-  const lcAll = env.LC_ALL?.trim();
-  if (lcAll === 'C' || lcAll === 'POSIX') return [];
+export function matchesLocalizedTemplate(
+  lowerOutput: string,
+  templates: readonly FormatTemplate[],
+): boolean {
+  if (templates.length === 0) return false;
 
-  const effective = lcAll || env.LC_MESSAGES?.trim() || env.LANG?.trim() || '';
-  if (effective === 'C' || effective === 'POSIX') return [];
+  for (const line of lowerOutput.split(/\r?\n/)) {
+    if (!line) continue;
 
-  const out: string[] = [];
-  const seen = new Set<string>();
+    for (const {prefix, suffix} of templates) {
+      if (prefix && !line.includes(prefix)) continue;
 
-  const add = (tag: string) => {
-    for (const candidate of expandLocale(tag)) {
-      if (!seen.has(candidate)) {
-        seen.add(candidate);
-        out.push(candidate);
+      if (!suffix) {
+        const at = line.indexOf(prefix) + prefix.length;
+        if (line.slice(at).trim().length > 0) return true;
+        continue;
       }
-    }
-  };
 
-  if (env.LANGUAGE) {
-    for (const part of env.LANGUAGE.split(':')) {
-      const trimmed = part.trim();
-      if (!trimmed) continue;
-      if (trimmed === 'C' || trimmed === 'POSIX') break;
-      add(trimmed);
+      const start = prefix ? line.indexOf(prefix) + prefix.length : 0;
+      const end = line.indexOf(suffix, start);
+      if (end > start && line.slice(start, end).trim().length > 0) return true;
     }
   }
 
-  if (effective) add(effective);
-
-  return out;
+  return false;
 }
 
 /**
- * Looks up localized libc `strerror` messages for the sandbox's active locale from system `libc.mo` catalogs.
- * Cached by locale environment variables; returns empty arrays immediately under C/POSIX/English locales.
+ * Loads localized `libc.mo` (`strerror`) and `git.mo` (config lock/write refusal) translations across all
+ * installed locales in `localeDirs`. Scanning all installed locales rather than only `process.env` ensures
+ * denials are recognized even when a sandboxed child command selects a different locale than the host app.
+ *
+ * Called lazily only on non-zero exits that did not already match English denial patterns, and cached once
+ * per process for the default system locale directories.
  */
-export function localizedErrnoMessages(
-  env: NodeJS.ProcessEnv,
+export function localizedDenialCatalog(
   localeDirs: readonly string[] = DEFAULT_LOCALE_DIRS,
-): LocalizedErrnoMessages {
-  const useDefaultCache = localeDirs === DEFAULT_LOCALE_DIRS;
-  const cacheKey = useDefaultCache
-    ? `${env.LANGUAGE ?? ''}\0${env.LC_ALL ?? ''}\0${env.LC_MESSAGES ?? ''}\0${env.LANG ?? ''}`
-    : '';
+): LocalizedDenialCatalog {
+  const useDefault = localeDirs === DEFAULT_LOCALE_DIRS;
+  if (useDefault && defaultCatalog) return defaultCatalog;
 
-  if (useDefaultCache) {
-    const cached = cache.get(cacheKey);
-    if (cached) return cached;
-  }
+  const baseSet = new Set<string>();
+  const linuxSet = new Set<string>();
+  const templateMap = new Map<string, FormatTemplate>();
 
-  const candidates = localeCandidates(env);
+  for (const dir of localeDirs) {
+    if (!existsSync(dir)) continue;
 
-  if (candidates.length === 0) {
-    if (useDefaultCache) remember(cacheKey, EMPTY);
+    let locales: string[];
 
-    return EMPTY;
-  }
-
-  const translations = new Map<string, string>();
-
-  for (const locale of candidates) {
-    for (const dir of localeDirs) {
-      const moPath = path.join(dir, locale, 'LC_MESSAGES', 'libc.mo');
-      if (!existsSync(moPath)) continue;
-
-      try {
-        const parsed = parseMoCatalog(readFileSync(moPath), ALL_ERRNO_MSGIDS);
-
-        for (const [k, v] of parsed) {
-          if (!translations.has(k)) translations.set(k, v);
-        }
-      } catch {
-        // Ignore unreadable locale catalogs.
-      }
-
-      if (translations.size === ALL_ERRNO_MSGIDS.length) break;
+    try {
+      locales = readdirSync(dir);
+    } catch {
+      continue;
     }
 
-    if (translations.size === ALL_ERRNO_MSGIDS.length) break;
+    for (const locale of locales) {
+      if (
+        !locale ||
+        locale === 'C' ||
+        locale === 'POSIX' ||
+        locale === 'en' ||
+        locale.startsWith('en_')
+      ) {
+        continue;
+      }
+
+      const messagesDir = path.join(dir, locale, 'LC_MESSAGES');
+      const libcMo = path.join(messagesDir, 'libc.mo');
+
+      if (existsSync(libcMo)) {
+        try {
+          const parsed = parseMoCatalog(readFileSync(libcMo), ALL_ERRNO_MSGIDS);
+
+          for (const id of BASE_ERRNO_MSGIDS) {
+            const tr = parsed.get(id);
+            if (tr) baseSet.add(tr.toLowerCase());
+          }
+
+          for (const id of LINUX_ERRNO_MSGIDS) {
+            const tr = parsed.get(id);
+            if (tr) linuxSet.add(tr.toLowerCase());
+          }
+        } catch {
+          // Ignore unreadable locale catalogs.
+        }
+      }
+
+      const gitMo = path.join(messagesDir, 'git.mo');
+
+      if (existsSync(gitMo)) {
+        try {
+          const parsed = parseMoCatalog(
+            readFileSync(gitMo),
+            GIT_CONFIG_REFUSAL_MSGIDS,
+          );
+
+          for (const id of GIT_CONFIG_REFUSAL_MSGIDS) {
+            const tr = parsed.get(id);
+            if (!tr) continue;
+            const tpl = splitFormatTemplate(tr);
+            if (tpl) templateMap.set(`${tpl.prefix}\0${tpl.suffix}`, tpl);
+          }
+        } catch {
+          // Ignore unreadable locale catalogs.
+        }
+      }
+    }
   }
 
-  const base = BASE_ERRNO_MSGIDS.map(m => translations.get(m)).filter(
-    (s): s is string => Boolean(s),
-  );
+  const catalog: LocalizedDenialCatalog =
+    baseSet.size === 0 && linuxSet.size === 0 && templateMap.size === 0
+      ? EMPTY
+      : {
+          base: [...baseSet],
+          linux: [...linuxSet],
+          gitConfigRefusal: [...templateMap.values()],
+        };
 
-  const linux = LINUX_ERRNO_MSGIDS.map(m => translations.get(m)).filter(
-    (s): s is string => Boolean(s),
-  );
+  if (useDefault) defaultCatalog = catalog;
 
-  const result: LocalizedErrnoMessages =
-    base.length === 0 && linux.length === 0 ? EMPTY : {base, linux};
-
-  if (useDefaultCache) remember(cacheKey, result);
-
-  return result;
-}
-
-function remember(key: string, value: LocalizedErrnoMessages): void {
-  if (cache.size >= MAX_CACHE_ENTRIES) {
-    const oldest = cache.keys().next().value;
-    if (oldest !== undefined) cache.delete(oldest);
-  }
-
-  cache.set(key, value);
+  return catalog;
 }

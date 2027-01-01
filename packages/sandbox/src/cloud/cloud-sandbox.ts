@@ -816,13 +816,7 @@ export class CloudSandbox implements Sandbox {
         ? this.opts.gitToken()
         : this.opts.gitToken;
 
-    const baseEnv: Record<string, string> = {
-      GIT_TERMINAL_PROMPT: '0',
-      LC_MESSAGES: 'C',
-      LANGUAGE: 'C',
-    };
-
-    if (!token) return baseEnv;
+    if (!token) return {GIT_TERMINAL_PROMPT: '0'};
     const origins = [
       ...new Set(
         this.origins.flatMap(url => {
@@ -835,11 +829,11 @@ export class CloudSandbox implements Sandbox {
       ),
     ];
 
-    if (origins.length === 0) return baseEnv;
+    if (origins.length === 0) return {GIT_TERMINAL_PROMPT: '0'};
 
     const basic = Buffer.from(`x-access-token:${token}`).toString('base64');
     const env: Record<string, string> = {
-      ...baseEnv,
+      GIT_TERMINAL_PROMPT: '0',
       GIT_CONFIG_COUNT: String(origins.length),
     };
 
@@ -892,7 +886,12 @@ export class CloudSandbox implements Sandbox {
 }
 
 function gitCommand(args: readonly string[]): string {
-  return ['git', ...args].map(shq).join(' ');
+  // Normalize locale on internal cloud git commands so messages stay in C/English even when the provider
+  // inherits LC_ALL, while preserving any LC_ALL character locale in LC_CTYPE and leaving agent commands alone.
+  return (
+    'if [ -n "${LC_ALL:-}" ]; then export LC_CTYPE="$LC_ALL"; fi; unset LC_ALL; export LC_MESSAGES=C LANGUAGE=C; ' +
+    ['git', ...args].map(shq).join(' ')
+  );
 }
 
 /** `git@host:owner/repo.git` as `https://host/owner/repo.git`, since the box authenticates over https. */

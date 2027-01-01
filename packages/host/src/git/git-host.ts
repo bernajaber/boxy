@@ -18,7 +18,7 @@ import {promisify} from 'node:util';
 import {commandEnv} from '@n8n-werk/sandbox';
 
 import {osPlatform} from '../platform';
-import {parseWslUncPath, toWslUncPath} from '../wsl/wsl';
+import {parseWslUncPath, toWslUncPath, wslLocaleGitArgs} from '../wsl/wsl';
 import {getWslGitHost} from '../wsl/wsl-git-host';
 
 const run = promisify(execFile);
@@ -350,15 +350,7 @@ function wslGitExec(
         '-d',
         wsl.distro,
         '--exec',
-        'env',
-        '-u',
-        'LC_ALL',
-        'LC_MESSAGES=C',
-        'LANGUAGE=C',
-        'git',
-        '-C',
-        wsl.linuxPath,
-        ...mapped,
+        ...wslLocaleGitArgs(['-C', wsl.linuxPath, ...mapped]),
       ],
     };
   }
@@ -445,15 +437,7 @@ export function localGitProbe(
         '-d',
         wsl.distro,
         '--exec',
-        'env',
-        '-u',
-        'LC_ALL',
-        'LC_MESSAGES=C',
-        'LANGUAGE=C',
-        'git',
-        '-C',
-        wsl.linuxPath,
-        ...args,
+        ...wslLocaleGitArgs(['-C', wsl.linuxPath, ...args]),
       ]
     : gitArgs(['-C', cwd, ...args]);
 
