@@ -77,11 +77,21 @@ async function startLateBgApproval(
   );
 
   const events: CoreEvent[] = [];
+  let sawWaiting = false;
 
   const unsub = s.ctx.events.subscribe((name, payload) => {
     if (name === 'event') {
       const event = payload as CoreEvent;
-      if (event.sessionId === thread.id) events.push(event);
+
+      if (event.sessionId === thread.id) {
+        events.push(event);
+        if (s.ctx.threads.status(thread.id) === 'waiting') sawWaiting = true;
+      }
+    } else if (
+      name === 'statusChanged' &&
+      s.ctx.threads.status(thread.id) === 'waiting'
+    ) {
+      sawWaiting = true;
     }
   });
 
@@ -136,7 +146,7 @@ async function startLateBgApproval(
   );
 
   await waitFor(
-    () => s.ctx.threads.status(thread.id) === 'waiting',
+    () => sawWaiting || s.ctx.threads.status(thread.id) === 'waiting',
     'thread status waiting',
   );
 
