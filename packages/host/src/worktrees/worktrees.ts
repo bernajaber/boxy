@@ -1140,27 +1140,48 @@ async function isBranchSquashMerged(
 
     if (isAncestor) return true;
 
-    const targetTree = await g
-      .git(repoRoot, [
-        'rev-parse',
-        '--verify',
-        '--quiet',
-        `${targetSha}^{tree}`,
-      ])
+    const mergeBase = await g
+      .git(repoRoot, ['merge-base', targetSha, branchSha])
       .then(out => out.trim())
       .catch(() => '');
 
-    const branchTree = await g
-      .git(repoRoot, [
-        'rev-parse',
-        '--verify',
-        '--quiet',
-        `${branchSha}^{tree}`,
-      ])
-      .then(out => out.trim())
-      .catch(() => '');
+    // A squash-merge requires target to have advanced past the merge-base with the squashed commit.
+    if (!mergeBase || mergeBase === targetSha) continue;
 
-    if (!targetTree || !branchTree) continue;
+    const [targetTree, branchTree, mergeBaseTree] = await Promise.all([
+      g
+        .git(repoRoot, [
+          'rev-parse',
+          '--verify',
+          '--quiet',
+          `${targetSha}^{tree}`,
+        ])
+        .then(out => out.trim())
+        .catch(() => ''),
+      g
+        .git(repoRoot, [
+          'rev-parse',
+          '--verify',
+          '--quiet',
+          `${branchSha}^{tree}`,
+        ])
+        .then(out => out.trim())
+        .catch(() => ''),
+      g
+        .git(repoRoot, [
+          'rev-parse',
+          '--verify',
+          '--quiet',
+          `${mergeBase}^{tree}`,
+        ])
+        .then(out => out.trim())
+        .catch(() => ''),
+    ]);
+
+    // An empty-commit-only branch (same tree as merge-base) was not squash-merged; preserve its unlanded commits.
+    if (!targetTree || !branchTree || !mergeBaseTree) continue;
+    if (branchTree === mergeBaseTree) continue;
+
     // Exact tree equality: zero byte difference between branch and target.
     if (branchTree === targetTree) return true;
 
