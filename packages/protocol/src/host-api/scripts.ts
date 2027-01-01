@@ -53,6 +53,7 @@ export interface ScriptRunState {
 /** A `worktree:create` hook currently running for a worktree in this project. */
 export interface ActiveSetupHook {
   worktreeId: string;
+  worktreeName?: string;
   hookId: string;
   command: string;
   lastLine?: string;

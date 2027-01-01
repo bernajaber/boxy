@@ -69,39 +69,20 @@ export async function fetchDefaultBranches(
   g: Git = localRepos,
   options?: {timeoutMs?: number},
 ): Promise<void> {
-  const fetchAll = Promise.all(
+  const timeoutMs =
+    options?.timeoutMs !== undefined &&
+    Number.isFinite(options.timeoutMs) &&
+    options.timeoutMs > 0
+      ? options.timeoutMs
+      : undefined;
+
+  await Promise.all(
     roots.map(async root => {
       const def = await g.defaultBranch(root).catch(() => null);
       if (!def) return;
-      await sharedFetch(g, root, def);
+      await sharedFetch(g, root, def, timeoutMs);
     }),
-  ).then(() => {});
-
-  const timeoutMs = options?.timeoutMs;
-
-  if (
-    timeoutMs === undefined ||
-    !Number.isFinite(timeoutMs) ||
-    timeoutMs <= 0
-  ) {
-    await fetchAll;
-
-    return;
-  }
-
-  let timer: ReturnType<typeof setTimeout> | undefined;
-
-  try {
-    await Promise.race([
-      fetchAll,
-      new Promise<void>(resolve => {
-        timer = setTimeout(resolve, timeoutMs);
-        timer.unref();
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
+  );
 }
 
 /**
@@ -111,7 +92,15 @@ export async function fetchDefaultBranches(
 export async function fetchRemoteBranches(
   targets: readonly {root: string; branch: string}[],
   g: Git = localRepos,
+  options?: {timeoutMs?: number},
 ): Promise<void> {
+  const timeoutMs =
+    options?.timeoutMs !== undefined &&
+    Number.isFinite(options.timeoutMs) &&
+    options.timeoutMs > 0
+      ? options.timeoutMs
+      : undefined;
+
   await Promise.all(
     targets.map(({root, branch}) => {
       const remoteBranch = branch.startsWith('origin/')
@@ -120,7 +109,7 @@ export async function fetchRemoteBranches(
 
       if (!remoteBranch) return Promise.resolve();
 
-      return sharedFetch(g, root, remoteBranch);
+      return sharedFetch(g, root, remoteBranch, timeoutMs);
     }),
   );
 }
@@ -132,11 +121,14 @@ const fetching = new WeakMap<Git, Map<string, Promise<void>>>();
  * Fetches a branch from `origin`, or joins the fetch of it already running for the same repository. Every checkout of
  * a repository (the main one and its worktrees) shares its remote-tracking refs, so two fetches of the same branch at
  * once would fight over the same ref lock; the second just waits for the first's result instead.
+ * When `timeoutMs` is set, the underlying git process is bounded and a timed-out entry is evicted so later callers
+ * can retry cleanly instead of joining a stalled promise.
  */
 async function sharedFetch(
   g: Git,
   root: string,
   branch: string,
+  timeoutMs?: number,
 ): Promise<void> {
   const repo = await g
     .git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
@@ -148,20 +140,60 @@ async function sharedFetch(
   if (!inFlight) fetching.set(g, (inFlight = new Map()));
 
   const running = inFlight.get(key);
-  if (running) return running;
 
-  const fetch = g
-    .git(root, ['fetch', '-q', 'origin', branch], {GIT_TERMINAL_PROMPT: '0'})
+  if (running) {
+    if (!timeoutMs) return running;
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    try {
+      await Promise.race([
+        running,
+        new Promise<void>(resolve => {
+          timer = setTimeout(resolve, timeoutMs);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+
+    return;
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const rawFetch = g
+    .git(
+      root,
+      ['fetch', '-q', 'origin', branch],
+      {GIT_TERMINAL_PROMPT: '0'},
+      timeoutMs ? {timeoutMs} : undefined,
+    )
     // Offline or no `origin`: nothing to do, as before.
     .then(
       () => {},
       () => {},
-    )
-    .finally(() => inFlight.delete(key));
+    );
 
-  inFlight.set(key, fetch);
+  const fetchPromise: Promise<void> = (
+    timeoutMs
+      ? Promise.race([
+          rawFetch,
+          new Promise<void>(resolve => {
+            timer = setTimeout(resolve, timeoutMs);
+            timer.unref();
+          }),
+        ])
+      : rawFetch
+  ).finally(() => {
+    if (timer) clearTimeout(timer);
+    if (inFlight.get(key) === fetchPromise) inFlight.delete(key);
+  });
 
-  return fetch;
+  inFlight.set(key, fetchPromise);
+
+  return fetchPromise;
 }
 
 /**
@@ -1032,155 +1064,190 @@ async function isRepoMissing(g: Git, repoRoot: string): Promise<boolean> {
   }
 }
 
-const SQUASH_CHECK_IDENTITY = {
-  GIT_AUTHOR_NAME: 'Boxy',
-  GIT_AUTHOR_EMAIL: 'boxy@n8n-werk.invalid',
-  GIT_COMMITTER_NAME: 'Boxy',
-  GIT_COMMITTER_EMAIL: 'boxy@n8n-werk.invalid',
-};
+function qualifiedTargetRefs(
+  defaultBranch: string | null,
+  baseBranch: string | null,
+  prBaseBranch?: string,
+): string[] {
+  const refs = new Set<string>();
+
+  const addName = (raw: string | null | undefined) => {
+    const trimmed = raw?.trim();
+    if (!trimmed) return;
+
+    if (trimmed.startsWith('refs/')) {
+      refs.add(trimmed);
+
+      return;
+    }
+
+    if (trimmed.startsWith('origin/')) {
+      const short = trimmed.slice('origin/'.length);
+
+      if (short) {
+        refs.add(`refs/remotes/origin/${short}`);
+        refs.add(`refs/heads/${short}`);
+      }
+
+      return;
+    }
+
+    refs.add(`refs/remotes/origin/${trimmed}`);
+    refs.add(`refs/heads/${trimmed}`);
+  };
+
+  addName(prBaseBranch);
+  addName(defaultBranch);
+  addName(baseBranch);
+
+  return [...refs];
+}
 
 /**
- * Checks whether all changes on `branch` are already present in its base/default branch via a squash-merge
- * (where `git branch -d` fails because the branch tip is not an ancestor commit).
+ * Checks whether all changes at `branchSha` are contained byte-for-byte in a qualified base/default ref
+ * (either as an ancestor commit or via a squash-merge whose 3-way merge into the target produces the exact same tree).
  */
 async function isBranchSquashMerged(
   g: Git,
   repoRoot: string,
   branch: string,
+  branchSha: string,
   defaultBranch: string | null,
   baseBranch: string | null,
+  prBaseBranch?: string,
 ): Promise<boolean> {
-  const candidates = new Set<string>();
+  const targets = qualifiedTargetRefs(
+    defaultBranch,
+    baseBranch && baseBranch !== branch ? baseBranch : null,
+    prBaseBranch && prBaseBranch !== branch ? prBaseBranch : undefined,
+  ).filter(ref => ref !== `refs/heads/${branch}`);
 
-  if (defaultBranch) {
-    candidates.add(`origin/${defaultBranch}`);
-    candidates.add(defaultBranch);
-  }
-
-  if (baseBranch && baseBranch !== branch) {
-    candidates.add(baseBranch);
-  }
-
-  for (const target of candidates) {
-    const targetExists = await g
+  for (const target of targets) {
+    const targetSha = await g
       .git(repoRoot, ['rev-parse', '--verify', '--quiet', `${target}^{commit}`])
+      .then(out => out.trim())
+      .catch(() => '');
+
+    if (!targetSha) continue;
+
+    // Exact ancestry containment (handles branches merged into origin/<default> when HEAD is elsewhere).
+    const isAncestor = await g
+      .git(repoRoot, ['merge-base', '--is-ancestor', branchSha, targetSha])
       .then(
         () => true,
         () => false,
       );
 
-    if (!targetExists) continue;
+    if (isAncestor) return true;
 
-    // Fast path: 0 commits ahead of target (e.g. merged into origin/main while HEAD is elsewhere).
-    const ahead = await g
-      .git(repoRoot, ['rev-list', '--count', `${target}..refs/heads/${branch}`])
-      .then(out => Number(out.trim()))
-      .catch(() => NaN);
-
-    if (ahead === 0) return true;
-
-    const mergeBase = await g
-      .git(repoRoot, ['merge-base', target, `refs/heads/${branch}`])
+    const targetTree = await g
+      .git(repoRoot, [
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        `${targetSha}^{tree}`,
+      ])
       .then(out => out.trim())
       .catch(() => '');
 
-    if (!mergeBase) continue;
-
-    const tree = await g
-      .git(repoRoot, ['rev-parse', `refs/heads/${branch}^{tree}`])
+    const branchTree = await g
+      .git(repoRoot, [
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        `${branchSha}^{tree}`,
+      ])
       .then(out => out.trim())
       .catch(() => '');
 
-    if (!tree) continue;
+    if (!targetTree || !branchTree) continue;
+    // Exact tree equality: zero byte difference between branch and target.
+    if (branchTree === targetTree) return true;
 
-    // Build a dangling single-commit squash of `mergeBase..branch` and ask `git cherry` whether target has it.
-    const tempCommit = await g
-      .git(
-        repoRoot,
-        ['commit-tree', tree, '-p', mergeBase, '-m', 'squash-merge-check'],
-        SQUASH_CHECK_IDENTITY,
-      )
-      .then(out => out.trim())
+    // Exact 3-way in-memory merge: if merging `branchSha` into `targetSha` succeeds with zero conflicts
+    // AND produces the exact `targetTree` OID, then every byte of `branchSha`'s changes is already in `targetSha`.
+    const mergedTree = await g
+      .git(repoRoot, ['merge-tree', '--write-tree', targetSha, branchSha])
+      .then(out => out.trim().split('\n')[0]?.trim() ?? '')
       .catch(() => '');
 
-    if (!tempCommit) continue;
-
-    const cherry = await g
-      .git(repoRoot, ['cherry', target, tempCommit])
-      .then(out => out.trim())
-      .catch(() => '');
-
-    if (cherry.startsWith('-')) return true;
+    if (mergedTree && mergedTree === targetTree) return true;
   }
 
   return false;
 }
 
 /**
- * Deletes temporary `refs/werk/pull/*` refs associated with a removed branch (when no remaining worktree still uses
- * them) and `refs/rokura/*` / `refs/rokura-turns/*` snapshot refs for any specified thread IDs.
+ * Deletes only explicitly owned `refs/werk/pull/<pr>` refs in their recorded repository when no remaining worktree
+ * uses them (keeping the ref if worktree enumeration fails), and `refs/rokura/*` snapshot refs for deleted threads.
  */
 async function cleanupTempRefs(
   g: Git,
   repoRoot: string,
-  branch: string,
-  branchSha: string,
-  threadIds?: readonly string[],
+  ownedPrRefs?: readonly {repoRoot: string; pr: number}[],
+  deletedThreadIds?: readonly string[],
 ): Promise<void> {
-  const prMatch = /^pr-(\d+)(?:-\d+)?$/.exec(branch);
-  const prRefName = prMatch ? `refs/werk/pull/${prMatch[1]}` : null;
+  const matchingPrs = (ownedPrRefs ?? []).filter(
+    ref => ref.repoRoot === repoRoot,
+  );
 
-  const prRefsRaw = await g
-    .git(repoRoot, [
-      'for-each-ref',
-      '--format=%(refname) %(objectname)',
-      'refs/werk/pull',
-    ])
-    .catch(() => '');
+  if (matchingPrs.length > 0) {
+    // Do not swallow listWorktrees errors: if active worktrees cannot be verified, keep the PR ref.
+    let remaining: {path: string; branch: string | null}[];
 
-  const prRefs = prRefsRaw
-    .split('\n')
-    .map(line => line.trim())
-    .filter(Boolean)
-    .map(line => {
-      const [ref, sha] = line.split(' ') as [string, string];
+    try {
+      remaining = await g.listWorktrees(repoRoot);
+    } catch {
+      for (const threadId of deletedThreadIds ?? []) {
+        await dropSnapshot(repoRoot, threadId, g.host).catch(() => {});
+      }
 
-      return {ref, sha};
-    });
+      return;
+    }
 
-  if (prRefs.length > 0 && (branchSha || prRefName)) {
-    const remaining = await g.listWorktrees(repoRoot).catch(() => []);
-    const activeHeads = new Set(
-      (
-        await Promise.all(
-          remaining.map(w => g.headCommit(w.path).catch(() => '')),
+    const activeHeads = new Set<string>();
+    let headCheckFailed = false;
+
+    for (const w of remaining) {
+      try {
+        const head = await g.headCommit(w.path);
+        if (head) activeHeads.add(head);
+      } catch {
+        headCheckFailed = true;
+      }
+    }
+
+    if (!headCheckFailed) {
+      const activeBranches = new Set(
+        remaining.map(w => w.branch).filter(Boolean),
+      );
+
+      for (const {pr} of matchingPrs) {
+        const ref = `refs/werk/pull/${pr}`;
+        const observedSha = await g
+          .git(repoRoot, ['rev-parse', '--verify', '--quiet', ref])
+          .then(out => out.trim())
+          .catch(() => '');
+
+        if (!observedSha) continue;
+        if (activeHeads.has(observedSha)) continue;
+        if (
+          [...activeBranches].some(
+            b => b === `pr-${pr}` || b?.startsWith(`pr-${pr}-`),
+          )
         )
-      ).filter(Boolean),
-    );
+          continue;
 
-    const activeBranches = new Set(
-      remaining.map(w => w.branch).filter(Boolean),
-    );
-
-    for (const {ref, sha} of prRefs) {
-      const matchesSha = Boolean(branchSha && sha === branchSha);
-      const matchesPrName = Boolean(prRefName && ref === prRefName);
-      if (!matchesSha && !matchesPrName) continue;
-      if (sha && activeHeads.has(sha)) continue;
-      if (
-        prMatch &&
-        [...activeBranches].some(
-          b => b === `pr-${prMatch[1]}` || b?.startsWith(`pr-${prMatch[1]}-`),
-        )
-      )
-        continue;
-
-      await g.git(repoRoot, ['update-ref', '-d', ref]).catch(() => {});
+        // Atomic compare-and-delete against the observed OID.
+        await g
+          .git(repoRoot, ['update-ref', '-d', ref, observedSha])
+          .catch(() => {});
+      }
     }
   }
 
-  if (threadIds?.length) {
-    for (const threadId of threadIds) {
+  if (deletedThreadIds?.length) {
+    for (const threadId of deletedThreadIds) {
       await dropSnapshot(repoRoot, threadId, g.host).catch(() => {});
     }
   }
@@ -1195,8 +1262,12 @@ export async function removeWorktrees(
   options: {
     deleteBranch: boolean;
     force: boolean;
-    /** Archived/closed thread IDs whose temporary `refs/rokura/*` snapshot refs should be cleaned up. */
-    threadIds?: readonly string[];
+    /** Base branch a merged PR targeted, checked alongside the repository default branch. */
+    prBaseBranch?: string;
+    /** Pull request refs explicitly owned by this worktree checkout and no other active worktree. */
+    prRefs?: readonly {repoRoot: string; pr: number}[];
+    /** Permanently deleted thread IDs whose `refs/rokura/*` snapshot refs should be cleaned up. */
+    deletedThreadIds?: readonly string[];
   },
   g: Git = localRepos,
 ): Promise<Report> {
@@ -1252,7 +1323,7 @@ export async function removeWorktrees(
     const defBranch = await g.defaultBranch(r.repoRoot);
 
     if (options.deleteBranch && r.branch !== defBranch && branchSha) {
-      // -d refuses a branch that isn't merged; if -d fails, also allow safe deletion when squash-merged into base/default.
+      // -d refuses a branch that isn't merged; if -d fails, verify exact byte-for-byte containment before atomic delete.
       const deleted = await g.git(r.repoRoot, ['branch', '-d', r.branch]).then(
         () => true,
         () => false,
@@ -1263,13 +1334,21 @@ export async function removeWorktrees(
           g,
           r.repoRoot,
           r.branch,
+          branchSha,
           defBranch,
           r.baseBranch,
+          options.prBaseBranch,
         );
 
         if (squashMerged) {
+          // Atomic compare-and-delete: only deletes if the branch still points to the verified tip.
           await g
-            .git(r.repoRoot, ['branch', '-D', r.branch])
+            .git(r.repoRoot, [
+              'update-ref',
+              '-d',
+              `refs/heads/${r.branch}`,
+              branchSha,
+            ])
             .catch(() =>
               report.warnings.push(
                 `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it has commits that aren't merged.`,
@@ -1286,9 +1365,8 @@ export async function removeWorktrees(
     await cleanupTempRefs(
       g,
       r.repoRoot,
-      r.branch,
-      branchSha,
-      options.threadIds,
+      options.prRefs,
+      options.deletedThreadIds,
     );
   }
 

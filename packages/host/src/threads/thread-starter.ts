@@ -22,7 +22,7 @@ import {
   resolveGroup,
 } from '../worktrees/thread-move';
 import {
-  runWorktreeCreateHooks,
+  beginWorktreeSetup,
   worktreePlaces,
 } from '../worktrees/worktree-service';
 import * as wt from '../worktrees/worktrees';
@@ -152,20 +152,20 @@ export function threadStarterHost(
           source,
         );
 
-        return {id, repos};
+        const runSetup = beginWorktreeSetup(ctx, {
+          workspaceId,
+          worktreeId: id,
+          placement,
+        });
+
+        return {id, repos, runSetup};
       },
       true,
     );
 
-    if (placement === 'local') {
-      await runWorktreeCreateHooks(ctx, {
-        workspaceId,
-        worktreeId: made.id,
-        placement: 'local',
-      });
-    }
+    await made.runSetup();
 
-    return made;
+    return {id: made.id, repos: made.repos};
   }
 
   /** A bot's place holds its one conversation and nothing else, so no thread starts there. */

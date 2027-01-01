@@ -121,6 +121,7 @@ export interface GitHost {
     cwd: string,
     args: readonly string[],
     env?: Record<string, string>,
+    options?: {timeoutMs?: number},
   ): Promise<string>;
   /**
    * Like `git`, but stdout comes back untouched (porcelain output can start with a space), and a failure's message is
@@ -130,6 +131,7 @@ export interface GitHost {
     cwd: string,
     args: readonly string[],
     env?: Record<string, string>,
+    options?: {timeoutMs?: number},
   ): Promise<string>;
   exists(abs: string): Promise<boolean>;
   /** The path with symlinks resolved, or the path itself when it can't be. */
@@ -207,24 +209,24 @@ function wslHostFor(path: string): GitHost | null {
 }
 
 export const localGit: GitHost = {
-  async git(cwd, args, env = {}) {
+  async git(cwd, args, env = {}, options) {
     const wsl = wslHostFor(cwd);
-    if (wsl) return wsl.git(cwd, args, env);
+    if (wsl) return wsl.git(cwd, args, env, options);
 
     return withGitSlot(async () => {
       const {stdout} = await run('git', gitArgs(['-C', cwd, ...args]), {
         env: gitEnv(args, env),
         maxBuffer: 256 * 1024 * 1024,
-        timeout: gitTimeoutMs(args),
+        timeout: options?.timeoutMs ?? gitTimeoutMs(args),
         windowsHide: true,
       });
 
       return stdout.trim();
     });
   },
-  async gitRaw(cwd, args, env) {
+  async gitRaw(cwd, args, env, options) {
     const wsl = wslHostFor(cwd);
-    if (wsl) return wsl.gitRaw(cwd, args, env);
+    if (wsl) return wsl.gitRaw(cwd, args, env, options);
 
     return withGitSlot(async () => {
       try {
@@ -232,7 +234,7 @@ export const localGit: GitHost = {
           cwd,
           maxBuffer: 20 * 1024 * 1024,
           env: gitEnv(args, env),
-          timeout: gitTimeoutMs(args),
+          timeout: options?.timeoutMs ?? gitTimeoutMs(args),
           windowsHide: true,
         });
 

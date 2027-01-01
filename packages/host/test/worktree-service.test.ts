@@ -1287,3 +1287,62 @@ test('create and createForNewThread await worktree:create hooks before returning
     host.dispose();
   }
 });
+
+test('removing a worktree with archive preserves thread recovery snapshots and enforces target bindings', async () => {
+  const {work, ctx, workspaceId, stored, host} = await setup();
+
+  try {
+    const service = worktreeService(ctx);
+    const created = await service.create(workspaceId, {
+      branch: 'feat/archive-keep-snap',
+      placement: 'local',
+    });
+
+    const wtId = created.worktreeId!;
+    const wtPath = stored(wtId)!.repos[0]!.path;
+    const thread = ctx.store.createThread(
+      workspaceId,
+      'Archived thread',
+      'm1',
+      wtId,
+      'local',
+    );
+
+    // Record a recovery snapshot ref for the thread.
+    const head = git(wtPath, 'rev-parse', 'HEAD');
+    git(work, 'update-ref', `refs/rokura/${thread.id}`, head);
+
+    // Target-binding mismatch rejects before removing anything.
+    await assert.rejects(
+      async () =>
+        service.remove(workspaceId, wtId, {
+          threads: 'archive',
+          force: false,
+          expectedBranch: 'feat/wrong-branch',
+        }),
+      /not feat\/wrong-branch/,
+    );
+
+    assert.ok(
+      stored(wtId),
+      'worktree must remain after target-binding rejection',
+    );
+
+    // Valid removal archives the thread and preserves its recovery snapshot ref.
+    await service.remove(workspaceId, wtId, {
+      threads: 'archive',
+      force: false,
+      expectedBranch: 'feat/archive-keep-snap',
+      expectedHead: head,
+    });
+
+    assert.equal(stored(wtId), undefined);
+    assert.notEqual(
+      git(work, 'for-each-ref', `refs/rokura/${thread.id}`),
+      '',
+      'archiving a worktree must preserve refs/rokura/* recovery snapshots',
+    );
+  } finally {
+    host.dispose();
+  }
+});

@@ -12,9 +12,9 @@ import {sandboxMounts, type StoredWorktree} from '../sources';
 import type {StoredWorkspace} from '../stores/workspace-store';
 import {type PlaceMachine, requireRoots} from './place-machine';
 import {
+  beginWorktreeSetup,
   nameOf,
   placementOf,
-  runWorktreeCreateHooks,
   worktreePlaces,
 } from './worktree-service';
 import * as wt from './worktrees';
@@ -385,18 +385,34 @@ export function threadWorktreeHost(
         return `Moved worktree ${nameOf(tree)} from ${from.name} to ${to.name}. Only project membership changed. All paths, checkouts and thread locations are unchanged.`;
       }
 
-      const {t} = here();
-      let createdPlace: {
-        workspaceId: string;
-        worktreeId: string;
-        placement: ReturnType<typeof placementOf>;
-      } | null = null;
+      const {t, placement: initialPlacement} = here();
+      const expectedWorkspaceId = t.workspaceId;
+      const expectedWorktreeId = t.worktreeId ?? null;
 
-      const message = await exclusive(
+      const {message, runSetup} = await exclusive(
         t.workspaceId,
         t.placement,
         async () => {
-          const {p: proj, w: fromW, placement, mainLabel, label} = here();
+          let setup: (() => Promise<void>) | null = null;
+          const {
+            t: currentThread,
+            p: proj,
+            w: fromW,
+            placement,
+            mainLabel,
+            label,
+          } = here();
+
+          if (
+            currentThread.workspaceId !== expectedWorkspaceId ||
+            (currentThread.worktreeId ?? null) !== expectedWorktreeId ||
+            placement !== initialPlacement
+          ) {
+            throw new Error(
+              'This thread moved while waiting for another worktree operation. Use show again.',
+            );
+          }
+
           const m = machineFor(proj.id, placement);
           let target: StoredWorktree | undefined;
           let inProject: string | undefined;
@@ -438,14 +454,14 @@ export function threadWorktreeHost(
                 repos,
                 ...(placement === 'cloud' && {placement: 'cloud' as const}),
               },
-              isBotWork(ctx, t.id) ? 'bot' : 'agent',
+              isBotWork(ctx, currentThread.id) ? 'bot' : 'agent',
             );
 
-            createdPlace = {
+            setup = beginWorktreeSetup(ctx, {
               workspaceId: proj.id,
               worktreeId: id,
               placement,
-            };
+            });
 
             // The project approved for it, else the one this thread is in, so a worktree made from a named project
             // stays there. Read now, after Git: a project deleted since approval, or meanwhile, leaves it in No project.
@@ -517,18 +533,21 @@ export function threadWorktreeHost(
           changed([threadId]);
           const branch = target?.repos[0]?.branch ?? proposal.branch;
 
-          return [
-            `This thread now works in ${where}, on ${branch}${proposal.action === 'create' && proposal.base ? `, started from ${proposal.base}` : ''}. Its folders: ${mounts.map(x => `${x.name} → ${x.path}`).join(', ')}.`,
-            ...(inProject ? [inProject] : []),
-            ...notes,
-            `Every path and command from here on is in this folder. Paths into ${label} are refused now; use the ones above. Background commands already running stay where they started.`,
-          ].join('\n');
+          return {
+            runSetup: setup,
+            message: [
+              `This thread now works in ${where}, on ${branch}${proposal.action === 'create' && proposal.base ? `, started from ${proposal.base}` : ''}. Its folders: ${mounts.map(x => `${x.name} → ${x.path}`).join(', ')}.`,
+              ...(inProject ? [inProject] : []),
+              ...notes,
+              `Every path and command from here on is in this folder. Paths into ${label} are refused now; use the ones above. Background commands already running stay where they started.`,
+            ].join('\n'),
+          };
         },
-        true,
+        proposal.action === 'create',
       );
 
-      if (createdPlace) {
-        await runWorktreeCreateHooks(ctx, createdPlace);
+      if (runSetup) {
+        await runSetup();
       }
 
       return message;

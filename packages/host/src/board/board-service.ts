@@ -34,7 +34,7 @@ import type {StoredWorktree} from '../sources';
 import type {StoredWorkspace, ThreadMeta} from '../stores/workspace-store';
 import {threadOwnSettings} from '../threads/thread-defaults';
 import {
-  runWorktreeCreateHooks,
+  beginWorktreeSetup,
   worktreePlaces,
 } from '../worktrees/worktree-service';
 import * as wt from '../worktrees/worktrees';
@@ -288,7 +288,7 @@ async function createBoardWorktree(
 
   const {machineFor, exclusive} = worktreePlaces(ctx);
 
-  const stored = await exclusive(
+  const created = await exclusive(
     project.id,
     placement,
     async () => {
@@ -302,8 +302,9 @@ async function createBoardWorktree(
         );
       }
 
+      const liveProject = ctx.store.workspace(project.id) ?? project;
       const existing = new Set<string>(
-        (project.worktrees ?? []).flatMap(w => w.repos.map(r => r.branch)),
+        (liveProject.worktrees ?? []).flatMap(w => w.repos.map(r => r.branch)),
       );
 
       const branch = await makeBranchName(
@@ -335,20 +336,21 @@ async function createBoardWorktree(
 
       ctx.store.addWorktree(project.id, next, 'board');
 
-      return next;
+      const runSetup = beginWorktreeSetup(ctx, {
+        workspaceId: project.id,
+        worktreeId: next.id,
+        placement,
+      });
+
+      return {stored: next, runSetup};
     },
     true,
   );
 
-  if (stored && placement === 'local') {
-    await runWorktreeCreateHooks(ctx, {
-      workspaceId: project.id,
-      worktreeId: stored.id,
-      placement: 'local',
-    });
-  }
+  if (!created) return null;
+  await created.runSetup();
 
-  return stored;
+  return created.stored;
 }
 
 function queueStagePrompt(
@@ -598,7 +600,35 @@ export function boardService(ctx: AppContext) {
     };
   }
 
+  const inFlightBoardSends = new Map<string, Promise<SendToBoardResult>>();
+
   async function sendToBoard(
+    input: SendToBoardInput,
+    opts?: {
+      enforceBotReview?: boolean;
+      allowWorktreeCreation?: boolean;
+      expectedPlacement?: 'local' | 'cloud';
+    },
+  ): Promise<SendToBoardResult> {
+    if ('threadId' in input) {
+      const inflight = inFlightBoardSends.get(input.threadId);
+      if (inflight) return inflight;
+
+      const pending = sendToBoardInner(input, opts).finally(() => {
+        if (inFlightBoardSends.get(input.threadId) === pending) {
+          inFlightBoardSends.delete(input.threadId);
+        }
+      });
+
+      inFlightBoardSends.set(input.threadId, pending);
+
+      return pending;
+    }
+
+    return sendToBoardInner(input, opts);
+  }
+
+  async function sendToBoardInner(
     input: SendToBoardInput,
     opts?: {
       enforceBotReview?: boolean;

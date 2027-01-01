@@ -170,7 +170,7 @@ export function wslGitHost(
   };
 
   return {
-    async git(cwd, args, env) {
+    async git(cwd, args, env, options) {
       const unc = Boolean(parseWslUncPath(cwd));
 
       return withGitSlot(async () => {
@@ -179,7 +179,7 @@ export function wslGitHost(
           wslLocaleGitArgs(['-C', toLinux(cwd), ...mapArgs(args)]),
           {
             env: gitEnv(args, env),
-            timeout: gitTimeoutMs(args),
+            timeout: options?.timeoutMs ?? gitTimeoutMs(args),
             maxBuffer: 256 * 1024 * 1024,
           },
         );
@@ -194,7 +194,7 @@ export function wslGitHost(
       });
     },
 
-    async gitRaw(cwd, args, env) {
+    async gitRaw(cwd, args, env, options) {
       const unc = Boolean(parseWslUncPath(cwd));
 
       return withGitSlot(async () => {
@@ -204,7 +204,7 @@ export function wslGitHost(
             wslLocaleGitArgs(['-C', toLinux(cwd), ...mapArgs(args)]),
             {
               env: gitEnv(args, env),
-              timeout: gitTimeoutMs(args),
+              timeout: options?.timeoutMs ?? gitTimeoutMs(args),
               maxBuffer: 20 * 1024 * 1024,
             },
           );

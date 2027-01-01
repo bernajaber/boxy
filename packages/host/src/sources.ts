@@ -182,6 +182,8 @@ export type StoredWorktree = Omit<
   name?: string;
   /** Absent for worktrees on this computer; `cloud` ones are on the project's cloud machine, paths inside it. */
   placement?: 'cloud';
+  /** Pull request ref fetched specifically for this checkout, used to scope safe ref cleanup on removal. */
+  prRef?: {repoRoot: string; pr: number};
 };
 
 const realOrSelf = (p: string) => {

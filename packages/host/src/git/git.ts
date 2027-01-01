@@ -97,12 +97,13 @@ export class Git {
     cwd: string,
     args: string[],
     env?: Record<string, string>,
+    options?: {timeoutMs?: number},
   ): Promise<string> {
     const retried = RETRIED_ON_REF_LOCK.has(subcommand(args) ?? '');
 
     for (let attempt = 0; ; attempt++) {
       try {
-        return await this.host.gitRaw(cwd, args, env);
+        return await this.host.gitRaw(cwd, args, env, options);
       } catch (err) {
         const delay = REF_LOCK_RETRY_DELAYS_MS[attempt];
 

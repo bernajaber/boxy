@@ -226,4 +226,27 @@ test('apply(create) uses exclusive(wait=true) and awaits worktree:create hooks',
     2,
     'both concurrent apply(create) calls must succeed and await worktree:create hooks',
   );
+
+  const wts = store.workspace(ws.id)!.worktrees ?? [];
+  assert.equal(wts.length, 2, 'two distinct worktrees must be created');
+  assert.deepEqual(wts.map(w => w.repos[0]?.branch).sort(), [
+    'feat/move-par-1',
+    'feat/move-par-2',
+  ]);
+
+  const {existsSync} = await import('node:fs');
+
+  for (const w of wts) {
+    assert.equal(
+      existsSync(w.repos[0]!.path),
+      true,
+      'each created worktree checkout must exist on disk',
+    );
+  }
+
+  assert.notEqual(
+    store.thread(t1.id)?.worktreeId,
+    store.thread(t2.id)?.worktreeId,
+    'each thread must land in its own distinct worktree',
+  );
 });

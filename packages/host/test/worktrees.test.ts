@@ -1406,7 +1406,7 @@ test('a merge that conflicts is left to resolve on the target, with the uncommit
   assert.notEqual(stashList(root), '');
 });
 
-test('removeWorktrees deletes a squash-merged branch and temp refs while keeping genuinely unmerged branches', async () => {
+test('removeWorktrees deletes an exact squash-merged branch and owned refs while keeping unmerged and whitespace-diff branches', async () => {
   const {root, dir} = repo();
   const [sq] = await createWorktrees([root], dir('squash'), 'feat/squash');
   commit(sq!.path, 'feature.txt', 'hello\n');
@@ -1425,7 +1425,10 @@ test('removeWorktrees deletes a squash-merged branch and temp refs while keeping
     'feat: squash (#42)',
   );
 
-  // Attach temporary PR ref pointing at the squash-merged branch tip, plus thread snapshot refs.
+  // Advance main with another unrelated commit after the squash-merge.
+  commit(root, 'other-after-squash.txt', 'later\n');
+
+  // Attach explicitly owned PR ref plus deleted thread snapshot refs.
   const tip = sh(root, 'rev-parse', 'feat/squash');
   sh(root, 'update-ref', 'refs/werk/pull/42', tip);
   sh(root, 'update-ref', 'refs/rokura/thread-sq', tip);
@@ -1434,33 +1437,92 @@ test('removeWorktrees deletes a squash-merged branch and temp refs while keeping
   const report = await removeWorktrees([sq!], {
     deleteBranch: true,
     force: false,
-    threadIds: ['thread-sq'],
+    prRefs: [{repoRoot: root, pr: 42}],
+    deletedThreadIds: ['thread-sq'],
   });
 
   assert.deepEqual(report.warnings, []);
   assert.equal(
     sh(root, 'branch', '--list', 'feat/squash'),
     '',
-    'squash-merged local branch should be deleted',
+    'exact squash-merged local branch should be deleted',
   );
 
   assert.equal(
     sh(root, 'for-each-ref', 'refs/werk/pull/42'),
     '',
-    'temporary PR ref for removed branch should be cleaned up',
+    'explicitly owned PR ref for removed branch should be cleaned up',
   );
 
   assert.equal(
     sh(root, 'for-each-ref', 'refs/rokura/thread-sq'),
     '',
-    'thread snapshot ref should be cleaned up',
+    'deleted thread snapshot ref should be cleaned up',
   );
 
   assert.equal(
     sh(root, 'for-each-ref', 'refs/rokura-turns/thread-sq'),
     '',
-    'thread turn snapshot refs should be cleaned up',
+    'deleted thread turn snapshot refs should be cleaned up',
   );
+
+  // Whitespace-only difference MUST NOT be treated as squash-merged (exact content containment).
+  const [wsDiff] = await createWorktrees([root], dir('ws-diff'), 'feat/ws');
+  commit(wsDiff!.path, 'ws.txt', 'line with trailing space   \n');
+  commit(root, 'ws.txt', 'line with trailing space\n');
+  sh(root, 'update-ref', 'refs/werk/pull/99', sh(root, 'rev-parse', 'feat/ws'));
+
+  const wsReport = await removeWorktrees([wsDiff!], {
+    deleteBranch: true,
+    force: false,
+  });
+
+  assert.equal(wsReport.warnings.length, 1);
+  assert.match(
+    sh(root, 'branch', '--list', 'feat/ws'),
+    /feat\/ws/,
+    'branch with whitespace-only unmerged difference must be kept',
+  );
+
+  assert.notEqual(
+    sh(root, 'for-each-ref', 'refs/werk/pull/99'),
+    '',
+    'unowned PR ref must not be deleted',
+  );
+
+  // Squash-merge into a non-default PR base branch is deleted when prBaseBranch is supplied.
+  sh(root, 'branch', 'release', 'main');
+  const [rel] = await createWorktrees(
+    [root],
+    dir('rel-wt'),
+    'feat/rel',
+    'release',
+  );
+
+  commit(rel!.path, 'rel.txt', 'release change\n');
+  sh(root, 'checkout', '-q', 'release');
+  sh(root, 'merge', '--squash', 'feat/rel');
+  sh(
+    root,
+    '-c',
+    'user.email=t@t',
+    '-c',
+    'user.name=t',
+    'commit',
+    '-qm',
+    'feat: rel squash',
+  );
+
+  sh(root, 'checkout', '-q', 'main');
+
+  const relReport = await removeWorktrees([rel!], {
+    deleteBranch: true,
+    force: false,
+    prBaseBranch: 'release',
+  });
+
+  assert.deepEqual(relReport.warnings, []);
+  assert.equal(sh(root, 'branch', '--list', 'feat/rel'), '');
 
   // A genuinely unmerged branch must still be kept with a warning.
   const [unmerged] = await createWorktrees([root], dir('unmerged'), 'feat/wip');
@@ -1475,21 +1537,26 @@ test('removeWorktrees deletes a squash-merged branch and temp refs while keeping
   assert.match(sh(root, 'branch', '--list', 'feat/wip'), /feat\/wip/);
 });
 
-test('fetchDefaultBranches respects timeoutMs when a remote fetch is slow', async () => {
+test('fetchDefaultBranches respects timeoutMs, evicts stalled shared fetch, and allows retry', async () => {
   const {Git} = await import('../src/git/git.ts');
   const {localGit} = await import('../src/git/git-host.ts');
-  let releaseFetch!: () => void;
+  let fetchCount = 0;
+  let releaseFirstFetch!: () => void;
   const slowGit = new Git({
     ...localGit,
-    git: async (_cwd, args) => {
+    gitRaw: async (_cwd, args) => {
       if (args[0] === 'rev-parse' && args.includes('--git-common-dir')) {
         return '/tmp/slow-repo/.git\n';
       }
 
       if (args[0] === 'fetch') {
-        await new Promise<void>(resolve => {
-          releaseFetch = resolve;
-        });
+        fetchCount++;
+
+        if (fetchCount === 1) {
+          await new Promise<void>(resolve => {
+            releaseFirstFetch = resolve;
+          });
+        }
 
         return '';
       }
@@ -1501,6 +1568,16 @@ test('fetchDefaultBranches respects timeoutMs when a remote fetch is slow', asyn
   const startedAt = Date.now();
   await fetchDefaultBranches(['/tmp/slow-repo'], slowGit, {timeoutMs: 60});
   const elapsed = Date.now() - startedAt;
+  assert.equal(fetchCount, 1, 'first fetch must actually have started');
   assert.ok(elapsed < 1000, `expected bounded wait, got ${elapsed}ms`);
-  releaseFetch?.();
+
+  // Second call must start a fresh fetch rather than joining the evicted stalled promise.
+  await fetchDefaultBranches(['/tmp/slow-repo'], slowGit, {timeoutMs: 200});
+  assert.equal(
+    fetchCount,
+    2,
+    'stalled fetch entry must be evicted so git can retry',
+  );
+
+  releaseFirstFetch?.();
 });

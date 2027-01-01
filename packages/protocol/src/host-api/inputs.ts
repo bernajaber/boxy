@@ -457,6 +457,14 @@ export const RemoveWorktreeInput = z.strictObject({
   force: z.boolean(),
   /** Leave its branch, also when everything on it is merged. */
   keepBranch: z.boolean().optional(),
+  /** When set, refuse removal if the worktree's current branch no longer matches. */
+  expectedBranch: z.string().max(255).optional(),
+  /** When set, refuse removal if the worktree's HEAD commit no longer matches. */
+  expectedHead: z.string().max(64).optional(),
+  /** Base branch a merged PR targeted, checked alongside the repository default branch. */
+  prBaseBranch: z.string().max(255).optional(),
+  /** When `force` is true, refuse removal if uncommitted changes exceed what the user confirmed. */
+  expectedDirtyCount: z.number().int().min(0).optional(),
 });
 export type RemoveWorktreeInput = z.infer<typeof RemoveWorktreeInput>;
 

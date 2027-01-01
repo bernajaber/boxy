@@ -167,6 +167,7 @@ import {
   workspaceView,
 } from './views/workspace';
 import {WorkspaceFileIndex} from './workspace/file-index';
+import {awaitWorktreeReady} from './worktrees/worktree-service';
 
 /** A checkout: a project's main one (`worktreeId` null) or one of its worktrees. */
 export interface Place {
@@ -1655,6 +1656,12 @@ export class AppContext {
     message: OutgoingMessage,
     canStart?: () => boolean,
   ): Promise<void> {
+    const thread = this.store.thread(threadId);
+
+    if (thread?.worktreeId) {
+      await awaitWorktreeReady(this, thread.workspaceId, thread.worktreeId);
+    }
+
     await this.run(threadId, outgoingItem(message), canStart);
   }
 

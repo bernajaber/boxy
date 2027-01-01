@@ -386,7 +386,8 @@ test('script output keeps characters split between two reads whole', async () =>
   }
 });
 
-test('worktree:create hook awaits completion, exposes runningCreateHooks, and unblocks immediately on stop()', async () => {
+test('worktree:create hook blocks until child exits on stop() or timeout, and stops writes', async () => {
+  const {existsSync, readFileSync} = await import('node:fs');
   const dir = mkdtempSync(join(tmpdir(), 'loop-create-hook-'));
 
   try {
@@ -409,27 +410,67 @@ test('worktree:create hook awaits completion, exposes runningCreateHooks, and un
     };
 
     const runner = new ScriptRunner(store, () => {});
+    const marker = join(dir, 'ticks.log');
     const hook = store.addWorkspaceHook(project.id, {
       trigger: 'worktree:create',
-      command: 'echo "installing deps" && sleep 10',
+      command: `"${process.execPath}" -e "const fs=require('node:fs'); console.log('installing deps'); setInterval(() => fs.appendFileSync(process.env.MARKER, 'x'), 25);"`,
     });
 
-    const startedAt = Date.now();
-    const pending = runner.runHooksForTrigger(place, 'worktree:create');
+    let settled = false;
+    const pending = runner
+      .runHooksForTrigger(place, 'worktree:create', {MARKER: marker})
+      .then(r => {
+        settled = true;
+
+        return r;
+      });
 
     await waitFor(() => runner.runningCreateHooks(project.id).length === 1);
+    assert.equal(
+      settled,
+      false,
+      'worktree:create promise must remain pending while hook runs',
+    );
+
     const active = runner.runningCreateHooks(project.id);
     assert.equal(active[0]!.worktreeId, 'wt-1');
+    assert.equal(active[0]!.worktreeName, 'feat/x');
     assert.equal(active[0]!.hookId, hook.id);
 
     assert.equal(runner.stop(place, hook.id), true);
-    await pending;
-    assert.ok(
-      Date.now() - startedAt < 5000,
-      'stop() should unblock worktree:create immediately',
+    const result = await pending;
+    assert.equal(result.ok, false);
+    assert.equal(result.status, 'stopped');
+    assert.equal(runner.runningCreateHooks(project.id).length, 0);
+
+    // Confirm the stopped child actually exited and cannot keep writing after cancellation resolves.
+    const sizeAfterStop = existsSync(marker)
+      ? readFileSync(marker, 'utf8').length
+      : 0;
+
+    await new Promise(r => setTimeout(r, 120));
+    const sizeLater = existsSync(marker)
+      ? readFileSync(marker, 'utf8').length
+      : 0;
+
+    assert.equal(
+      sizeLater,
+      sizeAfterStop,
+      'cancelled hook child must stop writing before bootstrap resolves',
     );
 
+    // Timeout must kill the hook, wait for exit, and return timed-out.
+    const timedOut = await runner.runHooksForTrigger(
+      place,
+      'worktree:create',
+      {MARKER: marker},
+      {timeoutMs: 120},
+    );
+
+    assert.equal(timedOut.ok, false);
+    assert.equal(timedOut.status, 'timed-out');
     assert.equal(runner.runningCreateHooks(project.id).length, 0);
+
     runner.shutdown();
     await store.flush();
   } finally {

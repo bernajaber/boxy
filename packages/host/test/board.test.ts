@@ -2617,3 +2617,91 @@ test('werk_board send prefers thread_id over title, enforces mandatory confirmat
   assert.equal(wtSwitchGate?.decision, 'allow');
   assert.equal(wtSwitchGate?.needsUser, undefined);
 });
+
+test('board sendToBoard coalesces duplicate concurrent sends and serializes parallel card worktree creations', async () => {
+  const {execFileSync} = await import('node:child_process');
+  const {mkdtempSync, realpathSync, rmSync, writeFileSync} =
+    await import('node:fs');
+
+  const {tmpdir} = await import('node:os');
+  const {join} = await import('node:path');
+
+  const tmp = mkdtempSync(join(tmpdir(), 'board-wt-par-'));
+  const repoDir = realpathSync(mkdtempSync(join(tmp, 'repo-')));
+  const wtDir = join(tmp, 'worktrees');
+
+  try {
+    const runGit = (...args: string[]) =>
+      execFileSync('git', args, {cwd: repoDir, stdio: 'pipe'});
+
+    runGit('init', '-q', '-b', 'main');
+    writeFileSync(join(repoDir, 'README.md'), 'hi\n');
+    runGit('add', '.');
+    runGit(
+      '-c',
+      'user.email=t@t',
+      '-c',
+      'user.name=t',
+      'commit',
+      '--no-gpg-sign',
+      '-qm',
+      'init',
+    );
+
+    const {ctx, threads} = makeFakeContext();
+    (ctx.env as any).dataDir = wtDir;
+    (ctx.env as any).worktreesDir = wtDir;
+    ctx.store.workspace('p1')!.sources = [
+      {kind: 'folder', path: repoDir},
+    ] as any;
+
+    const hookCalls: string[] = [];
+    (ctx as any).scripts = {
+      runHooksForTrigger: async (
+        place: {worktreeId: string | null},
+        trigger: string,
+      ) => {
+        hookCalls.push(`${trigger}:${place.worktreeId}`);
+
+        return {ok: true, status: 'succeeded', failedHooks: []};
+      },
+    };
+
+    const svc = boardService(ctx);
+    const existing = ctx.store.createThread(
+      'p1',
+      'Duplicate board send',
+      'model-1',
+      undefined,
+      'local',
+    );
+
+    // Concurrent duplicate sends for the same thread must coalesce into one worktree creation.
+    const [dup1, dup2] = await Promise.all([
+      svc.sendToBoard({threadId: existing.id}),
+      svc.sendToBoard({threadId: existing.id}),
+    ]);
+
+    assert.equal(dup1.worktreeId, dup2.worktreeId);
+    assert.ok(dup1.worktreeId);
+
+    // Parallel new cards in the same git project must serialize cleanly via exclusive(wait=true).
+    const [card1, card2] = await Promise.all([
+      svc.sendToBoard({workspaceId: 'p1', title: 'Parallel card alpha'}),
+      svc.sendToBoard({workspaceId: 'p1', title: 'Parallel card beta'}),
+    ]);
+
+    assert.ok(card1.worktreeId);
+    assert.ok(card2.worktreeId);
+    assert.notEqual(card1.worktreeId, card2.worktreeId);
+    assert.equal(threads.get(card1.threadId).worktreeId, card1.worktreeId);
+    assert.equal(threads.get(card2.threadId).worktreeId, card2.worktreeId);
+    assert.equal(
+      hookCalls.filter(c => c.startsWith('worktree:create:')).length,
+      3,
+      'all three distinct board worktree creations must run worktree:create hooks',
+    );
+  } finally {
+    rmSync(tmp, {recursive: true, force: true});
+  }
+});

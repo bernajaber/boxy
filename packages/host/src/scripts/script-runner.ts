@@ -62,13 +62,19 @@ interface ActiveRun {
   resolveDone: (state: ScriptRunState) => void;
 }
 
+export interface HookTriggerResult {
+  ok: boolean;
+  status: 'succeeded' | 'failed' | 'stopped' | 'timed-out';
+  failedHooks: string[];
+}
+
 interface QueuedHookRun {
   place: Place;
   hookId: string;
   trigger: HookTrigger;
   command: string;
   env: Record<string, string>;
-  resolve: () => void;
+  resolve: (state: ScriptRunState | null) => void;
 }
 
 /**
@@ -112,6 +118,7 @@ export class ScriptRunner {
   /** Currently running `worktree:create` hooks across any worktree in `workspaceId`. */
   runningCreateHooks(workspaceId: string): ActiveSetupHook[] {
     const out: ActiveSetupHook[] = [];
+    const workspace = this.store.workspace(workspaceId);
 
     for (const entry of this.runs.values()) {
       if (
@@ -122,12 +129,18 @@ export class ScriptRunner {
       )
         continue;
 
+      const wt = workspace?.worktrees?.find(
+        w => w.id === entry.place.worktreeId,
+      );
+
+      const worktreeName = wt?.name ?? wt?.repos[0]?.branch;
       const lastOutput = [...entry.state.output]
         .reverse()
         .find(line => line.trim().length > 0 && !line.startsWith('$ '));
 
       out.push({
         worktreeId: entry.place.worktreeId,
+        ...(worktreeName ? {worktreeName} : {}),
         hookId: entry.state.id,
         command: entry.command,
         ...(lastOutput ? {lastLine: lastOutput} : {}),
@@ -180,7 +193,6 @@ export class ScriptRunner {
     entry.state.status = 'stopped';
     entry.state.finishedAt = Date.now();
     this.notifyNow(place.workspaceId);
-    entry.resolveDone(entry.state);
 
     return true;
   }
@@ -223,7 +235,6 @@ export class ScriptRunner {
         entry.state.finishedAt = Date.now();
       }
 
-      entry.resolveDone(entry.state);
       this.runs.delete(key);
       changed = true;
     }
@@ -267,15 +278,17 @@ export class ScriptRunner {
     trigger: HookTrigger,
     extraEnv?: Record<string, string>,
     options?: {timeoutMs?: number},
-  ): Promise<void> {
+  ): Promise<HookTriggerResult> {
     const project = this.store.workspace(place.workspaceId);
     const matching = (project?.hooks ?? []).filter(
       h => h.enabled && h.trigger === trigger && h.command.trim().length > 0,
     );
 
-    if (matching.length === 0) return;
+    if (matching.length === 0) {
+      return {ok: true, status: 'succeeded', failedHooks: []};
+    }
 
-    const dones: Promise<void>[] = [];
+    const dones: Promise<ScriptRunState | null>[] = [];
     const hookEnv: Record<string, string> = {
       WERK_HOOK_TRIGGER: trigger,
       LOOP_HOOK_TRIGGER: trigger,
@@ -284,7 +297,7 @@ export class ScriptRunner {
 
     for (const hook of matching) {
       dones.push(
-        new Promise<void>(resolve => {
+        new Promise<ScriptRunState | null>(resolve => {
           const item: QueuedHookRun = {
             place,
             hookId: hook.id,
@@ -304,7 +317,7 @@ export class ScriptRunner {
 
             if (queue.length >= MAX_QUEUED_HOOK_RUNS) {
               const dropped = queue.shift();
-              dropped?.resolve();
+              dropped?.resolve(null);
             }
 
             queue.push(item);
@@ -329,19 +342,78 @@ export class ScriptRunner {
           : CREATE_HOOK_TIMEOUT_MS);
 
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let timedOut = false;
+
+      const allDone = Promise.all(dones);
+      let states: (ScriptRunState | null)[] = [];
 
       try {
-        await Promise.race([
-          Promise.allSettled(dones),
-          new Promise<void>(resolve => {
-            timer = setTimeout(resolve, timeoutMs);
+        const outcome = await Promise.race([
+          allDone.then(res => ({timedOut: false as const, res})),
+          new Promise<{timedOut: true}>(resolve => {
+            timer = setTimeout(() => {
+              timedOut = true;
+              resolve({timedOut: true});
+            }, timeoutMs);
+
             timer.unref();
           }),
         ]);
+
+        if (outcome.timedOut) {
+          // Stop any still-running hooks and wait for them to exit so no background writer races the first turn.
+          for (const hook of matching) this.stop(place, hook.id);
+          await Promise.race([
+            allDone,
+            new Promise<void>(resolve => {
+              const grace = setTimeout(resolve, 4_000);
+              grace.unref();
+            }),
+          ]);
+
+          return {
+            ok: false,
+            status: 'timed-out',
+            failedHooks: matching.map(h => h.command),
+          };
+        }
+
+        states = outcome.res;
       } finally {
         if (timer) clearTimeout(timer);
       }
+
+      if (timedOut) {
+        return {
+          ok: false,
+          status: 'timed-out',
+          failedHooks: matching.map(h => h.command),
+        };
+      }
+
+      const stopped = states.some(s => s?.status === 'stopped');
+      const failed = states.filter(s => s && s.status === 'failed');
+
+      if (stopped) {
+        return {
+          ok: false,
+          status: 'stopped',
+          failedHooks: matching.map(h => h.command),
+        };
+      }
+
+      if (failed.length > 0) {
+        return {
+          ok: false,
+          status: 'failed',
+          failedHooks: failed.map(
+            s => matching.find(h => h.id === s!.id)?.command ?? s!.id,
+          ),
+        };
+      }
     }
+
+    return {ok: true, status: 'succeeded', failedHooks: []};
   }
 
   /** Kills every running script/hook and clears timers on host shutdown. */
@@ -379,14 +451,14 @@ export class ScriptRunner {
         err,
       );
 
-      item.resolve();
+      item.resolve(null);
       this.drainHookQueue(key);
 
       return;
     }
 
-    void active.done.finally(() => {
-      item.resolve();
+    void active.done.then(state => {
+      item.resolve(state);
       this.drainHookQueue(key);
     });
   }
@@ -405,7 +477,7 @@ export class ScriptRunner {
     const queue = this.hookQueues.get(key);
     if (!queue) return;
     this.hookQueues.delete(key);
-    for (const item of queue) item.resolve();
+    for (const item of queue) item.resolve(null);
   }
 
   private clearHookQueuesMatching(predicate: (key: string) => boolean): void {

@@ -37,6 +37,7 @@ import {ReviewThreads} from '@/features/checks/review-threads';
 import type {ChecksApi} from '@/features/checks/use-checks';
 import {host} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
+import {showNotice} from '@/lib/notify';
 import {cn} from '@/lib/utils';
 
 import {SectionHeading} from './commit-timeline';
@@ -648,6 +649,8 @@ export function SourceControlPrTab({
   checks,
   branchPr,
   branch,
+  headCommit,
+  adopted = false,
   defaultBase,
   basePicker,
   uncommittedCount = 0,
@@ -661,6 +664,8 @@ export function SourceControlPrTab({
   checks: ChecksApi;
   branchPr: BranchPr | null;
   branch?: string | null;
+  headCommit?: string | null;
+  adopted?: boolean;
   defaultBase?: string;
   basePicker?: ReactNode;
   uncommittedCount?: number;
@@ -673,8 +678,8 @@ export function SourceControlPrTab({
   const [cleaningUp, setCleaningUp] = useState(false);
   const [cleanupError, setCleanupError] = useState<string | null>(null);
 
-  const cleanupWorktree = async () => {
-    if (!place?.worktreeId || cleaningUp) return;
+  const cleanupWorktree = async (prBaseBranch?: string) => {
+    if (!place?.worktreeId || cleaningUp || adopted) return;
 
     const force = uncommittedCount > 0;
     if (
@@ -689,9 +694,23 @@ export function SourceControlPrTab({
     setCleanupError(null);
 
     try {
-      await host.removeWorktree(place.workspaceId, place.worktreeId, {
-        threads: 'archive',
-        force,
+      const res = await host.removeWorktree(
+        place.workspaceId,
+        place.worktreeId,
+        {
+          threads: 'archive',
+          force,
+          ...(branch && {expectedBranch: branch}),
+          ...(headCommit && {expectedHead: headCommit}),
+          ...(prBaseBranch && {prBaseBranch}),
+          ...(force && {expectedDirtyCount: uncommittedCount}),
+        },
+      );
+
+      showNotice({
+        tone: res.warnings.length > 0 ? 'warning' : 'done',
+        title: res.message,
+        ...(res.warnings.length > 0 ? {lines: res.warnings} : {}),
       });
     } catch (err) {
       setCleanupError(ipcErrorMessage(err));
@@ -917,21 +936,17 @@ export function SourceControlPrTab({
           </div>
         )}
 
-        {pr.state === 'MERGED' && place.worktreeId && (
+        {pr.state === 'MERGED' && place.worktreeId && !adopted && (
           <div className="space-y-2 rounded-(--radius-sm) bg-surface px-3 py-2.5">
             <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-[12px] font-medium text-ink">
-                  Pull request merged
-                </p>
-                <p className="text-[11.5px] text-muted-soft">
-                  Remove this worktree and its local branch.
-                </p>
-              </div>
+              <p className="min-w-0 text-[11.5px] leading-snug text-muted-soft">
+                Archive its threads and remove this worktree and its merged
+                branch.
+              </p>
               <button
                 type="button"
                 disabled={cleaningUp}
-                onClick={() => void cleanupWorktree()}
+                onClick={() => void cleanupWorktree(pr.baseRefName)}
                 className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-(--radius-xs) bg-ink px-2.5 text-[11.5px] font-medium text-surface transition-colors hover:bg-ink/85 disabled:pointer-events-none disabled:opacity-40"
               >
                 {cleaningUp ? (

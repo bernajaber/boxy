@@ -7838,14 +7838,13 @@ export function App() {
             </BackdropHostContext.Provider>
           </div>
 
-          {!showingProjectPage && project && local && (
-            <ComposerDock bot={Boolean(openBotOf)} className="pb-2">
-              <WorktreeSetupBanner
-                workspaceId={project.id}
-                worktreeId={placeWorktreeId ?? null}
-                local={Boolean(local)}
-              />
-            </ComposerDock>
+          {project && local && (
+            <WorktreeSetupBanner
+              workspaceId={project.id}
+              worktreeId={showingProjectPage ? null : (placeWorktreeId ?? null)}
+              local={Boolean(local)}
+              className="mx-auto w-full max-w-[46rem] px-4 pb-2"
+            />
           )}
 
           {!showingProjectPage && project && session.error && hasItems && (
