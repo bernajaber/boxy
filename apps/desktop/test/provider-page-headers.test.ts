@@ -289,8 +289,28 @@ test('endpoint editor does not prefill old headers, keeps form open on error, an
     assert.notEqual(inp.value, 'token-1');
   }
 
-  // 2. Submit URL-only edit when host rejects: sends NO prefilled headers, keeps form open with inline error.
-  rejectNextUpdate = new Error('Re-enter or clear custom headers');
+  // 2. Change URL to a distinct destination without headers: sends NO old values, keeps draft & cleaned IPC error on rejection.
+  const urlInput = findAll(
+    container,
+    n => n.tagName === 'INPUT' && reactProps(n)['aria-label'] === 'Base URL',
+  )[0]!;
+
+  await act(async () => {
+    (
+      reactProps(urlInput).onChange as (ev: {
+        target: {value: string};
+        currentTarget: {value: string};
+      }) => void
+    )({
+      target: {value: 'https://proxy-b.test/v1'},
+      currentTarget: {value: 'https://proxy-b.test/v1'},
+    });
+  });
+
+  rejectNextUpdate = new Error(
+    "Error invoking remote method 'credential:update': Error: Re-enter or clear custom headers",
+  );
+
   const form = findAll(container, n => n.tagName === 'FORM')[0]!;
   await act(async () => {
     (reactProps(form).onSubmit as (ev: {preventDefault(): void}) => void)({
@@ -300,17 +320,48 @@ test('endpoint editor does not prefill old headers, keeps form open on error, an
 
   assert.equal(updateCalls.length, 1);
   assert.deepEqual(updateCalls[0]!.update, {
-    baseURL: 'https://proxy-a.test/v1',
+    baseURL: 'https://proxy-b.test/v1',
   });
 
   assert.ok(textOf(container).includes('Re-enter or clear custom headers'));
-  assert.ok(
-    findAll(container, n => n.tagName === 'FORM').length >= 1,
-    'Endpoint editor must stay open on rejected save',
+  assert.equal(
+    textOf(container).includes('Error invoking remote method'),
+    false,
+    'Endpoint editor must strip Electron IPC wrapper from inline error',
   );
 
-  // 3. Check "Clear saved custom headers" and submit: sends {baseURL, headers: {}} atomically and closes.
+  assert.equal(
+    reactProps(
+      findAll(
+        container,
+        n =>
+          n.tagName === 'INPUT' && reactProps(n)['aria-label'] === 'Base URL',
+      )[0]!,
+    ).value,
+    'https://proxy-b.test/v1',
+    'Draft URL must remain in the input after rejection',
+  );
+
+  // 3. Explicit clear on a distinct URL: sends {baseURL, headers: {}} atomically and closes.
   rejectNextUpdate = null;
+  await act(async () => {
+    (
+      reactProps(
+        findAll(
+          container,
+          n =>
+            n.tagName === 'INPUT' && reactProps(n)['aria-label'] === 'Base URL',
+        )[0]!,
+      ).onChange as (ev: {
+        target: {value: string};
+        currentTarget: {value: string};
+      }) => void
+    )({
+      target: {value: 'https://proxy-c.test/v1'},
+      currentTarget: {value: 'https://proxy-c.test/v1'},
+    });
+  });
+
   const checkbox = findAll(
     container,
     n => n.tagName === 'INPUT' && reactProps(n).type === 'checkbox',
@@ -339,13 +390,94 @@ test('endpoint editor does not prefill old headers, keeps form open on error, an
 
   assert.equal(updateCalls.length, 2);
   assert.deepEqual(updateCalls[1]!.update, {
-    baseURL: 'https://proxy-a.test/v1',
+    baseURL: 'https://proxy-c.test/v1',
     headers: {},
   });
 
   assert.equal(findAll(container, n => n.tagName === 'FORM').length, 0);
 
-  // 4. Open Custom headers Edit, rotate X-Auth from token-1 to token-2, and save: model list refreshes to Model B.
+  // 4. Independent endpoint edit with replacement headers on a distinct URL: sends {baseURL, headers} atomically.
+  const reopenUrlBtn = findAll(
+    container,
+    n => n.tagName === 'BUTTON' && textOf(n).trim() === 'Edit',
+  )[0]!;
+
+  await act(async () => {
+    (reactProps(reopenUrlBtn).onClick as () => void)();
+  });
+
+  await act(async () => {
+    (
+      reactProps(
+        findAll(
+          container,
+          n =>
+            n.tagName === 'INPUT' && reactProps(n)['aria-label'] === 'Base URL',
+        )[0]!,
+      ).onChange as (ev: {
+        target: {value: string};
+        currentTarget: {value: string};
+      }) => void
+    )({
+      target: {value: 'https://proxy-d.test/v1'},
+      currentTarget: {value: 'https://proxy-d.test/v1'},
+    });
+  });
+
+  await act(async () => {
+    (
+      reactProps(
+        findAll(
+          container,
+          n =>
+            n.tagName === 'INPUT' &&
+            reactProps(n)['aria-label'] === 'Header name',
+        )[0]!,
+      ).onChange as (ev: {
+        target: {value: string};
+        currentTarget: {value: string};
+      }) => void
+    )({
+      target: {value: 'X-Auth'},
+      currentTarget: {value: 'X-Auth'},
+    });
+  });
+
+  await act(async () => {
+    (
+      reactProps(
+        findAll(
+          container,
+          n =>
+            n.tagName === 'INPUT' &&
+            reactProps(n)['aria-label'] === 'Header value',
+        )[0]!,
+      ).onChange as (ev: {
+        target: {value: string};
+        currentTarget: {value: string};
+      }) => void
+    )({
+      target: {value: 'token-replacement'},
+      currentTarget: {value: 'token-replacement'},
+    });
+  });
+
+  await act(async () => {
+    (
+      reactProps(findAll(container, n => n.tagName === 'FORM')[0]!)
+        .onSubmit as (ev: {preventDefault(): void}) => void
+    )({preventDefault() {}});
+  });
+
+  assert.equal(updateCalls.length, 3);
+  assert.deepEqual(updateCalls[2]!.update, {
+    baseURL: 'https://proxy-d.test/v1',
+    headers: {'X-Auth': 'token-replacement'},
+  });
+
+  assert.equal(findAll(container, n => n.tagName === 'FORM').length, 0);
+
+  // 5. Independent Custom headers Edit: rotate X-Auth from token-1 to token-2 and save -> model list refreshes to Model B.
   const customEditBtn = findAll(
     container,
     n => n.tagName === 'BUTTON' && textOf(n).trim() === 'Edit',
@@ -392,8 +524,8 @@ test('endpoint editor does not prefill old headers, keeps form open on error, an
     await new Promise(res => setTimeout(res, 0));
   });
 
-  assert.equal(updateCalls.length, 3, `textOf=${textOf(container)}`);
-  assert.deepEqual(updateCalls[2]!.update, {headers: {'X-Auth': 'token-2'}});
+  assert.equal(updateCalls.length, 4, `textOf=${textOf(container)}`);
+  assert.deepEqual(updateCalls[3]!.update, {headers: {'X-Auth': 'token-2'}});
   assert.ok(
     textOf(container).includes('Model B'),
     'Expected rotating header value with same name to refresh discovery to Model B',

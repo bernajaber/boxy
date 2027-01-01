@@ -273,6 +273,23 @@ try {
   await launch(true);
   assert.ok(existsSync(uninstaller), `Expected uninstaller at ${uninstaller}`);
   execFileSync(uninstaller, ['/S'], {stdio: 'inherit'});
+
+  // NSIS copies itself to %TEMP% and exits before the detached helper deletes files (NSIS Appendix D.1).
+  const deadline = Date.now() + 30_000;
+
+  while (
+    (existsSync(exe) || existsSync(uninstaller)) &&
+    Date.now() < deadline
+  ) {
+    await delay(250);
+  }
+
+  assert.equal(existsSync(exe), false, `Expected uninstaller to remove ${exe}`);
+  assert.equal(
+    existsSync(uninstaller),
+    false,
+    `Expected uninstaller to remove ${uninstaller}`,
+  );
 } finally {
   fake.close();
 

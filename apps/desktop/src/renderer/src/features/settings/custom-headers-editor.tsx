@@ -6,6 +6,7 @@ import {PlusIcon, TrashIcon} from '@/components/icons';
 import {SettingsRow} from '@/components/settings-group';
 import {Button} from '@/components/ui/button';
 import {Input} from '@/components/ui/input';
+import {ipcErrorMessage} from '@/lib/ipc-error';
 
 import {
   emptyHeaderRow,
@@ -156,9 +157,7 @@ export function CustomHeadersRow({
       setRows(initialHeaderRows(loaded));
       setEditing(true);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Could not load custom headers.',
-      );
+      setError(ipcErrorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -181,9 +180,7 @@ export function CustomHeadersRow({
       await onSave(parsed.headers);
       setEditing(false);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Could not save custom headers.',
-      );
+      setError(ipcErrorMessage(err));
     } finally {
       setSaving(false);
     }

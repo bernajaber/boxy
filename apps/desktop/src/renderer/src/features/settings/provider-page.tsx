@@ -1017,9 +1017,7 @@ function EndpointUrlRow({
       await onSave(nextUrl, headers);
       setEditing(false);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Could not save endpoint URL.',
-      );
+      setError(ipcErrorMessage(err));
     } finally {
       setSaving(false);
     }
@@ -1156,7 +1154,7 @@ function EditableRow({
       setEditing(false);
       if (secret) setValue('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save.');
+      setError(ipcErrorMessage(err));
     } finally {
       setSaving(false);
     }

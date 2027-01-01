@@ -7,7 +7,7 @@ import {afterEach, test} from 'node:test';
 import {listProviders, snapshotCatalog} from '@n8n-werk/core';
 import {carriesApiKey} from '@n8n-werk/protocol';
 
-import type {AppContext} from '../src/app-context.ts';
+import {AppContext} from '../src/app-context.ts';
 import {settingsHandlers} from '../src/handlers/settings-handlers.ts';
 import {SettingsStore} from '../src/stores/settings-store.ts';
 import {testEnv} from './host-env.ts';
@@ -246,9 +246,19 @@ test('getSettings and settingsChanged omit header values while getCredentialHead
   store.setCatalog(catalog);
 
   const events: Array<{
-    type: string;
-    settings: ReturnType<SettingsStore['toPublic']>;
+    event: string;
+    payload: ReturnType<SettingsStore['toPublic']>;
   }> = [];
+
+  const fakeCtx = {
+    settings: store,
+    catalog,
+    events: {
+      push(event: string, payload: ReturnType<SettingsStore['toPublic']>) {
+        events.push({event, payload});
+      },
+    },
+  };
 
   const handler = settingsHandlers({
     settings: store,
@@ -256,7 +266,7 @@ test('getSettings and settingsChanged omit header values while getCredentialHead
     threads: {invalidateAll() {}},
     async syncFromDisk() {},
     broadcastSettings() {
-      events.push({type: 'settingsChanged', settings: store.toPublic(catalog)});
+      AppContext.prototype.broadcastSettings.call(fakeCtx as never);
     },
     broadcastSession() {},
     telemetry: {track() {}},
@@ -299,16 +309,17 @@ test('getSettings and settingsChanged omit header values while getCredentialHead
 
   const lastEvent = events.at(-1);
   assert.ok(lastEvent, 'Expected settingsChanged event to be emitted');
-  const eventCred = lastEvent.settings.credentials.find(c => c.id === cred.id);
+  assert.equal(lastEvent.event, 'settingsChanged');
+  const eventCred = lastEvent.payload.credentials.find(c => c.id === cred.id);
   assert.deepEqual(eventCred?.headerNames, ['X-Secret-Header']);
   assert.equal('headers' in (eventCred ?? {}), false);
   assert.equal(
-    JSON.stringify(lastEvent.settings).includes('super-secret-header-value'),
+    JSON.stringify(lastEvent.payload).includes('super-secret-header-value'),
     false,
   );
 
   assert.equal(
-    JSON.stringify(lastEvent.settings).includes('other-secret-header-value'),
+    JSON.stringify(lastEvent.payload).includes('other-secret-header-value'),
     false,
   );
 
