@@ -60,7 +60,6 @@ import {reviewerSession} from './agent-review';
 import {attachmentReader, saveAttachment} from './attachments';
 import {rewindThreadData} from './fork';
 import {
-  type ControlMessage,
   controlOf,
   type ExpiredQuestion,
   expiredOf,
@@ -387,10 +386,11 @@ export class ThreadRegistry {
     const t = this.live.get(threadId);
     if (!t || !this.runs.owner(threadId)) return;
     const open = openTurn(t);
+    const waiting = open !== undefined || t.asking.size > 0;
     const took = t.took.splice(0);
     const seq = await this.runs.append(threadId, {
-      entries: [...took, {kind: open ? 'question' : 'end'}],
-      release: open ? 'wait' : 'finish',
+      entries: [...took, {kind: waiting ? 'question' : 'end'}],
+      release: waiting ? 'wait' : 'finish',
     });
 
     if (seq === null) {
@@ -490,13 +490,57 @@ export class ThreadRegistry {
   }
 
   /**
-   * Hands what waits in the inbox to the running turn, in order. An item leaves the inbox only with the step that saves
-   * what it led to, so a crash before that loses nothing.
+   * Hands what waits in the inbox to the running turn, in order. When called with `waiting` from `begin` while no turn
+   * is running (e.g. a background `run_script` card open after turn end), drains only matching answers and expirations
+   * from that bounded prefix under the current run owner. An item leaves the inbox only with the step that saves what
+   * it led to, so a crash before that loses nothing.
    */
-  async receive(threadId: string): Promise<void> {
+  async receive(
+    threadId: string,
+    waiting?: readonly InboxItem[],
+  ): Promise<void> {
     const t = this.live.get(threadId);
 
     if (!t?.session?.running) {
+      if (
+        waiting &&
+        t?.session &&
+        this.runs.owner(threadId) &&
+        t.asking.size > 0
+      ) {
+        let answered = false;
+
+        for (const item of waiting) {
+          if (this.live.get(threadId) !== t || t.session.running) break;
+          if (item.held || t.seen.has(item.messageId)) continue;
+          const control = controlOf(item);
+          const expired = expiredOf(item);
+          const requestId =
+            control?.type === 'approval.respond'
+              ? control.requestId
+              : expired?.requestId;
+
+          if (requestId === undefined || !t.asking.has(requestId)) continue;
+
+          try {
+            this.hand(t, t.session, item);
+            answered = true;
+          } catch (err) {
+            console.error(
+              `Couldn't pass an answer to thread ${threadId}:`,
+              err,
+            );
+
+            t.handed = t.handed.filter(h => h.item !== item);
+            this.take(t, item);
+          }
+        }
+
+        if (answered) await t.writeQueue;
+
+        return;
+      }
+
       if (t && (!t.writing || !this.runs.owner(threadId)))
         this.deps.onWaiting?.(threadId);
 
@@ -519,69 +563,6 @@ export class ThreadRegistry {
         this.take(t, item);
       }
     }
-  }
-
-  /**
-   * Delivers an approval answer directly to a live session whose turn already ended (e.g. a background `run_script`
-   * card). Returns true when handled here so the caller doesn't send it to an idle durable inbox that would drop it.
-   */
-  answerIdle(
-    threadId: string,
-    control: Extract<ControlMessage, {type: 'approval.respond'}>,
-  ): boolean {
-    const t = this.live.get(threadId);
-    if (
-      !t?.session ||
-      t.session.running ||
-      openTurn(t) ||
-      !t.asking.has(control.requestId)
-    )
-      return false;
-
-    void t.session.handle(control).catch(err => {
-      console.error(`Couldn't pass an answer to thread ${threadId}:`, err);
-    });
-
-    return true;
-  }
-
-  /**
-   * Hands answers and expirations waiting in the inbox to a live session whose turn already ended (e.g. a background
-   * `run_script` that requested approval after the main turn finished).
-   */
-  async answerWaiting(
-    threadId: string,
-    waiting: readonly InboxItem[],
-  ): Promise<void> {
-    const t = this.live.get(threadId);
-    const session = t?.session;
-    if (!t || !session || session.running || t.asking.size === 0) return;
-
-    let answered = false;
-
-    for (const item of waiting) {
-      if (this.live.get(threadId) !== t || session.running) break;
-      if (item.held || t.seen.has(item.messageId)) continue;
-      const control = controlOf(item);
-      const expired = expiredOf(item);
-      const requestId =
-        control?.type === 'approval.respond'
-          ? control.requestId
-          : expired?.requestId;
-
-      if (requestId === undefined || !t.asking.has(requestId)) continue;
-
-      try {
-        this.hand(t, session, item);
-        answered = true;
-      } catch (err) {
-        console.error(`Couldn't pass an answer to thread ${threadId}:`, err);
-        t.handed = t.handed.filter(h => h.item !== item);
-        this.take(t, item);
-      }
-    }
-
-    if (answered) await t.writeQueue;
   }
 
   private hand(t: LiveThread, session: Session, item: InboxItem): void {
@@ -700,7 +681,8 @@ export class ThreadRegistry {
     before: ThreadRun | null,
   ): Promise<boolean> {
     if (t.unsaved !== undefined) return false;
-    if (openTurn(t)) return t.nextSeq === this.runs.nextSeq(threadId);
+    if (openTurn(t) || t.asking.size > 0)
+      return t.nextSeq === this.runs.nextSeq(threadId);
 
     return (
       (before === null || before.state === 'idle') &&
@@ -2130,6 +2112,7 @@ export class ThreadRegistry {
       };
 
       if (waiting) this.parked.add(id);
+      else this.parked.delete(id);
       this.tailCache.delete(id);
       this.live.set(id, t);
       if (!open && (await this.jobsLost(id, t.events, () => this.nextSeq(t))))
@@ -2313,7 +2296,7 @@ export class ThreadRegistry {
     t: LiveThread,
     kind: EntryKind,
     more: Pick<LogEntry, 'checkpoint' | 'toSeq'> = {},
-    release?: 'finish',
+    release?: 'finish' | 'wait',
   ): void {
     if (this.quitting || this.live.get(threadId) !== t) return;
     const events = t.events.slice(t.saved).filter(e => e !== t.shownEnd);
@@ -2347,7 +2330,17 @@ export class ThreadRegistry {
 
       try {
         if (!this.runs.owner(threadId)) {
-          for (const e of entries) await this.changeIdle(threadId, t, e);
+          let idleRelease: 'finish' | 'wait' | undefined;
+
+          if (!t.session?.running && !openTurn(t)) {
+            if (t.asking.size > 0) idleRelease = 'wait';
+            else if (kind === 'answer') idleRelease = 'finish';
+          }
+
+          for (const e of entries) {
+            if (idleRelease) await this.changeOpen(threadId, t, e, idleRelease);
+            else await this.changeIdle(threadId, t, e);
+          }
 
           return;
         }
@@ -2400,7 +2393,7 @@ export class ThreadRegistry {
       t,
       'end',
       event.withdrawn ? {toSeq: t.events.at(-1)?.seq ?? -1} : {},
-      'finish',
+      t.asking.size > 0 ? 'wait' : 'finish',
     );
   }
 

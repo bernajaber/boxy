@@ -1673,13 +1673,6 @@ export class AppContext {
       control.type !== 'session.cancel'
     )
       return (await this.threads.session(threadId)).handle(control);
-    // A background script's approval card after its turn ended lives only in this host's session;
-    // its durable run is idle, so the inbox rejects `stops: true` items.
-    if (
-      control.type === 'approval.respond' &&
-      this.threads.answerIdle(threadId, control)
-    )
-      return;
     // At once: saving it is for when the app closes before the turn has stopped.
     if (control.type === 'session.cancel') session?.cancel();
     await this.send(threadId, {
@@ -1698,6 +1691,8 @@ export class AppContext {
 
   /** Leaves an item for the thread's turn, and has it taken in when that's here. */
   private async send(threadId: string, item: InboxItem): Promise<void> {
+    if (item.stops && !this.threads.running(threadId))
+      await this.threads.flush(threadId);
     if (!(await this.threads.runs.put(threadId, item))) return;
     if (this.threads.running(threadId)) await this.threads.receive(threadId);
     else this.goOn(threadId);
@@ -1850,8 +1845,13 @@ export class AppContext {
 
     try {
       const open = this.threads.openTurn(threadId);
-      if (!open) await this.threads.answerWaiting(threadId, waiting);
       const next = waiting.find(i => !i.held && messageOf(i));
+
+      if (!open) {
+        const before = next ? waiting.slice(0, waiting.indexOf(next)) : waiting;
+
+        await this.threads.receive(threadId, before);
+      }
 
       if (!open && !next) {
         // Answers and stops for a turn that is over have nothing left to do.

@@ -1418,9 +1418,20 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
         outputTokens: state.usage.outputTokens + e.usage.outputTokens,
       };
 
+      // Anything still pending can no longer be answered, and nothing still running will report back.
+      const idx = indexFor(state.items);
+      const items = own(state.items);
+
       const finishPending = (item: Item): Item => {
-        if (item.kind === 'approval' && item.status === 'pending')
+        if (item.kind === 'approval' && item.status === 'pending') {
+          const toolPos = item.callId ? idx.byId.get(item.callId) : undefined;
+          const tool = toolPos !== undefined ? items[toolPos] : undefined;
+          if (tool?.kind === 'tool' && tool.job?.state === 'running')
+            return item;
+
           return {...item, status: 'rejected'};
+        }
+
         if (item.kind !== 'tool') return item;
         const agent =
           item.agent?.status === 'running'
@@ -1445,9 +1456,6 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
         return agent === item.agent ? item : {...item, agent};
       };
 
-      // Anything still pending can no longer be answered, and nothing still running will report back.
-      const idx = indexFor(state.items);
-      const items = own(state.items);
       const dirty: SnapshotKey[] = [];
 
       for (const i of idx.openPending) {

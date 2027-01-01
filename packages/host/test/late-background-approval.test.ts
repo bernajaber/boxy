@@ -1,11 +1,23 @@
 import assert from 'node:assert/strict';
-import {existsSync, readFileSync, writeFileSync} from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test, type TestContext} from 'node:test';
 
+import {listProviders, snapshotCatalog} from '@n8n-werk/core';
 import type {CoreEvent} from '@n8n-werk/protocol';
 
+import {memoryStorage} from '../src/data/memory-storage.ts';
+import {createHost} from '../src/index.ts';
 import {applySettings} from '../src/settings-apply.ts';
+import {testEnv} from './host-env.ts';
 import {realHost} from './real-host.ts';
 
 async function waitFor(check: () => boolean, label: string, timeoutMs = 5_000) {
@@ -16,6 +28,21 @@ async function waitFor(check: () => boolean, label: string, timeoutMs = 5_000) {
       throw new Error(`Timed out waiting for: ${label}`);
     await new Promise(resolve => setTimeout(resolve, 10));
   }
+}
+
+async function waitForScriptDone(logFile: string) {
+  await waitFor(() => {
+    if (!existsSync(logFile)) return false;
+
+    try {
+      return (
+        (JSON.parse(readFileSync(logFile, 'utf8')) as {status?: string})
+          .status === 'completed'
+      );
+    } catch {
+      return false;
+    }
+  }, 'background script log completed');
 }
 
 async function startLateBgApproval(
@@ -36,6 +63,7 @@ async function startLateBgApproval(
   );
 
   const events: CoreEvent[] = [];
+
   const unsub = s.ctx.events.subscribe((name, payload) => {
     if (name === 'event') {
       const event = payload as CoreEvent;
@@ -69,6 +97,7 @@ async function startLateBgApproval(
   );
 
   await waitFor(() => !s.ctx.threads.running(thread.id), 'session not running');
+  await s.ctx.threads.flush(thread.id);
 
   // Release the background script now that the main turn is over.
   writeFileSync(join(s.folder, '.go'), '1');
@@ -84,17 +113,39 @@ async function startLateBgApproval(
     'thread status waiting',
   );
 
-  const request = events.find(
-    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
-      e.type === 'approval.request',
+  const turnFinishedIdx = events.findIndex(
+    e => e.type === 'turn.finished' && e.status === 'completed',
   );
 
-  assert.ok(request);
+  const approvalIdx = events.findIndex(e => e.type === 'approval.request');
+  assert.ok(
+    turnFinishedIdx >= 0 && approvalIdx > turnFinishedIdx,
+    'approval.request must arrive strictly after turn.finished',
+  );
 
-  return {...s, threadId: thread.id, events, request};
+  const request = events[approvalIdx];
+  assert.equal(request?.type, 'approval.request');
+
+  const initialStored = await s.ctx.store.loadThread(thread.id);
+  const toolMsg = initialStored.history.find(m => m.role === 'tool');
+  const toolPart =
+    toolMsg && Array.isArray(toolMsg.content)
+      ? toolMsg.content.find(p => p.type === 'tool-result')
+      : undefined;
+
+  const toolValue =
+    toolPart && 'output' in toolPart && typeof toolPart.output === 'object'
+      ? (toolPart.output as {value?: string}).value
+      : undefined;
+
+  assert.ok(toolValue, 'background script tool result must be stored');
+  const {logFile} = JSON.parse(toolValue) as {logFile?: string};
+  assert.ok(logFile, 'background script logFile must be recorded');
+
+  return {...s, threadId: thread.id, events, request, logFile};
 }
 
-test('approving a late background run_script card executes the command and returns status to idle', async t => {
+test('approving a late background run_script card executes the command, persists resolution, and returns status to idle', async t => {
   const target = 'late-allow.txt';
   const {ctx, client, folder, threadId, events, request} =
     await startLateBgApproval(
@@ -130,11 +181,21 @@ test('approving a late background run_script card executes the command and retur
   assert.equal(ctx.threads.running(threadId), false);
   await ctx.threads.flush(threadId);
   assert.deepEqual(await ctx.store.runs.inbox(threadId), []);
+
+  const stored = await ctx.store.loadThread(threadId);
+  assert.ok(
+    stored.events.some(
+      e =>
+        e.type === 'approval.resolved' &&
+        e.requestId === request.requestId &&
+        e.approved === true,
+    ),
+  );
 });
 
-test('rejecting a late background run_script card skips the command and returns status to idle', async t => {
+test('rejecting a late background run_script card skips the command, persists resolution, and returns status to idle', async t => {
   const target = 'late-reject.txt';
-  const {ctx, client, folder, threadId, events, request} =
+  const {ctx, client, folder, threadId, events, request, logFile} =
     await startLateBgApproval(
       t,
       `try { await sh("echo should-not-run > ${target}"); } catch {} return "done";`,
@@ -157,27 +218,40 @@ test('rejecting a late background run_script card skips the command and returns 
     'approval.resolved (reject)',
   );
 
+  await waitForScriptDone(logFile);
+
   await waitFor(() => ctx.threads.status(threadId) === 'idle', 'status idle');
   assert.equal(ctx.threads.running(threadId), false);
   assert.equal(existsSync(join(folder, target)), false);
   await ctx.threads.flush(threadId);
   assert.deepEqual(await ctx.store.runs.inbox(threadId), []);
+
+  const stored = await ctx.store.loadThread(threadId);
+  assert.ok(
+    stored.events.some(
+      e =>
+        e.type === 'approval.resolved' &&
+        e.requestId === request.requestId &&
+        e.approved === false,
+    ),
+  );
 });
 
-test('expiring a late background run_script card via timeout skips the command and returns status to idle', async t => {
+test('expiring a late background run_script card via timeout skips the command, persists resolution, and returns status to idle', async t => {
   const prev = process.env.WERK_UNANSWERED_AFTER_MS;
-  process.env.WERK_UNANSWERED_AFTER_MS = '80';
+  process.env.WERK_UNANSWERED_AFTER_MS = '250';
   t.after(() => {
     if (prev === undefined) delete process.env.WERK_UNANSWERED_AFTER_MS;
     else process.env.WERK_UNANSWERED_AFTER_MS = prev;
   });
 
   const target = 'late-expire-timer.txt';
-  const {ctx, folder, threadId, events, request} = await startLateBgApproval(
-    t,
-    `try { await sh("echo should-not-run > ${target}"); } catch {} return "done";`,
-    {unattended: true},
-  );
+  const {ctx, folder, threadId, events, request, logFile} =
+    await startLateBgApproval(
+      t,
+      `try { await sh("echo should-not-run > ${target}"); } catch {} return "done";`,
+      {unattended: true},
+    );
 
   await waitFor(
     () =>
@@ -191,21 +265,38 @@ test('expiring a late background run_script card via timeout skips the command a
     'approval.resolved (expired timeout)',
   );
 
+  await waitForScriptDone(logFile);
+
   await waitFor(() => ctx.threads.status(threadId) === 'idle', 'status idle');
   assert.equal(ctx.threads.running(threadId), false);
   assert.equal(existsSync(join(folder, target)), false);
+  await ctx.threads.flush(threadId);
+
+  const stored = await ctx.store.loadThread(threadId);
+  assert.ok(
+    stored.events.some(
+      e =>
+        e.type === 'approval.resolved' &&
+        e.requestId === request.requestId &&
+        e.approved === false &&
+        e.expired === true,
+    ),
+  );
 });
 
-test('expiring a late background run_script card via inbox item skips the command and returns status to idle', async t => {
+test('expiring a late background run_script card via durable inbox item (stops: true) skips the command and returns status to idle', async t => {
   const target = 'late-expire-inbox.txt';
-  const {ctx, folder, threadId, events, request} = await startLateBgApproval(
-    t,
-    `try { await sh("echo should-not-run > ${target}"); } catch {} return "done";`,
-  );
+  const {ctx, folder, threadId, events, request, logFile} =
+    await startLateBgApproval(
+      t,
+      `try { await sh("echo should-not-run > ${target}"); } catch {} return "done";`,
+    );
 
+  await ctx.threads.flush(threadId);
   const put = await ctx.threads.runs.put(threadId, {
     messageId: `expired-${request.requestId}`,
     body: {expired: {requestId: request.requestId, afterMs: 1000}},
+    stops: true,
   });
 
   assert.equal(put, true);
@@ -223,11 +314,24 @@ test('expiring a late background run_script card via inbox item skips the comman
     'approval.resolved (expired inbox)',
   );
 
+  await waitForScriptDone(logFile);
+
   await waitFor(() => ctx.threads.status(threadId) === 'idle', 'status idle');
   assert.equal(ctx.threads.running(threadId), false);
   assert.equal(existsSync(join(folder, target)), false);
   await ctx.threads.flush(threadId);
   assert.deepEqual(await ctx.store.runs.inbox(threadId), []);
+
+  const stored = await ctx.store.loadThread(threadId);
+  assert.ok(
+    stored.events.some(
+      e =>
+        e.type === 'approval.resolved' &&
+        e.requestId === request.requestId &&
+        e.approved === false &&
+        e.expired === true,
+    ),
+  );
 });
 
 test('multiple concurrent late background approval cards stay waiting until the last card resolves', async t => {
@@ -379,5 +483,326 @@ test('a background run_script approval requested before turn.finished stays wait
   await waitFor(
     () => s.ctx.threads.status(thread.id) === 'idle',
     'status idle',
+  );
+});
+
+test('a follow-up turn completing while an older background approval is open keeps the background card waiting and answerable', async t => {
+  const target = 'late-after-followup.txt';
+  const {ctx, client, folder, threadId, events, request} =
+    await startLateBgApproval(
+      t,
+      `await sh("echo overlap-ok > ${target}"); return "done";`,
+    );
+
+  // Send a follow-up turn while the background script card is still pending.
+  await ctx.startTurn(threadId, {text: 'follow-up turn', attachments: []});
+
+  await waitFor(
+    () =>
+      events.filter(e => e.type === 'turn.finished' && e.status === 'completed')
+        .length === 2,
+    'follow-up turn finished',
+  );
+
+  await waitFor(() => !ctx.threads.running(threadId), 'follow-up not running');
+  assert.equal(ctx.threads.status(threadId), 'waiting');
+
+  await client.invoke('sendToThread', threadId, {
+    type: 'approval.respond',
+    requestId: request.requestId,
+    decision: 'approve',
+  });
+
+  await waitFor(
+    () =>
+      events.some(
+        e =>
+          e.type === 'approval.resolved' &&
+          e.requestId === request.requestId &&
+          e.approved === true,
+      ),
+    'approval.resolved after follow-up turn',
+  );
+
+  await waitFor(() => existsSync(join(folder, target)), 'file created');
+  assert.equal(readFileSync(join(folder, target), 'utf8').trim(), 'overlap-ok');
+  await waitFor(() => ctx.threads.status(threadId) === 'idle', 'status idle');
+});
+
+test('an answer queued after an unread user message does not overtake that message in begin()', async t => {
+  const target = 'late-fifo.txt';
+  const {ctx, folder, threadId, events, request} = await startLateBgApproval(
+    t,
+    `await sh("echo fifo-ok > ${target}"); return "done";`,
+  );
+
+  await ctx.threads.flush(threadId);
+  // Put a user message FIRST and the approval answer SECOND in the durable inbox.
+  await ctx.threads.runs.put(threadId, {
+    messageId: 'msg-first',
+    body: {message: {text: 'queued before answer', attachments: []}},
+  });
+
+  await ctx.threads.runs.put(threadId, {
+    messageId: 'ans-second',
+    body: {
+      control: {
+        type: 'approval.respond',
+        requestId: request.requestId,
+        decision: 'approve',
+      },
+    },
+    stops: true,
+  });
+
+  await ctx.threads.receive(threadId);
+
+  await waitFor(
+    () =>
+      events.some(
+        e =>
+          e.type === 'approval.resolved' &&
+          e.requestId === request.requestId &&
+          e.approved === true,
+      ),
+    'approval.resolved after queued message started',
+  );
+
+  const followUpStartIdx = events.findIndex(
+    e => e.type === 'turn.started' && e.text === 'queued before answer',
+  );
+
+  const resolvedIdx = events.findIndex(
+    e => e.type === 'approval.resolved' && e.requestId === request.requestId,
+  );
+
+  assert.ok(
+    followUpStartIdx >= 0 && resolvedIdx > followUpStartIdx,
+    'queued user message must start before an answer placed behind it in the inbox',
+  );
+
+  await waitFor(() => existsSync(join(folder, target)), 'file created');
+  await waitFor(() => ctx.threads.status(threadId) === 'idle', 'status idle');
+});
+
+test('an approval sent from another host sharing the store reaches the owning host and commits before execution', async t => {
+  const shared = memoryStorage();
+  const dirA = mkdtempSync(join(tmpdir(), 'boxy-shared-a-'));
+  const dirB = mkdtempSync(join(tmpdir(), 'boxy-shared-b-'));
+  const folder = join(dirA, 'project');
+  mkdirSync(folder);
+
+  const hostA = await createHost({
+    env: {...testEnv(join(dirA, 'data')), mcp: 'disabled', globalSkills: false},
+    storage: shared,
+    loadCatalog: false,
+  });
+
+  const hostB = await createHost({
+    env: {...testEnv(join(dirB, 'data')), mcp: 'disabled', globalSkills: false},
+    storage: shared,
+    loadCatalog: false,
+  });
+
+  t.after(async () => {
+    await Promise.all([hostA.dispose(1000), hostB.dispose(1000)]);
+    rmSync(dirA, {recursive: true, force: true});
+    rmSync(dirB, {recursive: true, force: true});
+  });
+
+  const usage = {
+    inputTokens: {total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0},
+    outputTokens: {total: 5, text: 5, reasoning: 0},
+  };
+
+  let callOnce: {toolName: string; input: object} | undefined = {
+    toolName: 'run_script',
+    input: {
+      title: 'Shared-store late script',
+      background: true,
+      code: 'for (;;) { try { await fs.read(".go"); break; } catch { await new Promise(r => setTimeout(r, 10)); } }\nawait sh("echo shared-ok > shared.txt"); return "done";',
+    },
+  };
+
+  const fakeModel = {
+    specificationVersion: 'v4',
+    provider: 'fake',
+    modelId: 'fake',
+    supportedUrls: {},
+    async doGenerate() {
+      throw new Error('unused');
+    },
+    async doStream() {
+      const call = callOnce;
+      callOnce = undefined;
+
+      return {
+        stream: new ReadableStream({
+          start(c) {
+            c.enqueue({type: 'text-start', id: 't'});
+            c.enqueue({type: 'text-delta', id: 't', delta: 'ok'});
+            c.enqueue({type: 'text-end', id: 't'});
+            if (call)
+              c.enqueue({
+                type: 'tool-call',
+                toolCallId: 'call',
+                toolName: call.toolName,
+                input: JSON.stringify(call.input),
+              });
+
+            const reason = call ? 'tool-calls' : 'stop';
+            c.enqueue({
+              type: 'finish',
+              usage,
+              finishReason: {unified: reason, raw: reason},
+            });
+
+            c.close();
+          },
+        }),
+      };
+    },
+  };
+
+  const runtimeA = hostA.context.runtime.bind(hostA.context);
+  hostA.context.runtime = ((...args: Parameters<typeof runtimeA>) => ({
+    ...runtimeA(...args),
+    model: fakeModel,
+    memoryModel: undefined,
+  })) as unknown as typeof hostA.context.runtime;
+
+  const catalog = snapshotCatalog();
+  const credentialId = hostA.context.settings.addCredential(
+    {
+      name: 'Local',
+      providerId: 'custom',
+      adapter: 'openai-compatible',
+      baseURL: 'http://127.0.0.1:9/v1',
+      apiKey: 'x',
+    },
+    listProviders(catalog),
+  );
+
+  const [modelId] = hostA.context.settings.addModels(
+    [
+      {
+        kind: 'custom',
+        name: 'Local model',
+        modelId: 'local',
+        credentialId,
+        contextWindow: 100_000,
+        reasoning: [],
+      },
+    ],
+    catalog,
+  );
+
+  assert.ok(modelId);
+
+  applySettings(hostA.context, {type: 'settings.setPolicy', policy: 'ask'});
+
+  const project = hostA.context.store.createWorkspace({
+    name: 'demo',
+    sources: [{kind: 'folder', path: folder}],
+  });
+
+  const thread = hostA.context.store.createThread(
+    project.id,
+    'Shared',
+    modelId,
+  );
+
+  await hostB.context.store.refreshAsync();
+
+  const eventsA: CoreEvent[] = [];
+
+  const unsubA = hostA.events.subscribe((name, payload) => {
+    if (name === 'event') {
+      const event = payload as CoreEvent;
+      if (event.sessionId === thread.id) eventsA.push(event);
+    }
+  });
+
+  t.after(unsubA);
+
+  await hostA.handlers.messageThread(thread.id, {
+    text: 'Run shared bg script',
+    attachments: [],
+  });
+
+  await waitFor(
+    () =>
+      eventsA.some(e => e.type === 'turn.finished' && e.status === 'completed'),
+    'hostA turn finished',
+  );
+
+  await waitFor(
+    () => !hostA.context.threads.running(thread.id),
+    'hostA not running',
+  );
+
+  await hostA.context.threads.flush(thread.id);
+  writeFileSync(join(folder, '.go'), '1');
+
+  await waitFor(
+    () => eventsA.some(e => e.type === 'approval.request'),
+    'hostA late approval.request',
+  );
+
+  await hostA.context.threads.flush(thread.id);
+
+  const req = eventsA.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request',
+  );
+
+  assert.ok(req);
+
+  // Host B (different host sharing the store) refreshes workspace state and sends the approval answer.
+  await hostB.context.store.refreshAsync();
+  await hostB.handlers.sendToThread(thread.id, {
+    type: 'approval.respond',
+    requestId: req.requestId,
+    decision: 'approve',
+  });
+
+  // Notify Host A that the shared store changed (as remote sync / SSE does).
+  hostA.context.threads.savedElsewhere(thread.id);
+
+  await waitFor(
+    () =>
+      eventsA.some(
+        e =>
+          e.type === 'approval.resolved' &&
+          e.requestId === req.requestId &&
+          e.approved === true,
+      ),
+    'hostA approval.resolved from hostB',
+  );
+
+  await waitFor(
+    () => existsSync(join(folder, 'shared.txt')),
+    'shared-store approved file created',
+  );
+
+  assert.equal(
+    readFileSync(join(folder, 'shared.txt'), 'utf8').trim(),
+    'shared-ok',
+  );
+
+  await waitFor(
+    () => hostA.context.threads.status(thread.id) === 'idle',
+    'hostA status idle',
+  );
+
+  await hostA.context.threads.flush(thread.id);
+  const stored = await hostA.context.store.loadThread(thread.id);
+  assert.ok(
+    stored.events.some(
+      e =>
+        e.type === 'approval.resolved' &&
+        e.requestId === req.requestId &&
+        e.approved === true,
+    ),
   );
 });
