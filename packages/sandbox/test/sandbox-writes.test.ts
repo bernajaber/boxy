@@ -297,6 +297,45 @@ test(
   },
 );
 
+test(
+  'a refused change to git config is detected under a non-English locale while preserving the user locale',
+  any,
+  async () => {
+    const root = repository();
+    const prevLanguage = process.env.LANGUAGE;
+    const prevLcAll = process.env.LC_ALL;
+    const prevLang = process.env.LANG;
+
+    process.env.LANGUAGE = 'pt_BR';
+    process.env.LC_ALL = 'pt_BR.UTF-8';
+    process.env.LANG = 'pt_BR.UTF-8';
+
+    try {
+      const configDenied = await run(root, 'git config a.b c');
+      assert.equal(configDenied.sandboxDenied, true, configDenied.output);
+
+      const renameDenied = await run(
+        root,
+        'git branch one && git branch -m one two',
+      );
+
+      assert.equal(renameDenied.sandboxDenied, true, renameDenied.output);
+
+      const localeCheck = await run(root, 'printf "%s" "$LANGUAGE"');
+      assert.equal(localeCheck.output, 'pt_BR');
+
+      assert.ok(!(await run(root, 'git log none')).sandboxDenied);
+    } finally {
+      if (prevLanguage === undefined) delete process.env.LANGUAGE;
+      else process.env.LANGUAGE = prevLanguage;
+      if (prevLcAll === undefined) delete process.env.LC_ALL;
+      else process.env.LC_ALL = prevLcAll;
+      if (prevLang === undefined) delete process.env.LANG;
+      else process.env.LANG = prevLang;
+    }
+  },
+);
+
 for (const [name, setup] of [
   ['a checkout', () => ({root: repository()})],
   ['a worktree', worktree],

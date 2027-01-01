@@ -98,7 +98,7 @@ test('wslGitHost runs git and fs operations inside the target WSL 2 distro', asy
   const calls: Array<{
     distro: string;
     args: readonly string[];
-    env?: Record<string, string>;
+    env?: Record<string, string | undefined>;
   }> = [];
 
   const runner: WslRunner = async (distro, args, opts) => {
@@ -140,6 +140,10 @@ test('wslGitHost runs git and fs operations inside the target WSL 2 distro', asy
   ]);
 
   assert.equal(calls[0]?.env?.GIT_OPTIONAL_LOCKS, '0');
+  assert.equal(calls[0]?.env?.LC_MESSAGES, 'C');
+  assert.equal(calls[0]?.env?.LANGUAGE, 'C');
+  assert.equal('LC_ALL' in (calls[0]?.env ?? {}), true);
+  assert.equal(calls[0]?.env?.LC_ALL, undefined);
 });
 
 test('wslGitHost translates WSL UNC paths on input and rev-parse/realpath output', async () => {
@@ -178,7 +182,7 @@ test('wslGitHost translates WSL UNC paths on input and rev-parse/realpath output
 test('wslGitHost translates worktree porcelain output, env UNC paths, and read timeouts', async () => {
   const calls: Array<{
     args: readonly string[];
-    env?: Record<string, string>;
+    env?: Record<string, string | undefined>;
     timeout?: number;
   }> = [];
 

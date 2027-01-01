@@ -39,16 +39,27 @@ const gitArgs = (args: readonly string[]): string[] => [
 const gitEnv = (
   args: readonly string[],
   env?: Record<string, string>,
-): NodeJS.ProcessEnv =>
+): NodeJS.ProcessEnv => {
   // Scrub model keys and Boxy's database URLs from the base: a repo's own git config can run programs
   // (core.fsmonitor, diff.external), and these commands run in the user's checkout. Explicit `env` overrides
   // (e.g. a token for a push) are applied on top and kept.
-  args.includes('core.untrackedCache=true')
-    ? osPlatform.mergeEnv(commandEnv(process.env), env)
-    : osPlatform.mergeEnv(commandEnv(process.env), {
-        GIT_OPTIONAL_LOCKS: '0',
-        ...env,
-      });
+  const base = commandEnv(process.env);
+  // Pin git's messages to English so internal parsers (revListCount, isRefLockError, reflogBase) stay
+  // locale-independent, while preserving UTF-8 LC_CTYPE for accented paths. Unset LC_ALL because it
+  // overrides LC_MESSAGES; promote its value to LC_CTYPE first when present.
+  const lcAll = base[osPlatform.envKey(base, 'LC_ALL')];
+
+  return osPlatform.mergeEnv(base, {
+    ...(lcAll ? {LC_CTYPE: lcAll} : {}),
+    LC_ALL: undefined,
+    LC_MESSAGES: 'C',
+    LANGUAGE: 'C',
+    ...(args.includes('core.untrackedCache=true')
+      ? {}
+      : {GIT_OPTIONAL_LOCKS: '0'}),
+    ...env,
+  });
+};
 
 /** Caps concurrent local `git` child processes so a multi-hook refresh burst cannot saturate CPU/I/O on large repos. */
 export const MAX_CONCURRENT_GIT = 8;
@@ -335,7 +346,20 @@ function wslGitExec(
 
     return {
       cmd: 'wsl.exe',
-      argv: ['-d', wsl.distro, '--exec', 'git', '-C', wsl.linuxPath, ...mapped],
+      argv: [
+        '-d',
+        wsl.distro,
+        '--exec',
+        'env',
+        '-u',
+        'LC_ALL',
+        'LC_MESSAGES=C',
+        'LANGUAGE=C',
+        'git',
+        '-C',
+        wsl.linuxPath,
+        ...mapped,
+      ],
     };
   }
 
@@ -417,7 +441,20 @@ export function localGitProbe(
   const wsl = process.platform === 'win32' ? parseWslUncPath(cwd) : null;
   const cmd = wsl ? 'wsl.exe' : 'git';
   const argv = wsl
-    ? ['-d', wsl.distro, '--exec', 'git', '-C', wsl.linuxPath, ...args]
+    ? [
+        '-d',
+        wsl.distro,
+        '--exec',
+        'env',
+        '-u',
+        'LC_ALL',
+        'LC_MESSAGES=C',
+        'LANGUAGE=C',
+        'git',
+        '-C',
+        wsl.linuxPath,
+        ...args,
+      ]
     : gitArgs(['-C', cwd, ...args]);
 
   return withGitSlot(

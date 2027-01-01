@@ -816,7 +816,13 @@ export class CloudSandbox implements Sandbox {
         ? this.opts.gitToken()
         : this.opts.gitToken;
 
-    if (!token) return {GIT_TERMINAL_PROMPT: '0'};
+    const baseEnv: Record<string, string> = {
+      GIT_TERMINAL_PROMPT: '0',
+      LC_MESSAGES: 'C',
+      LANGUAGE: 'C',
+    };
+
+    if (!token) return baseEnv;
     const origins = [
       ...new Set(
         this.origins.flatMap(url => {
@@ -829,11 +835,11 @@ export class CloudSandbox implements Sandbox {
       ),
     ];
 
-    if (origins.length === 0) return {GIT_TERMINAL_PROMPT: '0'};
+    if (origins.length === 0) return baseEnv;
 
     const basic = Buffer.from(`x-access-token:${token}`).toString('base64');
     const env: Record<string, string> = {
-      GIT_TERMINAL_PROMPT: '0',
+      ...baseEnv,
       GIT_CONFIG_COUNT: String(origins.length),
     };
 
