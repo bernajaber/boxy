@@ -339,41 +339,16 @@ test('CI must be a green main push with all required jobs for the selected SHA',
   await assert.rejects(requireCI(disabledUpstream.api, sha), /boxy-ci\.yml/);
 });
 
-test('requireCI selects legacy six-job requirements for commits before the CI split', async t => {
-  const checkout = repo(t);
-  const wf = join(checkout.cwd, '.github/workflows/boxy-ci.yml');
-  mkdirSync(join(checkout.cwd, '.github/workflows'), {recursive: true});
-  writeFileSync(
-    wf,
-    'jobs:\n  check: {}\n  linux-appimage: {}\n  linux-sandbox: {}\n  workflow-lint: {}\n  cli-package: {}\n  postgres: {}\n',
-  );
-
-  const legacySha = checkout.commit('legacy ci');
-  const {api, jobs} = githubFixture(legacySha);
+test('requireCI requires all nine Boxy CI jobs and rejects six-job runs', async () => {
+  const sha = 'a'.repeat(40);
+  const {api, jobs} = githubFixture(sha);
 
   for (const name of ['test-host', 'test-workspaces', 'macos-tests']) {
     const idx = jobs.findIndex(j => j.name === name);
     if (idx >= 0) jobs.splice(idx, 1);
   }
 
-  assert.equal(await requireCI(api, legacySha, 1, checkout.cwd), 42);
-  // Without the split jobs on a newer workflow commit, requireCI rejects.
-  writeFileSync(
-    wf,
-    'jobs:\n  check: {}\n  test-host: {}\n  test-workspaces: {}\n  macos-tests: {}\n  linux-appimage: {}\n  linux-sandbox: {}\n  workflow-lint: {}\n  cli-package: {}\n  postgres: {}\n',
-  );
-
-  const splitSha = checkout.commit('split ci');
-  const splitFixture = githubFixture(splitSha);
-  splitFixture.jobs.splice(
-    splitFixture.jobs.findIndex(j => j.name === 'test-host'),
-    1,
-  );
-
-  await assert.rejects(
-    requireCI(splitFixture.api, splitSha, 1, checkout.cwd),
-    /Missing/,
-  );
+  await assert.rejects(requireCI(api, sha, 1), /Missing/);
 });
 
 test('recovery only accepts original completed builds from the release workflow', async () => {
@@ -529,28 +504,39 @@ test('only the schedule and an explicit dispatch can run the release workflow', 
     /'schedule' && 'release-nightly' \|\| 'release'/,
   );
 
-  assert.match(workflow.jobs.publish.if, /autopublish == 'true'/);
-  assert.match(workflow.jobs.cloud.if, /target == 'all'/);
-  assert.match(workflow.jobs.cloud.if, /autopublish == 'true'/);
-  assert.match(workflow.jobs.publish.if, /needs\.cloud\.result == 'success'/);
-  assert.match(
-    workflow.jobs.publish.if,
-    /needs\.plan\.outputs\.target == 'desktop'/,
+  const norm = expr =>
+    String(expr ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  assert.equal(
+    norm(workflow.jobs.drafts.if),
+    "github.repository == 'bernajaber/boxy' && github.ref == 'refs/heads/main' && ((github.event_name == 'schedule' && vars.WERK_NIGHTLY_RELEASES == 'true') || inputs.operation == 'release' || inputs.operation == 'prepared')",
   );
 
-  assert.match(
-    workflow.jobs.drafts.if,
-    /github\.repository == 'bernajaber\/boxy'/,
+  assert.equal(
+    norm(workflow.jobs.plan.if),
+    "!cancelled() && github.repository == 'bernajaber/boxy' && github.ref == 'refs/heads/main' && (needs.drafts.result == 'success' || needs.drafts.result == 'skipped')",
   );
 
-  assert.match(
-    workflow.jobs.drafts.if,
-    /vars\.WERK_NIGHTLY_RELEASES == 'true'/,
+  assert.equal(
+    norm(workflow.jobs.mac.if),
+    "!cancelled() && needs.plan.result == 'success' && (needs.plan.outputs.operation == 'build' || needs.plan.outputs.operation == 'rehearse')",
   );
 
-  assert.match(
-    workflow.jobs.plan.if,
-    /github\.repository == 'bernajaber\/boxy'/,
+  assert.equal(
+    norm(workflow.jobs['cloud-build'].if),
+    "!cancelled() && needs.plan.result == 'success' && (needs.plan.outputs.operation == 'cloud' || (needs.plan.outputs.target == 'all' && (needs.plan.outputs.operation == 'publish' || (needs.plan.outputs.operation == 'build' && needs.plan.outputs.autopublish == 'true'))))",
+  );
+
+  assert.equal(
+    norm(workflow.jobs.cloud.if),
+    "always() && !cancelled() && needs.plan.result == 'success' && needs.cloud-build.result == 'success' && (needs.plan.outputs.operation == 'cloud' || (needs.plan.outputs.target == 'all' && needs.draft.result == 'success' && needs.draft.outputs.live == 'false' && (needs.plan.outputs.operation == 'publish' || (needs.plan.outputs.operation == 'build' && needs.plan.outputs.autopublish == 'true'))))",
+  );
+
+  assert.equal(
+    norm(workflow.jobs.publish.if),
+    "always() && !cancelled() && needs.plan.result == 'success' && needs.draft.result == 'success' && (needs.plan.outputs.operation == 'publish' || (needs.plan.outputs.operation == 'build' && needs.plan.outputs.autopublish == 'true')) && (needs.plan.outputs.target == 'desktop' || needs.draft.outputs.live == 'true' || needs.cloud.result == 'success')",
   );
 
   assert.equal(workflow.jobs.mac['runs-on'], 'macos-26');
@@ -572,130 +558,10 @@ test('only the schedule and an explicit dispatch can run the release workflow', 
     ),
   );
 
-  assert.match(
-    delivery.jobs.downloads.if,
-    /github\.repository == 'bernajaber\/boxy'/,
-  );
-
-  assert.doesNotMatch(delivery.jobs.downloads.if, /n8n-io\/werk/);
-
-  // Independently evaluate the actual workflow if-expressions across key guard cases.
-  const evalExpr = (expr, ctx) => {
-    const jsExpr = expr
-      .replace(/\s+/g, ' ')
-      .replace(/\bneeds\.([A-Za-z0-9_-]+)/g, "needs['$1']");
-
-    const fn = new Function(
-      'github',
-      'vars',
-      'inputs',
-      'needs',
-      'always',
-      'cancelled',
-      `return Boolean(${jsExpr});`,
-    );
-
-    return fn(
-      ctx.github ?? {},
-      ctx.vars ?? {},
-      ctx.inputs ?? {},
-      ctx.needs ?? {},
-      () => true,
-      () => Boolean(ctx.cancelled),
-    );
-  };
-
-  const mainBoxy = {
-    repository: 'bernajaber/boxy',
-    ref: 'refs/heads/main',
-    event_name: 'workflow_dispatch',
-  };
-
-  // Wrong repository or wrong ref never runs drafts, plan, or delivery downloads.
-  for (const badGithub of [
-    {...mainBoxy, repository: 'n8n-io/werk'},
-    {...mainBoxy, ref: 'refs/heads/feature'},
-  ]) {
-    const ctx = {
-      github: badGithub,
-      inputs: {operation: 'release'},
-      needs: {drafts: {result: 'skipped'}},
-    };
-
-    assert.equal(evalExpr(workflow.jobs.drafts.if, ctx), false);
-    assert.equal(evalExpr(workflow.jobs.plan.if, ctx), false);
-    assert.equal(evalExpr(delivery.jobs.downloads.if, ctx), false);
-  }
-
-  // Disabled nightly schedule skips drafts; enabled nightly runs drafts.
   assert.equal(
-    evalExpr(workflow.jobs.drafts.if, {
-      github: {...mainBoxy, event_name: 'schedule'},
-      vars: {WERK_NIGHTLY_RELEASES: ''},
-      inputs: {},
-    }),
-    false,
+    norm(delivery.jobs.downloads.if),
+    "github.repository == 'bernajaber/boxy' && github.ref == 'refs/heads/main'",
   );
-
-  assert.equal(
-    evalExpr(workflow.jobs.drafts.if, {
-      github: {...mainBoxy, event_name: 'schedule'},
-      vars: {WERK_NIGHTLY_RELEASES: 'true'},
-      inputs: {},
-    }),
-    true,
-  );
-
-  // Desktop release with cloud skipped still publishes without requiring Cloud Run.
-  const desktopBuild = {
-    github: mainBoxy,
-    inputs: {operation: 'release'},
-    needs: {
-      plan: {
-        result: 'success',
-        outputs: {
-          operation: 'build',
-          target: 'desktop',
-          autopublish: 'true',
-        },
-      },
-      draft: {result: 'success', outputs: {live: 'false'}},
-      'cloud-build': {result: 'skipped'},
-      cloud: {result: 'skipped'},
-    },
-  };
-
-  assert.equal(evalExpr(workflow.jobs['cloud-build'].if, desktopBuild), false);
-  assert.equal(evalExpr(workflow.jobs.cloud.if, desktopBuild), false);
-  assert.equal(evalExpr(workflow.jobs.publish.if, desktopBuild), true);
-
-  // Rehearsal runs mac/linux/windows/cli and skips draft/cloud/publish.
-  const rehearse = {
-    github: mainBoxy,
-    inputs: {operation: 'rehearse'},
-    needs: {
-      drafts: {result: 'skipped'},
-      plan: {
-        result: 'success',
-        outputs: {
-          operation: 'rehearse',
-          target: 'desktop',
-          autopublish: 'false',
-        },
-      },
-      verify: {result: 'success'},
-      draft: {result: 'skipped', outputs: {live: 'false'}},
-      'cloud-build': {result: 'skipped'},
-      cloud: {result: 'skipped'},
-    },
-  };
-
-  assert.equal(evalExpr(workflow.jobs.drafts.if, rehearse), false);
-  assert.equal(evalExpr(workflow.jobs.plan.if, rehearse), true);
-  assert.equal(evalExpr(workflow.jobs.mac.if, rehearse), true);
-  assert.equal(evalExpr(workflow.jobs.draft.if, rehearse), false);
-  assert.equal(evalExpr(workflow.jobs['cloud-build'].if, rehearse), false);
-  assert.equal(evalExpr(workflow.jobs.publish.if, rehearse), false);
 });
 
 test('a skipped drafts job does not skip the rest of the release workflow', () => {

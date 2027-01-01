@@ -1,6 +1,6 @@
 # Releasing Boxy
 
-[Release](https://github.com/bernajaber/boxy/actions/workflows/release.yml) ships the Apple Silicon Mac app, x86_64 Linux AppImage and CLI together as a **stable** [GitHub release](https://github.com/bernajaber/boxy/releases). Existing clients on the native feed receive these updates. Cloud Run has its own [deployment controls](#cloud-run).
+[Release](https://github.com/bernajaber/boxy/actions/workflows/release.yml) ships the Apple Silicon Mac app, x86_64 Linux AppImage, Windows installer and CLI together as a **stable** [GitHub release](https://github.com/bernajaber/boxy/releases). Existing clients on the native feed receive these updates. Desktop releases do not deploy Cloud Run.
 
 | Trigger                                                    | Which commit ships                                                                        | Publication                                                |
 | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
@@ -23,7 +23,7 @@ The preview prints the dispatch command without calling GitHub. The actual comma
 
 Both normal entry points choose a patch above the higher of the desktop package version and the highest stable `vX.Y.Z` release. The build jobs set the version in their temporary checkouts. The published tag and assets record the shipped version, so `apps/desktop/package.json` on `main` can lag behind. The workflow never pushes version commits. When `GEMINI_API_KEY` is configured as a repository Actions secret, it summarizes up to 50 relevant commits and linked pull requests with Gemini (`gemini-4-neon`, overridable via `WERK_RELEASE_NOTES_MODEL`) into user-facing release notes plus a full comparison link, falling back to the raw commit list if the API is unavailable.
 
-The [workflow](../.github/workflows/release.yml) serializes release operations. It checks `check`, `test-host`, `test-workspaces`, `macos-tests`, `linux-appimage`, `linux-sandbox`, `workflow-lint`, `cli-package` and `postgres` on the selected SHA. It signs and notarizes the Mac build, tests the Linux AppImage and installed CLI, and checks all 11 files and both updater manifests before publication. It binds the plan, notes, file hashes and tested SHA to the original run. Conflicting drafts or tags block the version.
+The [workflow](../.github/workflows/release.yml) serializes release operations. It checks `check`, `test-host`, `test-workspaces`, `macos-tests`, `linux-appimage`, `linux-sandbox`, `workflow-lint`, `cli-package` and `postgres` on the selected SHA. It signs and notarizes the Mac build, builds the Linux AppImage and Windows installer, tests the installed CLI, and checks all staged release files and updater manifests before publication. It binds the plan, notes, file hashes and tested SHA to the original run. Conflicting drafts or tags block the version.
 
 ## Configure GitHub once
 
@@ -80,7 +80,7 @@ gh workflow run release.yml --repo bernajaber/boxy --ref main -f operation=prepa
 
 ## Publish a draft
 
-For a reviewed proposal or a recovered draft, check the original Release run summary, draft, public notes, signed app and all 11 files. Check both Mac installer aliases, update ZIP and blockmap, AppImage and alias, both updater manifests and both CLI tarballs. Test against the running server. Record the **original Release build run ID** from the Actions URL, the draft ID and hashes. Set `BUILD_RUN` to that original run ID.
+For a reviewed proposal or a recovered draft, check the original Release run summary, draft, public notes, signed app and all staged files. Check the Mac installer aliases, update ZIP and blockmap, Linux AppImage and alias, Windows installer and update metadata, updater manifests and CLI tarballs. Record the **original Release build run ID** from the Actions URL, the draft ID and hashes. Set `BUILD_RUN` to that original run ID.
 
 ```sh
 gh workflow run release.yml --repo bernajaber/boxy --ref main \
@@ -91,7 +91,7 @@ The workflow rechecks the original build, CI and draft. Approve the `release` en
 
 ### Rehearse a Mac upgrade from a shipped version
 
-Use an isolated Apple Silicon Mac account. Download the previous signed ZIP and the `desktop-mac` artifact from the original Release build run. Keep the candidate ZIP with its `latest-mac.yml` and blockmap. Use absolute paths, set `APPLE_TEAM_ID` to your 10-character Apple Developer Team ID for signature verification, and add `--from-loop` when the previous app is named n8n Loop.
+Use an isolated Apple Silicon Mac account. Download the previous signed Boxy ZIP and the `desktop-mac` artifact from the original Release build run (both signed with `com.bernajaber.boxy` and your `APPLE_TEAM_ID`). Keep the candidate ZIP with its `latest-mac.yml` and blockmap. Use absolute paths and set `APPLE_TEAM_ID` to your 10-character Apple Developer Team ID for signature verification.
 
 ```sh
 APPLE_TEAM_ID="$APPLE_TEAM_ID" pnpm --filter @n8n-werk/desktop e2e:update \
@@ -119,6 +119,8 @@ The immutable v0.1.95 tag predates a rewrite of the README and docs. For that re
 Test both update steps from an older Mac install with `WERK_UPDATE_FEED` and `LOOP_UPDATE_FEED` unset. Check that the app reaches v0.1.97, then the latest Werk release, restarts and retains its profile and Settings notes.
 
 ## Cloud Run
+
+Boxy desktop releases leave `WERK_COMBINED_RELEASES` unset and skip Cloud Run deployment. The Cloud Run and GKE commands below belong to the upstream n8n server deployment pipeline (whose defaults still target n8n infrastructure) and are not used for Boxy desktop releases.
 
 `pnpm release:cloud` or `pnpm release --cloud-only` dispatches a protected deployment of tested `main`. Use `--dry-run` to preview it. Cloud-only deployments do not change the desktop version, tags or downloads. The legacy GKE path still requires explicit `--cloud-only --target=gke` and runs locally.
 

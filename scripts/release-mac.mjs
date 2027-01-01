@@ -8,8 +8,8 @@ import {parseEnv} from 'node:util';
 
 import {verifyPackagedFeed} from './release-assets.mjs';
 import {
+  appleTeamId,
   finalizeMacMetadata,
-  macSigningRequirement,
   signedMacVersion,
 } from './release-mac-metadata.mjs';
 import {resolveVersion} from './release-version.mjs';
@@ -56,8 +56,9 @@ for (const envPath of [
   }
 }
 
-// Validate APPLE_TEAM_ID before building, signing or submitting to Apple.
-macSigningRequirement();
+// Validate and normalize APPLE_TEAM_ID once so notarization, Electron Builder
+// and codesign verification all use the same value.
+process.env.APPLE_TEAM_ID = appleTeamId();
 
 const hasAppleIdNotary = Boolean(
   process.env.APPLE_ID &&

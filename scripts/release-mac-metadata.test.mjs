@@ -124,19 +124,27 @@ test('signedMacVersion rejects missing or invalid APPLE_TEAM_ID before invoking 
     else process.env.APPLE_TEAM_ID = previousTeamId;
   });
 
+  let calls = 0;
+
   const exec = () => {
-    assert.fail('codesign must not run when APPLE_TEAM_ID is invalid');
+    calls++;
+
+    return '1.2.3\n';
   };
 
-  delete process.env.APPLE_TEAM_ID;
-  assert.throws(
-    () => signedMacVersion('/tmp/Boxy.app', exec),
-    /APPLE_TEAM_ID is required/,
-  );
+  for (const missing of [undefined, '', '   ']) {
+    if (missing === undefined) delete process.env.APPLE_TEAM_ID;
+    else process.env.APPLE_TEAM_ID = missing;
+
+    assert.throws(
+      () => signedMacVersion('/tmp/Boxy.app', exec),
+      /^Error: APPLE_TEAM_ID is required to verify the signed macOS app\.$/,
+    );
+
+    assert.equal(calls, 0);
+  }
 
   for (const invalid of [
-    '',
-    '   ',
     'abcde12345',
     'SHORT123',
     'TOOLONG12345',
@@ -146,8 +154,10 @@ test('signedMacVersion rejects missing or invalid APPLE_TEAM_ID before invoking 
     process.env.APPLE_TEAM_ID = invalid;
     assert.throws(
       () => signedMacVersion('/tmp/Boxy.app', exec),
-      /APPLE_TEAM_ID/,
+      /^Error: Invalid APPLE_TEAM_ID: expected a 10-character uppercase alphanumeric Apple Developer Team ID\.$/,
       `expected ${JSON.stringify(invalid)} to fail`,
     );
+
+    assert.equal(calls, 0);
   }
 });
