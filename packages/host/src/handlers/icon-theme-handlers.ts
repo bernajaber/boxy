@@ -52,7 +52,7 @@ Each pack needs a \`theme.json\` at its root (or at \`icons/theme.json\`) and st
 \`\`\`
 `;
 
-export const iconThemesDir = (
+const iconThemesDir = (
   env?: Pick<AppContext['env'], 'cloudOnly' | 'dataDir'>,
 ) =>
   env?.cloudOnly

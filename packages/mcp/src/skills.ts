@@ -25,7 +25,7 @@ const MAX_CACHE_ENTRIES = 200;
 const SHA256_RE = /^sha256:[0-9a-f]{64}$/;
 const SKILL_URI_PREFIX = 'skill://';
 
-export const SkillResourceSchema = z
+const SkillResourceSchema = z
   .object({
     uri: z.string().min(1),
     digest: z.string().regex(SHA256_RE),
@@ -35,14 +35,14 @@ export const SkillResourceSchema = z
 
 export type McpSkillResource = z.infer<typeof SkillResourceSchema>;
 
-export const SkillFrontmatterSchema = z
+const SkillFrontmatterSchema = z
   .object({
     name: z.string().min(1),
     description: z.string(),
   })
   .passthrough();
 
-export const SkillEntrySchema = z
+const SkillEntrySchema = z
   .object({
     uri: z.string().min(1),
     frontmatter: SkillFrontmatterSchema,
@@ -52,7 +52,7 @@ export const SkillEntrySchema = z
 
 export type McpSkillEntry = z.infer<typeof SkillEntrySchema>;
 
-export const ListSkillsResultSchema = z
+const ListSkillsResultSchema = z
   .object({
     skills: z.array(SkillEntrySchema),
     nextCursor: z.string().optional(),
@@ -61,7 +61,7 @@ export const ListSkillsResultSchema = z
   })
   .passthrough();
 
-export const GetSkillResultSchema = z
+const GetSkillResultSchema = z
   .object({
     skill: SkillEntrySchema,
     ttlMs: z.number().nonnegative().optional(),
@@ -114,12 +114,12 @@ export async function listAllSkills(
 }
 
 /** Listed name of a remote skill: `<server>:<skillName>`. */
-export function remoteSkillName(server: string, skillName: string): string {
+function remoteSkillName(server: string, skillName: string): string {
   return `${server}:${skillName}`;
 }
 
 /** Prefix before `SKILL.md` in a valid `skill://.../SKILL.md` URI, or null if invalid. */
-export function skillRootPrefix(skillMdUri: string): string | null {
+function skillRootPrefix(skillMdUri: string): string | null {
   if (!skillMdUri.startsWith(SKILL_URI_PREFIX)) return null;
   const suffix = `/${SKILL_MD_NAME}`;
   if (!skillMdUri.endsWith(suffix)) return null;
@@ -131,7 +131,7 @@ export function skillRootPrefix(skillMdUri: string): string | null {
  * Decodes a resource URI under `rootPrefix` into a safe POSIX relative path,
  * or null if outside the root or containing traversal segments.
  */
-export function relativeSkillPath(
+function relativeSkillPath(
   rootPrefix: string,
   resourceUri: string,
 ): string | null {

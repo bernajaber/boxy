@@ -24,13 +24,6 @@
  * - history-tool.ts: backing reader for `history.*`.
  */
 
-export {
-  reduceCodingLedger,
-  renderCodingLedger,
-  type CodingLedger,
-  type LedgerCommandEntry,
-  type LedgerFileEntry,
-} from './coding-ledger.ts';
 export {changedFiles, hashFiles, touchedFiles} from './files.ts';
 export {
   latestObservation,

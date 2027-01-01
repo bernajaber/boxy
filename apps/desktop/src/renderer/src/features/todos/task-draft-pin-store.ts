@@ -23,10 +23,6 @@ export function clearPinnedTask(draftKey: string): void {
   if (pinnedByDraft.delete(draftKey)) emit();
 }
 
-export function getPinnedTask(draftKey: string): TodoItem | null {
-  return pinnedByDraft.get(draftKey) ?? null;
-}
-
 export function usePinnedTask(draftKey: string): TodoItem | null {
   return useSyncExternalStore(
     cb => {

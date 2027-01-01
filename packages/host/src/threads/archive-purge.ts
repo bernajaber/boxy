@@ -13,7 +13,7 @@ import {VIEW_STATE_DOC} from '../view-state';
 import {holdsUnsavedWork} from '../worktrees/unsaved-work';
 
 /** How long an archived thread keeps the worktree it worked in. The thread itself stays. */
-export const ARCHIVED_WORKTREE_MS = 3 * 24 * 60 * 60 * 1000;
+const ARCHIVED_WORKTREE_MS = 3 * 24 * 60 * 60 * 1000;
 
 /** Minimum age before an unreferenced on-disk file/directory is treated as an orphan (protects in-flight writes). */
 export const ORPHAN_MIN_AGE_MS = 60 * 60 * 1000;

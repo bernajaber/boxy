@@ -57,7 +57,7 @@ export const placeView = (key: string): MemoryView => `scope:${key}`;
  * Yours, then each workspace's in sidebar order, each followed by its named projects', then each outside system's
  * shared memory. Workspaces with memory off have none, and neither does "No project" (the group `default`).
  */
-export function placesOf(
+function placesOf(
   projects: Workspace[],
   systems: readonly string[] = [],
 ): MemoryPlace[] {

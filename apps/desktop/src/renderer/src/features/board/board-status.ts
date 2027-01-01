@@ -45,7 +45,7 @@ export function resolveBoardCardDisplayState(
   return 'idle';
 }
 
-export function boardCardNeedsAttention(card: ThreadSummary): boolean {
+function boardCardNeedsAttention(card: ThreadSummary): boolean {
   if (!card.board || card.archivedAt || card.reviewOf || card.privateTo) {
     return false;
   }

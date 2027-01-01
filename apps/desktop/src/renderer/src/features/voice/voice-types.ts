@@ -170,14 +170,14 @@ interface VoiceCapabilities {
   canGoForward?: boolean;
 }
 
-export interface VoiceComposerState {
+interface VoiceComposerState {
   hasDraft: boolean;
   draftPreview?: string;
   attachmentCount: number;
   pendingCommentsCount: number;
 }
 
-export interface VoiceSelectionInfo {
+interface VoiceSelectionInfo {
   path: string;
   startLine: number;
   endLine: number;

@@ -6,8 +6,6 @@ import {viewState} from '@/lib/view-state';
 import {hasDraftContent} from './join-drafts';
 import {appendText, type Segment} from './segments';
 
-export {hasDraftContent};
-
 /** Where unsent text is kept between runs of the app, in the host's view state. */
 const KEY = 'drafts';
 

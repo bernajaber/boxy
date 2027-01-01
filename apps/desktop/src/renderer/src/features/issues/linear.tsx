@@ -228,7 +228,7 @@ export function TaskChip({
 }
 
 /** A sidebar mark's tooltip: the first line as its heading, one fact per line after it, optional muted action hint at the end. */
-export function TooltipLines({
+function TooltipLines({
   lines,
   mutedLast = true,
 }: {

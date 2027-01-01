@@ -94,8 +94,6 @@ export function lastBot(view: BotsView | null, except?: string): Bot | null {
   return bots.find(b => b.id === id) ?? bots[0] ?? null;
 }
 
-export {collectBotProjectIds};
-
 /** The projects that are bots' places, which project lists leave out. Stable while bots and projects don't change. */
 export function useBotProjectIds(
   view: BotsView | null,

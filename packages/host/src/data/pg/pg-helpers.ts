@@ -111,9 +111,6 @@ export function sanitizePgJson(json: string): string {
   return changed.value ? JSON.stringify(scrubbed) : json;
 }
 
-/** Alias kept for compatibility with earlier migration helpers and tests. */
-export const scrubNulJson = sanitizePgJson;
-
 /**
  * A row's body as JSON, with NUL and unpaired UTF-16 surrogates in its strings (and keys) saved as U+FFFD.
  * Tool output or sliced text can have NUL (e.g. `git ls-files -z`) or lone surrogates (e.g. an emoji cut in half),

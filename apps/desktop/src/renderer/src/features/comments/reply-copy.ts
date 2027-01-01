@@ -392,7 +392,7 @@ function coversDiagram(range: Range, diagram: Element): boolean {
 }
 
 /** Replaces shortened file chips in a cloned HTML fragment with their full paths for rich-text paste. */
-export function expandFileChips(root: Element): void {
+function expandFileChips(root: Element): void {
   for (const chip of root.querySelectorAll<HTMLElement>('[data-file-path]')) {
     if (chip.dataset.filePath) chip.textContent = chip.dataset.filePath;
   }

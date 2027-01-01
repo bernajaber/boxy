@@ -86,7 +86,7 @@ export interface SpawnContext extends RunContext {
 export const canSpawn = (ctx: RunContext): ctx is SpawnContext =>
   typeof (ctx as Partial<SpawnContext>).spawn === 'function';
 
-export interface ApprovalWaitOptions {
+interface ApprovalWaitOptions {
   /** Cancels this specific approval wait (e.g. when a background script is stopped via `bg.stop()`). */
   signal?: AbortSignal;
   /** Wraps only the user-facing approval wait, keeping automatic policy checks on the caller's execution budget. */

@@ -7,7 +7,7 @@ import {createJavaScriptRegexEngine} from 'shiki/engine/javascript';
 import {type BundledLanguage, bundledLanguages} from 'shiki/langs';
 
 /** Semantic token class names styled in styles/syntax.css via --syntax-* CSS variables. */
-export type TokenClass =
+type TokenClass =
   | 'tk-cmt'
   | 'tk-kw'
   | 'tk-str'

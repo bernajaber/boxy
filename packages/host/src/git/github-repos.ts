@@ -14,11 +14,11 @@ const runFile = promisify(execFile);
 const GH_LIST_TIMEOUT_MS = 10_000;
 const SAFE_GIT_URL_RE = /^(https?:\/\/|ssh:\/\/|git@)[^\s]+$/;
 
-export function defaultCloneDir(dataDir: string): string {
+function defaultCloneDir(dataDir: string): string {
   return path.join(dataDir, 'repos');
 }
 
-export function defaultWorkspaceDir(dataDir: string): string {
+function defaultWorkspaceDir(dataDir: string): string {
   return path.join(dataDir, 'workspaces');
 }
 

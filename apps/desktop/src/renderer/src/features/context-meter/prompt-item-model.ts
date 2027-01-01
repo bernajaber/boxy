@@ -2,7 +2,7 @@ import type {Item as TranscriptItem} from '../transcript/transcript-reducer';
 
 export type ToolTranscriptItem = Extract<TranscriptItem, {kind: 'tool'}>;
 
-export type PromptItemKind =
+type PromptItemKind =
   | 'system'
   | 'tool-def'
   | 'memory'

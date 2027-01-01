@@ -34,11 +34,11 @@ export function computeFeedbackRequestTimeoutMs(bodyBytes: number): number {
   return Math.min(MAX_UPLOAD_TIMEOUT_MS, REQUEST_TIMEOUT_MS + uploadMs);
 }
 
-export type WireFeedbackCategory = 'bug' | 'feature' | 'other';
-export type WireFeedbackSource = 'desktop' | 'local-web';
+type WireFeedbackCategory = 'bug' | 'feature' | 'other';
+type WireFeedbackSource = 'desktop' | 'local-web';
 
 /** Base64-encoded file attachment matching Nod's n8n feedback intake webhook contract. */
-export interface FeedbackFile {
+interface FeedbackFile {
   name: string;
   mimeType: string;
   data: string;

@@ -3,29 +3,31 @@
   "ignore": ["**/components/ui/**", ".agents/**"],
   "ignoreBinaries": [
     "ditto",
+    "icacls",
     "ipcrm",
     "ipcs",
     "lipo",
-    "pgrep",
+    "locale",
     "mkfifo",
+    "pgrep",
     "pkill",
     "plutil",
-    "rg"
+    "tasklist",
+    "wsl.exe"
   ],
   "workspaces": {
     ".": {
-      "entry": ["scripts/*.mjs"]
+      "entry": ["scripts/*.{mjs,mts}"]
     },
     "apps/server": {
       "entry": ["compat/{app,serve}.ts"]
     },
     "apps/desktop": {
-      "entry": ["scripts/*.{cjs,mjs}"],
+      "entry": ["scripts/*.{cjs,mjs}", "src/renderer/src/app/use-view.ts"],
       "ignoreDependencies": [
         "@posthog/cli",
         "@vscode/ripgrep",
         "elkjs",
-        "playwright-core",
         "sharp"
       ]
     },
@@ -37,7 +39,7 @@
       ]
     },
     "packages/host": {
-      "entry": ["scripts/*.ts", "evals/memory/run-*.ts"],
+      "entry": ["scripts/*.ts", "evals/memory/run-*.ts", "evals/skills/*.mjs"],
       "ignoreDependencies": [
         "@fontsource-variable/inter",
         "elkjs",

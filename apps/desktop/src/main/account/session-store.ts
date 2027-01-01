@@ -31,17 +31,6 @@ interface StoredAccountFile {
   plain?: StoredAccountSession;
 }
 
-export interface PendingBackgroundSync {
-  version: 1;
-  accountId: string;
-  serverUrl: string;
-  threadIds: string[];
-  blobKeys: string[];
-  totalThreads: number;
-  alreadySyncedThreads: number;
-  blobSizes: Record<string, number>;
-}
-
 export interface LoadedAccountState {
   session: StoredAccountSession | null;
   serverUrl: string;
@@ -155,46 +144,6 @@ export function saveAccountState(
   writeFileSync(file, JSON.stringify(body, null, 2), {mode: 0o600});
 }
 
-export function readPendingSync(dataDir: string): PendingBackgroundSync | null {
-  const file = join(dataDir, PENDING_SYNC_FILE);
-  if (!existsSync(file)) return null;
-
-  try {
-    const parsed = JSON.parse(
-      readFileSync(file, 'utf8'),
-    ) as PendingBackgroundSync;
-
-    if (
-      !parsed ||
-      parsed.version !== 1 ||
-      !parsed.accountId ||
-      !Array.isArray(parsed.threadIds) ||
-      !Array.isArray(parsed.blobKeys)
-    ) {
-      return null;
-    }
-
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
 export function clearPendingSync(dataDir: string): void {
   rmSync(join(dataDir, PENDING_SYNC_FILE), {force: true});
-}
-
-export function writePendingSync(
-  dataDir: string,
-  state: PendingBackgroundSync,
-): void {
-  if (state.threadIds.length === 0 && state.blobKeys.length === 0) {
-    clearPendingSync(dataDir);
-
-    return;
-  }
-
-  const file = join(dataDir, PENDING_SYNC_FILE);
-  mkdirSync(dirname(file), {recursive: true});
-  writeFileSync(file, JSON.stringify(state, null, 2), {mode: 0o600});
 }

@@ -53,8 +53,3 @@ export function parseCommandFooter(raw: string): {
     ...(sandboxMatch?.[1] ? {sandboxHint: sandboxMatch[1]} : {}),
   };
 }
-
-/** Strips the trailing `[exit code N]` / `[timed out]` / `[stopped]` footer and hint lines added by `run_command`. */
-export function stripCommandFooter(raw: string): string {
-  return parseCommandFooter(raw).output;
-}

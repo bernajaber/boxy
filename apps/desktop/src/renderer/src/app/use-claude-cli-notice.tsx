@@ -19,7 +19,7 @@ import {
 } from './claude-cli-update-store';
 import {ClaudeCliWhyTooltip} from './claude-cli-why-tooltip';
 
-export const CLAUDE_CLI_NOTICE_ID = 'claude-cli-update';
+const CLAUDE_CLI_NOTICE_ID = 'claude-cli-update';
 const NOTICE_PREF_STORAGE_KEY = 'n8n-werk:claude-cli-dismissed-version';
 
 /** The version offered in this session so switching threads does not re-trigger the notice. */

@@ -25,7 +25,7 @@ const PATH_COMMAND = ['-ilc', 'printf "<PATH>%s</PATH>" "$PATH"'];
 const SHELL_TIMEOUT_MS = 5_000;
 const RETRYABLE_FS_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
 
-export interface ShellSpawnOptions {
+interface ShellSpawnOptions {
   cwd: string;
   env: NodeJS.ProcessEnv;
 }

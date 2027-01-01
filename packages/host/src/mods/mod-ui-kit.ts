@@ -40,7 +40,7 @@ werk-icon{display:inline-flex;align-items:center;justify-content:center;vertical
 `.trim();
 
 /** Curated Lucide icon SVG inner paths (24x24 viewBox, stroke=currentColor) for HTML mods. */
-export const MOD_UI_KIT_ICONS: Record<string, string> = {
+const MOD_UI_KIT_ICONS: Record<string, string> = {
   activity:
     '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>',
   'alert-circle':

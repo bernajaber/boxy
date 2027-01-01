@@ -903,7 +903,7 @@ export function mergeCollectionDocJson(
 }
 
 /** Merges `mod-secrets.json` (`{[modId]: {[key]: value}}`) with per-secret timestamps and tombstones. */
-export function mergeModSecretsJson(
+function mergeModSecretsJson(
   existingText: string,
   incomingText: string,
   preferIncoming = false,
@@ -1020,7 +1020,7 @@ export function mergeModSecretsJson(
 }
 
 /** Merges `view-state.json` (`Record<string, unknown>`) per key with timestamps and tombstones. */
-export function mergeViewStateJson(
+function mergeViewStateJson(
   existingText: string,
   incomingText: string,
   preferIncoming = false,
@@ -1080,7 +1080,7 @@ export function mergeViewStateJson(
 }
 
 /** Merges `mcp/follows.json` (`Follow[]`) by deterministic follow key with timestamps and tombstones. */
-export function mergeFollowsJson(
+function mergeFollowsJson(
   existingText: string,
   incomingText: string,
   preferIncoming = false,

@@ -35,7 +35,7 @@ export function ReviewMessageCard({review}: {review: ReviewMessage}) {
 }
 
 /** A sent comment on diff lines: numbered pin, what was said, then the file and lines. */
-export function DiffCommentItem({
+function DiffCommentItem({
   index = 1,
   comment: c,
 }: {

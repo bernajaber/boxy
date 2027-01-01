@@ -19,7 +19,7 @@ import {
 } from './keyboard-layout';
 import {eventToKeyId} from './keyboard-map-keys';
 
-export type {ShortcutCategory, ShortcutIconName};
+export type {ShortcutCategory};
 
 export type ShortcutFilter = 'all' | ShortcutCategory;
 

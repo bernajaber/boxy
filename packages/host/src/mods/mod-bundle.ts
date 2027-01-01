@@ -71,7 +71,7 @@ export interface PackModEntry {
   settings?: Record<string, ModSettingValue>;
 }
 
-export interface ReadBundleMod {
+interface ReadBundleMod {
   id: string;
   manifest: z.infer<typeof ModManifest>;
   groupName: string;

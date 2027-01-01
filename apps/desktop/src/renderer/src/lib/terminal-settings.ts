@@ -147,9 +147,7 @@ export function isTerminalCursorStyle(
   return value === 'bar' || value === 'block' || value === 'underline';
 }
 
-export function isTerminalKeySource(
-  value: unknown,
-): value is TerminalKeySource {
+function isTerminalKeySource(value: unknown): value is TerminalKeySource {
   return (
     value === 'sync' ||
     value === 'natural' ||
@@ -395,9 +393,7 @@ export function activeTerminalSource(): string | null {
 }
 
 /** Return the normalized key bindings discovered in a specific detected terminal (or the active sync source). */
-export function syncedKeyBindingsFor(
-  source?: string | null,
-): TerminalKeyBinding[] {
+function syncedKeyBindingsFor(source?: string | null): TerminalKeyBinding[] {
   const profile = source
     ? (catalog.profiles.find(p => p.source === source) ?? null)
     : resolveProfileForSource(getTerminalSettings().syncSource);

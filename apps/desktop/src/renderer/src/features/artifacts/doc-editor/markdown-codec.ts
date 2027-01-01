@@ -7,9 +7,9 @@ interface Mark {
   attrs?: Record<string, unknown>;
 }
 
-export type TableAlign = 'left' | 'center' | 'right' | null;
+type TableAlign = 'left' | 'center' | 'right' | null;
 
-export interface MarkdownSourceBlock {
+interface MarkdownSourceBlock {
   /** Exact raw Markdown slice of this top-level block from the original document. */
   raw: string;
   /** Exact newline/whitespace separator between this block and the next original block. */
@@ -1557,7 +1557,7 @@ function serializeTable(node: JSONContent): string {
   return [header, sep, ...body].join('\n');
 }
 
-export function serializeBlock(node: JSONContent): string {
+function serializeBlock(node: JSONContent): string {
   switch (node.type) {
     case 'frontmatter': {
       const yaml = String(node.attrs?.content ?? '');

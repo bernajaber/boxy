@@ -16,7 +16,7 @@ import {OUTPUT, PART, ROLE} from '../../shared/constants.ts';
  * and failing checks survive compression verbatim without relying on lossy Observer/Reflector prose.
  */
 
-export interface LedgerFileEntry {
+interface LedgerFileEntry {
   path: string;
   action: 'read' | 'edited' | 'created';
   edits: number;
@@ -24,14 +24,9 @@ export interface LedgerFileEntry {
   lastLineRange?: string;
 }
 
-export type LedgerCommandStatus =
-  | 'ok'
-  | 'fail'
-  | 'timed_out'
-  | 'stopped'
-  | 'running';
+type LedgerCommandStatus = 'ok' | 'fail' | 'timed_out' | 'stopped' | 'running';
 
-export interface LedgerCommandEntry {
+interface LedgerCommandEntry {
   command: string;
   exitCode?: number;
   status: LedgerCommandStatus;

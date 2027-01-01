@@ -8,7 +8,7 @@ export type {TerminalKeyAction, TerminalKeyBinding, TerminalKeyModifier};
 
 export type TerminalKeySource = 'sync' | 'natural' | 'standard' | 'custom';
 
-export const MOD_ORDER: readonly TerminalKeyModifier[] = [
+const MOD_ORDER: readonly TerminalKeyModifier[] = [
   'ctrl',
   'alt',
   'shift',
@@ -180,34 +180,6 @@ export function normalizeTerminalKeyBindings(
   return Array.from(byCombo.values());
 }
 
-export function keyBindingsEqual(
-  a: readonly TerminalKeyBinding[],
-  b: readonly TerminalKeyBinding[],
-): boolean {
-  if (a.length !== b.length) return false;
-
-  for (let i = 0; i < a.length; i++) {
-    const x = a[i];
-    const y = b[i];
-    if (!x || !y) return false;
-
-    if (
-      x.key !== y.key ||
-      x.code !== y.code ||
-      x.action !== y.action ||
-      x.value !== y.value ||
-      x.label !== y.label ||
-      x.origin !== y.origin ||
-      x.mods.length !== y.mods.length ||
-      x.mods.some((m, j) => m !== y.mods[j])
-    ) {
-      return false;
-    }
-  }
-
-  return true;
-}
-
 const KEY_ALIASES: Record<string, string> = {
   left: 'ArrowLeft',
   arrowleft: 'ArrowLeft',
@@ -359,7 +331,7 @@ export function normalizeKeyName(raw: string): string | null {
 }
 
 /** Decode backslash escapes in a text/escape payload (\xNN, \uNNNN, \u{NNNN}, \e, \n, \r, \t, \\). */
-export function decodeEscapedText(input: string): string {
+function decodeEscapedText(input: string): string {
   let out = '';
 
   for (let i = 0; i < input.length; i++) {

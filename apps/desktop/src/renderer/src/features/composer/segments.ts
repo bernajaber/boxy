@@ -88,7 +88,7 @@ function imageTokens(text: string, keys: readonly string[]): Segment[] {
 }
 
 /** True when segments hold non-whitespace text or any chip. */
-export const hasDraftContent = (segments: readonly Segment[]): boolean =>
+const hasDraftContent = (segments: readonly Segment[]): boolean =>
   segments.some(s => (typeof s === 'string' ? s.trim() !== '' : true));
 
 /**

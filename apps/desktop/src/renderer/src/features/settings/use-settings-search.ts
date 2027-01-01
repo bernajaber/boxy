@@ -13,7 +13,7 @@ import type {SettingsTabId} from './settings-tabs';
 
 export const SETTINGS_SEARCH_LISTBOX_ID = 'settings-search-results-listbox';
 
-export interface SettingsHighlightTarget {
+interface SettingsHighlightTarget {
   title: string;
   section: string;
   nonce: number;

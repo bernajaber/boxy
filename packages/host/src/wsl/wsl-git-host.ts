@@ -8,7 +8,7 @@ import {parseWslUncPath, toWslUncPath, wslLocaleGitArgs} from './wsl';
 
 const execFileAsync = promisify(execFile);
 
-export interface WslExecResult {
+interface WslExecResult {
   stdout: string;
   stderr: string;
 }

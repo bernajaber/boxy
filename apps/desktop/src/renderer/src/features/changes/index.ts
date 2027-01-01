@@ -1,11 +1,6 @@
 export {ChangesBar} from './changes-bar';
 export {anchor} from './anchors';
-export {
-  ChangesPage,
-  type ChangesScopeMode,
-  type ChangesScopeProps,
-  ERROR_BANNER,
-} from './changes-page';
+export {ChangesPage, type ChangesScopeMode, ERROR_BANNER} from './changes-page';
 export {CompareBase} from './commit-timeline';
 export {useBranchComparison} from './use-branch-data';
 export {

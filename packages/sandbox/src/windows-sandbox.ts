@@ -33,7 +33,7 @@ const CSC_CANDIDATES = [
 let cachedHelperPath: string | undefined;
 let cachedLowTempDir: string | undefined;
 
-export function findCsc(): string | undefined {
+function findCsc(): string | undefined {
   const sysRoot = process.env.SystemRoot || 'C:\\Windows';
   const candidates = [
     path.join(sysRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),

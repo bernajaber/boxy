@@ -385,7 +385,7 @@ export function listWorkspaceThreadsView(
  * Finds the index of the last `turn.started` event at or before `targetStart` so a tail or earlier page never splits
  * a turn in half. Falls back to `targetStart` if no `turn.started` precedes it, or `0` when `targetStart <= 0`.
  */
-export function findTurnBoundaryStart(
+function findTurnBoundaryStart(
   events: readonly CoreEvent[],
   targetStart: number,
 ): number {

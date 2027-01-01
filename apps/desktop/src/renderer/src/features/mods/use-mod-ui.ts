@@ -26,7 +26,7 @@ import {cn} from '@/lib/utils';
 
 import {keepDismissed} from './mod-banner';
 
-export const EMPTY_MOD_UI: ModUiSnapshot = {
+const EMPTY_MOD_UI: ModUiSnapshot = {
   panels: [],
   railPages: [],
   artifacts: [],
