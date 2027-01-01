@@ -190,19 +190,26 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           workspace: '@n8n-werk/sandbox'
+      - name: Read runner image version
+        id: image
+        run: echo "version=${ImageVersion:-}" >> "$GITHUB_OUTPUT"
       - name: Cache Bubblewrap
+        if: steps.image.outputs.version != ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/bwrap
-          key: bwrap-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageVersion || 'ubuntu24.04' }}
+          key: bwrap-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.version }}
       - name: Install Bubblewrap
         run: |
-          if [ -x ~/.cache/bwrap/bwrap ] && sudo install -m 0755 ~/.cache/bwrap/bwrap /usr/bin/bwrap && /usr/bin/bwrap --version >/dev/null 2>&1; then
+          if [ -x ~/.cache/bwrap/bwrap ] && ~/.cache/bwrap/bwrap --version >/dev/null 2>&1; then
+            sudo install -m 0755 ~/.cache/bwrap/bwrap /usr/bin/bwrap
             echo "Reused cached Bubblewrap binary"
           else
             sudo apt-get update && sudo apt-get install -y bubblewrap
-            mkdir -p ~/.cache/bwrap
-            cp /usr/bin/bwrap ~/.cache/bwrap/bwrap
+            if [ -n "${ImageVersion:-}" ]; then
+              mkdir -p ~/.cache/bwrap
+              cp /usr/bin/bwrap ~/.cache/bwrap/bwrap
+            fi
           fi
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run sandbox test suite with Bubblewrap isolation
