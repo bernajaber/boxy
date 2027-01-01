@@ -30,6 +30,17 @@ async function waitFor(check: () => boolean, label: string, timeoutMs = 5_000) {
   }
 }
 
+async function waitForFileContent(
+  path: string,
+  expected: string,
+  label = `file ${path}`,
+) {
+  await waitFor(
+    () => existsSync(path) && readFileSync(path, 'utf8').trim() === expected,
+    label,
+  );
+}
+
 async function waitForScriptDone(logFile: string) {
   await waitFor(() => {
     if (!existsSync(logFile)) return false;
@@ -183,12 +194,7 @@ test('approving a late background run_script card executes the command, persists
     'approval.resolved (approve)',
   );
 
-  await waitFor(
-    () => existsSync(join(folder, target)),
-    'approved file created',
-  );
-
-  assert.equal(readFileSync(join(folder, target), 'utf8').trim(), 'late-ok');
+  await waitForFileContent(join(folder, target), 'late-ok', 'approved file');
 
   await waitFor(() => ctx.threads.status(threadId) === 'idle', 'status idle');
   assert.equal(ctx.threads.running(threadId), false);
@@ -384,7 +390,7 @@ test('multiple concurrent late background approval cards stay waiting until the 
     'first approval.resolved',
   );
 
-  await waitFor(() => existsSync(join(folder, target1)), 'first file created');
+  await waitForFileContent(join(folder, target1), 'one', 'first file');
   // One card is still open, so status must remain waiting.
   assert.equal(ctx.threads.status(threadId), 'waiting');
 
@@ -405,10 +411,8 @@ test('multiple concurrent late background approval cards stay waiting until the 
     'second approval.resolved',
   );
 
-  await waitFor(() => existsSync(join(folder, target2)), 'second file created');
+  await waitForFileContent(join(folder, target2), 'two', 'second file');
   await waitFor(() => ctx.threads.status(threadId) === 'idle', 'status idle');
-  assert.equal(readFileSync(join(folder, target1), 'utf8').trim(), 'one');
-  assert.equal(readFileSync(join(folder, target2), 'utf8').trim(), 'two');
   await ctx.threads.flush(threadId);
   assert.deepEqual(await ctx.store.runs.inbox(threadId), []);
 });
@@ -509,11 +513,7 @@ test('a background run_script approval requested before turn.finished stays wait
     'approval.resolved after turn end',
   );
 
-  await waitFor(() => existsSync(join(s.folder, target)), 'file created');
-  assert.equal(
-    readFileSync(join(s.folder, target), 'utf8').trim(),
-    'across-ok',
-  );
+  await waitForFileContent(join(s.folder, target), 'across-ok', 'across file');
 
   await waitFor(
     () => s.ctx.threads.status(thread.id) === 'idle',
@@ -559,8 +559,7 @@ test('a follow-up turn completing while an older background approval is open kee
     'approval.resolved after follow-up turn',
   );
 
-  await waitFor(() => existsSync(join(folder, target)), 'file created');
-  assert.equal(readFileSync(join(folder, target), 'utf8').trim(), 'overlap-ok');
+  await waitForFileContent(join(folder, target), 'overlap-ok', 'overlap file');
   await waitFor(() => ctx.threads.status(threadId) === 'idle', 'status idle');
 });
 
@@ -616,7 +615,7 @@ test('an answer queued after an unread user message does not overtake that messa
     'queued user message must start before an answer placed behind it in the inbox',
   );
 
-  await waitFor(() => existsSync(join(folder, target)), 'file created');
+  await waitForFileContent(join(folder, target), 'fifo-ok', 'fifo file');
   await waitFor(() => ctx.threads.status(threadId) === 'idle', 'status idle');
 });
 
@@ -825,14 +824,10 @@ test('an approval sent from another host sharing the store reaches the owning ho
     'hostA approval.resolved from hostB',
   );
 
-  await waitFor(
-    () => existsSync(join(folder, 'shared.txt')),
-    'shared-store approved file created',
-  );
-
-  assert.equal(
-    readFileSync(join(folder, 'shared.txt'), 'utf8').trim(),
+  await waitForFileContent(
+    join(folder, 'shared.txt'),
     'shared-ok',
+    'shared-store approved file',
   );
 
   await waitFor(
@@ -882,10 +877,10 @@ test('settings invalidation while a late background approval is open keeps it an
     'approval.resolved after invalidate',
   );
 
-  await waitFor(() => existsSync(join(folder, target)), 'file created');
-  assert.equal(
-    readFileSync(join(folder, target), 'utf8').trim(),
+  await waitForFileContent(
+    join(folder, target),
     'invalidated-ok',
+    'invalidated file',
   );
 
   await waitFor(() => ctx.threads.status(threadId) === 'idle', 'status idle');
