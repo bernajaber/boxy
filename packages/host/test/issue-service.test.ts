@@ -78,6 +78,7 @@ function setup(
         description: 'Goal',
         issueIds: opts.linked,
         linearProjectIds: ['P-ENG-1'],
+        linearInitiativeIds: [] as string[],
       },
     ],
     sources: [],
@@ -278,6 +279,100 @@ describe('issue service', () => {
 
     assert.equal(calls[2]?.args.project, 'P-ENG-1');
     assert.equal(broadcasts(), 0);
+  });
+
+  it('searches and resolves Linear initiatives into their projects and issues', async () => {
+    const {ctx, service} = setup();
+    const baseServer = ctx.mcpService!.server('linear');
+    ctx.mcpService!.server = (name: string) =>
+      name === 'linear'
+        ? {
+            ...baseServer!,
+            tools: [
+              {name: 'list_issues'},
+              {name: 'list_projects'},
+              {name: 'list_initiatives'},
+              {name: 'get_initiative'},
+              {name: 'get_project'},
+            ] as unknown as NonNullable<typeof baseServer>['tools'],
+          }
+        : undefined;
+
+    ctx.mcpService!.callToolRaw = async (_server, tool, args) => {
+      if (tool === 'list_initiatives') {
+        return {
+          ok: true,
+          text: JSON.stringify({
+            initiatives: [
+              {id: 'INIT-1', name: 'Core Platform', summary: 'Q1 work'},
+            ],
+          }),
+        };
+      }
+
+      if (tool === 'get_initiative' && args.query === 'INIT-1') {
+        return {
+          ok: true,
+          text: JSON.stringify({
+            id: 'INIT-1',
+            name: 'Core Platform',
+            summary: 'Q1 work',
+          }),
+        };
+      }
+
+      if (tool === 'list_projects') {
+        return {
+          ok: true,
+          text: JSON.stringify({projects: [{id: 'P-ENG-1', name: 'Release'}]}),
+        };
+      }
+
+      if (tool === 'get_project' && args.query === 'P-ENG-1') {
+        return {
+          ok: true,
+          text: JSON.stringify({id: 'P-ENG-1', name: 'Release'}),
+        };
+      }
+
+      if (tool === 'list_issues') {
+        return {ok: true, text: JSON.stringify({issues: [ISSUE]})};
+      }
+
+      return {ok: false, text: '', error: `Unexpected ${tool}`};
+    };
+
+    const searched = await service.groupLinearIssues('p1', {query: 'Core'});
+    assert.deepEqual(searched.initiatives, [
+      {id: 'INIT-1', name: 'Core Platform', summary: 'Q1 work'},
+    ]);
+
+    const resolved = await service.groupLinearIssues('p1', {
+      linearInitiativeIds: ['INIT-1'],
+    });
+
+    assert.deepEqual(resolved.initiatives, [
+      {
+        id: 'INIT-1',
+        name: 'Core Platform',
+        summary: 'Q1 work',
+        projectIds: ['P-ENG-1'],
+      },
+    ]);
+
+    assert.deepEqual(resolved.projects, [
+      {
+        id: 'P-ENG-1',
+        name: 'Release',
+        initiativeId: 'INIT-1',
+        issueIds: ['CET-1296'],
+      },
+    ]);
+
+    assert.deepEqual(
+      resolved.issues.map(i => i.id),
+      ['CET-1296'],
+    );
   });
 
   it('reports missing connections and failed group reads', async () => {
@@ -985,9 +1080,10 @@ describe('ticket plan', () => {
       id: 'CET-' + (100 + i),
     }));
 
-    const details = Object.fromEntries(
-      firstPage.map(i => [i.id, {title: 'Full detail'}]),
-    );
+    const details = {
+      ...Object.fromEntries(firstPage.map(i => [i.id, {title: 'Full detail'}])),
+      'CET-2': {},
+    };
 
     const {ctx} = setup({linked: ['CET-100', 'CET-100'], details, firstPage});
     const snapshot = await fetchLinearSnapshot(ctx, 'p1', 'release');
@@ -1003,8 +1099,110 @@ describe('ticket plan', () => {
 
     assert.equal(
       planFromSnapshot(ctx, 'p1', 'release', snapshot).tickets.length,
-      50,
+      51,
     );
+  });
+
+  it('paginates initiatives, more than 8 projects, and more than 50 issues without truncating', async () => {
+    const projectIds = Array.from({length: 10}, (_, i) => `P-INIT-${i + 1}`);
+    const issueRows = Array.from({length: 55}, (_, i) => ({
+      ...ISSUE,
+      id: `CET-${200 + i}`,
+    }));
+
+    const {ctx, project} = setup({linked: []});
+    const group = project.groups?.[0];
+    assert.ok(group);
+    group.linearProjectIds = [];
+    group.linearInitiativeIds = ['INIT-1'];
+
+    ctx.mcpService!.callToolRaw = async (_server, tool, args) => {
+      if (tool === 'get_initiative' && args.query === 'INIT-1') {
+        return {
+          ok: true,
+          text: JSON.stringify({
+            id: 'INIT-1',
+            name: 'Q1 Platform',
+            summary: 'Platform roadmap',
+          }),
+        };
+      }
+
+      if (tool === 'list_projects' && args.initiative === 'INIT-1') {
+        const page1 = projectIds.slice(0, 6).map(id => ({id, name: id}));
+        const page2 = projectIds.slice(6).map(id => ({id, name: id}));
+
+        return {
+          ok: true,
+          text: JSON.stringify(
+            args.cursor === 'p2'
+              ? {projects: page2, hasNextPage: false}
+              : {projects: page1, hasNextPage: true, cursor: 'p2'},
+          ),
+        };
+      }
+
+      if (tool === 'get_project') {
+        const id = String(args.query);
+
+        return {ok: true, text: JSON.stringify({id, name: id})};
+      }
+
+      if (tool === 'list_issues') {
+        const projIndex = projectIds.indexOf(String(args.project));
+        const slice =
+          projIndex === 0
+            ? issueRows.slice(0, 46)
+            : [issueRows[45 + projIndex]!];
+
+        return {ok: true, text: JSON.stringify({issues: slice})};
+      }
+
+      if (tool === 'get_issue') {
+        const id = String(args.id);
+
+        return {
+          ok: true,
+          text: JSON.stringify({
+            ...ISSUE,
+            id,
+            status: 'Todo',
+            statusType: 'unstarted',
+            relations: {blockedBy: []},
+          }),
+        };
+      }
+
+      return {ok: false, text: '', error: `Unexpected tool ${tool}`};
+    };
+
+    const snapshot = await fetchLinearSnapshot(ctx, 'p1', 'release');
+    assert.equal(snapshotComplete(snapshot), true);
+    assert.equal(snapshot.projects.length, 10);
+    assert.equal(snapshot.initiatives?.length, 1);
+    assert.equal(snapshot.initiatives?.[0]?.projectIds.length, 10);
+
+    const plan = planFromSnapshot(ctx, 'p1', 'release', snapshot);
+    assert.equal(plan.projects.length, 10);
+    assert.equal(plan.tickets.length, 55);
+    assert.deepEqual(plan.warnings, []);
+  });
+
+  it('marks tickets blocked by a canceled issue as blocked dead-blocker instead of ready (E1)', async () => {
+    const {ctx} = setup({
+      linked: ['CET-10'],
+      details: {
+        'CET-1296': {},
+        'CET-2': {},
+        'CET-10': {relations: {blockedBy: [{id: 'EXT-99'}]}},
+        'EXT-99': {status: 'Canceled', statusType: 'canceled'},
+      },
+    });
+
+    const plan = await ticketPlan(ctx, 'p1', 'release');
+    const ticket = plan.tickets.find(t => t.issue.id === 'CET-10');
+    assert.equal(ticket?.state, 'blocked');
+    assert.match(ticket?.reason ?? '', /canceled.*EXT-99/i);
   });
 
   it('marks a transient blocker read failure incomplete until the next successful fetch', async () => {

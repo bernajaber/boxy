@@ -131,10 +131,15 @@ export function createLinearCache(
         account,
         group?.issueIds,
         group?.linearProjectIds,
+        group?.linearInitiativeIds,
       ]),
       account,
       server,
-      linked: Boolean(group?.issueIds.length || group?.linearProjectIds.length),
+      linked: Boolean(
+        group?.issueIds.length ||
+        group?.linearProjectIds.length ||
+        group?.linearInitiativeIds?.length,
+      ),
     };
   }
 
@@ -322,7 +327,12 @@ export async function refreshLinearAfterProgress(
   workspaceId: string,
 ): Promise<void> {
   for (const group of ctx.store.workspace(workspaceId)?.groups ?? []) {
-    if (!group.issueIds.length && !group.linearProjectIds.length) continue;
+    if (
+      !group.issueIds.length &&
+      !group.linearProjectIds.length &&
+      !group.linearInitiativeIds?.length
+    )
+      continue;
     await projectLinear(ctx, workspaceId, group.id, 'refresh').catch(() => {});
     ctx.events.push('projectLinearChanged', {workspaceId, groupId: group.id});
   }

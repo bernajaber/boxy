@@ -53,6 +53,7 @@ test('workspace group IPC trims names, normalizes issue keys and rejects malform
     issueIds: ['cet-123'],
     taskIds: ['github:123'],
     linearProjectIds: ['P-ENG-1'],
+    linearInitiativeIds: ['INIT-1'],
   };
 
   assert.deepEqual(schema.parse(['project', group])[1], {
@@ -68,6 +69,7 @@ test('workspace group IPC trims names, normalizes issue keys and rejects malform
     {taskIds: [' ']},
     {worktreeIds: ['']},
     {linearProjectIds: [' ']},
+    {linearInitiativeIds: [' ']},
   ]) {
     assert.equal(
       schema.safeParse(['project', {...group, ...patch}]).success,

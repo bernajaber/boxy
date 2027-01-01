@@ -79,7 +79,7 @@ function fake(
   return {
     writes,
     teams,
-    run: (target: 'started' | 'review') =>
+    run: (target: 'started' | 'review' | 'completed') =>
       advanceLinearIssue(ctx, todo.id, target),
   };
 }
@@ -94,14 +94,123 @@ describe('advanceLinearIssue', () => {
         'In Progress',
       ],
       [progress, 'review', 'In Review'],
+      [progress, 'completed', 'Done'],
+      [
+        {...todo, status: 'In Review', statusType: 'started'},
+        'completed',
+        'Done',
+      ],
     ] as const) {
-      const mcp = fake(issue);
+      const mcp = fake(issue, {
+        statuses: [...workflow, {name: 'Done', type: 'completed'}],
+      });
+
       assert.equal(await mcp.run(target), true);
       assert.deepEqual(mcp.teams, ['ENG']);
       assert.deepEqual(mcp.writes, [
         {tool: 'save_issue', args: {id: todo.id, state}},
       ]);
     }
+  });
+
+  it('resolves Portuguese and custom workflows by status.type without English literals', async () => {
+    const ptWorkflow = [
+      {name: 'Backlog', type: 'backlog'},
+      {name: 'A fazer', type: 'unstarted'},
+      {name: 'Bloqueado', type: 'started'},
+      {name: 'Em revisão', type: 'started'},
+      {name: 'Em andamento', type: 'started'},
+      {name: 'Concluído', type: 'completed'},
+    ];
+
+    for (const [issue, target, state] of [
+      [
+        {...todo, status: 'A fazer', statusType: 'unstarted'},
+        'started',
+        'Em andamento',
+      ],
+      [
+        {...todo, status: 'Em andamento', statusType: 'started'},
+        'review',
+        'Em revisão',
+      ],
+      [
+        {...todo, status: 'Em revisão', statusType: 'started'},
+        'completed',
+        'Concluído',
+      ],
+    ] as const) {
+      const mcp = fake(issue, {statuses: ptWorkflow});
+      assert.equal(await mcp.run(target), true);
+      assert.deepEqual(mcp.writes, [
+        {tool: 'save_issue', args: {id: todo.id, state}},
+      ]);
+    }
+
+    // Localized blocked state must never be advanced.
+    const blockedPt = fake(
+      {...todo, status: 'Bloqueado', statusType: 'started'},
+      {statuses: ptWorkflow},
+    );
+
+    assert.equal(await blockedPt.run('review'), false);
+    assert.equal(await blockedPt.run('completed'), false);
+    assert.deepEqual(blockedPt.writes, []);
+
+    // Custom non-English/non-standard workflow names resolved via status.type.
+    const customWorkflow = [
+      {name: 'Queued', type: 'unstarted'},
+      {name: 'Code Review', type: 'started'},
+      {name: 'Building', type: 'started'},
+      {name: 'Shipped', type: 'completed'},
+    ];
+
+    const startCustom = fake(
+      {...todo, status: 'Queued', statusType: 'unstarted'},
+      {statuses: customWorkflow},
+    );
+
+    assert.equal(await startCustom.run('started'), true);
+    assert.deepEqual(startCustom.writes, [
+      {tool: 'save_issue', args: {id: todo.id, state: 'Building'}},
+    ]);
+
+    const reviewCustom = fake(
+      {...todo, status: 'Building', statusType: 'started'},
+      {statuses: customWorkflow},
+    );
+
+    assert.equal(await reviewCustom.run('review'), true);
+    assert.deepEqual(reviewCustom.writes, [
+      {tool: 'save_issue', args: {id: todo.id, state: 'Code Review'}},
+    ]);
+
+    const doneCustom = fake(
+      {...todo, status: 'Code Review', statusType: 'started'},
+      {statuses: customWorkflow},
+    );
+
+    assert.equal(await doneCustom.run('completed'), true);
+    assert.deepEqual(doneCustom.writes, [
+      {tool: 'save_issue', args: {id: todo.id, state: 'Shipped'}},
+    ]);
+  });
+
+  it('rejects a canceled blocker as a dead-blocker (E1)', async () => {
+    const mcp = fake(
+      {...todo, relations: {blockedBy: ['ENG-2']}},
+      {
+        blocker: {
+          ...todo,
+          id: 'ENG-2',
+          status: 'Canceled',
+          statusType: 'canceled',
+        },
+      },
+    );
+
+    assert.equal(await mcp.run('started'), false);
+    assert.deepEqual(mcp.writes, []);
   });
 
   it('rejects moved, ambiguous, closed, archived, blocked and manually changed issues', async () => {

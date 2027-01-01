@@ -115,13 +115,19 @@ function linearReader(ctx: PlanContext) {
     return parsed;
   }
 
-  async function* projectPages(mcp: McpService, id: string) {
+  async function* paginate(
+    mcp: McpService,
+    tool: string,
+    baseArgs: Record<string, unknown>,
+    keys: readonly string[],
+    label: string,
+  ) {
     const seen = new Set<string>();
     let cursor: string | undefined;
 
-    do {
-      const page = await call(mcp, 'list_issues', {
-        project: id,
+    for (let pageIndex = 0; pageIndex < MAX_PAGES; pageIndex++) {
+      const page = await call(mcp, tool, {
+        ...baseArgs,
         limit: 100,
         ...(cursor && {cursor}),
       });
@@ -129,19 +135,63 @@ function linearReader(ctx: PlanContext) {
       const data = asRecord(page);
       const rows = Array.isArray(page)
         ? page
-        : (data?.issues ?? data?.nodes ?? data?.items);
+        : keys.map(k => data?.[k]).find(Array.isArray);
 
-      if (!Array.isArray(rows)) throw new Error('Invalid Linear issue list.');
+      if (!Array.isArray(rows))
+        throw new Error(`Invalid Linear ${label} list.`);
       yield rows;
-      if (!data?.hasNextPage) break;
-      cursor = asString(data.cursor);
+      const pageInfo = asRecord(data?.pageInfo);
+      const hasNext = Boolean(data?.hasNextPage ?? pageInfo?.hasNextPage);
+      if (!hasNext) break;
+      cursor =
+        asString(data?.cursor) ??
+        asString(data?.endCursor) ??
+        asString(data?.nextCursor) ??
+        asString(pageInfo?.endCursor) ??
+        asString(pageInfo?.cursor);
+
       if (!cursor || seen.has(cursor))
         throw new Error('Linear returned an invalid page cursor.');
       seen.add(cursor);
-    } while (cursor);
+    }
   }
 
-  return {linear, call, projectPages, server};
+  function projectPages(mcp: McpService, id: string) {
+    return paginate(
+      mcp,
+      'list_issues',
+      {project: id},
+      ['issues', 'nodes', 'items'],
+      'issue',
+    );
+  }
+
+  function initiativeProjectPages(mcp: McpService, id: string) {
+    return paginate(
+      mcp,
+      'list_projects',
+      {initiative: id, fields: ['id', 'name', 'summary']},
+      ['projects', 'nodes', 'items'],
+      'project',
+    );
+  }
+
+  function supportsTool(mcp: McpService, tool: string): boolean {
+    const tools = mcp.server(server())?.tools;
+    if (!tools) return true;
+    if (!tools.length) return false;
+
+    return tools.some(t => t.name === tool);
+  }
+
+  return {
+    linear,
+    call,
+    projectPages,
+    initiativeProjectPages,
+    supportsTool,
+    server,
+  };
 }
 
 export interface IssueService {
@@ -227,7 +277,14 @@ export function issueService(
     readonly {id: string; key?: string}[]
   >();
 
-  const {linear, call, projectPages, server} = linearReader(ctx);
+  const {
+    linear,
+    call,
+    projectPages,
+    initiativeProjectPages,
+    supportsTool,
+    server,
+  } = linearReader(ctx);
 
   /** The keys of the user's teams, like `CET`; undefined when Linear couldn't be asked. */
   const teamKeys = (mcp: McpService) =>
@@ -934,24 +991,45 @@ export function issueService(
 
     if (input.query !== undefined) {
       const args = input.query ? {query: input.query, limit: 20} : {limit: 20};
-      const [tickets, projects] = await Promise.all([
+      const readInitiatives = supportsTool(mcp, 'list_initiatives')
+        ? call(mcp, 'list_initiatives', args).catch(() => null)
+        : Promise.resolve(null);
+
+      const [tickets, projects, initiatives] = await Promise.all([
         call(mcp, 'list_issues', args),
         call(mcp, 'list_projects', {
           ...args,
           fields: ['id', 'name', 'summary'],
         }),
+        readInitiatives,
       ]);
+
+      const parsedInitiatives = initiatives
+        ? extractArray(initiatives, ['initiatives', 'nodes', 'items'])
+            .map(row => {
+              try {
+                return parseInitiative(row);
+              } catch {
+                return null;
+              }
+            })
+            .filter(
+              (item): item is {id: string; name: string; summary?: string} =>
+                Boolean(item),
+            )
+        : [];
 
       return {
         issues: parseIssues(tickets),
         projects: extractArray(projects, ['projects', 'nodes', 'items']).map(
           parseProject,
         ),
+        ...(parsedInitiatives.length > 0 && {initiatives: parsedInitiatives}),
       };
     }
 
     const selected = await mapLimit(
-      [...new Set(input.issueIds)],
+      [...new Set(input.issueIds ?? [])],
       CONCURRENCY,
       async id => {
         const ticket = parseIssue(await call(mcp, 'get_issue', {id}), id);
@@ -961,21 +1039,61 @@ export function issueService(
       },
     );
 
-    const linked = await mapLimit(
-      [...new Set(input.linearProjectIds)],
+    const linkedInitiatives = await mapLimit(
+      [...new Set(input.linearInitiativeIds ?? [])],
       CONCURRENCY,
       async id => {
-        const project = parseProject(
-          await call(mcp, 'get_project', {query: id}),
+        const initiative = parseInitiative(
+          await call(mcp, 'get_initiative', {query: id}),
         );
 
-        const tickets: LinearIssue[] = [];
-        for await (const rows of projectPages(mcp, id))
-          tickets.push(...parseIssues(rows));
+        const projects: ReturnType<typeof parseProject>[] = [];
 
-        return {project: {...project, id}, tickets};
+        for await (const rows of initiativeProjectPages(mcp, id)) {
+          for (const row of rows) projects.push(parseProject(row));
+        }
+
+        return {
+          initiative: {
+            ...initiative,
+            id,
+            projectIds: [...new Set(projects.map(p => p.id))],
+          },
+          projects,
+        };
       },
     );
+
+    const projectInitiative = new Map<string, string>();
+
+    for (const {initiative, projects} of linkedInitiatives) {
+      for (const p of projects) {
+        if (!projectInitiative.has(p.id))
+          projectInitiative.set(p.id, initiative.id);
+      }
+    }
+
+    const projectIds = [
+      ...new Set([
+        ...(input.linearProjectIds ?? []),
+        ...linkedInitiatives.flatMap(i => i.initiative.projectIds),
+      ]),
+    ];
+
+    const linked = await mapLimit(projectIds, CONCURRENCY, async id => {
+      const project = parseProject(await call(mcp, 'get_project', {query: id}));
+
+      const tickets: LinearIssue[] = [];
+      for await (const rows of projectPages(mcp, id))
+        tickets.push(...parseIssues(rows));
+
+      const initiativeId = projectInitiative.get(id);
+
+      return {
+        project: {...project, id, ...(initiativeId && {initiativeId})},
+        tickets,
+      };
+    });
     // Keep the full get_issue result when a project also lists that issue.
 
     const all = new Map(selected.map(ticket => [ticket.id, ticket]));
@@ -992,6 +1110,9 @@ export function issueService(
         ...project,
         issueIds: [...new Set(tickets.map(t => t.id))],
       })),
+      ...(linkedInitiatives.length > 0 && {
+        initiatives: linkedInitiatives.map(({initiative}) => initiative),
+      }),
     };
   };
 
@@ -1005,14 +1126,24 @@ export function issueService(
   };
 }
 
-const MAX_PROJECTS = 8;
-const MAX_TICKETS = 50;
-const MAX_EXTERNAL_BLOCKERS = 25;
+const MAX_INITIATIVES = 50;
+const MAX_PROJECTS = 100;
+const MAX_TICKETS = 500;
+const MAX_EXTERNAL_BLOCKERS = 100;
+const MAX_PAGES = 50;
 
 export interface LinearSnapshot {
+  initiatives?: {
+    id: string;
+    name: string;
+    summary?: string;
+    description?: string;
+    projectIds: string[];
+  }[];
   projects: (ProjectTicketPlan['projects'][number] & {
     summary?: string;
     issueIds: string[];
+    initiativeId?: string;
   })[];
   details: TicketDetail[];
   extraIssues: LinearIssue[];
@@ -1104,7 +1235,11 @@ export async function fetchLinearSnapshot(
     complete: true,
   };
 
-  if (!group?.issueIds.length && !group?.linearProjectIds.length)
+  if (
+    !group?.issueIds.length &&
+    !group?.linearProjectIds.length &&
+    !group?.linearInitiativeIds?.length
+  )
     return snapshot;
   const {warnings} = snapshot;
 
@@ -1114,7 +1249,9 @@ export async function fetchLinearSnapshot(
     warnings.push(message);
   }
 
-  const {linear, call, projectPages} = linearReader(ctx);
+  const {linear, call, projectPages, initiativeProjectPages} =
+    linearReader(ctx);
+
   const mcp = linear();
 
   if (!mcp) {
@@ -1123,44 +1260,128 @@ export async function fetchLinearSnapshot(
     return snapshot;
   }
 
-  const workspaceIds = [...new Set(group.linearProjectIds)];
+  const initiativeIds = [...new Set(group.linearInitiativeIds ?? [])];
+  if (initiativeIds.length > MAX_INITIATIVES)
+    warnings.push(
+      `Only the first ${MAX_INITIATIVES} Linear initiatives were checked.`,
+    );
+
+  const projectInitiative = new Map<string, string>();
+  const initiativeProjectIds: string[] = [];
+
+  if (initiativeIds.length > 0) {
+    const linkedInitiatives = await mapLimit(
+      initiativeIds.slice(0, MAX_INITIATIVES),
+      CONCURRENCY,
+      async id => {
+        const initiative = await call(mcp, 'get_initiative', {query: id})
+          .then(raw => {
+            const row = asRecord(raw);
+            const description = [
+              asString(row?.summary),
+              asString(row?.description),
+            ]
+              .filter(Boolean)
+              .join('\n\n');
+
+            return {
+              ...parseInitiative(raw),
+              id,
+              ...(description && {description}),
+            };
+          })
+          .catch(() => {
+            failed(`Could not read Linear initiative ${id}.`);
+          });
+
+        const projects: string[] = [];
+
+        try {
+          for await (const rows of initiativeProjectPages(mcp, id)) {
+            for (const row of rows) {
+              try {
+                const parsed = parseProject(row);
+                projects.push(parsed.id);
+              } catch {
+                failed(`Some projects in initiative ${id} could not be read.`);
+              }
+            }
+          }
+        } catch {
+          failed(`Could not list projects for initiative ${id}.`);
+        }
+
+        const uniqueProjects = [...new Set(projects)];
+
+        return {id, initiative, projectIds: uniqueProjects};
+      },
+    );
+
+    snapshot.initiatives = [];
+
+    for (const {id, initiative, projectIds} of linkedInitiatives) {
+      for (const projectId of projectIds) {
+        if (!projectInitiative.has(projectId))
+          projectInitiative.set(projectId, id);
+        initiativeProjectIds.push(projectId);
+      }
+
+      if (initiative) snapshot.initiatives.push({...initiative, projectIds});
+    }
+  }
+
+  const workspaceIds = [
+    ...new Set([...group.linearProjectIds, ...initiativeProjectIds]),
+  ];
+
   if (workspaceIds.length > MAX_PROJECTS)
     warnings.push(
       `Only the first ${MAX_PROJECTS} Linear projects were checked.`,
     );
-  const linked = await mapLimit(workspaceIds, CONCURRENCY, async id => {
-    const project = await call(mcp, 'get_project', {query: id})
-      .then(raw => {
-        const row = asRecord(raw);
-        const description = [
-          asString(row?.summary) ?? asString(row?.goal),
-          asString(row?.description),
-        ]
-          .filter(Boolean)
-          .join('\n\n');
+  const linked = await mapLimit(
+    workspaceIds.slice(0, MAX_PROJECTS),
+    CONCURRENCY,
+    async id => {
+      const project = await call(mcp, 'get_project', {query: id})
+        .then(raw => {
+          const row = asRecord(raw);
+          const description = [
+            asString(row?.summary) ?? asString(row?.goal),
+            asString(row?.description),
+          ]
+            .filter(Boolean)
+            .join('\n\n');
 
-        return {...parseProject(raw), id, ...(description && {description})};
-      })
-      .catch(() => {
-        failed(`Could not read Linear project ${id}.`);
-      });
+          const initiativeId = projectInitiative.get(id);
 
-    const issues: LinearIssue[] = [];
+          return {
+            ...parseProject(raw),
+            id,
+            ...(description && {description}),
+            ...(initiativeId && {initiativeId}),
+          };
+        })
+        .catch(() => {
+          failed(`Could not read Linear project ${id}.`);
+        });
 
-    try {
-      for await (const rows of projectPages(mcp, id)) {
-        const parsed = parseIssues(rows);
-        if (parsed.length !== rows.length)
-          failed(`Some issues in ${id} could not be read.`);
-        issues.push(...parsed);
+      const issues: LinearIssue[] = [];
+
+      try {
+        for await (const rows of projectPages(mcp, id)) {
+          const parsed = parseIssues(rows);
+          if (parsed.length !== rows.length)
+            failed(`Some issues in ${id} could not be read.`);
+          issues.push(...parsed);
+        }
+      } catch {
+        snapshot.unlisted.push(id);
+        failed(`Could not list issues for ${id}.`);
       }
-    } catch {
-      snapshot.unlisted.push(id);
-      failed(`Could not list issues for ${id}.`);
-    }
 
-    return {id, project, issues};
-  });
+      return {id, project, issues};
+    },
+  );
 
   const listed = new Map(linked.flatMap(p => p.issues).map(i => [i.id, i]));
   const direct = [...new Set(group.issueIds)];
@@ -1300,6 +1521,11 @@ export function linksFromSnapshot(
       ({description: _description, ...project}) => project,
     ),
     issues: [...snapshot.details.map(d => d.issue), ...snapshot.extraIssues],
+    ...(snapshot.initiatives?.length && {
+      initiatives: snapshot.initiatives.map(
+        ({description: _description, ...initiative}) => initiative,
+      ),
+    }),
     ...(snapshot.aliases.length > 0 && {aliases: snapshot.aliases}),
   };
 }
@@ -1340,6 +1566,17 @@ function parseProject(raw: unknown) {
   const id = asString(row?.id);
   const name = asString(row?.name);
   if (!id || !name) throw new Error('Could not read a Linear project.');
+
+  const summary = asString(row?.summary);
+
+  return {id, name, ...(summary && {summary})};
+}
+
+function parseInitiative(raw: unknown) {
+  const row = asRecord(raw);
+  const id = asString(row?.id);
+  const name = asString(row?.name);
+  if (!id || !name) throw new Error('Could not read a Linear initiative.');
 
   const summary = asString(row?.summary);
 

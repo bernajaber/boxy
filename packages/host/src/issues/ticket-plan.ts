@@ -37,8 +37,27 @@ function blockerIds(raw: Record<string, unknown>): string[] | undefined {
   return [...ids].sort();
 }
 
-const CLOSED = new Set(['completed', 'canceled']);
+const CLOSED = new Set(['completed']);
 const OPEN = new Set(['started', 'unstarted', 'backlog', 'triage']);
+const BLOCKED_STATUS_NAMES = new Set([
+  'blocked',
+  'bloqueado',
+  'bloqueada',
+  'impedido',
+  'impedida',
+]);
+
+export function normalizeStatusName(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+export function isBlockedStatusName(name: string): boolean {
+  return BLOCKED_STATUS_NAMES.has(normalizeStatusName(name));
+}
 
 function classify(
   {issue, completed, canceled, started, archived, blockers}: TicketDetail,
@@ -49,23 +68,37 @@ function classify(
     return {state: 'done', reason: 'Completed in Linear.'};
   if (type === 'canceled' || canceled)
     return {state: 'canceled', reason: 'Canceled in Linear.'};
-  if (issue.status.name.toLowerCase() === 'blocked')
+  if (isBlockedStatusName(issue.status.name))
     return {state: 'blocked', reason: 'Marked blocked in Linear.'};
   if (type === 'started' || started)
     return {state: 'active', reason: 'In progress in Linear.'};
   if (!blockers)
     return {state: 'unknown', reason: 'Could not verify Linear dependencies.'};
-  const unknown = blockers.filter(
-    id =>
-      !CLOSED.has(statuses.get(id) ?? '') && !OPEN.has(statuses.get(id) ?? ''),
-  );
+  const unknown = blockers.filter(id => {
+    const status = statuses.get(id) ?? '';
+
+    return !CLOSED.has(status) && !OPEN.has(status) && status !== 'canceled';
+  });
 
   if (unknown.length)
     return {
       state: 'unknown',
       reason: 'Unverified blockers: ' + unknown.join(', '),
     };
-  const pending = blockers.filter(id => !CLOSED.has(statuses.get(id) ?? ''));
+  const dead = blockers.filter(id => statuses.get(id) === 'canceled');
+  const pending = blockers.filter(id => OPEN.has(statuses.get(id) ?? ''));
+
+  if (dead.length) {
+    const detail = pending.length
+      ? `; waiting on ${pending.join(', ')}`
+      : ' (needs triage).';
+
+    return {
+      state: 'blocked',
+      reason: `Blocked by canceled ${dead.join(', ')}${detail}`,
+    };
+  }
+
   if (pending.length)
     return {state: 'blocked', reason: 'Waiting on ' + pending.join(', ')};
   if (archived || (type !== 'unstarted' && type !== 'backlog'))
@@ -170,7 +203,11 @@ export function orderTickets(
   // Emit each open prerequisite before its dependents. Cycles stay blocked, in priority order.
   const pending = new Set(
     remaining
-      .filter(t => !CLOSED.has(t.issue.status.type))
+      .filter(
+        t =>
+          !CLOSED.has(t.issue.status.type) &&
+          t.issue.status.type !== 'canceled',
+      )
       .map(t => t.issue.id),
   );
 

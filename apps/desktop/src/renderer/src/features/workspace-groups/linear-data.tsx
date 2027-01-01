@@ -75,8 +75,9 @@ export function useLinear(
 }
 
 export type Source = LinearData['projects'][number];
+export type InitiativeSource = NonNullable<LinearData['initiatives']>[number];
 export interface Link {
   id: string;
   label: string;
-  field: 'issueIds' | 'linearProjectIds';
+  field: 'issueIds' | 'linearProjectIds' | 'linearInitiativeIds';
 }

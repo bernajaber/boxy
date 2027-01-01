@@ -26,6 +26,7 @@ import type {OtherThread} from '../git/thread-commit';
 import {CloudThreadGit} from '../git/thread-git/cloud';
 import {LocalThreadGit} from '../git/thread-git/local';
 import type {ThreadGit} from '../git/thread-git/thread-git';
+import {inheritedLinearLineage} from '../issues/linear-triggers';
 import {requireProjects} from '../issues/projects-flag';
 import type {ThreadMeta} from '../stores/workspace-store';
 import {NEW_THREAD_TITLE, titleFrom} from '../stores/workspace/thread-index';
@@ -681,6 +682,19 @@ export function threadHandlers(
             .join(', ');
 
         const modelId = settings.modelFor(null)?.id;
+        const startedBy =
+          draftParentId && store.thread(draftParentId)
+            ? draftParentId
+            : undefined;
+
+        const lineage = inheritedLinearLineage(store.threads, {
+          workspaceId,
+          worktreeId: worktreeId || null,
+          startedBy,
+          isContextFull: id =>
+            ctx.threads.lastTurnStatus(id) === 'context-full',
+        });
+
         // It keeps the settings it starts with, so changing them later in Settings only reaches new threads.
         threadId = store.createThread(
           workspaceId,
@@ -694,8 +708,11 @@ export function threadHandlers(
             ...(draftGroupId &&
               !worktreeId && {workspaceGroupId: draftGroupId}),
             // Drafted as a sub-thread: it's listed under its parent and links back to it.
-            ...(draftParentId &&
-              store.thread(draftParentId) && {startedBy: draftParentId}),
+            ...(startedBy && {startedBy}),
+            ...(lineage?.issue && {issue: lineage.issue}),
+            ...(lineage?.linearProgress && {
+              linearProgress: lineage.linearProgress,
+            }),
           },
         ).id;
 

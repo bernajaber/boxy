@@ -228,6 +228,7 @@ export function projectHandlers(ctx: AppContext): ProjectHandlers {
       links:
         group.issueIds.length +
         group.linearProjectIds.length +
+        (group.linearInitiativeIds?.length ?? 0) +
         (group.taskIds?.length ?? 0),
       revision,
     };

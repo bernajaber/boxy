@@ -464,11 +464,17 @@ export class WorkspaceRepo {
         throw new Error('Worktree not found in this workspace.');
     }
 
-    // Older clients omit taskIds. Only an explicit empty list clears the links.
+    // Older clients omit taskIds and linearInitiativeIds. Only an explicit empty list clears the links.
     const taskIds = group.taskIds ?? existing?.taskIds;
+    const linearInitiativeIds =
+      group.linearInitiativeIds ?? existing?.linearInitiativeIds;
+
     const saved = {
       ...group,
       ...(taskIds && {taskIds: [...new Set(taskIds)]}),
+      ...(linearInitiativeIds && {
+        linearInitiativeIds: [...new Set(linearInitiativeIds)],
+      }),
       worktreeIds: [...selected],
       issueIds: [...new Set(group.issueIds)],
       linearProjectIds: [...new Set(group.linearProjectIds)],

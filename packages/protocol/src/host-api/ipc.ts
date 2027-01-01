@@ -350,8 +350,9 @@ const GroupLinks = {
         .regex(/^[a-z][a-z0-9]*-\d+$/i)
         .toUpperCase(),
     )
-    .max(100),
-  linearProjectIds: z.array(GroupId).max(20),
+    .max(200),
+  linearProjectIds: z.array(GroupId).max(100),
+  linearInitiativeIds: z.array(GroupId).max(50).optional(),
 };
 
 export const VoiceRealtimeSessionInput = z.object({

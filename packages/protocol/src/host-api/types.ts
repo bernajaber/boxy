@@ -318,7 +318,19 @@ export type ProjectTicketPlan = Pick<
 
 export interface GroupLinearIssues {
   issues: LinearIssue[];
-  projects: {id: string; name: string; summary?: string; issueIds?: string[]}[];
+  projects: {
+    id: string;
+    name: string;
+    summary?: string;
+    issueIds?: string[];
+    initiativeId?: string;
+  }[];
+  initiatives?: {
+    id: string;
+    name: string;
+    summary?: string;
+    projectIds?: string[];
+  }[];
   /** Linked IDs Linear has since changed, each paired with the current ID that `issues` uses. */
   aliases?: [string, string][];
 }
@@ -393,6 +405,7 @@ export interface WorkspaceGroup {
   taskIds?: string[];
   issueIds: string[];
   linearProjectIds: string[];
+  linearInitiativeIds?: string[];
   notes: string;
   /** Off only when the user turned it off: Loop moves linked tickets in Linear as agents work. */
   autoLinearStatus?: boolean;
