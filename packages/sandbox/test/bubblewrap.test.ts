@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {
   chmodSync,
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -675,7 +677,7 @@ test('timeout and cancellation stop sandbox children', linux, async t => {
 test(
   'if namespaces are denied, the command is not retried on the host',
   linux,
-  () => {
+  t => {
     // Exercise a real launch failure without changing kernel or AppArmor settings.
     const script = [
       "import {LocalSandbox} from './src/index.ts';",
@@ -684,6 +686,10 @@ test(
       'console.log(JSON.stringify(result));',
     ].join('\n');
 
+    // Stage Node in the sandbox's private /dev without traversing its host install path there.
+    const node = '/dev/boxy-test-node';
+    const nodeFd = openSync(process.execPath, 'r');
+    t.after(() => closeSync(nodeFd));
     const output = execFileSync(
       '/usr/bin/bwrap',
       [
@@ -696,15 +702,24 @@ test(
         '/proc',
         '--unshare-user',
         '--disable-userns',
+        '--perms',
+        '0555',
+        '--ro-bind-data',
+        '3',
+        node,
         '--',
-        process.execPath,
+        node,
         '--import',
         'tsx',
         '--input-type=module',
         '-e',
         script,
       ],
-      {encoding: 'utf8', cwd: new URL('../', import.meta.url)},
+      {
+        encoding: 'utf8',
+        cwd: new URL('../', import.meta.url),
+        stdio: ['ignore', 'pipe', 'pipe', nodeFd],
+      },
     );
 
     const result = JSON.parse(output);
