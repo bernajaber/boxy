@@ -2895,7 +2895,14 @@ test('board sendToBoard coalesces duplicate concurrent sends and serializes para
           ],
         };
 
-        // Simulate a thread attaching to this worktree before rollback can remove it.
+        // Do NOT attach yet — wait until rollback (`removeIfUnused`) has already entered `closeWorktree` with 0 threads.
+      } else if (
+        trigger === 'worktree:archive' &&
+        place.worktreeId &&
+        place.worktreeId === inUseRollbackWtId &&
+        !attachedBystanderId
+      ) {
+        // Attach a bystander thread AFTER rollback started with 0 threads and acquired the shared removal reservation.
         attachedBystanderId = ctx.store.createThread(
           'p1',
           'Bystander thread',

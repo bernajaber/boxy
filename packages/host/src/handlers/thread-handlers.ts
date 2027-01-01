@@ -664,6 +664,19 @@ export function threadHandlers(
               },
               undefined,
               createdId => {
+                // Drafted in a named project: assign the worktree before publishing the binding or awaiting setup,
+                // because binding clears `draftGroupId` and a failed setup retry skips `createForNewThread`.
+                if (
+                  draftGroupId &&
+                  store
+                    .workspace(workspaceId)
+                    ?.groups?.some(g => g.id === draftGroupId)
+                ) {
+                  store.moveWorktreesToGroup(workspaceId, draftGroupId, [
+                    createdId,
+                  ]);
+                }
+
                 // Bind the blank draft to the created worktree before setup runs so a retry after failed/cancelled
                 // setup reuses the same checkout instead of allocating a second worktree, while preserving the
                 // initiating draft's exact placement, parent, and project group identity.
@@ -689,17 +702,6 @@ export function threadHandlers(
                 }
               },
             )) ?? undefined;
-
-          // Drafted in a named project, which its worktree joins, unless the project was deleted meanwhile.
-          if (
-            worktreeId &&
-            store
-              .workspace(workspaceId)
-              ?.groups?.some(g => g.id === draftGroupId)
-          )
-            store.moveWorktreesToGroup(workspaceId, draftGroupId!, [
-              worktreeId,
-            ]);
         } else if (worktreeId) {
           // Ensure an existing worktree draft is ready (retrying failed/interrupted setup on the same checkout)
           // BEFORE creating or activating a thread so failed setup never leaves an empty conversation.

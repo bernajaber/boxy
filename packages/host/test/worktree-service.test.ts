@@ -1324,9 +1324,22 @@ test('removing a worktree with archive preserves thread recovery snapshots and e
       /not feat\/wrong-branch/,
     );
 
-    // Clean-only removal (force: false) refuses late uncommitted changes.
+    // Clean-only removal (force: false) refuses late uncommitted changes injected AFTER removal starts (during
+    // worktree:archive hook, exercising clean-only `git worktree remove` without `--force`).
     const dirtyFile = join(wtPath, 'late-edit.txt');
-    writeFileSync(dirtyFile, 'new\n');
+    const origRunHooks = ctx.scripts.runHooksForTrigger.bind(ctx.scripts);
+
+    (ctx.scripts as any).runHooksForTrigger = async (
+      place: unknown,
+      trigger: string,
+    ) => {
+      if (trigger === 'worktree:archive') {
+        writeFileSync(dirtyFile, 'late change after precheck\n');
+      }
+
+      return origRunHooks(place as any, trigger as any);
+    };
+
     await assert.rejects(
       async () =>
         service.remove(workspaceId, wtId, {
@@ -1335,8 +1348,10 @@ test('removing a worktree with archive preserves thread recovery snapshots and e
           expectedBranch: 'feat/archive-keep-snap',
           expectedHead: head,
         }),
-      /uncommitted changes/,
+      /uncommitted changes|modified or untracked/i,
     );
+
+    (ctx.scripts as any).runHooksForTrigger = origRunHooks;
 
     assert.ok(
       stored(wtId),
@@ -1394,8 +1409,11 @@ test('removing a worktree with archive preserves thread recovery snapshots and e
   }
 });
 
-test('merged-PR cleanup rejects mismatched expectedPrUrl repository before removing worktree', async () => {
+test('merged-PR cleanup rejects mismatched expectedPrUrl repository even when forge returns a matching PR number and headSha', async () => {
+  const {chmodSync, rmSync} = await import('node:fs');
   const {work, ctx, workspaceId, stored, host} = await setup();
+  const fakeBin = mkdtempSync(join(tmpdir(), 'werk-fake-gh-'));
+  const origPath = process.env.PATH;
 
   try {
     const service = worktreeService(ctx);
@@ -1405,6 +1423,8 @@ test('merged-PR cleanup rejects mismatched expectedPrUrl repository before remov
     });
 
     const wtId = created.worktreeId!;
+    const wtPath = stored(wtId)!.repos[0]!.path;
+    const headSha = git(wtPath, 'rev-parse', 'HEAD');
     git(
       work,
       'remote',
@@ -1412,6 +1432,25 @@ test('merged-PR cleanup rejects mismatched expectedPrUrl repository before remov
       'origin',
       'https://github.com/acme/actual-repo.git',
     );
+
+    // Deterministic fake `gh` returning a merged PR #42 with matching headSha for a DIFFERENT repository,
+    // so an implementation that ignores expectedPrUrl would actually delete the worktree.
+    const ghStub = join(fakeBin, 'gh');
+    const prPayload = JSON.stringify([
+      {
+        number: 42,
+        title: 'Merged PR',
+        url: 'https://github.com/acme/other-repo/pull/42',
+        state: 'MERGED',
+        baseRefName: 'main',
+        headRefOid: headSha,
+      },
+    ]);
+
+    writeFileSync(ghStub, `#!/bin/sh\necho '${prPayload}'\n`);
+
+    chmodSync(ghStub, 0o755);
+    process.env.PATH = `${fakeBin}${delimiter}${origPath ?? ''}`;
 
     await assert.rejects(
       async () =>
@@ -1430,6 +1469,8 @@ test('merged-PR cleanup rejects mismatched expectedPrUrl repository before remov
       'worktree must remain intact when expectedPrUrl points to a different repository',
     );
   } finally {
+    process.env.PATH = origPath;
+    rmSync(fakeBin, {recursive: true, force: true});
     host.dispose();
   }
 });
@@ -1621,6 +1662,52 @@ test('fresh-worktree send activates the new thread, and retrying after failed se
     assert.equal(
       (ctx.store.workspace(workspaceId)?.worktrees ?? []).length,
       wtsBeforeFail + 1,
+    );
+
+    // 3. Named-project draft whose setup fails and then succeeds on retry must preserve project membership.
+    await h.updateSettings({featureFlags: {projects: true}});
+    await h.saveWorkspaceGroup(
+      workspaceId,
+      {
+        id: 'proj-alpha',
+        name: 'Alpha',
+        description: '',
+        notes: '',
+        issueIds: [],
+        linearProjectIds: [],
+        worktreeIds: [],
+      },
+      'create',
+    );
+
+    hookFail = true;
+    h.newThread(workspaceId, null, undefined, null, 'proj-alpha');
+    await assert.rejects(
+      async () =>
+        h.sendMessage({
+          text: 'Named project draft',
+          attachments: [],
+          freshWorktree: true,
+        }),
+      /Worktree setup hook failed/,
+    );
+
+    const namedWtId = ctx.store.draftWorktreeId!;
+    assert.ok(namedWtId);
+    hookFail = false;
+    await h.sendMessage({
+      text: 'Named project draft',
+      attachments: [],
+      freshWorktree: true,
+    });
+
+    const recoveredThread = ctx.store.thread(ctx.store.activeThreadId!)!;
+    assert.equal(recoveredThread.worktreeId, namedWtId);
+    assert.deepEqual(
+      ctx.store.workspace(workspaceId)?.groups?.find(g => g.id === 'proj-alpha')
+        ?.worktreeIds,
+      [namedWtId],
+      'retrying a named-project draft after failed setup must keep the worktree in that project',
     );
   } finally {
     host.dispose();

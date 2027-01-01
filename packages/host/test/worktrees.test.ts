@@ -1748,9 +1748,12 @@ test('fetchDefaultBranches enforces timeoutMs on git fetch without overlapping r
     );
 
     const stallStart = Date.now();
-    // Run a primary caller and a shorter concurrent waiter against the same real repo.
+    // Run a primary caller (600ms) and a shorter concurrent waiter (100ms) against the same real repo.
+    let primarySettled = false;
     const primary = fetchDefaultBranches([cloneRoot], localRepos, {
-      timeoutMs: 350,
+      timeoutMs: 600,
+    }).finally(() => {
+      primarySettled = true;
     });
 
     const waitStarted = Date.now() + 2_000;
@@ -1767,6 +1770,12 @@ test('fetchDefaultBranches enforces timeoutMs on git fetch without overlapping r
 
     const joinStart = Date.now();
     await fetchDefaultBranches([cloneRoot], localRepos, {timeoutMs: 100});
+    assert.equal(
+      primarySettled,
+      false,
+      'shorter waiter must return while the primary shared fetch is still pending',
+    );
+
     assert.ok(
       Date.now() - joinStart < 450,
       'shorter waiter joining real stalled fetch must return within its own budget',
@@ -1800,6 +1809,14 @@ test('fetchDefaultBranches enforces timeoutMs on git fetch without overlapping r
       ticksLater,
       ticksAfterTimeout,
       'stalled git fetch process must be terminated and stop writing after timeout',
+    );
+
+    // After the first stalled fetch settled and released its slot/dedup entry, a subsequent refresh can retry cleanly.
+    await fetchDefaultBranches([cloneRoot], localRepos, {timeoutMs: 250});
+    assert.equal(
+      readFileSync(startedLog, 'utf8').trim().split('\n').length,
+      2,
+      'next refresh after settled timeout must be able to retry without overlapping the exited writer',
     );
   } finally {
     rmSync(stallDir, {recursive: true, force: true});

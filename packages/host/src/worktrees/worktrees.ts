@@ -1336,9 +1336,9 @@ async function cleanupTempRefs(
  * Fails closed (`true`) if worktree enumeration or git-dir inspection fails.
  */
 /**
- * Reads a git metadata file (`HEAD`, `rebase-merge/head-name`, `BISECT_START`) without relying on `existsSync` or
- * `test -e`, which turn permission/I/O errors into `false`. Returns `missing` ONLY on explicit `ENOENT`/`ENOTDIR`,
- * and `error` on any access or I/O failure so callers fail closed.
+ * Reads a git metadata file directly via `readFile`, returning `missing` only when the error reports
+ * `ENOENT`/`ENOTDIR` (either via typed `errno` code or WSL/cloud adapter error text) and `error` for any
+ * permission, I/O, or unknown failure.
  */
 async function readOptionalGitMeta(
   g: Git,
@@ -1365,6 +1365,11 @@ async function readOptionalGitMeta(
   }
 }
 
+/**
+ * Checks whether `branch` is checked out, rebasing, or bisecting in any worktree without relying on `existsSync`
+ * or `test -e` (which turn metadata access errors into `false`). Fails closed to `true` on any read or enumeration
+ * error so in-use branches are preserved.
+ */
 async function isBranchInUse(
   g: Git,
   repoRoot: string,
