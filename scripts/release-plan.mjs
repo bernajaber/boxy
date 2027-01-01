@@ -14,17 +14,13 @@ import {
   releaseAt,
 } from './prepare-release.mjs';
 import {selectCandidate} from './release-candidate.mjs';
-import {github, legacyRepository, repository} from './release-github.mjs';
+import {
+  ciWorkflow,
+  github,
+  legacyRepository,
+  repository,
+} from './release-github.mjs';
 import {history, proposedVersion, versionOf} from './release-version.mjs';
-
-const legacyCiJobs = [
-  'check',
-  'linux-appimage',
-  'linux-sandbox',
-  'workflow-lint',
-  'cli-package',
-  'postgres',
-];
 
 const ciJobs = [
   'check',
@@ -37,44 +33,6 @@ const ciJobs = [
   'cli-package',
   'postgres',
 ];
-
-function workflowJobNames(raw) {
-  const names = new Set();
-  let inJobs = false;
-
-  for (const line of raw.split(/\r?\n/)) {
-    if (!inJobs) {
-      if (/^jobs:\s*(?:#.*)?$/.test(line)) inJobs = true;
-      continue;
-    }
-
-    if (/^\S/.test(line) && !line.startsWith('#')) break;
-    const match = line.match(/^  ([A-Za-z0-9_-]+):/);
-    if (match) names.add(match[1]);
-  }
-
-  return names;
-}
-
-function requiredCiJobs(cwd, source) {
-  if (!cwd) return ciJobs;
-
-  let raw;
-
-  try {
-    raw = git(cwd, 'show', `${source}:.github/workflows/ci.yml`);
-  } catch {
-    return ciJobs;
-  }
-
-  const names = workflowJobNames(raw);
-
-  return ['test-host', 'test-workspaces', 'macos-tests'].every(name =>
-    names.has(name),
-  )
-    ? ciJobs
-    : legacyCiJobs;
-}
 
 const number = /^[1-9]\d*$/;
 
@@ -100,20 +58,19 @@ async function checkJobs(api, run, required) {
   }
 }
 
-export async function requireCI(api, source, attempts = 180, cwd) {
-  const runs = `/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=${source}&per_page=1`;
-  const required = requiredCiJobs(cwd, source);
+export async function requireCI(api, source, attempts = 180) {
+  const runs = `/actions/workflows/${ciWorkflow}.yml/runs?branch=main&event=push&head_sha=${source}&per_page=1`;
 
   for (let i = 0; i < attempts; i++) {
     if (i) await sleep(10_000);
     const [run] = (await api.get(runs)).workflow_runs;
     if (!run) continue;
-    checkRun(run, 'ci');
+    checkRun(run, ciWorkflow);
     assert.equal(run.event, 'push');
     assert.equal(run.head_sha, source);
     if (run.status !== 'completed') continue;
     assert.equal(run.conclusion, 'success', `CI did not succeed on ${source}.`);
-    await checkJobs(api, run, required);
+    await checkJobs(api, run, ciJobs);
 
     return run.id;
   }
@@ -322,7 +279,7 @@ export async function planRelease(api, env, cwd, legacy) {
   // also checks the current workflow commit before using old artifacts.
   const [ci] = await Promise.all(
     [...new Set(nightly ? [source] : [source, head])].map(sha =>
-      requireCI(api, sha, 180, cwd),
+      requireCI(api, sha),
     ),
   );
 

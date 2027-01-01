@@ -7,7 +7,10 @@ import {test} from 'node:test';
 
 import {parse, stringify} from 'yaml';
 
-import {finalizeMacMetadata} from './release-mac-metadata.mjs';
+import {
+  finalizeMacMetadata,
+  signedMacVersion,
+} from './release-mac-metadata.mjs';
 
 const sha512 = bytes => createHash('sha512').update(bytes).digest('base64');
 
@@ -77,4 +80,84 @@ test('refuses to publish an empty DMG', async t => {
   const {files} = fixture(t);
   writeFileSync(files.dmg, '');
   await assert.rejects(finalizeMacMetadata(files), /Empty release file/);
+});
+
+test('signedMacVersion parameterizes the Apple Developer Team ID via APPLE_TEAM_ID', t => {
+  const previousTeamId = process.env.APPLE_TEAM_ID;
+  t.after(() => {
+    if (previousTeamId === undefined) delete process.env.APPLE_TEAM_ID;
+    else process.env.APPLE_TEAM_ID = previousTeamId;
+  });
+
+  process.env.APPLE_TEAM_ID = 'ABCDE12345';
+  const calls = [];
+
+  const exec = (cmd, args) => {
+    calls.push({cmd, args});
+
+    return cmd === 'plutil' ? '1.2.3\n' : '';
+  };
+
+  assert.equal(signedMacVersion('/tmp/Boxy.app', exec), '1.2.3');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].cmd, 'codesign');
+  assert.deepEqual(calls[0].args, [
+    '--verify',
+    '--deep',
+    '--strict',
+    '-R=identifier "com.bernajaber.boxy" and anchor apple generic and certificate leaf[subject.OU] = "ABCDE12345"',
+    '/tmp/Boxy.app',
+  ]);
+
+  assert.equal(calls[1].cmd, 'plutil');
+
+  process.env.APPLE_TEAM_ID = ' ZYXWV98765 ';
+  calls.length = 0;
+  assert.equal(signedMacVersion('/tmp/Boxy.app', exec), '1.2.3');
+  assert.match(calls[0].args[3], /subject\.OU] = "ZYXWV98765"/);
+});
+
+test('signedMacVersion rejects missing or invalid APPLE_TEAM_ID before invoking codesign', t => {
+  const previousTeamId = process.env.APPLE_TEAM_ID;
+  t.after(() => {
+    if (previousTeamId === undefined) delete process.env.APPLE_TEAM_ID;
+    else process.env.APPLE_TEAM_ID = previousTeamId;
+  });
+
+  let calls = 0;
+
+  const exec = () => {
+    calls++;
+
+    return '1.2.3\n';
+  };
+
+  for (const missing of [undefined, '', '   ']) {
+    if (missing === undefined) delete process.env.APPLE_TEAM_ID;
+    else process.env.APPLE_TEAM_ID = missing;
+
+    assert.throws(
+      () => signedMacVersion('/tmp/Boxy.app', exec),
+      /^Error: APPLE_TEAM_ID is required to verify the signed macOS app\.$/,
+    );
+
+    assert.equal(calls, 0);
+  }
+
+  for (const invalid of [
+    'abcde12345',
+    'SHORT123',
+    'TOOLONG12345',
+    'ABCDE1234"',
+    'ABCDE" or true',
+  ]) {
+    process.env.APPLE_TEAM_ID = invalid;
+    assert.throws(
+      () => signedMacVersion('/tmp/Boxy.app', exec),
+      /^Error: Invalid APPLE_TEAM_ID: expected a 10-character uppercase alphanumeric Apple Developer Team ID\.$/,
+      `expected ${JSON.stringify(invalid)} to fail`,
+    );
+
+    assert.equal(calls, 0);
+  }
 });

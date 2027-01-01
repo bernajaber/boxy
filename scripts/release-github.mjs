@@ -4,6 +4,7 @@ import {createReadStream, statSync} from 'node:fs';
 
 export const repository = 'bernajaber/boxy';
 export const legacyRepository = 'n8n-io/werk-releases';
+export const ciWorkflow = 'boxy-ci';
 
 export function github(repo, token, request = fetch) {
   async function send(path, {method = 'GET', data, file, binary = false} = {}) {

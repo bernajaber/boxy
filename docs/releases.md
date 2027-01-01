@@ -1,6 +1,6 @@
-# Releasing Werk
+# Releasing Boxy
 
-[Release](https://github.com/n8n-io/werk/actions/workflows/release.yml) ships the Apple Silicon Mac app, x86_64 Linux AppImage and CLI together as a **stable** [GitHub release](https://github.com/n8n-io/werk/releases). Existing clients on the native feed receive these updates. Cloud Run has its own [deployment controls](#cloud-run).
+[Release](https://github.com/bernajaber/boxy/actions/workflows/release.yml) ships the Apple Silicon Mac app, x86_64 Linux AppImage, Windows installer and CLI together as a **stable** [GitHub release](https://github.com/bernajaber/boxy/releases). Existing clients on the native feed receive these updates. Desktop releases do not deploy Cloud Run.
 
 | Trigger                                                    | Which commit ships                                                                        | Publication                                                |
 | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
@@ -23,19 +23,19 @@ The preview prints the dispatch command without calling GitHub. The actual comma
 
 Both normal entry points choose a patch above the higher of the desktop package version and the highest stable `vX.Y.Z` release. The build jobs set the version in their temporary checkouts. The published tag and assets record the shipped version, so `apps/desktop/package.json` on `main` can lag behind. The workflow never pushes version commits. When `GEMINI_API_KEY` is configured as a repository Actions secret, it summarizes up to 50 relevant commits and linked pull requests with Gemini (`gemini-4-neon`, overridable via `WERK_RELEASE_NOTES_MODEL`) into user-facing release notes plus a full comparison link, falling back to the raw commit list if the API is unavailable.
 
-The [workflow](../.github/workflows/release.yml) serializes release operations. It checks `check`, `test-host`, `test-workspaces`, `macos-tests`, `linux-appimage`, `linux-sandbox`, `workflow-lint`, `cli-package` and `postgres` on the selected SHA. It signs and notarizes the Mac build, tests the Linux AppImage and installed CLI, and checks all 11 files and both updater manifests before publication. It binds the plan, notes, file hashes and tested SHA to the original run. Conflicting drafts or tags block the version.
+The [workflow](../.github/workflows/release.yml) serializes release operations. It checks `check`, `test-host`, `test-workspaces`, `macos-tests`, `linux-appimage`, `linux-sandbox`, `workflow-lint`, `cli-package` and `postgres` on the selected SHA. It signs and notarizes the Mac build, builds the Linux AppImage and Windows installer, tests the installed CLI, and checks all staged release files and updater manifests before publication. It binds the plan, notes, file hashes and tested SHA to the original run. Conflicting drafts or tags block the version.
 
 ## Configure GitHub once
 
-Protect `main` with review and the nine [CI jobs](../.github/workflows/ci.yml) (`check`, `test-host`, `test-workspaces`, `macos-tests`, `linux-appimage`, `linux-sandbox`, `workflow-lint`, `cli-package` and `postgres`). Require reviewed changes to be current with `main`. Protect `v*` tags against updates and deletion, and allow the publisher to create them. Use read-only default Actions permissions. Restrict these [environments](https://github.com/n8n-io/werk/settings/environments) to `main` **before** enabling the workflow. GitHub can create missing environments without protection rules.
+Protect `main` with review and the nine [CI jobs](../.github/workflows/boxy-ci.yml) (`check`, `test-host`, `test-workspaces`, `macos-tests`, `linux-appimage`, `linux-sandbox`, `workflow-lint`, `cli-package` and `postgres`). Require reviewed changes to be current with `main`. Protect `v*` tags against updates and deletion, and allow the publisher to create them. Use read-only default Actions permissions. Restrict these [environments](https://github.com/bernajaber/boxy/settings/environments) to `main` **before** enabling the workflow. GitHub can create missing environments without protection rules.
 
-| Environment       | Access and approvals                                                                                                                                                                                                                         |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `release-signing` | Set `MAC_CERTIFICATE_P12_BASE64`, `MAC_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID` here. Keep the n8n Developer ID team and `com.riqwan.rokura` bundle identity. `POSTHOG_CLI_API_KEY` is optional. |
-| `release-draft`   | Protect both the initial draft lookup and the staging job. Both need `contents: write`, which also permits publication. The lookup checks push access and passes only reserved draft tags to the read-only planner.                          |
-| `release-nightly` | Publishes verified scheduled builds only. Restrict to `main` and leave off manual approvals for unattended runs.                                                                                                                             |
-| `release`         | Require a release owner to approve on-demand publication and manual promotions. Prevent self-review where available.                                                                                                                         |
-| `release-cloud`   | Require production approval. Restrict Google workload identity to this repository, workflow, environment and `main`. Set repository variables `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_RELEASE_SERVICE_ACCOUNT` for cloud deployment.       |
+| Environment       | Access and approvals                                                                                                                                                                                                                                                       |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `release-signing` | Set `MAC_CERTIFICATE_P12_BASE64`, `MAC_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID` here. Keep the Boxy Developer ID team (matching `APPLE_TEAM_ID`) and `com.bernajaber.boxy` bundle identity. `POSTHOG_CLI_API_KEY` is optional. |
+| `release-draft`   | Protect both the initial draft lookup and the staging job. Both need `contents: write`, which also permits publication. The lookup checks push access and passes only reserved draft tags to the read-only planner.                                                        |
+| `release-nightly` | Publishes verified scheduled builds only. Restrict to `main` and leave off manual approvals for unattended runs.                                                                                                                                                           |
+| `release`         | Require a release owner to approve on-demand publication and manual promotions. Prevent self-review where available.                                                                                                                                                       |
+| `release-cloud`   | Require production approval. Restrict Google workload identity to this repository, workflow, environment and `main`. Set repository variables `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_RELEASE_SERVICE_ACCOUNT` for cloud deployment.                                     |
 
 Set the repository Actions secret `GEMINI_API_KEY` to enable LLM-generated release notes in the `plan` job (optional: set repository variable `WERK_RELEASE_NOTES_MODEL` to override `gemini-4-neon`). If unset or unavailable, releases fall back to the commit list.
 
@@ -46,14 +46,14 @@ For unattended nightlies, `release-signing` and `release-draft` also need to run
 Keep `WERK_NIGHTLY_RELEASES` unset. The default manual operation signs and notarizes a real Mac build at the source version, builds Linux and tests the staged CLI. It skips source map uploads, drafts, tags, cloud and publication. Actions keeps build artifacts for seven days.
 
 ```sh
-gh workflow run release.yml --repo n8n-io/werk --ref main -f operation=rehearse
+gh workflow run release.yml --repo bernajaber/boxy --ref main -f operation=rehearse
 ```
 
-Inspect the rehearsal artifacts. Use a [reviewed release](#prepare-a-reviewed-release) to stop at a draft before the first publication under this workflow. With a stable Werk release already available, `pnpm release:now` proceeds to the `release` environment for approval in the same run.
+Inspect the rehearsal artifacts. Use a [reviewed release](#prepare-a-reviewed-release) to stop at a draft before the first publication under this workflow. With a stable Boxy release already available, `pnpm release:now` proceeds to the `release` environment for approval in the same run.
 
 ## Enable nightlies
 
-Once an on-demand build passes [public delivery](#verify-public-delivery) and upgrade checks, set the [repository Actions variable](https://github.com/n8n-io/werk/settings/variables/actions) `WERK_NIGHTLY_RELEASES` to `true`. To pause future nightlies, remove it or set it to `false`. On-demand dispatches remain available.
+Once an on-demand build passes [public delivery](#verify-public-delivery) and upgrade checks, set the [repository Actions variable](https://github.com/bernajaber/boxy/settings/variables/actions) `WERK_NIGHTLY_RELEASES` to `true`. To pause future nightlies, remove it or set it to `false`. On-demand dispatches remain available.
 
 The [schedule](../.github/workflows/release.yml) follows Berlin local time, including daylight saving changes. GitHub can delay scheduled runs. The planner checks the first-parent history of `main` and can select an earlier successful push while newer work is still testing or has failed. It checks CI again for that exact commit. If relevant changes exist and no newer push has passed, the run fails before signing.
 
@@ -61,7 +61,7 @@ Nightlies skip a missing first native release, a pending reviewed proposal, a du
 
 ## Prepare a reviewed release
 
-Use this optional path for curated public notes, minor or major releases, an explicit version or a [combined deployment](#cloud-run). Start a clean branch at freshly fetched `origin/main`. Your `gh` login needs push access to Werk so preparation can detect all drafts, including during a dry run. Write public Markdown highlights outside the checkout, using `###` for subheadings. Pass `--notes` or set `WERK_RELEASE_NOTES` to the file path.
+Use this optional path for curated public notes, minor or major releases, an explicit version or a [combined deployment](#cloud-run). Start a clean branch at freshly fetched `origin/main`. Your `gh` login needs push access to Boxy so preparation can detect all drafts, including during a dry run. Write public Markdown highlights outside the checkout, using `###` for subheadings. Pass `--notes` or set `WERK_RELEASE_NOTES` to the file path.
 
 ```sh
 pnpm release:prepare --dry-run --notes /path/to/highlights.md
@@ -73,17 +73,17 @@ pnpm release:prepare --notes /path/to/highlights.md
 3. [Publish the verified draft](#publish-a-draft) after inspection.
 
 ```sh
-gh workflow run release.yml --repo n8n-io/werk --ref main -f operation=prepared
+gh workflow run release.yml --repo bernajaber/boxy --ref main -f operation=prepared
 ```
 
 `pnpm release --desktop-only`, `pnpm release --mac-only` and `pnpm release:mac` are desktop preparation aliases.
 
 ## Publish a draft
 
-For a reviewed proposal or a recovered draft, check the original Release run summary, draft, public notes, signed app and all 11 files. Check both Mac installer aliases, update ZIP and blockmap, AppImage and alias, both updater manifests and both CLI tarballs. Test against the running server. Record the **original Release build run ID** from the Actions URL, the draft ID and hashes. Set `BUILD_RUN` to that original run ID.
+For a reviewed proposal or a recovered draft, check the original Release run summary, draft, public notes, signed app and all staged files. Check the Mac installer aliases, update ZIP and blockmap, Linux AppImage and alias, Windows installer and update metadata, updater manifests and CLI tarballs. Record the **original Release build run ID** from the Actions URL, the draft ID and hashes. Set `BUILD_RUN` to that original run ID.
 
 ```sh
-gh workflow run release.yml --repo n8n-io/werk --ref main \
+gh workflow run release.yml --repo bernajaber/boxy --ref main \
   -f operation=publish -f build_run="$BUILD_RUN"
 ```
 
@@ -91,10 +91,10 @@ The workflow rechecks the original build, CI and draft. Approve the `release` en
 
 ### Rehearse a Mac upgrade from a shipped version
 
-Use an isolated Apple Silicon Mac account. Download the previous signed ZIP and the `desktop-mac` artifact from the original Release build run. Keep the candidate ZIP with its `latest-mac.yml` and blockmap. Use absolute paths and add `--from-loop` when the previous app is named n8n Loop.
+Use an isolated Apple Silicon Mac account. Download the previous signed Boxy ZIP and the `desktop-mac` artifact from the original Release build run (both signed with `com.bernajaber.boxy` and your `APPLE_TEAM_ID`). Keep the candidate ZIP with its `latest-mac.yml` and blockmap. Use absolute paths and set `APPLE_TEAM_ID` to your 10-character Apple Developer Team ID for signature verification.
 
 ```sh
-pnpm --filter @n8n-werk/desktop e2e:update \
+APPLE_TEAM_ID="$APPLE_TEAM_ID" pnpm --filter @n8n-werk/desktop e2e:update \
   --from-zip "$PREVIOUS_ZIP" --to-zip "$CANDIDATE_ZIP"
 ```
 
@@ -107,18 +107,20 @@ The [download check](../.github/workflows/release-delivery.yml) runs after publi
 ```sh
 RELEASE_ID="$RELEASE_ID" node scripts/release-delivery.mjs
 # Retry the current latest release in Actions
-gh workflow run release-delivery.yml --repo n8n-io/werk --ref main
+gh workflow run release-delivery.yml --repo bernajaber/boxy --ref main
 ```
 
 ## Existing installs
 
-[Werk v0.1.97](https://github.com/n8n-io/werk/releases/tag/v0.1.97) shipped the same Mac and CLI files on [the old feed](https://github.com/n8n-io/werk-releases/releases/tag/v0.1.97). Leave that feed at v0.1.97 for older installs. The signed Mac app in that release points to this repository. Publish subsequent releases here only.
+Upstream Werk migration history: [Werk v0.1.97](https://github.com/n8n-io/werk/releases/tag/v0.1.97) shipped the same Mac and CLI files on [the old feed](https://github.com/n8n-io/werk-releases/releases/tag/v0.1.97). That migration history applies to upstream n8n Werk installs; Boxy releases publish only on `bernajaber/boxy`.
 
 The immutable v0.1.95 tag predates a rewrite of the README and docs. For that release alone, the planner validates the GitHub tag and finds the corresponding commit on main with identical files outside the README and docs. It uses that commit for change detection and release notes.
 
 Test both update steps from an older Mac install with `WERK_UPDATE_FEED` and `LOOP_UPDATE_FEED` unset. Check that the app reaches v0.1.97, then the latest Werk release, restarts and retains its profile and Settings notes.
 
 ## Cloud Run
+
+Boxy desktop releases leave `WERK_COMBINED_RELEASES` unset and skip Cloud Run deployment. The Cloud Run and GKE commands below belong to the upstream n8n server deployment pipeline (whose defaults still target n8n infrastructure) and are not used for Boxy desktop releases.
 
 `pnpm release:cloud` or `pnpm release --cloud-only` dispatches a protected deployment of tested `main`. Use `--dry-run` to preview it. Cloud-only deployments do not change the desktop version, tags or downloads. The legacy GKE path still requires explicit `--cloud-only --target=gke` and runs locally.
 
@@ -132,6 +134,6 @@ Test both update steps from an older Mac install with `WERK_UPDATE_FEED` and `LO
 - **Expired evidence, conflicting files or superseded proposal** — Prepare a higher reviewed version. Keep public tags and shipped files immutable. For broken client updates, restore access at the embedded URL and ship a higher signed fix.
 
 ```sh
-gh workflow run release.yml --repo n8n-io/werk --ref main \
+gh workflow run release.yml --repo bernajaber/boxy --ref main \
   -f operation=recover -f build_run="$BUILD_RUN"
 ```

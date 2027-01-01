@@ -40,6 +40,28 @@ pnpm desktop
 
 When the app opens, connect a model and choose a project folder.
 
+### Ubuntu 24.04 and later
+
+Ubuntu 24.04 and later restrict unprivileged user namespaces, which the Chromium sandbox requires for AppImages. If you install Boxy with `scripts/install-linux.sh`, it offers to add a per-app AppArmor profile using `sudo`.
+
+If you skipped the prompt or run a downloaded AppImage directly, point `APP` to the exact executable you launch — `~/.local/bin/boxy` (from `scripts/install-linux.sh`) or your AppImage path (such as `./Boxy-0.1.96-linux-x86_64.AppImage` or `./Boxy-linux-x86_64.AppImage`) — and add a profile for that file only:
+
+```sh
+# Replace with the path to your downloaded AppImage if you launch it directly.
+APP=$(readlink -f "$HOME/.local/bin/boxy")
+if [ ! -f "$APP" ]; then
+  echo "Boxy executable not found: $APP" >&2
+else
+  NAME="boxy-$(printf '%s' "$APP" | cksum | cut -d' ' -f1)"
+  case "$APP" in
+    *[\"*?@^{}\[\]]*) echo 'Move the executable to a path without "*?@^{}[] characters.' >&2 ;;
+    *) printf 'abi <abi/4.0>,\ninclude <tunables/global>\n\nprofile %s "%s" flags=(unconfined) {\n  userns,\n  include if exists <local/%s>\n}\n' "$NAME" "$APP" "$NAME" \
+        | sudo tee "/etc/apparmor.d/$NAME" >/dev/null &&
+        sudo apparmor_parser -r "/etc/apparmor.d/$NAME" ;;
+  esac
+fi
+```
+
 ## How it differs from n8n Werk
 
 - **Separate data.** Boxy has its own data folders, so you can keep both apps installed. It starts empty and does not import your n8n Werk threads.

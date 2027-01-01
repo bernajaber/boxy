@@ -93,7 +93,7 @@ function githubFixture(sha, cwd, previous) {
     'verify',
   ].map(name => ({name, conclusion: 'success'}));
 
-  const ci = {...run, path: '.github/workflows/ci.yml', id: 42};
+  const ci = {...run, path: '.github/workflows/boxy-ci.yml', id: 42};
   const build = {
     ...run,
     event: 'workflow_dispatch',
@@ -104,7 +104,7 @@ function githubFixture(sha, cwd, previous) {
   const api = {
     get: async path => {
       if (path === '') return {permissions: {push: true}};
-      if (path.startsWith('/actions/workflows/ci.yml/runs?'))
+      if (path.startsWith('/actions/workflows/boxy-ci.yml/runs?'))
         return {workflow_runs: [ci]};
       if (path === '/actions/runs/7') return build;
       if (path === '/git/ref/heads/main') return {object: {sha}};
@@ -332,41 +332,32 @@ test('CI must be a green main push with all required jobs for the selected SHA',
   await assert.rejects(requireCI(api, sha), /unsuccessful/);
   jobs.shift();
   await assert.rejects(requireCI(api, sha), /Missing/);
+
+  // The disabled upstream ci.yml must be rejected even if returned by the API.
+  const disabledUpstream = githubFixture(sha);
+  disabledUpstream.ci.path = '.github/workflows/ci.yml';
+  await assert.rejects(requireCI(disabledUpstream.api, sha), /boxy-ci\.yml/);
 });
 
-test('requireCI selects legacy six-job requirements for commits before the CI split', async t => {
+test('planRelease requires all nine Boxy CI jobs even when boxy-ci.yml lists only six', async t => {
   const checkout = repo(t);
-  const wf = join(checkout.cwd, '.github/workflows/ci.yml');
+  const wf = join(checkout.cwd, '.github/workflows/boxy-ci.yml');
   mkdirSync(join(checkout.cwd, '.github/workflows'), {recursive: true});
   writeFileSync(
     wf,
     'jobs:\n  check: {}\n  linux-appimage: {}\n  linux-sandbox: {}\n  workflow-lint: {}\n  cli-package: {}\n  postgres: {}\n',
   );
 
-  const legacySha = checkout.commit('legacy ci');
-  const {api, jobs} = githubFixture(legacySha);
+  const sha = checkout.commit('six-job boxy-ci');
+  const {api, jobs} = githubFixture(sha, checkout.cwd);
 
   for (const name of ['test-host', 'test-workspaces', 'macos-tests']) {
     const idx = jobs.findIndex(j => j.name === name);
     if (idx >= 0) jobs.splice(idx, 1);
   }
 
-  assert.equal(await requireCI(api, legacySha, 1, checkout.cwd), 42);
-  // Without the split jobs on a newer workflow commit, requireCI rejects.
-  writeFileSync(
-    wf,
-    'jobs:\n  check: {}\n  test-host: {}\n  test-workspaces: {}\n  macos-tests: {}\n  linux-appimage: {}\n  linux-sandbox: {}\n  workflow-lint: {}\n  cli-package: {}\n  postgres: {}\n',
-  );
-
-  const splitSha = checkout.commit('split ci');
-  const splitFixture = githubFixture(splitSha);
-  splitFixture.jobs.splice(
-    splitFixture.jobs.findIndex(j => j.name === 'test-host'),
-    1,
-  );
-
   await assert.rejects(
-    requireCI(splitFixture.api, splitSha, 1, checkout.cwd),
+    planRelease(api, dispatch(checkout.cwd, sha, 'rehearse'), checkout.cwd),
     /Missing/,
   );
 });
@@ -381,7 +372,7 @@ test('recovery only accepts original completed builds from the release workflow'
 
   for (const patch of [
     {run_attempt: 2},
-    {path: '.github/workflows/ci.yml'},
+    {path: '.github/workflows/boxy-ci.yml'},
     {event: 'push'},
     {status: 'in_progress'},
   ]) {
@@ -524,10 +515,64 @@ test('only the schedule and an explicit dispatch can run the release workflow', 
     /'schedule' && 'release-nightly' \|\| 'release'/,
   );
 
-  assert.match(workflow.jobs.publish.if, /autopublish == 'true'/);
-  assert.match(workflow.jobs.cloud.if, /target == 'all'/);
-  assert.match(workflow.jobs.cloud.if, /autopublish == 'true'/);
-  assert.match(workflow.jobs.publish.if, /needs\.cloud\.result == 'success'/);
+  const norm = expr =>
+    String(expr ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  assert.equal(
+    norm(workflow.jobs.drafts.if),
+    "github.repository == 'bernajaber/boxy' && github.ref == 'refs/heads/main' && ((github.event_name == 'schedule' && vars.WERK_NIGHTLY_RELEASES == 'true') || inputs.operation == 'release' || inputs.operation == 'prepared')",
+  );
+
+  assert.equal(
+    norm(workflow.jobs.plan.if),
+    "!cancelled() && github.repository == 'bernajaber/boxy' && github.ref == 'refs/heads/main' && (needs.drafts.result == 'success' || needs.drafts.result == 'skipped')",
+  );
+
+  assert.equal(
+    norm(workflow.jobs.mac.if),
+    "!cancelled() && needs.plan.result == 'success' && (needs.plan.outputs.operation == 'build' || needs.plan.outputs.operation == 'rehearse')",
+  );
+
+  assert.equal(
+    norm(workflow.jobs['cloud-build'].if),
+    "!cancelled() && needs.plan.result == 'success' && (needs.plan.outputs.operation == 'cloud' || (needs.plan.outputs.target == 'all' && (needs.plan.outputs.operation == 'publish' || (needs.plan.outputs.operation == 'build' && needs.plan.outputs.autopublish == 'true'))))",
+  );
+
+  assert.equal(
+    norm(workflow.jobs.cloud.if),
+    "always() && !cancelled() && needs.plan.result == 'success' && needs.cloud-build.result == 'success' && (needs.plan.outputs.operation == 'cloud' || (needs.plan.outputs.target == 'all' && needs.draft.result == 'success' && needs.draft.outputs.live == 'false' && (needs.plan.outputs.operation == 'publish' || (needs.plan.outputs.operation == 'build' && needs.plan.outputs.autopublish == 'true'))))",
+  );
+
+  assert.equal(
+    norm(workflow.jobs.publish.if),
+    "always() && !cancelled() && needs.plan.result == 'success' && needs.draft.result == 'success' && (needs.plan.outputs.operation == 'publish' || (needs.plan.outputs.operation == 'build' && needs.plan.outputs.autopublish == 'true')) && (needs.plan.outputs.target == 'desktop' || needs.draft.outputs.live == 'true' || needs.cloud.result == 'success')",
+  );
+
+  assert.equal(workflow.jobs.mac['runs-on'], 'macos-26');
+
+  for (const [name, job] of Object.entries(workflow.jobs)) {
+    if (job['runs-on']) {
+      assert.doesNotMatch(
+        String(job['runs-on']),
+        /blacksmith/i,
+        `${name} must use a standard GitHub runner`,
+      );
+    }
+  }
+
+  const delivery = parse(
+    readFileSync(
+      new URL('../.github/workflows/release-delivery.yml', import.meta.url),
+      'utf8',
+    ),
+  );
+
+  assert.equal(
+    norm(delivery.jobs.downloads.if),
+    "github.repository == 'bernajaber/boxy' && github.ref == 'refs/heads/main'",
+  );
 });
 
 test('a skipped drafts job does not skip the rest of the release workflow', () => {
@@ -763,7 +808,7 @@ test('no duplicate release or nightly for changes limited to docs, server, CI an
     'apps/desktop/test/x.ts',
     'apps/desktop/inline.test.ts',
     'apps/server/server.ts',
-    '.github/workflows/ci.yml',
+    '.github/workflows/boxy-ci.yml',
   ])
     writeFileSync(join(cwd, path), 'only non-product changes');
 

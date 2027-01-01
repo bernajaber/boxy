@@ -8,6 +8,7 @@ import {parseEnv} from 'node:util';
 
 import {verifyPackagedFeed} from './release-assets.mjs';
 import {
+  appleTeamId,
   finalizeMacMetadata,
   signedMacVersion,
 } from './release-mac-metadata.mjs';
@@ -55,6 +56,10 @@ for (const envPath of [
   }
 }
 
+// Validate and normalize APPLE_TEAM_ID once so notarization, Electron Builder
+// and codesign verification all use the same value.
+process.env.APPLE_TEAM_ID = appleTeamId();
+
 const hasAppleIdNotary = Boolean(
   process.env.APPLE_ID &&
   process.env.APPLE_APP_SPECIFIC_PASSWORD &&
@@ -100,7 +105,7 @@ if (!works('xcrun', ['notarytool', 'history', ...notaryAuthArgs])) {
     hasAppleIdNotary
       ? 'Apple notary credentials (APPLE_ID / APPLE_APP_SPECIFIC_PASSWORD / APPLE_TEAM_ID) failed verification.'
       : `No notary credentials under keychain profile "${profile}". Run once:\n` +
-          `  xcrun notarytool store-credentials ${profile} --apple-id <apple-id> --team-id GRHFXT3RL9`,
+          `  xcrun notarytool store-credentials ${profile} --apple-id <apple-id> --team-id <apple-team-id>`,
   );
 
   process.exit(1);

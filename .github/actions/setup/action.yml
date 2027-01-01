@@ -1,4 +1,4 @@
-name: Set up n8n Werk
+name: Set up Boxy
 description: Install the repository's pinned pnpm, Node and workspace dependencies.
 inputs:
   workspace:
