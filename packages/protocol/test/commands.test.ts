@@ -15,6 +15,9 @@ test('a command is named the way people say it', () => {
     ['"./run tests.sh"', 'run tests.sh'],
     ['bash', 'bash'],
     ['/usr/local/bin/redis-server', 'redis-server'],
+    [String.raw`C:\Tools\node.exe C:\repo\scripts\build.js`, 'build.js'],
+    [String.raw`C:\Program Files\nodejs\node.exe scripts\dev.mjs`, 'dev.mjs'],
+    [String.raw`C:\Tools\git.exe status`, 'git.exe status'],
   ];
 
   for (const [command, name] of cases)

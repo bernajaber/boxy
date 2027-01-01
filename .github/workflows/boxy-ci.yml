@@ -37,6 +37,10 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
       - run: node --test scripts/*.test.mjs
+      - run: node --test .agents/skills/verify-werk/test/*.test.mjs
+      - run: node --import tsx --test packages/core/scripts/tb41/*.test.ts
+      - run: node scripts/check-durable-threads.mjs
+      - run: pnpm knip
       - run: node scripts/brand.mjs --check
       - run: pnpm lint
       - run: pnpm boundaries
@@ -268,11 +272,17 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           workspace: '@n8n-werk/server'
+      - name: Create a non-superuser application role
+        run: pnpm --filter @n8n-werk/host exec node test/create-app-user.mjs postgres://loop:loop@127.0.0.1:5432/loop
       # Migration 9 replaces shared memory_api views even when the test schemas differ.
       - name: Storage contract and multi-host tests against Postgres
         env: &postgres-env
           LOOP_TEST_PG_URL: postgres://loop:loop@127.0.0.1:5432/loop
         run: pnpm --filter @n8n-werk/host exec node --import tsx --import ./raw-loader.mjs --test --test-concurrency=1 test/storage-contract.test.ts test/pg-multi-host.test.ts
+      - name: Run RLS isolation tests as the application role
+        env:
+          LOOP_TEST_PG_URL: postgres://werk_app:werk_app@127.0.0.1:5432/werk_app
+        run: pnpm --filter @n8n-werk/host exec node --import tsx --import ./raw-loader.mjs --test --test-name-pattern='SharedPgPool multi-tenant RLS isolation' test/pg-multi-host.test.ts
       - name: Server tests against Postgres
         env: *postgres-env
         run: pnpm --filter @n8n-werk/server test

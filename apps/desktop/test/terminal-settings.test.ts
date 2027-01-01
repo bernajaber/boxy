@@ -127,6 +127,35 @@ test('findFileLinks extracts file paths with an optional line and skips URLs', (
   ]);
 });
 
+test('findFileLinks recognizes Windows diagnostics without mistaking URLs', () => {
+  const text = String.raw`at C:\repo\src\app.ts:42:7 and .\src\main.ts(12,4)`;
+  const links = findFileLinks(text);
+  assert.deepEqual(
+    links.map(({path, line}) => ({path, line})),
+    [
+      {path: String.raw`C:\repo\src\app.ts`, line: 42},
+      {path: String.raw`.\src\main.ts`, line: 12},
+    ],
+  );
+
+  assert.equal(links[0]?.start, 3);
+  assert.equal(links[0]?.text, String.raw`C:\repo\src\app.ts:42:7`);
+});
+
+test('findFileLinks recognizes quoted Windows paths containing spaces and UNC paths', () => {
+  const text = String.raw`at "C:\Program Files\app\main.ts:42" and \\server\share\file.ts:7`;
+  const links = findFileLinks(text);
+  assert.deepEqual(
+    links.map(({path, line}) => ({path, line})),
+    [
+      {path: String.raw`C:\Program Files\app\main.ts`, line: 42},
+      {path: String.raw`\\server\share\file.ts`, line: 7},
+    ],
+  );
+
+  assert.equal(links[0]?.start, 4);
+});
+
 test('parseOsc52 decodes UTF-8 writes and rejects queries', () => {
   assert.equal(parseOsc52('c;aGVsbG8gd29ybGQ='), 'hello world');
   assert.equal(parseOsc52('c;?'), null);

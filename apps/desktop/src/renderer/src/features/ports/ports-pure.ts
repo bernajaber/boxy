@@ -77,10 +77,13 @@ function describeScriptRun(
   const normalized = script.replaceAll('\\', '/');
   const stripped = normalized
     .replace(
-      /^(?:\/Users\/[^/]+|[A-Za-z]:\/Users\/[^/]+)\/Projects\/[^/]+\//i,
+      /^(?:\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\/Users\/[^/]+)\/Projects\/[^/]+\//i,
       '',
     )
-    .replace(/^(?:\/Users\/[^/]+|[A-Za-z]:\/Users\/[^/]+)\//i, '~/');
+    .replace(
+      /^(?:\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\/Users\/[^/]+)\//i,
+      '~/',
+    );
 
   const binMatch = stripped.match(/node_modules\/\.bin\/([^/]+)$/);
   let label = stripped;
@@ -154,9 +157,15 @@ export function describePort(port: ListeningPort): PortMeta {
     };
   }
 
-  const shortCmd = cmd
-    .replace(/^\/Users\/[^/]+\//, '~/')
-    .replace(/^\/System\/Library\/CoreServices\//, 'macOS / ');
+  const shortCmd =
+    first
+      .replaceAll('\\', '/')
+      .replace(
+        /^(?:\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\/Users\/[^/]+)\//i,
+        '~/',
+      )
+      .replace(/^\/System\/Library\/CoreServices\//, 'macOS / ') +
+    cmd.slice(first.length);
 
   return {
     label: proc,

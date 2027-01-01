@@ -15,7 +15,7 @@ export interface FileLinkMatch {
  * `http(s)://` URLs (which `WebLinksAddon` handles).
  */
 const FILE_LINK_RE =
-  /(?:^|[\s([{'",;=])((?:\/|\.{1,2}\/|[a-zA-Z0-9_@.-]+\/)[a-zA-Z0-9_@./-]+\.[a-zA-Z0-9]{1,12}(?::\d+(?::\d+)?|\(\d+(?:,\s*\d+)?\))?)/g;
+  /(?:^|[\s([{'",;=])((?:[a-zA-Z]:[\\/]|\\\\|\/|\.{1,2}[\\/]|[a-zA-Z0-9_@.-]+[\\/])[a-zA-Z0-9_@.\\/-]+\.[a-zA-Z0-9]{1,12}(?::\d+(?::\d+)?|\(\d+(?:,\s*\d+)?\))?)|(["'])((?:[a-zA-Z]:[\\/]|\\\\)[a-zA-Z0-9_@. \\/-]+\.[a-zA-Z0-9]{1,12}(?::\d+(?::\d+)?|\(\d+(?:,\s*\d+)?\))?)\2/g;
 
 const TRAILING_PUNCT = /[.,;:'")\]}]+$/;
 
@@ -27,10 +27,10 @@ export function findFileLinks(line: string): FileLinkMatch[] {
   let match: RegExpExecArray | null;
 
   while ((match = FILE_LINK_RE.exec(line)) !== null) {
-    const raw = match[1];
+    const raw = match[1] ?? match[3];
     if (!raw) continue;
 
-    const fullStart = match.index + match[0].length - raw.length;
+    const fullStart = match.index + match[0].indexOf(raw);
 
     // Skip paths that are actually part of a URL (e.g. https://example.com/foo/bar.ts).
     const before = line.slice(Math.max(0, fullStart - 12), fullStart);

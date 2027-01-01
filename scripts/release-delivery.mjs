@@ -127,7 +127,13 @@ export async function verifyDelivery({
   const metadata = {};
 
   await mapLimit(Object.values(names), 4, async name => {
-    const alias = [names.installer, names.loop, names.appImage].includes(name);
+    const alias = [
+      names.installer,
+      names.loop,
+      names.appImage,
+      names.winInstaller,
+    ].includes(name);
+
     const path = alias ? 'latest/download' : `download/${tag}`;
     const response = await download(request, `${base}/${path}/${name}`);
 
