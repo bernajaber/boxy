@@ -15,6 +15,12 @@ import {CappedBuffer} from './capped-buffer.ts';
 import {commandEnv} from './env.ts';
 import {killTree} from './kill-tree.ts';
 import {
+  CATALOG_LOAD_TIMEOUT_MS,
+  loadLocalizedDenialCatalogBounded,
+  type LocalizedDenialCatalog,
+  matchesProtectedGitConfigLock,
+} from './localized-errno.ts';
+import {
   type NetworkMode,
   privateRules,
   SEATBELT_BIN,
@@ -518,23 +524,47 @@ export class LocalSandbox implements Sandbox {
             ? LINUX_HELP + '\n' + raw
             : raw;
 
-        resolve({
-          exitCode: code,
-          output: text,
-          timedOut,
-          truncated: output.truncated,
-          ...(sandboxed &&
-            !timedOut &&
-            (isSandboxDenied(code, signal, text) ||
-              (linux &&
-                code !== 0 &&
-                (/Permission denied|EACCES|Network is unreachable|Device or resource busy|EBUSY/i.test(
-                  text,
-                ) ||
-                  (!text && runsGitStash(command))))) && {
-              sandboxDenied: true,
-            }),
-        });
+        const finish = (sandboxDenied: boolean) => {
+          resolve({
+            exitCode: code,
+            output: text,
+            timedOut,
+            truncated: output.truncated,
+            ...(sandboxDenied && {sandboxDenied: true}),
+          });
+        };
+
+        if (!sandboxed || timedOut || code === 0) {
+          finish(false);
+
+          return;
+        }
+
+        if (
+          isSandboxDenied(code, signal, text) ||
+          (linux &&
+            (isLinuxSandboxDeniedOutput(text) ||
+              (!text && runsGitStash(command))))
+        ) {
+          finish(true);
+
+          return;
+        }
+
+        if (!text) {
+          finish(false);
+
+          return;
+        }
+
+        void loadLocalizedDenialCatalogBounded(CATALOG_LOAD_TIMEOUT_MS)
+          .then(catalog =>
+            finish(
+              isSandboxDenied(code, signal, text, catalog) ||
+                (linux && isLinuxSandboxDeniedOutput(text, catalog)),
+            ),
+          )
+          .catch(() => finish(false));
       });
     });
   }
@@ -583,10 +613,30 @@ export class LocalSandbox implements Sandbox {
 
 /** How a write or nested-sandbox restriction refused by Seatbelt shows up in a command's output (git's own words too). */
 const DENIED =
-  /operation not permitted|\bEPERM\b|read-only file system|\bEROFS\b|sandbox-exec|sandbox_init|could not lock config file|cannot apply sandbox|deny\(\d+\)|Bootstrap look up|kCGErrorFailure|mach_port|Seatbelt/i;
+  /operation not permitted|\bEPERM\b|read-only file system|\bEROFS\b|sandbox-exec|sandbox_init|could not lock config file (?:['"`]?[^'"`\r\n]*[/\\])?\.git[/\\](?:config(?:\.worktree)?|worktrees[/\\][^/\\]+[/\\]config\.worktree)(?:['"`]?)\s*(?:$|\r?\n)|cannot apply sandbox|deny\(\d+\)|Bootstrap look up|kCGErrorFailure|mach_port|Seatbelt/im;
+
+const LINUX_DENIED =
+  /Permission denied|EACCES|Network is unreachable|Device or resource busy|EBUSY/i;
 
 /** Signals commonly raised when Chromium/Electron or another nested sandbox crashes inside macOS Seatbelt. */
 const NESTED_SANDBOX_SIGNALS = new Set<NodeJS.Signals>(['SIGTRAP', 'SIGABRT']);
+
+function matchesAnyLocalized(
+  lowerOutput: string,
+  phrases: readonly string[],
+): boolean {
+  return phrases.some(phrase => lowerOutput.includes(phrase));
+}
+
+export function isLinuxSandboxDeniedOutput(
+  output: string,
+  catalog?: LocalizedDenialCatalog,
+): boolean {
+  if (LINUX_DENIED.test(output)) return true;
+  if (!output || !catalog || catalog.linux.length === 0) return false;
+
+  return matchesAnyLocalized(output.toLowerCase(), catalog.linux);
+}
 
 /** Older versions of `git stash` say nothing when they can't write. A listing, or a search for the word, writes nothing. */
 function runsGitStash(command: string): boolean {
@@ -607,9 +657,25 @@ export function isSandboxDenied(
   exitCode: number | null,
   signal: NodeJS.Signals | null,
   output: string,
+  catalog?: LocalizedDenialCatalog,
 ): boolean {
   if (exitCode === 0) return false;
   if (DENIED.test(output)) return true;
+
+  if (
+    output &&
+    catalog &&
+    (catalog.base.length > 0 || catalog.gitConfigLock.length > 0)
+  ) {
+    const lower = output.toLowerCase();
+
+    if (
+      matchesAnyLocalized(lower, catalog.base) ||
+      matchesProtectedGitConfigLock(lower, catalog.gitConfigLock)
+    ) {
+      return true;
+    }
+  }
 
   // Shell exits with 128 + signo (SIGTRAP=5 -> 133, SIGABRT=6 -> 134) when a child dies from that signal.
   return (

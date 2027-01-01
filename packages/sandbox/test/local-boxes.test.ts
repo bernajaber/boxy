@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {after, test} from 'node:test';
 
-import {type BoxPtyOptions, localBoxes, machineEnv} from '../src/index.ts';
+import {
+  type BoxPtyOptions,
+  CloudSandbox,
+  localBoxes,
+  machineEnv,
+} from '../src/index.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'loop-boxes-'));
 after(() => rmSync(root, {recursive: true, force: true}));
@@ -123,6 +129,99 @@ test('a local terminal follows the window when it is resized', async () => {
     assert.doesNotMatch(out, /loop-tty/);
   } finally {
     pty.kill();
+  }
+});
+
+function availableUtf8Locale(): string {
+  for (const candidate of ['pt_BR.UTF-8', 'en_US.UTF-8', 'C.UTF-8', 'UTF-8']) {
+    try {
+      const charmap = execFileSync('locale', ['charmap'], {
+        encoding: 'utf8',
+        env: {...process.env, LC_ALL: candidate},
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+
+      if (charmap === 'UTF-8') return candidate;
+    } catch {
+      // Try next candidate.
+    }
+  }
+
+  return 'C.UTF-8';
+}
+
+test('CloudSandbox pins internal git messages to English under LC_ALL while preserving LC_CTYPE and agent shell locale', async () => {
+  const utf8Locale = availableUtf8Locale();
+  const prevLanguage = process.env.LANGUAGE;
+  const prevLcAll = process.env.LC_ALL;
+  const prevLcCtype = process.env.LC_CTYPE;
+
+  process.env.LANGUAGE = 'pt_BR';
+  process.env.LC_ALL = utf8Locale;
+  delete process.env.LC_CTYPE;
+
+  try {
+    const originDir = join(root, 'cloud-locale-origin');
+    const boxDir = join(root, 'cloud-locale-box');
+    mkdirSync(originDir, {recursive: true});
+    mkdirSync(boxDir, {recursive: true});
+
+    execFileSync('git', ['init', '-q', '-b', 'main'], {cwd: originDir});
+    execFileSync('git', ['config', 'user.email', 't@example.com'], {
+      cwd: originDir,
+    });
+
+    execFileSync('git', ['config', 'user.name', 't'], {cwd: originDir});
+    writeFileSync(join(originDir, 'a.txt'), 'one\n');
+    execFileSync('git', ['add', 'a.txt'], {cwd: originDir});
+    execFileSync('git', ['commit', '-qm', 'init'], {cwd: originDir});
+
+    const cloud = new CloudSandbox({
+      provider: localBoxes(boxDir),
+      repos: [{name: 'app', origin: async () => ({url: originDir})}],
+      branch: 'loop/locale-test',
+    });
+
+    const repoDir = cloud.mounts[0]!.path;
+
+    // Internal cloud git must emit English messages even when the provider inherits LC_ALL.
+    await assert.rejects(
+      cloud.git.gitRaw(repoDir, ['rev-list', '--count', 'nonexistent..HEAD']),
+      /unknown revision|ambiguous argument/i,
+    );
+
+    // Also verify internal cloud git unsets LC_ALL, sets LC_MESSAGES=C & LANGUAGE=C, and keeps UTF-8 LC_CTYPE.
+    const localeCheck = await cloud.git.gitRaw(repoDir, [
+      '-c',
+      'alias.check-locale=!sh -c \'printf "LC_MESSAGES=%s\\nLANGUAGE=%s\\nLC_CTYPE=%s\\nLC_ALL_SET=%s\\nCHARMAP=%s\\n" "$LC_MESSAGES" "$LANGUAGE" "$LC_CTYPE" "${LC_ALL+yes}" "$(locale charmap)"\'',
+      'check-locale',
+    ]);
+
+    assert.match(localeCheck, /^LC_MESSAGES=C$/m);
+    assert.match(localeCheck, /^LANGUAGE=C$/m);
+    assert.equal(
+      localeCheck.includes(`LC_CTYPE=${utf8Locale}\n`),
+      true,
+      localeCheck,
+    );
+
+    assert.match(localeCheck, /^LC_ALL_SET=$/m);
+    assert.match(localeCheck, /^CHARMAP=UTF-8$/m);
+
+    // Agent shell commands via CloudSandbox.exec must retain the user's locale unchanged.
+    const agentLocale = await cloud.exec(
+      'printf "%s:%s" "$LANGUAGE" "$LC_ALL"',
+    );
+
+    assert.equal(agentLocale.exitCode, 0, agentLocale.output);
+    assert.equal(agentLocale.output, `pt_BR:${utf8Locale}`);
+  } finally {
+    if (prevLanguage === undefined) delete process.env.LANGUAGE;
+    else process.env.LANGUAGE = prevLanguage;
+    if (prevLcAll === undefined) delete process.env.LC_ALL;
+    else process.env.LC_ALL = prevLcAll;
+    if (prevLcCtype === undefined) delete process.env.LC_CTYPE;
+    else process.env.LC_CTYPE = prevLcCtype;
   }
 });
 

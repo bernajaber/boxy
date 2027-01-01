@@ -297,6 +297,196 @@ test(
   },
 );
 
+function availableUtf8Locale(): string {
+  for (const candidate of ['pt_BR.UTF-8', 'en_US.UTF-8', 'C.UTF-8', 'UTF-8']) {
+    try {
+      const charmap = execFileSync('locale', ['charmap'], {
+        encoding: 'utf8',
+        env: {...process.env, LC_ALL: candidate},
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+
+      if (charmap === 'UTF-8') return candidate;
+    } catch {
+      // Try next candidate.
+    }
+  }
+
+  return 'C.UTF-8';
+}
+
+function gitTranslatesPtBr(utf8Locale: string, cwd: string): boolean {
+  try {
+    execFileSync('git', ['rev-list', '--count', 'nonexistent..HEAD'], {
+      cwd,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        LANGUAGE: 'pt_BR',
+        LC_ALL: utf8Locale,
+        LANG: utf8Locale,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (err) {
+    const stderr = String((err as {stderr?: string}).stderr ?? '');
+
+    return /argumento ambíguo|revisão desconhecida/i.test(stderr);
+  }
+
+  return false;
+}
+
+const linux = {skip: !bubblewrapAvailable()};
+
+test(
+  'Seatbelt detects localized git branch -m config lock denial under pt_BR and ignores malformed config',
+  mac,
+  async t => {
+    const root = repository();
+    const utf8Locale = availableUtf8Locale();
+
+    // An ordinary malformed .git/config syntax error mentions `.git/config` but is NOT a sandbox denial.
+    const broken = repository();
+    writeFileSync(path.join(broken, '.git/config'), '[core\n');
+    const malformed = await run(broken, 'git status');
+    assert.notEqual(malformed.exitCode, 0);
+    assert.ok(!malformed.sandboxDenied, malformed.output);
+
+    if (!gitTranslatesPtBr(utf8Locale, root)) {
+      if (process.env.BOXY_REQUIRE_PT_BR === '1') {
+        assert.fail(
+          'BOXY_REQUIRE_PT_BR=1 but host git does not emit pt_BR translations',
+        );
+      }
+
+      t.skip('host git does not include pt_BR translations');
+
+      return;
+    }
+
+    // Pre-create branch `one` on the host so `git branch -m` specifically hits the protected `.git/config` lock.
+    git(root, 'branch', 'one');
+
+    const prevLanguage = process.env.LANGUAGE;
+    const prevLcAll = process.env.LC_ALL;
+    const prevLang = process.env.LANG;
+
+    process.env.LANGUAGE = 'pt_BR';
+    process.env.LC_ALL = utf8Locale;
+    process.env.LANG = utf8Locale;
+
+    try {
+      const configDenied = await run(root, 'git config a.b c');
+      assert.equal(configDenied.sandboxDenied, true, configDenied.output);
+      assert.match(
+        configDenied.output,
+        /não é gravável|não foi possível bloquear/i,
+      );
+
+      const renameDenied = await run(root, 'git branch -m one two');
+      assert.equal(renameDenied.sandboxDenied, true, renameDenied.output);
+      assert.doesNotMatch(renameDenied.output, /could not lock config file/i);
+      assert.match(
+        renameDenied.output,
+        /não foi possível bloquear o arquivo de configuração\s+\.git\/config/i,
+      );
+
+      assert.ok(!(await run(root, 'git log none')).sandboxDenied);
+
+      // Even when the host app runs in English, a child command that selects pt_BR for itself must still be
+      // recognized as sandbox-denied while keeping its own localized output.
+      process.env.LANGUAGE = 'en_US';
+      process.env.LC_ALL = utf8Locale;
+      process.env.LANG = utf8Locale;
+
+      git(root, 'branch', 'three');
+      const childLocaleDenied = await run(
+        root,
+        `LANGUAGE=pt_BR LC_ALL=${utf8Locale} git branch -m three four`,
+      );
+
+      assert.equal(
+        childLocaleDenied.sandboxDenied,
+        true,
+        childLocaleDenied.output,
+      );
+
+      assert.doesNotMatch(
+        childLocaleDenied.output,
+        /could not lock config file/i,
+      );
+
+      assert.match(
+        childLocaleDenied.output,
+        /não foi possível bloquear o arquivo de configuração\s+\.git\/config/i,
+      );
+    } finally {
+      if (prevLanguage === undefined) delete process.env.LANGUAGE;
+      else process.env.LANGUAGE = prevLanguage;
+      if (prevLcAll === undefined) delete process.env.LC_ALL;
+      else process.env.LC_ALL = prevLcAll;
+      if (prevLang === undefined) delete process.env.LANG;
+      else process.env.LANG = prevLang;
+    }
+  },
+);
+
+test(
+  'Bubblewrap detects localized git config and filesystem denials while ignoring ordinary failures',
+  linux,
+  async () => {
+    const root = repository();
+    const utf8Locale = availableUtf8Locale();
+    const requirePtBr = process.env.BOXY_REQUIRE_PT_BR === '1';
+
+    const prevLanguage = process.env.LANGUAGE;
+    const prevLcAll = process.env.LC_ALL;
+    const prevLang = process.env.LANG;
+
+    process.env.LANGUAGE = 'pt_BR';
+    process.env.LC_ALL = utf8Locale;
+    process.env.LANG = utf8Locale;
+
+    try {
+      const configDenied = await run(root, 'git config a.b c');
+      assert.equal(configDenied.sandboxDenied, true, configDenied.output);
+
+      if (requirePtBr) {
+        assert.match(
+          configDenied.output,
+          /não é gravável|não foi possível bloquear/i,
+        );
+      }
+
+      const fsDenied = await run(root, 'touch /etc/hosts');
+      assert.equal(fsDenied.sandboxDenied, true, fsDenied.output);
+
+      if (requirePtBr) {
+        assert.match(
+          fsDenied.output,
+          /sistema de arquivos somente para leitura|permissão negada|operação não permitida/i,
+        );
+      }
+
+      assert.ok(!(await run(root, 'git log none')).sandboxDenied);
+
+      const broken = repository();
+      writeFileSync(path.join(broken, '.git/config'), '[core\n');
+      const malformed = await run(broken, 'git status');
+      assert.notEqual(malformed.exitCode, 0);
+      assert.ok(!malformed.sandboxDenied, malformed.output);
+    } finally {
+      if (prevLanguage === undefined) delete process.env.LANGUAGE;
+      else process.env.LANGUAGE = prevLanguage;
+      if (prevLcAll === undefined) delete process.env.LC_ALL;
+      else process.env.LC_ALL = prevLcAll;
+      if (prevLang === undefined) delete process.env.LANG;
+      else process.env.LANG = prevLang;
+    }
+  },
+);
+
 for (const [name, setup] of [
   ['a checkout', () => ({root: repository()})],
   ['a worktree', worktree],
