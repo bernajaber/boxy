@@ -1898,13 +1898,13 @@ test('removeWorktrees scopes prBaseBranchesByRoot per repository and preserves s
   );
 });
 
-test('removeWorktrees local branch delete keeps moved tips, checked-out/rebasing sibling branches, and fails closed on unreadable worktree enumeration', async () => {
+test('removeWorktrees local branch delete preserves tips moved after final rev-parse, rejects mid-rebase merged branches via native branch -D, and fails closed on unreadable worktree enumeration', async () => {
   const runGit = (cwd: string, ...args: string[]) =>
     execFileSync('git', args, {cwd, encoding: 'utf8'}).trim();
 
   const {root, dir} = repo();
 
-  // 1. Moved tip between merge proof and delete must be kept.
+  // 1. Tip moved AFTER the final rev-parse check (immediately before `branch -D`) must preserve the new OID.
   const wtDir = dir('wt-moved-tip');
   runGit(root, 'worktree', 'add', '-b', 'feat/moved-tip', wtDir, 'main');
   writeFileSync(path.join(wtDir, 'm.txt'), 'v1\n');
@@ -1912,17 +1912,18 @@ test('removeWorktrees local branch delete keeps moved tips, checked-out/rebasing
   runGit(wtDir, 'commit', '-m', 'v1');
   runGit(root, 'merge', '--ff-only', 'feat/moved-tip');
 
-  let movedBeforeDelete = false;
+  let movedAfterRevParse = false;
+  let extraSha = '';
   const racingGit = new Git({
     ...localRepos.host,
     async gitRaw(cwd, args, env, opts) {
       if (
-        !movedBeforeDelete &&
-        args[0] === 'rev-parse' &&
-        args.includes('refs/heads/feat/moved-tip') &&
-        !existsSync(wtDir)
+        !movedAfterRevParse &&
+        args.includes('branch') &&
+        args.includes('-D') &&
+        args.includes('feat/moved-tip')
       ) {
-        movedBeforeDelete = true;
+        movedAfterRevParse = true;
         const tree = runGit(
           root,
           'rev-parse',
@@ -1930,17 +1931,17 @@ test('removeWorktrees local branch delete keeps moved tips, checked-out/rebasing
         );
 
         const parent = runGit(root, 'rev-parse', 'refs/heads/feat/moved-tip');
-        const extra = runGit(
+        extraSha = runGit(
           root,
           'commit-tree',
           tree,
           '-p',
           parent,
           '-m',
-          'concurrent commit',
+          'concurrent commit after final rev-parse',
         );
 
-        runGit(root, 'update-ref', 'refs/heads/feat/moved-tip', extra);
+        runGit(root, 'update-ref', 'refs/heads/feat/moved-tip', extraSha);
       }
 
       return localRepos.host.gitRaw(cwd, args, env, opts);
@@ -1960,29 +1961,63 @@ test('removeWorktrees local branch delete keeps moved tips, checked-out/rebasing
     racingGit,
   );
 
-  assert.equal(movedBeforeDelete, true);
+  assert.equal(movedAfterRevParse, true);
+  assert.ok(extraSha.length >= 40);
   assert.equal(
-    runGit(root, 'branch', '--list', 'feat/moved-tip'),
-    'feat/moved-tip',
-    'branch whose tip moved before delete must be kept',
+    runGit(root, 'rev-parse', 'refs/heads/feat/moved-tip'),
+    extraSha,
+    'new commit OID added after final rev-parse must survive on the branch',
   );
 
   assert.ok(movedReport.warnings.some(w => /feat\/moved-tip.*kept/i.test(w)));
 
-  // 2. Branch mid-rebase in a sibling worktree must be kept by native local `git branch -D`.
+  // 2. Independently proved merged branch paused mid-rebase in a sibling worktree must reach native `branch -D` and be kept.
   const wtRebase = dir('wt-rebasing');
   const wtDummy = dir('wt-dummy');
   runGit(root, 'worktree', 'add', '-b', 'feat/rebasing', wtRebase, 'main');
-  writeFileSync(path.join(wtRebase, 'm.txt'), 'conflict-branch\n');
+  writeFileSync(path.join(wtRebase, 'r.txt'), 'branch-content\n');
   runGit(wtRebase, 'add', '.');
-  runGit(wtRebase, 'commit', '-m', 'conflict-branch');
-  writeFileSync(path.join(root, 'm.txt'), 'conflict-main\n');
+  runGit(wtRebase, 'commit', '-m', 'branch-content');
+  // Merge feat/rebasing into main so isBranchSquashMerged proves it merged into main.
+  runGit(root, 'merge', '--ff-only', 'feat/rebasing');
+  // Create a conflicting target branch `other-base` and pause a real rebase of feat/rebasing onto `other-base`.
+  runGit(root, 'checkout', '-b', 'other-base', 'HEAD~1');
+  writeFileSync(path.join(root, 'r.txt'), 'other-base-conflict\n');
   runGit(root, 'add', '.');
-  runGit(root, 'commit', '-m', 'conflict-main');
+  runGit(root, 'commit', '-m', 'other-base-conflict');
+  runGit(root, 'checkout', 'main');
+
+  let rebaseFailed = false;
 
   try {
-    runGit(wtRebase, 'rebase', 'main');
-  } catch {}
+    runGit(wtRebase, 'rebase', 'other-base');
+  } catch {
+    rebaseFailed = true;
+  }
+
+  assert.equal(rebaseFailed, true, 'rebase must pause on conflict');
+  const rebaseGitDir = runGit(wtRebase, 'rev-parse', '--git-dir');
+  assert.equal(
+    existsSync(path.join(rebaseGitDir, 'rebase-merge')),
+    true,
+    'sibling worktree must have a real paused rebase-merge state',
+  );
+
+  let nativeDeleteCalled = false;
+  const spyDeleteGit = new Git({
+    ...localRepos.host,
+    async gitRaw(cwd, args, env, opts) {
+      if (
+        args.includes('branch') &&
+        args.includes('-D') &&
+        args.includes('feat/rebasing')
+      ) {
+        nativeDeleteCalled = true;
+      }
+
+      return localRepos.host.gitRaw(cwd, args, env, opts);
+    },
+  });
 
   runGit(root, 'worktree', 'add', '--detach', wtDummy, 'main');
   const rebaseReport = await removeWorktrees(
@@ -1995,12 +2030,18 @@ test('removeWorktrees local branch delete keeps moved tips, checked-out/rebasing
       },
     ],
     {deleteBranch: true, force: false},
-    localRepos,
+    spyDeleteGit,
+  );
+
+  assert.equal(
+    nativeDeleteCalled,
+    true,
+    'merged mid-rebase branch must reach native git branch -D',
   );
 
   assert.ok(
     runGit(root, 'branch', '--list', 'feat/rebasing').includes('feat/rebasing'),
-    'branch mid-rebase in a sibling worktree must be kept',
+    'branch mid-rebase in a sibling worktree must be kept by native git branch -D',
   );
 
   assert.ok(rebaseReport.warnings.some(w => /feat\/rebasing.*kept/i.test(w)));
@@ -2044,4 +2085,76 @@ test('removeWorktrees local branch delete keeps moved tips, checked-out/rebasing
   );
 
   assert.ok(enumReport.warnings.some(w => /feat\/enum-err.*kept/i.test(w)));
+});
+
+test('fetchDefaultBranches bounds initiating caller on a held provider reply while keeping in-flight ownership until provider settles', async () => {
+  const {root} = repo();
+  let fetchCalls = 0;
+  let providerPending = false;
+  const holder: {release?: () => void} = {};
+
+  const heldProviderGit = new Git({
+    ...localRepos.host,
+    async gitRaw(cwd, args, env, opts) {
+      if (args[0] === 'fetch') {
+        fetchCalls++;
+        providerPending = true;
+
+        return new Promise<string>(resolve => {
+          const fallback = setTimeout(() => {
+            providerPending = false;
+            resolve('');
+          }, 600);
+
+          fallback.unref();
+
+          holder.release = () => {
+            clearTimeout(fallback);
+            providerPending = false;
+            resolve('');
+          };
+        });
+      }
+
+      return localRepos.host.gitRaw(cwd, args, env, opts);
+    },
+  });
+
+  const start = Date.now();
+  await fetchDefaultBranches([root], heldProviderGit, {timeoutMs: 80});
+  const elapsed = Date.now() - start;
+  assert.ok(
+    elapsed < 450,
+    `initiating caller must return within budget on held provider reply, took ${elapsed}ms`,
+  );
+
+  assert.equal(
+    providerPending,
+    true,
+    'provider reply must still be pending when initiating caller returns',
+  );
+
+  // A second caller while the provider is still held must not launch an overlapping fetch.
+  await fetchDefaultBranches([root], heldProviderGit, {timeoutMs: 60});
+  assert.equal(
+    fetchCalls,
+    1,
+    'held provider fetch must retain in-flight ownership without overlapping retries',
+  );
+
+  // Once the held provider settles, the next refresh can start cleanly.
+  holder.release?.();
+  await new Promise(r => setTimeout(r, 20));
+  const retryPromise = fetchDefaultBranches([root], heldProviderGit, {
+    timeoutMs: 80,
+  });
+
+  await retryPromise;
+  assert.equal(
+    fetchCalls,
+    2,
+    'refresh after held provider settles must launch a fresh fetch',
+  );
+
+  holder.release?.();
 });

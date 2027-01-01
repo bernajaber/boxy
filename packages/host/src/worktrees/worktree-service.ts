@@ -896,10 +896,6 @@ export function worktreeService(ctx: AppContext) {
 
       targetRepo = matched;
 
-      const ghRepoTarget = wantRepo.startsWith('github.com/')
-        ? wantRepo.slice('github.com/'.length)
-        : wantRepo;
-
       const livePr =
         m.placement === 'cloud'
           ? (() => {
@@ -920,7 +916,7 @@ export function worktreeService(ctx: AppContext) {
             ? lookUpPullRequestFresh(
                 targetRepo.repoRoot,
                 input.expectedPrNumber,
-                ghRepoTarget,
+                wantRepo,
               ).catch(() => undefined)
             : Promise.resolve(undefined);
 

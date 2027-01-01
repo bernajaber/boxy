@@ -457,8 +457,6 @@ export class CloudSandbox implements Sandbox {
     if (deadlineAt === undefined) return start();
     const left = this.remainingBudget(deadlineAt, originalTimeoutMs)!;
     const inner = start();
-    // Prevent an unobserved rejection if the timer wins and `inner` rejects later.
-    inner.catch(() => {});
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     try {

@@ -226,7 +226,21 @@ async function sharedFetch(
 
   inFlight.set(key, fetchPromise);
 
-  return fetchPromise;
+  // Bound the initiating caller by its budget too (e.g. if a Cloud provider holds an HTTP reply past timeoutMs)
+  // without dropping the in-flight entry until `fetchPromise` actually settles so no retry can overlap it.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  try {
+    await Promise.race([
+      fetchPromise,
+      new Promise<void>(resolve => {
+        timer = setTimeout(resolve, remainingForJoin);
+        timer.unref();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /**
@@ -1394,10 +1408,11 @@ export async function removeWorktrees(
 
     await g.removeWorktree(r.repoRoot, r.path, options.force);
 
-    // The default branch is never deleted. Git has no single local command that atomically checks both worktree
-    // occupancy and an expected OID; we verify worktree enumeration and the proved tip immediately before strictly
-    // local `git branch -D` (no push transport, no receive hooks) so Git's native worktree/rebase/bisect safeguards
-    // protect in-use branches, and keep moved, in-use, or uncertain branches with a warning.
+    // The default branch is never deleted. We verify worktree enumeration and the proved tip immediately before
+    // strictly local `git -c core.abbrev=no branch -D` (no push transport, no receive hooks) so Git's native
+    // worktree/rebase/bisect safeguards protect in-use branches. If another Git client moved the branch after the
+    // final `rev-parse` read, the full deleted OID reported by Git differs from `branchSha` and is immediately
+    // restored via create-only `update-ref` so unproved commits are never lost.
     const defBranch = await g.defaultBranch(r.repoRoot);
     const repoPrBase =
       options.prBaseBranchesByRoot?.get(r.repoRoot) ?? options.prBaseBranch;
@@ -1444,13 +1459,37 @@ export async function removeWorktrees(
             `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it moved after merge verification.`,
           );
         } else {
-          await g
-            .git(r.repoRoot, ['branch', '-D', '--', r.branch])
-            .catch(() =>
+          try {
+            const out = await g.git(r.repoRoot, [
+              '-c',
+              'core.abbrev=no',
+              'branch',
+              '-D',
+              '--',
+              r.branch,
+            ]);
+
+            const deletedSha = /\(was ([0-9a-f]{40,64})\)/i.exec(out)?.[1];
+
+            if (deletedSha && deletedSha !== branchSha) {
+              await g
+                .git(r.repoRoot, [
+                  'update-ref',
+                  `refs/heads/${r.branch}`,
+                  deletedSha,
+                  '0'.repeat(deletedSha.length),
+                ])
+                .catch(() => {});
+
               report.warnings.push(
-                `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it is checked out, rebasing, or bisecting in another worktree.`,
-              ),
+                `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it moved after merge verification.`,
+              );
+            }
+          } catch {
+            report.warnings.push(
+              `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it is checked out, rebasing, or bisecting in another worktree.`,
             );
+          }
         }
       }
     }

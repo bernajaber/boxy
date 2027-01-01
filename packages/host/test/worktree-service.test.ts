@@ -1415,76 +1415,117 @@ test('removing a worktree with archive preserves thread recovery snapshots and e
   }
 });
 
-test(
-  'merged-PR cleanup invokes fresh PR lookup, rejects wrong-repository PR response, and removes matching PR',
-  {skip: process.platform === 'win32'},
-  async () => {
-    const {chmodSync, rmSync} = await import('node:fs');
-    const {work, ctx, workspaceId, stored, host} = await setup();
-    const fakeBin = mkdtempSync(join(tmpdir(), 'werk-fake-gh-'));
-    const origPath = process.env.PATH;
+test('merged-PR cleanup invokes fresh host-scoped PR lookup, rejects wrong-repository PR response, and removes matching PR', async () => {
+  const {ghExec} = await import('../src/git/branch-pr.ts');
+  const {work, ctx, workspaceId, stored, host} = await setup();
+  const origGhRun = ghExec.run;
+
+  try {
+    const service = worktreeService(ctx);
+    const created = await service.create(workspaceId, {
+      branch: 'feat/pr-repo-bind',
+      placement: 'local',
+    });
+
+    const wtId = created.worktreeId!;
+    const wtPath = stored(wtId)!.repos[0]!.path;
+    const headSha = git(wtPath, 'rev-parse', 'HEAD');
+    const localBareOrigin = git(work, 'remote', 'get-url', 'origin');
+    // Keep git fetch transport 100% local via insteadOf while `config --get remote.origin.url` preserves canonical identity.
+    git(
+      work,
+      'config',
+      `url.${localBareOrigin}.insteadOf`,
+      'https://github.com/acme/actual-repo.git',
+    );
+
+    git(
+      work,
+      'remote',
+      'set-url',
+      'origin',
+      'https://github.com/acme/actual-repo.git',
+    );
+
+    const ghCalls: string[][] = [];
+    let currentPayload = '';
+
+    ghExec.run = ((
+      _file: string,
+      args: readonly string[],
+      _opts: unknown,
+      cb: (err: Error | null, stdout: string, stderr: string) => void,
+    ) => {
+      ghCalls.push([...args]);
+      cb(null, currentPayload, '');
+    }) as typeof ghExec.run;
+
+    // 1. Repository matches `expectedPrUrl`, so lookup runs scoped with `-R github.com/acme/actual-repo`; forge returns a valid PR object for a DIFFERENT repo -> refused.
+    currentPayload = JSON.stringify({
+      number: 42,
+      title: 'Wrong repo PR',
+      url: 'https://github.com/acme/other-repo/pull/42',
+      state: 'MERGED',
+      baseRefName: 'main',
+      headRefOid: headSha,
+    });
+
+    await assert.rejects(
+      async () =>
+        service.remove(workspaceId, wtId, {
+          threads: 'archive',
+          force: false,
+          expectedBranch: 'feat/pr-repo-bind',
+          expectedPrNumber: 42,
+          expectedPrUrl: 'https://github.com/acme/actual-repo/pull/42',
+        }),
+      /no longer matches merged PR #42/,
+    );
+
+    assert.equal(ghCalls.length, 1, 'fresh PR lookup must have invoked gh');
+    assert.deepEqual(
+      ghCalls[0]!.slice(0, 5),
+      ['pr', 'view', '42', '-R', 'github.com/acme/actual-repo'],
+      'local fresh PR lookup must scope gh with full -R <host/owner/repo>',
+    );
+
+    assert.ok(
+      stored(wtId),
+      'worktree must remain intact when live PR response belongs to a different repository',
+    );
+
+    // 2. Matching PR response, but an archive hook rewrites `origin` before final verification -> refused and worktree preserved.
+    currentPayload = JSON.stringify({
+      number: 42,
+      title: 'Matching PR',
+      url: 'https://github.com/acme/actual-repo/pull/42',
+      state: 'MERGED',
+      baseRefName: 'main',
+      headRefOid: headSha,
+    });
+
+    const origRunHooks = ctx.scripts.runHooksForTrigger.bind(ctx.scripts);
+    let archiveHookRan = false;
+
+    (ctx.scripts as any).runHooksForTrigger = async (
+      place: unknown,
+      trigger: string,
+    ) => {
+      if (trigger === 'worktree:archive') {
+        archiveHookRan = true;
+        git(
+          work,
+          'remote',
+          'set-url',
+          'origin',
+          'https://github.com/acme/hijacked-repo.git',
+        );
+      }
+
+      return {ok: true, status: 'succeeded', failedHooks: []};
+    };
 
     try {
-      const service = worktreeService(ctx);
-      const created = await service.create(workspaceId, {
-        branch: 'feat/pr-repo-bind',
-        placement: 'local',
-      });
-
-      const wtId = created.worktreeId!;
-      const wtPath = stored(wtId)!.repos[0]!.path;
-      const headSha = git(wtPath, 'rev-parse', 'HEAD');
-      const localBareOrigin = git(work, 'remote', 'get-url', 'origin');
-      // Keep git fetch transport 100% local via insteadOf while `config --get remote.origin.url` preserves canonical identity.
-      git(
-        work,
-        'config',
-        `url.${localBareOrigin}.insteadOf`,
-        'https://github.com/acme/actual-repo.git',
-      );
-
-      git(
-        work,
-        'remote',
-        'set-url',
-        'origin',
-        'https://github.com/acme/actual-repo.git',
-      );
-
-      const payloadFile = join(fakeBin, 'pr.json');
-      const callsFile = join(fakeBin, 'calls.log');
-      const ghScript = join(fakeBin, 'gh-stub.mjs');
-      writeFileSync(
-        ghScript,
-        [
-          "import {appendFileSync, readFileSync} from 'node:fs';",
-          `appendFileSync(${JSON.stringify(callsFile)}, process.argv.slice(2).join(' ') + '\\n');`,
-          `process.stdout.write(readFileSync(${JSON.stringify(payloadFile)}, 'utf8'));`,
-        ].join('\n'),
-      );
-
-      const ghStub = join(fakeBin, 'gh');
-      writeFileSync(
-        ghStub,
-        `#!/bin/sh\nexec "${process.execPath}" "${ghScript}" "$@"\n`,
-      );
-
-      chmodSync(ghStub, 0o755);
-      process.env.PATH = `${fakeBin}${delimiter}${origPath ?? ''}`;
-
-      // 1. Repository matches `expectedPrUrl`, so lookup runs scoped with `-R acme/actual-repo`; forge returns a valid PR object for a DIFFERENT repo -> refused.
-      writeFileSync(
-        payloadFile,
-        JSON.stringify({
-          number: 42,
-          title: 'Wrong repo PR',
-          url: 'https://github.com/acme/other-repo/pull/42',
-          state: 'MERGED',
-          baseRefName: 'main',
-          headRefOid: headSha,
-        }),
-      );
-
       await assert.rejects(
         async () =>
           service.remove(workspaceId, wtId, {
@@ -1496,62 +1537,48 @@ test(
           }),
         /no longer matches merged PR #42/,
       );
-
-      assert.ok(
-        existsSync(callsFile),
-        'fresh PR lookup must have actually invoked gh',
-      );
-
-      assert.match(
-        readFileSync(callsFile, 'utf8'),
-        /-R acme\/actual-repo/,
-        'local fresh PR lookup must scope gh with -R <displayed repo>',
-      );
-
-      assert.ok(
-        stored(wtId),
-        'worktree must remain intact when live PR response belongs to a different repository',
-      );
-
-      // 2. Forge returns a matching merged PR object for `acme/actual-repo` -> lookup passes and worktree is removed locally (zero network).
-      writeFileSync(
-        payloadFile,
-        JSON.stringify({
-          number: 42,
-          title: 'Matching PR',
-          url: 'https://github.com/acme/actual-repo/pull/42',
-          state: 'MERGED',
-          baseRefName: 'main',
-          headRefOid: headSha,
-        }),
-      );
-
-      await service.remove(workspaceId, wtId, {
-        threads: 'archive',
-        force: false,
-        expectedBranch: 'feat/pr-repo-bind',
-        expectedPrNumber: 42,
-        expectedPrUrl: 'https://github.com/acme/actual-repo/pull/42',
-      });
-
-      assert.equal(
-        stored(wtId),
-        undefined,
-        'matching merged PR must pass fresh verification and remove the worktree',
-      );
-
-      assert.equal(
-        readFileSync(callsFile, 'utf8').trim().split('\n').length,
-        2,
-        'fresh PR verification must bypass any 1-minute cache on both calls',
-      );
     } finally {
-      process.env.PATH = origPath;
-      rmSync(fakeBin, {recursive: true, force: true});
-      host.dispose();
+      (ctx.scripts as any).runHooksForTrigger = origRunHooks;
+      git(
+        work,
+        'remote',
+        'set-url',
+        'origin',
+        'https://github.com/acme/actual-repo.git',
+      );
     }
-  },
-);
+
+    assert.equal(archiveHookRan, true, 'archive hook must have executed');
+    assert.ok(
+      stored(wtId),
+      'worktree must remain intact when an archive hook changes origin before final verification',
+    );
+
+    // 3. Matching merged PR object for `acme/actual-repo` with intact origin -> lookup passes and worktree is removed locally (zero network).
+    await service.remove(workspaceId, wtId, {
+      threads: 'archive',
+      force: false,
+      expectedBranch: 'feat/pr-repo-bind',
+      expectedPrNumber: 42,
+      expectedPrUrl: 'https://github.com/acme/actual-repo/pull/42',
+    });
+
+    assert.equal(
+      stored(wtId),
+      undefined,
+      'matching merged PR must pass fresh verification and remove the worktree',
+    );
+
+    assert.equal(
+      ghCalls.length,
+      3,
+      'fresh PR verification must bypass any 1-minute cache on every call',
+    );
+  } finally {
+    ghExec.run = origGhRun;
+    host.dispose();
+  }
+});
 
 test('ensureWorktreeReadyForSend retries failed setup on the same checkout without admitting an early turn', async () => {
   const {ctx, workspaceId, stored, host} = await setup();

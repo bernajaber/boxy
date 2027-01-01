@@ -97,6 +97,9 @@ const BASE_GH_FIELDS =
 
 const FULL_GH_FIELDS = `${BASE_GH_FIELDS},reviewDecision,statusCheckRollup`;
 
+/** Test hook allowing portable `gh` command interception across POSIX and Windows without shell wrappers. */
+export const ghExec = {run: execFile};
+
 function runGhPr(
   root: string,
   ref: string,
@@ -113,7 +116,7 @@ function runGhPr(
   ];
 
   return new Promise(done =>
-    execFile(
+    ghExec.run(
       'gh',
       args,
       {cwd: root, timeout: GH_TIMEOUT_MS, env: commandEnv(process.env)},
@@ -148,11 +151,11 @@ async function ghPr(root: string, ref: string, repo?: string): Lookup {
   return failedAnswer(full.stderr);
 }
 
-/** Fresh, uncached lookup of a specific pull request number via `gh pr view <number> -R <repo>` (for destructive cleanup verification). */
+/** Fresh, uncached lookup of a specific pull request number via `gh pr view <number> -R <host/owner/repo>` (for destructive cleanup verification). */
 export function lookUpPullRequestFresh(
   root: string,
   prNumber: number,
-  repo?: string,
+  repo: string,
 ): Lookup {
   return ghPr(root, String(prNumber), repo);
 }
