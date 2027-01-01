@@ -477,7 +477,7 @@ test('endpoint editor does not prefill old headers, keeps form open on error, an
 
   assert.equal(findAll(container, n => n.tagName === 'FORM').length, 0);
 
-  // 5. Independent Custom headers Edit: rotate X-Auth from token-1 to token-2 and save -> model list refreshes to Model B.
+  // 5. Custom headers Edit after endpoint replacement: change only the header value and save -> model list refreshes to Model B.
   const customEditBtn = findAll(
     container,
     n => n.tagName === 'BUTTON' && textOf(n).trim() === 'Edit',
