@@ -22,8 +22,10 @@ import {
   EMPTY_LOCALIZED_CATALOG,
   loadLocalizedDenialCatalog,
   loadLocalizedDenialCatalogBounded,
+  MAX_LOCALE_ENTRIES_PER_DIR,
   MAX_MO_BYTES,
   parseMoCatalog,
+  readBoundedLocales,
 } from '../src/localized-errno.ts';
 
 test('an unisolated factory gives sandboxes on the requested folders, on any OS', async () => {
@@ -197,6 +199,20 @@ test('isSandboxDenied distinguishes localized git config lock failures from malf
     mkdirSync(symDir, {recursive: true});
     symlinkSync(externalMo, path.join(symDir, 'git.mo'));
 
+    // Symlinked parent directory pointing outside localeRoot must also be ignored.
+    const externalParent = path.join(externalRoot, 'escaped-messages');
+    mkdirSync(externalParent, {recursive: true});
+    writeFileSync(
+      path.join(externalParent, 'git.mo'),
+      makeMoBuffer([
+        ['could not lock config file %s', 'LINKED_PARENT_DIR_LOCK_SENTINEL %s'],
+      ]),
+    );
+
+    const linkedParentLocale = path.join(localeRoot, 'it');
+    mkdirSync(linkedParentLocale, {recursive: true});
+    symlinkSync(externalParent, path.join(linkedParentLocale, 'LC_MESSAGES'));
+
     // Oversized catalog (> MAX_MO_BYTES) must be rejected and not loaded.
     const bigDir = path.join(localeRoot, 'es', 'LC_MESSAGES');
     mkdirSync(bigDir, {recursive: true});
@@ -241,12 +257,22 @@ test('isSandboxDenied distinguishes localized git config lock failures from malf
       true,
     );
 
-    // Symlink-only and oversized catalogs must NOT be loaded.
+    // Symlink-only file, linked parent directory, and oversized catalogs must NOT be loaded.
     assert.equal(
       isSandboxDenied(
         128,
         null,
         'error: UNIQUE_SYMLINK_ONLY_LOCK_SENTINEL .git/config\n',
+        catalog,
+      ),
+      false,
+    );
+
+    assert.equal(
+      isSandboxDenied(
+        128,
+        null,
+        'error: LINKED_PARENT_DIR_LOCK_SENTINEL .git/config\n',
         catalog,
       ),
       false,
@@ -434,9 +460,48 @@ test('trusted runtime discovery finds configured git prefix and GIT_TEXTDOMAINDI
     );
 
     assert.deepEqual(slow, EMPTY_LOCALIZED_CATALOG);
+
+    // 4. Shared index coalesces concurrent default loads into a single promise.
+    const firstShared = loadLocalizedDenialCatalog();
+    const secondShared = loadLocalizedDenialCatalog();
+    assert.equal(firstShared, secondShared);
+    await firstShared;
   } finally {
     rmSync(customPrefix, {recursive: true, force: true});
     rmSync(customDomain, {recursive: true, force: true});
+  }
+});
+
+test('catalog directory traversal counts filtered entries toward MAX_LOCALE_ENTRIES_PER_DIR', async () => {
+  const crowded = realpathSync(
+    mkdtempSync(path.join(tmpdir(), 'loop-crowded-')),
+  );
+
+  try {
+    // 1. Filtered `en_*` entries count toward the visited budget (10 filtered + 5 non-English with cap 4 => <= 4).
+    for (let i = 0; i < 10; i++) {
+      mkdirSync(path.join(crowded, `en_${String(i).padStart(4, '0')}`));
+    }
+
+    for (let i = 0; i < 5; i++) {
+      mkdirSync(path.join(crowded, `fr_${String(i).padStart(4, '0')}`));
+    }
+
+    const capped = await readBoundedLocales(crowded, 4);
+    assert.ok(capped.length <= 4, `expected <= 4, got ${capped.length}`);
+
+    // 2. More than MAX_LOCALE_ENTRIES_PER_DIR entries never returns more than MAX_LOCALE_ENTRIES_PER_DIR.
+    for (let i = 5; i < MAX_LOCALE_ENTRIES_PER_DIR + 10; i++) {
+      mkdirSync(path.join(crowded, `fr_${String(i).padStart(4, '0')}`));
+    }
+
+    const bounded = await readBoundedLocales(crowded);
+    assert.ok(
+      bounded.length <= MAX_LOCALE_ENTRIES_PER_DIR,
+      `expected <= ${MAX_LOCALE_ENTRIES_PER_DIR}, got ${bounded.length}`,
+    );
+  } finally {
+    rmSync(crowded, {recursive: true, force: true});
   }
 });
 

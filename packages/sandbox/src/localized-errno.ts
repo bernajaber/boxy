@@ -249,8 +249,11 @@ export async function discoverTrustedLocaleDirs(
   return [...dirs];
 }
 
-/** Streams at most `MAX_LOCALE_ENTRIES_PER_DIR` directory entries without materializing an entire directory. */
-async function readBoundedLocales(dir: string): Promise<string[]> {
+/** Streams at most `maxVisited` visited directory entries without materializing an entire directory. */
+export async function readBoundedLocales(
+  dir: string,
+  maxVisited = MAX_LOCALE_ENTRIES_PER_DIR,
+): Promise<string[]> {
   let handle;
 
   try {
@@ -260,10 +263,11 @@ async function readBoundedLocales(dir: string): Promise<string[]> {
   }
 
   const out: string[] = [];
+  let visited = 0;
 
   try {
     for await (const entry of handle) {
-      if (out.length >= MAX_LOCALE_ENTRIES_PER_DIR) break;
+      if (++visited > maxVisited) break;
       const name = entry.name;
 
       if (
@@ -295,17 +299,42 @@ async function scanLocaleDirs(
 
   for (const dir of dirs) {
     if (filesOpened >= MAX_TOTAL_MO_FILES) break;
-    const locales = await readBoundedLocales(dir);
+
+    let resolvedRoot: string;
+
+    try {
+      resolvedRoot = await realpath(dir);
+    } catch {
+      continue;
+    }
+
+    const locales = await readBoundedLocales(resolvedRoot);
 
     for (const locale of locales) {
       if (filesOpened >= MAX_TOTAL_MO_FILES) break;
 
-      const messagesDir = path.join(dir, locale, 'LC_MESSAGES');
+      const messagesDir = path.join(resolvedRoot, locale, 'LC_MESSAGES');
+      let resolvedMessagesDir: string;
+
+      try {
+        resolvedMessagesDir = await realpath(messagesDir);
+      } catch {
+        continue;
+      }
+
+      // Constrain traversal strictly within the resolved trusted root so linked parent directories cannot escape.
+      if (
+        resolvedMessagesDir !== resolvedRoot &&
+        !resolvedMessagesDir.startsWith(resolvedRoot + path.sep)
+      ) {
+        continue;
+      }
+
       filesOpened += 2;
 
       const [libcBuf, gitBuf] = await Promise.all([
-        readBoundedRegularMo(path.join(messagesDir, 'libc.mo')),
-        readBoundedRegularMo(path.join(messagesDir, 'git.mo')),
+        readBoundedRegularMo(path.join(resolvedMessagesDir, 'libc.mo')),
+        readBoundedRegularMo(path.join(resolvedMessagesDir, 'git.mo')),
       ]);
 
       if (libcBuf) {
