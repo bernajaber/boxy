@@ -21,8 +21,6 @@
     "format": "oxfmt && oxlint --fix",
     "boundaries": "turbo boundaries",
     "knip": "knip",
-    "env:doctor": "node scripts/dev-env.mjs doctor",
-    "env:bootstrap": "node scripts/dev-env.mjs bootstrap",
     "werkctl": "node .agents/skills/verify-werk/werkctl.mjs",
     "loopctl": "node .agents/skills/verify-werk/werkctl.mjs",
     "check": "pnpm lint && pnpm knip && pnpm boundaries && turbo run typecheck test",

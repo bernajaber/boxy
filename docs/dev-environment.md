@@ -13,22 +13,29 @@ Boxy uses a hybrid development workflow: warm local Macs serve as the primary en
 
 ## Quick Start
 
-Inspect the current environment in under 1 second:
+From the repository root, run the doctor directly with Node. It checks the current environment without installing workspace dependencies, even on a fresh checkout:
 
 ```sh
-pnpm env:doctor
-pnpm env:doctor --json
+node scripts/dev-env.mjs doctor
+node scripts/dev-env.mjs doctor --json
 ```
 
-Bootstrap dependencies for a single package scope or the full workspace:
+For a CLI-only setup on a fresh checkout, run the bootstrap directly with Node:
 
 ```sh
-pnpm env:bootstrap --scope=cli
-pnpm env:bootstrap --scope=core
-pnpm env:bootstrap --scope=host
-pnpm env:bootstrap --scope=sandbox
-pnpm env:bootstrap --scope=desktop
-pnpm env:bootstrap --scope=full
+node scripts/dev-env.mjs bootstrap --scope=cli
+```
+
+This installs the root development tools, the CLI, and its transitive workspace dependencies. It does not install dependencies for the desktop or server apps. The old `pnpm env:doctor` and `pnpm env:bootstrap` aliases have been removed because pnpm can install the entire workspace before running a script.
+
+Other scopes are available when needed:
+
+```sh
+node scripts/dev-env.mjs bootstrap --scope=core
+node scripts/dev-env.mjs bootstrap --scope=host
+node scripts/dev-env.mjs bootstrap --scope=sandbox
+node scripts/dev-env.mjs bootstrap --scope=desktop
+node scripts/dev-env.mjs bootstrap --scope=full
 ```
 
 How `scripts/dev-env.mjs` behaves across environments:
@@ -76,9 +83,9 @@ Across Boxy's 574 test files, 394 run natively on Linux `boat.dev` and 180 deskt
 
 ## Verifiable Readiness Criteria
 
-1. `.node-version` pins `24.23.0`, and `pnpm env:doctor --json` reports Node, pnpm, memory, and ripgrep in under 1 second.
+1. `.node-version` pins `24.23.0`, and `node scripts/dev-env.mjs doctor --json` reports Node, pnpm, memory, and ripgrep in under 1 second without installing workspace dependencies.
 2. `.devcontainer/devcontainer.json` requests 4 vCPU and 8 GiB memory so 5 GiB TypeScript and Vite builds do not run out of memory.
 3. Pooled Mac worktrees complete offline frozen-lockfile installation in under 3 seconds with a clean Git status.
-4. `pnpm env:bootstrap --scope=cli` completes frozen installation and ripgrep wiring in under 15 seconds on clean Ubuntu 24.04.
-5. `pnpm env:doctor` explicitly marks Seatbelt, Bubblewrap, `pt_BR.UTF-8`, Xvfb, and `werkctl` as `ready`, `missing`, or `unsupported`.
+4. `node scripts/dev-env.mjs bootstrap --scope=cli` completes scoped frozen installation and ripgrep wiring in under 15 seconds on clean Ubuntu 24.04.
+5. `node scripts/dev-env.mjs doctor` explicitly marks Seatbelt, Bubblewrap, `pt_BR.UTF-8`, Xvfb, and `werkctl` as `ready`, `missing`, or `unsupported`.
 6. Local static checks finish in under 25 seconds, backed by the nine free GitHub Boxy CI checks in about 161 seconds.
