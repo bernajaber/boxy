@@ -2,8 +2,7 @@ import type {JSX} from 'react';
 
 import {cn} from '@/lib/utils';
 
-export const COMMUNITY_NOTE =
-  'From the public MCP registry · not reviewed by n8n';
+const COMMUNITY_NOTE = 'From the public MCP registry · not reviewed by n8n';
 
 export const COMMUNITY_TRUST_NOTE =
   'From the public MCP registry · not reviewed by n8n. Add it only if you trust who published it.';

@@ -1,6 +1,6 @@
 import type {SettingsTabId} from './shown-tabs';
 
-export interface SettingsEntryAvailability {
+interface SettingsEntryAvailability {
   /** Only available in the local desktop app (hidden on web). */
   desktopOnly?: true;
   /** Only available on a specific OS platform (e.g. 'darwin'). */

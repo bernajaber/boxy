@@ -35,11 +35,11 @@ const MO_MAGIC_BE = 0xde120495;
 /** Upper bound on a single `.mo` catalog read (real `git.mo`/`libc.mo` files are ~100-800 KB). */
 export const MAX_MO_BYTES = 4 * 1024 * 1024;
 /** Upper bound on catalog entries to prevent pathological loops on malformed files. */
-export const MAX_MO_ENTRIES = 65_536;
+const MAX_MO_ENTRIES = 65_536;
 /** Upper bound on locale directories streamed per root. */
-export const MAX_LOCALE_ENTRIES_PER_DIR = 256;
+const MAX_LOCALE_ENTRIES_PER_DIR = 256;
 /** Upper bound on total `.mo` files opened during the single shared catalog scan. */
-export const MAX_TOTAL_MO_FILES = 512;
+const MAX_TOTAL_MO_FILES = 512;
 /** Default max time `LocalSandbox.exec` waits for the shared catalog load before falling back cleanly. */
 export const CATALOG_LOAD_TIMEOUT_MS = 250;
 

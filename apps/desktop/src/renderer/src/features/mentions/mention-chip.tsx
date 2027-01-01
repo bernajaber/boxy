@@ -71,13 +71,7 @@ export function MentionIcon({
 }
 
 /** What's inside a chip: its mark and its name. */
-export function ChipBody({
-  m,
-  dir,
-}: {
-  m: Mention;
-  dir: MentionDirectory;
-}): ReactElement {
+function ChipBody({m, dir}: {m: Mention; dir: MentionDirectory}): ReactElement {
   return (
     <>
       <span className="mr-1 inline-flex -translate-y-px items-center align-middle">

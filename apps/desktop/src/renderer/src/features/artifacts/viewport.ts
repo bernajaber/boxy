@@ -4,12 +4,12 @@ import {
   type PreviewPage,
 } from '@n8n-werk/protocol/host-api/preview';
 
-export const ZOOM_STEPS = [0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 2] as const;
+const ZOOM_STEPS = [0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 2] as const;
 export const MIN_ZOOM = 0.5;
 export const MAX_ZOOM = 2;
 export const MIN_VIEWPORT_WIDTH = 320;
 export const MIN_VIEWPORT_HEIGHT = 240;
-export const DEFAULT_FILL_RATIO = 0.88;
+const DEFAULT_FILL_RATIO = 0.88;
 
 export type PresetId = 'desktop' | 'tablet' | 'mobile';
 export type ViewportOrientation = 'portrait' | 'landscape';
