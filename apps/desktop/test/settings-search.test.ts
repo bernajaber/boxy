@@ -95,7 +95,7 @@ describe('settings search', () => {
     );
 
     assert.ok(
-      searchSettings('machine size', {
+      searchSettings('Account & Cloud sync', {
         allowedTabs: webAllOff,
         isDesktop: false,
         signedIn: false,
@@ -114,6 +114,13 @@ describe('settings search', () => {
     assert.ok(desktopSignedIn.has('updates'));
     assert.ok(desktopSignedIn.has('advanced'));
     assert.ok(!desktopSignedIn.has('mods'));
+    assert.ok(
+      searchSettings('Account & Cloud sync', {
+        allowedTabs: desktopSignedIn,
+        isDesktop: true,
+        signedIn: true,
+      }).some(r => r.entry.id === 'cloud-sync'),
+    );
 
     const webCloudFlagOn = new Set(
       shownSettingsTabs(SETTINGS_TAB_RULES, id => id === 'cloud', {
@@ -123,6 +130,13 @@ describe('settings search', () => {
     );
 
     assert.ok(webCloudFlagOn.has('cloud'));
+    assert.ok(
+      searchSettings('Account & Cloud sync', {
+        allowedTabs: webCloudFlagOn,
+        isDesktop: false,
+        signedIn: false,
+      }).some(r => r.entry.id === 'cloud-sync'),
+    );
 
     const webModsOn = new Set(
       shownSettingsTabs(SETTINGS_TAB_RULES, id => id === 'mods', {

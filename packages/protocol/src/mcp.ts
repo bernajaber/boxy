@@ -203,8 +203,8 @@ export const McpServerState = z.enum([
 export type McpServerState = z.infer<typeof McpServerState>;
 
 /**
- * A service whose servers sign in with a built-in OAuth client backed by n8n's OAuth broker, rather than registering
- * n8n Werk dynamically with the server.
+ * A service whose servers sign in with an n8n preset OAuth client (preferring a locally imported n8n sign-in file
+ * when present, and falling back to n8n's OAuth broker when enabled) rather than registering Boxy dynamically.
  */
 export const McpSignInClient = z.enum([
   'google',
@@ -236,7 +236,7 @@ export const McpServerStatus = z.object({
   error: z.string().optional(),
   /** `${NAME}` values the config needs that no saved secret or environment variable provides. */
   missingSecrets: z.array(z.string()).optional(),
-  /** Signs in with this built-in OAuth client; see `McpView.clients` for whether the OAuth broker is available. */
+  /** Signs in with this preset client; see `McpView.clients` for whether a local sign-in file or OAuth broker provides it. */
   client: McpSignInClient.optional(),
   tools: z.array(
     z.object({name: z.string(), description: z.string().optional()}),
@@ -278,7 +278,7 @@ export const McpView = z.object({
   globalFile: z.string(),
   /** Whether secrets can be saved on this host; otherwise they come from environment variables. */
   canSaveSecrets: z.boolean(),
-  /** Built-in OAuth clients available for sign-in through the OAuth broker. */
+  /** Preset OAuth clients ready for sign-in (locally imported clients take precedence over the OAuth broker fallback). */
   clients: z.array(McpSignInClient).default([]),
 });
 export type McpView = z.infer<typeof McpView>;
@@ -429,7 +429,7 @@ export const McpCatalogInfo = z.object({
   source: z.enum(['curated', 'registry']),
   auth: McpCatalogAuth,
   secrets: z.array(McpCatalogSecret),
-  /** Signs in with this built-in OAuth client instead of registering n8n Werk with the server. */
+  /** Signs in with this preset OAuth client (local sign-in file or OAuth broker) instead of registering Boxy with the server. */
   client: McpSignInClient.optional(),
 });
 export type McpCatalogInfo = z.infer<typeof McpCatalogInfo>;

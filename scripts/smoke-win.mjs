@@ -271,14 +271,10 @@ async function launch(restart) {
 try {
   await launch(false);
   await launch(true);
+  assert.ok(existsSync(uninstaller), `Expected uninstaller at ${uninstaller}`);
+  execFileSync(uninstaller, ['/S'], {stdio: 'inherit'});
 } finally {
   fake.close();
-
-  if (existsSync(uninstaller)) {
-    try {
-      execFileSync(uninstaller, ['/S'], {stdio: 'ignore'});
-    } catch {}
-  }
 
   try {
     rmSync(root, {

@@ -245,13 +245,19 @@ test('getSettings and settingsChanged omit header values while getCredentialHead
   const store = await openStore();
   store.setCatalog(catalog);
 
-  const broadcasts: unknown[] = [];
+  const events: Array<{
+    type: string;
+    settings: ReturnType<SettingsStore['toPublic']>;
+  }> = [];
+
   const handler = settingsHandlers({
     settings: store,
     catalog,
     threads: {invalidateAll() {}},
     async syncFromDisk() {},
-    broadcastSettings: (s: unknown) => broadcasts.push(s),
+    broadcastSettings() {
+      events.push({type: 'settingsChanged', settings: store.toPublic(catalog)});
+    },
     broadcastSession() {},
     telemetry: {track() {}},
   } as unknown as AppContext);
@@ -262,6 +268,14 @@ test('getSettings and settingsChanged omit header values while getCredentialHead
     adapter: 'openai-compatible',
     baseURL: 'https://proxy.example.com/v1',
     headers: {'X-Secret-Header': 'super-secret-header-value'},
+  });
+
+  await handler.addCredential({
+    name: 'Second Header Proxy',
+    providerId: 'custom',
+    adapter: 'openai-compatible',
+    baseURL: 'https://proxy2.example.com/v1',
+    headers: {'X-Other-Header': 'other-secret-header-value'},
   });
 
   const cred = afterAdd.credentials.find(c => c.name === 'Scoped Header Proxy');
@@ -279,7 +293,22 @@ test('getSettings and settingsChanged omit header values while getCredentialHead
   );
 
   assert.equal(
-    JSON.stringify(broadcasts).includes('super-secret-header-value'),
+    JSON.stringify(fetched).includes('other-secret-header-value'),
+    false,
+  );
+
+  const lastEvent = events.at(-1);
+  assert.ok(lastEvent, 'Expected settingsChanged event to be emitted');
+  const eventCred = lastEvent.settings.credentials.find(c => c.id === cred.id);
+  assert.deepEqual(eventCred?.headerNames, ['X-Secret-Header']);
+  assert.equal('headers' in (eventCred ?? {}), false);
+  assert.equal(
+    JSON.stringify(lastEvent.settings).includes('super-secret-header-value'),
+    false,
+  );
+
+  assert.equal(
+    JSON.stringify(lastEvent.settings).includes('other-secret-header-value'),
     false,
   );
 

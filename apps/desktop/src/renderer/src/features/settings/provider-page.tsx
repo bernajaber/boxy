@@ -143,6 +143,7 @@ export function ProviderPage({
   const [query, setQuery] = useState('');
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<ModelSummary | null>(null);
+  const [headerRevision, setHeaderRevision] = useState(0);
   const headersKey = JSON.stringify(c.headerNames ?? null);
 
   useEffect(() => {
@@ -198,6 +199,7 @@ export function ProviderPage({
     c.baseURL,
     c.hasKey,
     headersKey,
+    headerRevision,
     isBifrost,
     canDiscoverSubscription,
     canDiscoverOpenAICompatible,
@@ -606,22 +608,24 @@ export function ProviderPage({
               description={c.baseURL ?? 'The provider’s default endpoint.'}
               initial={c.baseURL ?? ''}
               headerNames={c.headerNames}
-              loadHeaders={() => host.getCredentialHeaders(c.id)}
-              onSave={(baseURL, headers) =>
-                run(() =>
-                  onCredentials.update(c.id, {
-                    baseURL,
-                    ...(headers !== undefined ? {headers} : {}),
-                  }),
-                )
-              }
+              onSave={async (baseURL, headers) => {
+                await onCredentials.update(c.id, {
+                  baseURL,
+                  ...(headers !== undefined ? {headers} : {}),
+                });
+
+                if (headers !== undefined) setHeaderRevision(r => r + 1);
+              }}
             />
           )}
           {!isSubscriptionCredential(c) && (
             <CustomHeadersRow
               headerNames={c.headerNames}
               loadHeaders={() => host.getCredentialHeaders(c.id)}
-              onSave={headers => onCredentials.update(c.id, {headers})}
+              onSave={async headers => {
+                await onCredentials.update(c.id, {headers});
+                setHeaderRevision(r => r + 1);
+              }}
             />
           )}
           {/* A name only matters to tell several keys for one provider apart, or to label a custom endpoint. */}
@@ -948,18 +952,15 @@ function EndpointUrlRow({
   description,
   initial,
   headerNames,
-  loadHeaders,
   onSave,
 }: {
   title: string;
   description: string;
   initial: string;
   headerNames?: readonly string[];
-  loadHeaders: () => Promise<Record<string, string>>;
   onSave: (baseURL: string, headers?: Record<string, string>) => Promise<void>;
 }) {
   const [editing, setEditing] = useState(false);
-  const [loading, setLoading] = useState(false);
   const [value, setValue] = useState(initial);
   const [rows, setRows] = useState<HeaderRow[]>(() => initialHeaderRows());
   const [clearHeaders, setClearHeaders] = useState(false);
@@ -979,23 +980,13 @@ function EndpointUrlRow({
     );
   }
 
-  const startEditing = async () => {
+  const startEditing = () => {
     setError(null);
     setValue(initial);
+    // Never prefill old header values on an endpoint edit; require re-entry or an explicit clear.
+    setRows(initialHeaderRows());
     setClearHeaders(false);
-    setLoading(true);
-
-    try {
-      const loaded = await loadHeaders();
-      setRows(initialHeaderRows(loaded));
-      setEditing(true);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Could not load custom headers.',
-      );
-    } finally {
-      setLoading(false);
-    }
+    setEditing(true);
   };
 
   const submit = async (e: FormEvent) => {
@@ -1003,9 +994,11 @@ function EndpointUrlRow({
     const nextUrl = value.trim();
     if (!nextUrl) return;
 
-    let headers: Record<string, string> = {};
+    let headers: Record<string, string> | undefined;
 
-    if (!clearHeaders) {
+    if (clearHeaders) {
+      headers = {};
+    } else {
       const parsed = parseHeaderRows(rows);
 
       if (!parsed.ok) {
@@ -1014,7 +1007,7 @@ function EndpointUrlRow({
         return;
       }
 
-      headers = parsed.headers;
+      if (Object.keys(parsed.headers).length > 0) headers = parsed.headers;
     }
 
     setError(null);
@@ -1047,13 +1040,8 @@ function EndpointUrlRow({
           </>
         }
       >
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={loading}
-          onClick={() => void startEditing()}
-        >
-          {loading ? 'Loading…' : 'Edit'}
+        <Button size="sm" variant="outline" onClick={startEditing}>
+          Edit
         </Button>
       </SettingsRow>
     );
@@ -1154,14 +1142,24 @@ function EditableRow({
 }) {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(initial);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const submit = (e: FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!value.trim()) return;
-    void onSave(value.trim()).then(() => {
+    setError(null);
+    setSaving(true);
+
+    try {
+      await onSave(value.trim());
       setEditing(false);
       if (secret) setValue('');
-    });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   if (!editing) {
@@ -1172,6 +1170,7 @@ function EditableRow({
           variant="outline"
           onClick={() => {
             setValue(initial);
+            setError(null);
             setEditing(true);
           }}
         >
@@ -1184,12 +1183,21 @@ function EditableRow({
   return (
     <SettingsRow
       title={title}
-      description={description}
+      description={
+        <>
+          {description}
+          {error && (
+            <span role="alert" className="mt-1 block text-danger">
+              {error}
+            </span>
+          )}
+        </>
+      }
       controlClassName="max-md:w-full"
     >
       <form
         className="flex max-w-full flex-wrap items-center gap-2 max-md:w-full"
-        onSubmit={submit}
+        onSubmit={e => void submit(e)}
       >
         <Input
           autoFocus
@@ -1211,12 +1219,13 @@ function EditableRow({
           type="button"
           size="sm"
           variant="ghost"
+          disabled={saving}
           onClick={() => setEditing(false)}
         >
           Cancel
         </Button>
-        <Button type="submit" size="sm" disabled={!value.trim()}>
-          Save
+        <Button type="submit" size="sm" disabled={!value.trim() || saving}>
+          {saving ? 'Saving…' : 'Save'}
         </Button>
       </form>
     </SettingsRow>
