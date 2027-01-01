@@ -564,6 +564,7 @@ export class ThreadRegistry {
         return;
       }
 
+      if (waiting) return;
       if (t && (!t.writing || !this.runs.owner(threadId)))
         this.deps.onWaiting?.(threadId);
 
