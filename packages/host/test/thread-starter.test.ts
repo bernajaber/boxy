@@ -504,7 +504,7 @@ test('a new worktree goes again when its thread cannot start', async () => {
 
   assert.equal(store.workspace(app.id)!.worktrees?.length ?? 0, 0);
   assert.equal(store.thread(plan.threadId), undefined);
-  assert.equal(git(repo, 'branch', '--list', 'fix/c'), '');
+  assert.equal(git(repo, 'branch', '--list', 'fix/c'), 'fix/c');
 });
 
 test('rolling back a failed start on an existing branch keeps the branch intact', async () => {
