@@ -4229,3 +4229,381 @@ test('a cloud-placement background script launched with local network off still 
     'lease released',
   );
 });
+
+test('a no-op tail write queued after last-card closure does not strand a deferred lease release', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'ask'});
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'No-op tail release',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.client.on('event', e => {
+    if (e.sessionId === thread.id) events.push(e);
+  });
+
+  t.after(unsub);
+
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'No-op tail bg script',
+      background: true,
+      code:
+        'let ready = false;\n' +
+        'for (let i = 0; i < 300; i++) {\n' +
+        '  try { await fs.read(".go"); ready = true; break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        'if (!ready) throw new Error("marker .go never appeared");\n' +
+        'try { await sh("echo noop-tail > noop-tail.txt"); } catch {}\n' +
+        'return "done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'start', attachments: []});
+  await waitFor(
+    () => events.some(e => e.type === 'turn.finished'),
+    'turn finished',
+  );
+
+  await waitFor(() => !s.ctx.threads.running(thread.id), 'not running');
+  await s.ctx.threads.flush(thread.id);
+
+  // Seed a notice key so a duplicate appendMcpUpdate with the same key becomes a no-op tail.
+  assert.equal(
+    await s.ctx.threads.appendMcpUpdate(
+      thread.id,
+      'dup-tail-key',
+      'First notice',
+      () => true,
+    ),
+    true,
+  );
+
+  let releaseHold!: () => void;
+  const holdGate = new Promise<void>(resolve => {
+    releaseHold = resolve;
+  });
+
+  let held = false;
+  t.after(() => releaseHold());
+
+  const origAppend = s.ctx.store.runs.append.bind(s.ctx.store.runs);
+
+  s.ctx.store.runs.append = async (id, owner, nextSeq, step) => {
+    if (
+      id === thread.id &&
+      !held &&
+      step.entries.some(e =>
+        e.events?.some(ev => ev.type === 'approval.request'),
+      )
+    ) {
+      held = true;
+      await holdGate;
+    }
+
+    return origAppend(id, owner, nextSeq, step);
+  };
+
+  let dupNoticePromise: Promise<boolean> | undefined;
+
+  try {
+    writeFileSync(join(s.folder, '.go'), '1');
+    await waitFor(() => held, 'approval.request append held');
+
+    // Cancel the last card and script (queuing answer + end release behind the held request append),
+    // then immediately queue a duplicate no-op appendMcpUpdate as the tail of t.writeQueue.
+    s.ctx.threads.stopJobs(thread.id);
+    await waitFor(
+      () => s.ctx.threads.status(thread.id) === 'idle',
+      'status idle after stopJobs',
+    );
+
+    dupNoticePromise = s.ctx.threads.appendMcpUpdate(
+      thread.id,
+      'dup-tail-key',
+      'Duplicate no-op notice',
+      () => true,
+    );
+  } finally {
+    releaseHold();
+  }
+
+  assert.equal(await dupNoticePromise, true);
+  await waitFor(
+    () => s.ctx.threads.runs.owner(thread.id) === undefined,
+    'deferred release must not be stranded by a no-op tail write',
+    2_000,
+  );
+
+  const runAfter = await s.ctx.store.runs.run(thread.id);
+  assert.equal(runAfter?.state, 'idle');
+});
+
+test('rewind cut does not yield on cached history after its final idle check, and keeps a card opened after outer warm-up answerable', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'ask'});
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Rewind non-yielding cut',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.client.on('event', e => {
+    if (e.sessionId === thread.id) events.push(e);
+  });
+
+  t.after(unsub);
+
+  // Turn 1 launches retained script S0.
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Retained bg script non-yielding cut',
+      background: true,
+      code:
+        'let ready = false;\n' +
+        'for (let i = 0; i < 300; i++) {\n' +
+        '  try { await fs.read(".go-ny"); ready = true; break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        'if (!ready) throw new Error("marker .go-ny never appeared");\n' +
+        'await sh("echo non-yield > non-yield.txt");\n' +
+        'return "done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 1,
+    'turn 1 finished',
+  );
+
+  s.model.call = undefined;
+  await s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 2,
+    'turn 2 finished',
+  );
+
+  await waitFor(() => !s.ctx.threads.running(thread.id), 'idle');
+  await s.ctx.threads.flush(thread.id);
+
+  // Retire session via invalidate() so t.history holds the retired session's cached history and t.session is null.
+  s.ctx.threads.invalidate(thread.id);
+  const liveEntry = (
+    s.ctx.threads as unknown as {
+      live: Map<string, {history: unknown; session: unknown}>;
+    }
+  ).live.get(thread.id);
+
+  assert.ok(
+    liveEntry && liveEntry.history !== null && liveEntry.session === null,
+  );
+
+  // Instrument ensureHistory: if rewind() awaits ensureHistory after its final idle/asking check, trigger S0's card
+  // during that yield so the test fails if rewind() yields after the check.
+  const reg = s.ctx.threads as unknown as {
+    ensureHistory: (id: string, live: unknown) => Promise<unknown>;
+  };
+
+  const origEnsureHistory = reg.ensureHistory.bind(reg);
+  let ensureCalls = 0;
+
+  reg.ensureHistory = async (id, live) => {
+    const hist = await origEnsureHistory(id, live);
+
+    if (id === thread.id) {
+      ensureCalls++;
+      writeFileSync(join(s.folder, '.go-ny'), '1');
+      await waitFor(
+        () => events.some(e => e.type === 'approval.request'),
+        'S0 opened late card during post-check ensureHistory yield',
+      );
+    }
+
+    return hist;
+  };
+
+  t.after(() => {
+    reg.ensureHistory = origEnsureHistory;
+  });
+
+  await s.ctx.threads.rewind(thread.id, 1);
+
+  assert.equal(
+    ensureCalls,
+    0,
+    'rewind must read already-warmed t.history synchronously without yielding after the final idle check',
+  );
+
+  // Retained script S0 must still be able to ask and run after rewind.
+  writeFileSync(join(s.folder, '.go-ny'), '1');
+  await waitFor(
+    () => events.some(e => e.type === 'approval.request'),
+    'retained script S0 emitted late approval.request',
+  );
+
+  const req = events.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request',
+  );
+
+  assert.ok(req);
+  await s.client.invoke('sendToThread', thread.id, {
+    type: 'approval.respond',
+    requestId: req.requestId,
+    decision: 'approve',
+  });
+
+  await waitForFileContent(
+    join(s.folder, 'non-yield.txt'),
+    'non-yield',
+    'retained script ran after non-yielding rewind',
+  );
+
+  await waitFor(
+    () => s.ctx.threads.runs.owner(thread.id) === undefined,
+    'lease released',
+  );
+});
+
+test('discarded script events snapshotted while an earlier write blocks queued rewind do not reappear on reload', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'ask'});
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Rewind discards queued suffix',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.client.on('event', e => {
+    if (e.sessionId === thread.id) events.push(e);
+  });
+
+  t.after(unsub);
+
+  // Turn 1 finishes normally.
+  s.model.call = undefined;
+  await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 1,
+    'turn 1 finished',
+  );
+
+  await waitFor(() => !s.ctx.threads.running(thread.id), 'turn 1 idle');
+  await s.ctx.threads.flush(thread.id);
+
+  // Hold Turn 2's `end` append so rewind(1) queues behind it while status is already idle,
+  // and before releasing, discarded Turn 2 script S1 emits approval.request + cancellation (queued AFTER rewind).
+  let releaseEnd!: () => void;
+  const endGate = new Promise<void>(resolve => {
+    releaseEnd = resolve;
+  });
+
+  let endHeld = false;
+  t.after(() => releaseEnd());
+
+  const origAppend = s.ctx.store.runs.append.bind(s.ctx.store.runs);
+
+  s.ctx.store.runs.append = async (id, owner, nextSeq, step) => {
+    if (
+      id === thread.id &&
+      !endHeld &&
+      step.entries.some(e => e.kind === 'end')
+    ) {
+      endHeld = true;
+      await endGate;
+    }
+
+    return origAppend(id, owner, nextSeq, step);
+  };
+
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Discarded script with late suffix',
+      background: true,
+      code:
+        'let ready = false;\n' +
+        'for (let i = 0; i < 300; i++) {\n' +
+        '  try { await fs.read(".go-disc"); ready = true; break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        'if (!ready) throw new Error("marker .go-disc never appeared");\n' +
+        'try { await sh("echo disc > disc.txt"); } catch {}\n' +
+        'return "disc-done";',
+    },
+  };
+
+  let rewindPromise: Promise<unknown>;
+
+  try {
+    await s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
+    await waitFor(
+      () => events.filter(e => e.type === 'turn.finished').length === 2,
+      'turn 2 finished',
+    );
+
+    await waitFor(() => !s.ctx.threads.running(thread.id), 'turn 2 idle');
+    await waitFor(() => endHeld, 'turn 2 end append held');
+
+    // Queue rewind(1) behind Turn 2's held end append while status is idle.
+    rewindPromise = s.ctx.threads.rewind(thread.id, 1);
+
+    // Wait a tick so rewind(1) has entered t.writeQueue behind the held end append, then let discarded S1
+    // emit approval.request and immediately cancel it so both events snapshot and queue AFTER rewind(1).
+    await new Promise(r => setTimeout(r, 20));
+    writeFileSync(join(s.folder, '.go-disc'), '1');
+    await waitFor(
+      () => events.some(e => e.type === 'approval.request'),
+      'discarded S1 emitted approval.request while end append held',
+    );
+
+    s.ctx.threads.stopJobs(thread.id);
+    await waitFor(
+      () => s.ctx.threads.status(thread.id) === 'idle',
+      'discarded S1 cancelled while end append held',
+    );
+  } finally {
+    releaseEnd();
+  }
+
+  await rewindPromise;
+  await s.ctx.threads.flush(thread.id);
+
+  const liveAfter = await s.ctx.threads.events(thread.id);
+  assert.equal(
+    liveAfter.some(
+      e => e.type === 'approval.request' || e.type === 'approval.resolved',
+    ),
+    false,
+    'discarded approval events must not remain in live events',
+  );
+
+  const foldedAfter = await s.ctx.store.loadThread(thread.id);
+  assert.equal(
+    foldedAfter.events.some(
+      e => e.type === 'approval.request' || e.type === 'approval.resolved',
+    ),
+    false,
+    'discarded approval events must not reappear in folded storage after reload',
+  );
+});

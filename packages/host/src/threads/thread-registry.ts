@@ -172,6 +172,8 @@ interface LiveThread {
   pendingWrites: number;
   /** Release deferred until the final queued write on `writeQueue` commits. */
   pendingRelease?: 'finish' | 'wait';
+  /** Incremented on every committed rewind cut so pre-rewind event snapshots never append after the cut. */
+  rewindEpoch: number;
   /** Set while a write is in flight so eviction waits for it to land. */
   writing: boolean;
   /** Just created empty on this host; avoids redundant DB reads before its first turn. */
@@ -456,7 +458,7 @@ export class ThreadRegistry {
         if (seq !== null && effectiveRelease)
           await this.released(threadId, t, seq);
       } finally {
-        t.pendingWrites--;
+        this.finishQueueStep(threadId, t);
       }
     });
 
@@ -1130,6 +1132,7 @@ export class ThreadRegistry {
               bytes: tail.size ?? 0,
               writeQueue: Promise.resolve(),
               pendingWrites: 0,
+              rewindEpoch: 0,
               writing: false,
             };
 
@@ -1433,14 +1436,16 @@ export class ThreadRegistry {
     if (t.session?.running || t.status !== 'idle' || t.asking.size > 0)
       throw new Error('Wait for the agent to finish before editing.');
 
-    // Warm cold history before entering the serialized write queue; recheck idle/owner inside the queue so a late
-    // approval published during this read aborts cleanly with no partial cut.
-    if (!t.session) await this.ensureHistory(threadId, t);
+    // Warm cold history before entering the serialized write queue; recheck idle/owner inside the queue with zero
+    // async yields between the final check and the cut so a late approval cannot slip in and be cut.
+    if (!t.session && t.history === null) await this.ensureHistory(threadId, t);
 
     let attachments: Attachment[] = [];
     t.pendingWrites++;
     const write = t.writeQueue.then(async () => {
       try {
+        if (!t.session && t.history === null)
+          await this.ensureHistory(threadId, t);
         if (this.live.get(threadId) !== t) throw new ThreadMovedError(threadId);
         if (t.session?.running || t.status !== 'idle' || t.asking.size > 0)
           throw new Error('Wait for the agent to finish before editing.');
@@ -1455,7 +1460,7 @@ export class ThreadRegistry {
 
         const history = t.session
           ? [...t.session.history]
-          : await this.ensureHistory(threadId, t);
+          : [...(t.history ?? [])];
 
         const wasOpen = openTurn(t) !== undefined;
         const cut = rewindThreadData({events: t.events, history}, turns);
@@ -1502,6 +1507,7 @@ export class ThreadRegistry {
         t.events = cut.events;
         t.history = cut.history;
         t.saved = cut.events.length;
+        t.rewindEpoch++;
         this.lastStatus.delete(threadId);
         this.deps.store.updateThread(threadId, {
           catchUp: {
@@ -1548,7 +1554,7 @@ export class ThreadRegistry {
         if (wasOpen) await this.changeOpen(threadId, t, entry);
         else await this.changeIdle(threadId, t, entry);
       } finally {
-        t.pendingWrites--;
+        this.finishQueueStep(threadId, t);
       }
     });
 
@@ -1699,7 +1705,7 @@ export class ThreadRegistry {
 
         return true;
       } finally {
-        t.pendingWrites--;
+        this.finishQueueStep(threadId, t);
       }
     });
 
@@ -2265,6 +2271,7 @@ export class ThreadRegistry {
       bytes: 0,
       writeQueue: Promise.resolve(),
       pendingWrites: 0,
+      rewindEpoch: 0,
       writing: false,
       fresh: true,
     });
@@ -2297,6 +2304,7 @@ export class ThreadRegistry {
       bytes: 0,
       writeQueue: Promise.resolve(),
       pendingWrites: 0,
+      rewindEpoch: 0,
       writing: true,
     };
 
@@ -2320,7 +2328,7 @@ export class ThreadRegistry {
           t.bytes = await this.deps.store.threadSize(id);
           t.saved = Math.max(t.saved, data.events.length);
         } finally {
-          t.pendingWrites--;
+          this.finishQueueStep(id, t);
         }
       })
       .catch(err => {
@@ -2482,6 +2490,7 @@ export class ThreadRegistry {
         bytes: size,
         writeQueue: Promise.resolve(),
         pendingWrites: 0,
+        rewindEpoch: 0,
         writing: false,
       };
 
@@ -2591,7 +2600,7 @@ export class ThreadRegistry {
     rawEvent: CoreEvent,
     session: Session | null = t.session,
   ): void {
-    if (this.quitting || this.live.get(threadId) !== t) return;
+    if (this.quitting || this.live.get(threadId) !== t || t.rewinding) return;
 
     if (
       rawEvent.type === 'tool.started' &&
@@ -2818,6 +2827,7 @@ export class ThreadRegistry {
         ? [...took.slice(0, -1), {...last, ...entry}]
         : [...took, entry];
 
+    const epoch = t.rewindEpoch;
     const hasPayload =
       events.length > 0 ||
       took.length > 0 ||
@@ -2826,6 +2836,7 @@ export class ThreadRegistry {
 
     this.enqueue(threadId, t, async () => {
       if (t.unsaved !== undefined) return;
+      if (t.rewindEpoch !== epoch) return;
 
       try {
         if (!this.runs.owner(threadId)) {
@@ -3042,6 +3053,31 @@ export class ThreadRegistry {
     return want;
   }
 
+  /** Completes a `writeQueue` step and drains any deferred lease release if no further writes remain queued. */
+  private finishQueueStep(threadId: string, t: LiveThread): void {
+    t.pendingWrites--;
+
+    if (
+      t.pendingWrites === 0 &&
+      t.pendingRelease &&
+      !this.quitting &&
+      this.live.get(threadId) === t &&
+      this.runs.owner(threadId) &&
+      !t.session?.running &&
+      !hasLiveBgWork(t)
+    ) {
+      const release = openTurn(t) ? 'wait' : 'finish';
+      t.pendingRelease = undefined;
+      this.append(
+        threadId,
+        t,
+        release === 'wait' ? 'question' : 'end',
+        {},
+        release,
+      );
+    }
+  }
+
   /** Runs one write after the thread's others. */
   private enqueue(
     threadId: string,
@@ -3055,7 +3091,7 @@ export class ThreadRegistry {
         try {
           if (this.live.get(threadId) === t) await write();
         } finally {
-          t.pendingWrites--;
+          this.finishQueueStep(threadId, t);
         }
       })
       .catch(err => {
