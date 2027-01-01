@@ -37,6 +37,15 @@ test('CI and the local gate include the omitted checks and exercise RLS', () => 
 
   assert.match(storage.env.LOOP_TEST_PG_URL, /^postgres:\/\/werk_app:/);
   assert.match(storage.run, /SharedPgPool multi-tenant RLS isolation/);
+  assert.ok(
+    postgres.indexOf(storage) <
+      postgres.findIndex(
+        step =>
+          step.name ===
+          'Storage contract and multi-host tests against Postgres',
+      ),
+    'RLS migrations must run before the administrative suite creates shared roles',
+  );
 
   for (const workspace of ['cli', 'server']) {
     const scripts = JSON.parse(read(`apps/${workspace}/package.json`)).scripts;
