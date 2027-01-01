@@ -7,6 +7,7 @@ import {existsSync, readdirSync, readFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 
+import ts from 'typescript';
 import YAML from 'yaml';
 
 export const DEFAULT_UPSTREAM_URL = 'https://github.com/n8n-io/werk.git';
@@ -28,6 +29,7 @@ function git(args, {cwd, allowFailure = false} = {}) {
     cwd,
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
+    env: {...process.env, LC_ALL: 'C', LANG: 'C'},
   });
 
   if (result.error) throw result.error;
@@ -71,26 +73,37 @@ function compareTagNames(a, b) {
 }
 
 /**
- * Counts unique conflicted file paths from `git merge-tree --write-tree`
- * machine-readable stage entries (lines before the first blank line).
+ * Counts conflict records from `git merge-tree --write-tree` under `LC_ALL=C`,
+ * handling directory-rename conflicts (no staged entries) and multi-stage renames.
  */
 function countMergeTreeConflicts(stdout) {
   const lines = stdout.split('\n');
-  const paths = new Set();
+  let blankIndex = lines.indexOf('');
 
-  for (let i = 1; i < lines.length; i++) {
-    const line = lines[i];
-    if (line === '') break;
+  if (blankIndex === -1) blankIndex = 0;
 
-    const match = /^\d+\s+[0-9a-f]+\s+[123]\t(.+)$/.exec(line);
-    if (match) paths.add(match[1]);
+  let conflictRecords = 0;
+
+  for (let i = blankIndex + 1; i < lines.length; i++) {
+    if (/^CONFLICT \([^)]+\):/.test(lines[i])) conflictRecords++;
   }
 
-  return paths.size;
+  if (conflictRecords > 0) return conflictRecords;
+
+  const stagedPaths = new Set();
+
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i] === '') break;
+
+    const match = /^\d+\s+[0-9a-f]+\s+[123]\t(.+)$/.exec(lines[i]);
+    if (match) stagedPaths.add(match[1]);
+  }
+
+  return stagedPaths.size;
 }
 
 function measureMergeTarget({cwd, mergeBase, headRef, targetRef, label}) {
-  const sha = git(['rev-parse', '--short', targetRef], {cwd}).stdout.trim();
+  const sha = git(['rev-parse', `${targetRef}^{commit}`], {cwd}).stdout.trim();
   const commits = Number(
     git(['rev-list', '--count', `${mergeBase}..${targetRef}`], {
       cwd,
@@ -114,7 +127,7 @@ function measureMergeTarget({cwd, mergeBase, headRef, targetRef, label}) {
 
   if (tree.status === 1 && conflicts === 0) {
     throw new Error(
-      `git merge-tree --write-tree exited 1 for ${label} without machine-readable conflict entries`,
+      `git merge-tree --write-tree exited 1 for ${label} without conflict records`,
     );
   }
 
@@ -134,10 +147,23 @@ function cleanupTempRefs(cwd, prefix) {
   }
 }
 
+function resolveUpstreamUrl(cwd, upstream) {
+  const remoteUrl = git(['remote', 'get-url', upstream], {
+    cwd,
+    allowFailure: true,
+  });
+
+  if (remoteUrl.status === 0 && remoteUrl.stdout.trim()) {
+    return remoteUrl.stdout.trim();
+  }
+
+  return upstream;
+}
+
 /**
- * Fetches upstream into temporary refs without touching FETCH_HEAD, existing refs/tags,
- * or the working tree, then measures merge-base, pending commits, per-tag merge-tree
- * conflicts, and changes in sensitive fork areas.
+ * Fetches upstream by resolved URL into temporary refs without touching FETCH_HEAD,
+ * remote-tracking refs, existing tags, or the working tree, then measures merge-base,
+ * pending commits, per-tag merge-tree conflicts, and changes in sensitive fork areas.
  */
 export function detectUpstreamSync({
   cwd = process.cwd(),
@@ -149,15 +175,20 @@ export function detectUpstreamSync({
   const tempPrefix = `refs/tmp/upstream-sync/${token}`;
   const mainTempRef = `${tempPrefix}/heads/${branch}`;
   const tagsTempPrefix = `${tempPrefix}/tags`;
+  const fetchSource = resolveUpstreamUrl(cwd, upstream);
 
   try {
     git(
       [
+        '-c',
+        'fetch.prune=false',
+        '-c',
+        'fetch.pruneTags=false',
         'fetch',
         '--no-write-fetch-head',
         '--no-prune',
         '--no-tags',
-        upstream,
+        fetchSource,
         `+refs/heads/${branch}:${mainTempRef}`,
         `+refs/tags/*:${tagsTempPrefix}/*`,
       ],
@@ -259,65 +290,41 @@ export function detectUpstreamSync({
   }
 }
 
-/**
- * Strips JS/TS `//` and block comments while preserving string and template literals.
- */
-function stripJsComments(source) {
-  let out = '';
-  let i = 0;
+function parseTsSource(relPath, content) {
+  return ts.createSourceFile(relPath, content, ts.ScriptTarget.Latest, true);
+}
 
-  while (i < source.length) {
-    const ch = source[i];
-    const next = source[i + 1];
+function visitAst(node, fn) {
+  fn(node);
+  ts.forEachChild(node, child => visitAst(child, fn));
+}
 
-    if (ch === "'" || ch === '"' || ch === '`') {
-      const quote = ch;
-      out += ch;
-      i++;
+function findVariableDeclaration(sourceFile, name, {exported = false} = {}) {
+  let found = null;
 
-      while (i < source.length) {
-        const c = source[i];
-        out += c;
+  visitAst(sourceFile, node => {
+    if (found) return;
 
-        if (c === '\\' && i + 1 < source.length) {
-          out += source[i + 1];
-          i += 2;
-          continue;
+    if (ts.isVariableStatement(node)) {
+      if (exported) {
+        const isExported = node.modifiers?.some(
+          m => m.kind === ts.SyntaxKind.ExportKeyword,
+        );
+
+        if (!isExported) return;
+      }
+
+      for (const decl of node.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name) && decl.name.text === name) {
+          found = decl;
+
+          return;
         }
-
-        i++;
-        if (c === quote) break;
       }
-
-      continue;
     }
+  });
 
-    if (ch === '/' && next === '/') {
-      i += 2;
-      while (i < source.length && source[i] !== '\n') i++;
-      continue;
-    }
-
-    if (ch === '/' && next === '*') {
-      i += 2;
-
-      while (
-        i < source.length &&
-        !(source[i] === '*' && source[i + 1] === '/')
-      ) {
-        if (source[i] === '\n') out += '\n';
-        i++;
-      }
-
-      i += 2;
-      continue;
-    }
-
-    out += ch;
-    i++;
-  }
-
-  return out;
+  return found;
 }
 
 function readRepoFile(rootDir, relPath) {
@@ -367,18 +374,190 @@ function hasObjectKeyDeep(value, targetKey) {
   return false;
 }
 
-function runModuleCheck(modulePath, scriptBody) {
+function runIsolatedProbe(modulePath, scriptBody) {
   const moduleUrl = pathToFileURL(modulePath).href;
+  const prelude = `
+    import http from 'node:http';
+    import https from 'node:https';
+    const blockAmbient = name => () => { throw new Error('ambient ' + name + ' blocked during probe'); };
+    globalThis.fetch = blockAmbient('fetch');
+    http.request = blockAmbient('http.request');
+    http.get = blockAmbient('http.get');
+    https.request = blockAmbient('https.request');
+    https.get = blockAmbient('https.get');
+  `;
 
   execFileSync(
     process.execPath,
     [
       '--input-type=module',
       '-e',
-      scriptBody.replace('__MODULE_URL__', moduleUrl),
+      `${prelude}\n${scriptBody.replace('__MODULE_URL__', moduleUrl)}`,
     ],
-    {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']},
+    {
+      encoding: 'utf8',
+      timeout: 5000,
+      env: {
+        PATH: process.env.PATH ?? '',
+        NODE_ENV: 'production',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
   );
+}
+
+function verifyCliBinEntry(rootDir) {
+  const cliPkg = JSON.parse(readRepoFile(rootDir, 'apps/cli/package.json'));
+
+  if (
+    !cliPkg.bin ||
+    typeof cliPkg.bin.boxy !== 'string' ||
+    cliPkg.bin.boxy.trim().length === 0 ||
+    'werk' in cliPkg.bin
+  ) {
+    throw new Error(
+      `apps/cli/package.json bin must map "boxy" to a non-empty entry (and omit "werk"), got ${JSON.stringify(cliPkg.bin)}`,
+    );
+  }
+
+  const cliBuildPath = join(rootDir, 'apps/cli/scripts/build.mjs');
+
+  if (!existsSync(cliBuildPath)) return;
+
+  const cliBuildAst = parseTsSource(
+    'apps/cli/scripts/build.mjs',
+    readFileSync(cliBuildPath, 'utf8'),
+  );
+
+  const outfileDecl = findVariableDeclaration(cliBuildAst, 'outfile');
+  let expectedEntry = 'dist/werk.mjs';
+
+  if (
+    outfileDecl?.initializer &&
+    ts.isCallExpression(outfileDecl.initializer)
+  ) {
+    const args = outfileDecl.initializer.arguments;
+    const lastArg = args[args.length - 1];
+
+    if (lastArg && ts.isStringLiteral(lastArg)) {
+      expectedEntry = lastArg.text;
+    }
+  }
+
+  const normalizedBin = cliPkg.bin.boxy.replace(/^\.\//, '');
+
+  if (normalizedBin !== expectedEntry) {
+    throw new Error(
+      `apps/cli/package.json bin.boxy (${cliPkg.bin.boxy}) must match built CLI entry (${expectedEntry})`,
+    );
+  }
+}
+
+function verifyReleaseDestinations(rootDir, mainBuilder) {
+  if (!mainBuilder) {
+    throw new Error('apps/desktop/electron-builder.yml could not be parsed');
+  }
+
+  const publish = mainBuilder.publish;
+
+  if (
+    !publish ||
+    publish.provider !== 'github' ||
+    publish.owner !== 'bernajaber' ||
+    publish.repo !== 'boxy'
+  ) {
+    throw new Error(
+      `electron-builder.yml publish must target bernajaber/boxy on GitHub, got ${JSON.stringify(publish)}`,
+    );
+  }
+
+  const updaterAst = parseTsSource(
+    'apps/desktop/src/main/updater.ts',
+    readRepoFile(rootDir, 'apps/desktop/src/main/updater.ts'),
+  );
+
+  const releasesUrlDecl = findVariableDeclaration(updaterAst, 'RELEASES_URL');
+
+  if (
+    !releasesUrlDecl?.initializer ||
+    !ts.isStringLiteral(releasesUrlDecl.initializer) ||
+    !releasesUrlDecl.initializer.text.startsWith(
+      'https://api.github.com/repos/bernajaber/boxy/releases',
+    )
+  ) {
+    throw new Error(
+      'apps/desktop/src/main/updater.ts RELEASES_URL must point to bernajaber/boxy',
+    );
+  }
+
+  const releasesPageUrlDecl = findVariableDeclaration(
+    updaterAst,
+    'RELEASES_PAGE_URL',
+  );
+
+  if (
+    releasesPageUrlDecl &&
+    (!releasesPageUrlDecl.initializer ||
+      !ts.isStringLiteral(releasesPageUrlDecl.initializer) ||
+      releasesPageUrlDecl.initializer.text !==
+        'https://github.com/bernajaber/boxy/releases')
+  ) {
+    throw new Error(
+      'apps/desktop/src/main/updater.ts RELEASES_PAGE_URL must point to https://github.com/bernajaber/boxy/releases',
+    );
+  }
+
+  const releaseGithubAst = parseTsSource(
+    'scripts/release-github.mjs',
+    readRepoFile(rootDir, 'scripts/release-github.mjs'),
+  );
+
+  const repoDecl = findVariableDeclaration(releaseGithubAst, 'repository', {
+    exported: true,
+  });
+
+  if (
+    !repoDecl?.initializer ||
+    !ts.isStringLiteral(repoDecl.initializer) ||
+    repoDecl.initializer.text !== 'bernajaber/boxy'
+  ) {
+    throw new Error(
+      'scripts/release-github.mjs repository must be bernajaber/boxy',
+    );
+  }
+
+  const releaseCandidateAst = parseTsSource(
+    'scripts/release-candidate.mjs',
+    readRepoFile(rootDir, 'scripts/release-candidate.mjs'),
+  );
+
+  let hasCandidateReleaseLink = false;
+
+  visitAst(releaseCandidateAst, node => {
+    if (
+      ts.isStringLiteral(node) &&
+      node.text.includes('https://github.com/bernajaber/boxy/releases')
+    ) {
+      hasCandidateReleaseLink = true;
+    }
+  });
+
+  if (!hasCandidateReleaseLink) {
+    throw new Error(
+      'scripts/release-candidate.mjs must emit https://github.com/bernajaber/boxy/releases',
+    );
+  }
+
+  const installLinux = readRepoFile(rootDir, 'scripts/install-linux.sh')
+    .split('\n')
+    .filter(line => !/^\s*#/.test(line))
+    .join('\n');
+
+  if (!/^\s*REPO=(['"])bernajaber\/boxy\1/m.test(installLinux)) {
+    throw new Error('scripts/install-linux.sh REPO must be bernajaber/boxy');
+  }
+
+  verifyCliBinEntry(rootDir);
 }
 
 /**
@@ -437,52 +616,63 @@ export function verifyForkInvariants({
   });
 
   check('2-app-data-dir-isolated', () => {
-    const pathsTs = stripJsComments(
+    const pathsAst = parseTsSource(
+      'packages/protocol/src/constants/paths.ts',
       readRepoFile(rootDir, 'packages/protocol/src/constants/paths.ts'),
     );
 
+    const appDataDecl = findVariableDeclaration(pathsAst, 'APP_DATA_DIR', {
+      exported: true,
+    });
+
     if (
-      !/export\s+const\s+APP_DATA_DIR(?:\s*:\s*string)?\s*=\s*(['"])\.boxy\1\s*;/.test(
-        pathsTs,
-      )
+      !appDataDecl?.initializer ||
+      !ts.isStringLiteral(appDataDecl.initializer) ||
+      appDataDecl.initializer.text !== '.boxy'
     ) {
       throw new Error(
         'packages/protocol/src/constants/paths.ts must export APP_DATA_DIR = ".boxy"',
       );
     }
 
-    const mainIndex = stripJsComments(
+    const mainAst = parseTsSource(
+      'apps/desktop/src/main/index.ts',
       readRepoFile(rootDir, 'apps/desktop/src/main/index.ts'),
     );
 
-    if (/user-data-migration/.test(mainIndex)) {
+    let hasMigrationRef = false;
+    let usesAppDataDir = false;
+
+    visitAst(mainAst, node => {
+      if (
+        (ts.isStringLiteral(node) ||
+          ts.isNoSubstitutionTemplateLiteral(node)) &&
+        node.text.includes('user-data-migration')
+      ) {
+        hasMigrationRef = true;
+      }
+
+      if (ts.isIdentifier(node) && node.text === 'APP_DATA_DIR') {
+        usesAppDataDir = true;
+      }
+    });
+
+    if (hasMigrationRef) {
       throw new Error(
         'apps/desktop/src/main/index.ts must not reference user-data-migration',
       );
     }
 
-    if (!/\bAPP_DATA_DIR\b/.test(mainIndex)) {
+    if (!usesAppDataDir) {
       throw new Error('apps/desktop/src/main/index.ts must use APP_DATA_DIR');
     }
   });
 
   check('3-telemetry-disabled-by-default', () => {
     const telemetryPath = join(rootDir, 'packages/telemetry/src/config.ts');
-    const telemetryConfig = stripJsComments(
-      readRepoFile(rootDir, 'packages/telemetry/src/config.ts'),
-    );
+    readRepoFile(rootDir, 'packages/telemetry/src/config.ts');
 
-    if (
-      !/export\s+const\s+DEFAULT_POSTHOG_KEY(?:\s*:\s*string)?\s*=\s*(['"])\1\s*;/.test(
-        telemetryConfig,
-      )
-    ) {
-      throw new Error(
-        'packages/telemetry/src/config.ts must define DEFAULT_POSTHOG_KEY as empty string',
-      );
-    }
-
-    runModuleCheck(
+    runIsolatedProbe(
       telemetryPath,
       `
       import assert from 'node:assert/strict';
@@ -502,101 +692,81 @@ export function verifyForkInvariants({
 
     readRepoFile(rootDir, 'packages/host/src/feedback/feedback-delivery.ts');
 
-    runModuleCheck(
+    runIsolatedProbe(
       feedbackPath,
       `
       import assert from 'node:assert/strict';
       import {createFeedbackDelivery, createInterviewDelivery} from '__MODULE_URL__';
-      const noNetwork = async () => { throw new Error('unexpected network call'); };
-      assert.equal(createFeedbackDelivery({}, noNetwork).configured, false);
-      assert.equal(createFeedbackDelivery({WERK_FEEDBACK_URL: 'https://example.com/feedback'}, noNetwork).configured, true);
-      assert.equal(createFeedbackDelivery({WERK_FEEDBACK_URL: 'https://example.com/feedback', WERK_FEEDBACK_ENABLED: 'false'}, noNetwork).configured, false);
-      assert.equal(createInterviewDelivery({}, noNetwork).configured, false);
-      assert.equal(createInterviewDelivery({WERK_INTERVIEW_URL: 'https://example.com/interview'}, noNetwork).configured, true);
-      assert.equal(createInterviewDelivery({WERK_INTERVIEW_URL: 'https://example.com/interview', WERK_FEEDBACK_ENABLED: 'false'}, noNetwork).configured, false);
+
+      const calls = [];
+      const request = async url => {
+        calls.push(String(url));
+        return new Response(JSON.stringify({status: 'submitted'}), {
+          status: 200,
+          headers: {'content-type': 'application/json'},
+        });
+      };
+
+      const sampleFeedback = {
+        schemaVersion: 1,
+        submissionId: 'sub-1',
+        category: 'bug',
+        feedback: 'test',
+        computerName: null,
+        appVersion: null,
+        appRelease: null,
+        platform: null,
+        development: true,
+        source: 'desktop',
+        appModified: null,
+        report: null,
+        attachments: [],
+        payloadHash: '0'.repeat(64),
+      };
+
+      const sampleInterview = {
+        schemaVersion: 1,
+        submissionId: 'sub-2',
+        email: 'a@example.com',
+      };
+
+      const fbUnset = createFeedbackDelivery({}, request);
+      assert.equal(fbUnset.configured, false);
+      await fbUnset.submit(sampleFeedback);
+      assert.equal(calls.length, 0);
+
+      const fbDisabled = createFeedbackDelivery({WERK_FEEDBACK_URL: 'https://example.com/feedback', WERK_FEEDBACK_ENABLED: 'false'}, request);
+      assert.equal(fbDisabled.configured, false);
+      await fbDisabled.submit(sampleFeedback);
+      assert.equal(calls.length, 0);
+
+      const fbEnabled = createFeedbackDelivery({WERK_FEEDBACK_URL: 'https://example.com/feedback'}, request);
+      assert.equal(fbEnabled.configured, true);
+      await fbEnabled.submit(sampleFeedback);
+      assert.deepEqual(calls, ['https://example.com/feedback']);
+
+      calls.length = 0;
+
+      const ivUnset = createInterviewDelivery({}, request);
+      assert.equal(ivUnset.configured, false);
+      await ivUnset.submit(sampleInterview);
+      assert.equal(calls.length, 0);
+
+      const ivDisabled = createInterviewDelivery({WERK_INTERVIEW_URL: 'https://example.com/interview', WERK_FEEDBACK_ENABLED: 'false'}, request);
+      assert.equal(ivDisabled.configured, false);
+      await ivDisabled.submit(sampleInterview);
+      assert.equal(calls.length, 0);
+
+      const ivEnabled = createInterviewDelivery({WERK_INTERVIEW_URL: 'https://example.com/interview'}, request);
+      assert.equal(ivEnabled.configured, true);
+      await ivEnabled.submit(sampleInterview);
+      assert.deepEqual(calls, ['https://example.com/interview']);
       `,
     );
   });
 
   check('5-release-feed-and-cli-bin', () => {
-    if (!mainBuilder) {
-      throw new Error('apps/desktop/electron-builder.yml could not be parsed');
-    }
-
-    const publish = mainBuilder.publish;
-
-    if (
-      !publish ||
-      publish.provider !== 'github' ||
-      publish.owner !== 'bernajaber' ||
-      publish.repo !== 'boxy'
-    ) {
-      throw new Error(
-        `electron-builder.yml publish must target bernajaber/boxy on GitHub, got ${JSON.stringify(publish)}`,
-      );
-    }
-
-    const updater = stripJsComments(
-      readRepoFile(rootDir, 'apps/desktop/src/main/updater.ts'),
-    );
-
-    if (
-      !/const\s+RELEASES_URL\s*=\s*(['"])https:\/\/api\.github\.com\/repos\/bernajaber\/boxy\/releases(?:\?[^'"]*)?\1\s*;/.test(
-        updater,
-      )
-    ) {
-      throw new Error(
-        'apps/desktop/src/main/updater.ts RELEASES_URL must point to bernajaber/boxy',
-      );
-    }
-
-    const releaseGithub = stripJsComments(
-      readRepoFile(rootDir, 'scripts/release-github.mjs'),
-    );
-
-    if (
-      !/export\s+const\s+repository\s*=\s*(['"])bernajaber\/boxy\1\s*;/.test(
-        releaseGithub,
-      )
-    ) {
-      throw new Error(
-        'scripts/release-github.mjs repository must be bernajaber/boxy',
-      );
-    }
-
-    const releaseCandidate = stripJsComments(
-      readRepoFile(rootDir, 'scripts/release-candidate.mjs'),
-    );
-
-    if (
-      !releaseCandidate.includes('https://github.com/bernajaber/boxy/releases')
-    ) {
-      throw new Error(
-        'scripts/release-candidate.mjs must link to https://github.com/bernajaber/boxy/releases',
-      );
-    }
-
-    const installLinux = readRepoFile(rootDir, 'scripts/install-linux.sh')
-      .split('\n')
-      .filter(line => !/^\s*#/.test(line))
-      .join('\n');
-
-    if (!/REPO=(['"])bernajaber\/boxy\1/.test(installLinux)) {
-      throw new Error('scripts/install-linux.sh REPO must be bernajaber/boxy');
-    }
-
-    const cliPkg = JSON.parse(readRepoFile(rootDir, 'apps/cli/package.json'));
-
-    if (
-      !cliPkg.bin ||
-      typeof cliPkg.bin.boxy !== 'string' ||
-      cliPkg.bin.boxy.trim().length === 0 ||
-      'werk' in cliPkg.bin
-    ) {
-      throw new Error(
-        `apps/cli/package.json bin must map "boxy" to a non-empty entry (and omit "werk"), got ${JSON.stringify(cliPkg.bin)}`,
-      );
-    }
+    verifyReleaseDestinations(rootDir, mainBuilder);
   });
 
   check('6-protocols-boxy-werk', () => {
@@ -608,69 +778,128 @@ export function verifyForkInvariants({
       ? mainBuilder.protocols
       : [];
 
-    const hasBoth = protocols.some(
-      p =>
-        Array.isArray(p?.schemes) &&
-        p.schemes.includes('boxy') &&
-        p.schemes.includes('werk'),
+    const schemes = protocols.flatMap(p =>
+      Array.isArray(p?.schemes) ? p.schemes : [],
     );
 
-    if (!hasBoth) {
+    const uniqueSchemes = new Set(schemes);
+
+    if (
+      schemes.length !== 2 ||
+      uniqueSchemes.size !== 2 ||
+      !uniqueSchemes.has('boxy') ||
+      !uniqueSchemes.has('werk')
+    ) {
       throw new Error(
-        `electron-builder.yml protocols must include schemes [boxy, werk], got ${JSON.stringify(protocols)}`,
+        `electron-builder.yml protocols must register exactly [boxy, werk], got ${JSON.stringify(schemes)}`,
       );
     }
   });
 
   check('7-windows-lock-smoke-and-no-signtool', () => {
-    const dataLock = stripJsComments(
+    const dataLockAst = parseTsSource(
+      'packages/host/src/data-lock.ts',
       readRepoFile(rootDir, 'packages/host/src/data-lock.ts'),
     );
 
-    const holderMatch =
-      /const\s+WINDOWS_HOLDER_IMAGE\s*=\s*\/([^/\n]+)\/([gimsuy]*)\s*;/.exec(
-        dataLock,
-      );
+    const holderDecl = findVariableDeclaration(
+      dataLockAst,
+      'WINDOWS_HOLDER_IMAGE',
+    );
 
-    if (!holderMatch) {
+    if (
+      !holderDecl?.initializer ||
+      !ts.isRegularExpressionLiteral(holderDecl.initializer)
+    ) {
       throw new Error(
-        'packages/host/src/data-lock.ts must define WINDOWS_HOLDER_IMAGE regex',
+        'packages/host/src/data-lock.ts must define WINDOWS_HOLDER_IMAGE regex literal',
       );
     }
 
-    const holderRegex = new RegExp(holderMatch[1], holderMatch[2]);
+    const literal = holderDecl.initializer.text;
+    const lastSlash = literal.lastIndexOf('/');
+    const holderRegex = new RegExp(
+      literal.slice(1, lastSlash),
+      literal.slice(lastSlash + 1),
+    );
 
     if (
+      !holderRegex.test('"Boxy.exe","123"') ||
       !holderRegex.test('"boxy.exe","123"') ||
+      holderRegex.test('"n8n Werk.exe","123"') ||
       holderRegex.test('"n8n werk.exe","123"')
     ) {
       throw new Error(
-        'packages/host/src/data-lock.ts WINDOWS_HOLDER_IMAGE must match boxy.exe and reject n8n werk.exe',
+        'packages/host/src/data-lock.ts WINDOWS_HOLDER_IMAGE must match Boxy.exe/boxy.exe and reject n8n Werk.exe',
       );
     }
 
-    const smokeWin = stripJsComments(
+    const smokeAst = parseTsSource(
+      'scripts/smoke-win.mjs',
       readRepoFile(rootDir, 'scripts/smoke-win.mjs'),
     );
 
-    if (!smokeWin.includes("join(installDir, 'Boxy.exe')")) {
+    const exeDecl = findVariableDeclaration(smokeAst, 'exe');
+    const uninstallerDecl = findVariableDeclaration(smokeAst, 'uninstaller');
+
+    const isJoinInstallDir = (decl, targetExe) => {
+      if (!decl?.initializer || !ts.isCallExpression(decl.initializer)) {
+        return false;
+      }
+
+      const call = decl.initializer;
+
+      return (
+        ts.isIdentifier(call.expression) &&
+        call.expression.text === 'join' &&
+        call.arguments.length === 2 &&
+        ts.isIdentifier(call.arguments[0]) &&
+        call.arguments[0].text === 'installDir' &&
+        ts.isStringLiteral(call.arguments[1]) &&
+        call.arguments[1].text === targetExe
+      );
+    };
+
+    if (!isJoinInstallDir(exeDecl, 'Boxy.exe')) {
       throw new Error(
-        "scripts/smoke-win.mjs must check join(installDir, 'Boxy.exe')",
+        "scripts/smoke-win.mjs must set exe = join(installDir, 'Boxy.exe')",
       );
     }
 
-    if (!smokeWin.includes("join(installDir, 'Uninstall Boxy.exe')")) {
+    if (!isJoinInstallDir(uninstallerDecl, 'Uninstall Boxy.exe')) {
       throw new Error(
-        "scripts/smoke-win.mjs must check join(installDir, 'Uninstall Boxy.exe')",
+        "scripts/smoke-win.mjs must set uninstaller = join(installDir, 'Uninstall Boxy.exe')",
       );
     }
 
-    if (
-      smokeWin.includes('n8n Werk.exe') ||
-      smokeWin.includes('Uninstall n8n Werk.exe')
-    ) {
+    let spawnsExe = false;
+    let runsUninstaller = false;
+
+    visitAst(smokeAst, node => {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+        if (
+          node.expression.text === 'spawn' &&
+          node.arguments[0] &&
+          ts.isIdentifier(node.arguments[0]) &&
+          node.arguments[0].text === 'exe'
+        ) {
+          spawnsExe = true;
+        }
+
+        if (
+          node.expression.text === 'execFileSync' &&
+          node.arguments[0] &&
+          ts.isIdentifier(node.arguments[0]) &&
+          node.arguments[0].text === 'uninstaller'
+        ) {
+          runsUninstaller = true;
+        }
+      }
+    });
+
+    if (!spawnsExe || !runsUninstaller) {
       throw new Error(
-        'scripts/smoke-win.mjs must not reference n8n Werk.exe or Uninstall n8n Werk.exe',
+        'scripts/smoke-win.mjs must launch exe and clean up via uninstaller',
       );
     }
 

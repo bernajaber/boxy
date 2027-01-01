@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import {execFileSync, spawnSync} from 'node:child_process';
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -28,6 +30,7 @@ const VERIFY_FILES = [
   'apps/desktop/src/main/index.ts',
   'apps/desktop/src/main/updater.ts',
   'apps/cli/package.json',
+  'apps/cli/scripts/build.mjs',
   'packages/protocol/src/constants/paths.ts',
   'packages/telemetry/src/config.ts',
   'packages/host/src/feedback/feedback-delivery.ts',
@@ -51,6 +54,22 @@ function createVerifyFixture() {
     const dest = join(dir, rel);
     mkdirSync(dirname(dest), {recursive: true});
     cpSync(join(repoRoot, rel), dest);
+  }
+
+  // Link workspace dependencies so probes in disposable fixtures resolve @n8n-werk/* imports.
+  const rootNodeModules = join(repoRoot, 'node_modules');
+  const hostNodeModules = join(repoRoot, 'packages/host/node_modules');
+
+  if (existsSync(rootNodeModules)) {
+    symlinkSync(rootNodeModules, join(dir, 'node_modules'), 'dir');
+  }
+
+  if (existsSync(hostNodeModules)) {
+    symlinkSync(
+      hostNodeModules,
+      join(dir, 'packages/host/node_modules'),
+      'dir',
+    );
   }
 
   // Stub brand.mjs so fixture tests can exercise --verify end-to-end.
@@ -229,7 +248,18 @@ test('rejects each of the 7 broken fork invariants, inactive comment decoys, and
         ),
     },
     {
-      name: '5c: release-candidate.mjs points to n8n-io/werk',
+      name: '5c: updater.ts RELEASES_PAGE_URL points to n8n-io/werk',
+      expectedId: '5-release-feed-and-cli-bin',
+      mutate: dir =>
+        mutateFile(
+          dir,
+          'apps/desktop/src/main/updater.ts',
+          s =>
+            `${s}\nconst RELEASES_PAGE_URL = 'https://github.com/n8n-io/werk/releases';\n`,
+        ),
+    },
+    {
+      name: '5d: release-candidate.mjs points to n8n-io/werk',
       expectedId: '5-release-feed-and-cli-bin',
       mutate: dir =>
         mutateFile(dir, 'scripts/release-candidate.mjs', s =>
@@ -240,19 +270,27 @@ test('rejects each of the 7 broken fork invariants, inactive comment decoys, and
         ),
     },
     {
-      name: '5d: apps/cli/package.json bin.boxy is empty',
+      name: '5e: apps/cli/package.json bin.boxy does not match built entry',
       expectedId: '5-release-feed-and-cli-bin',
       mutate: dir =>
         mutateFile(dir, 'apps/cli/package.json', s =>
-          s.replace('"boxy": "./dist/werk.mjs"', '"boxy": ""'),
+          s.replace('"boxy": "./dist/werk.mjs"', '"boxy": "./dist/other.mjs"'),
         ),
     },
     {
-      name: '6: protocols missing boxy scheme',
+      name: '6a: protocols missing boxy scheme',
       expectedId: '6-protocols-boxy-werk',
       mutate: dir =>
         mutateFile(dir, 'apps/desktop/electron-builder.yml', s =>
           s.replace('schemes: [boxy, werk]', 'schemes: [werk]'),
+        ),
+    },
+    {
+      name: '6b: protocols include extra n8n-loop scheme',
+      expectedId: '6-protocols-boxy-werk',
+      mutate: dir =>
+        mutateFile(dir, 'apps/desktop/electron-builder.yml', s =>
+          s.replace('schemes: [boxy, werk]', 'schemes: [boxy, werk, n8n-loop]'),
         ),
     },
     {
@@ -264,7 +302,18 @@ test('rejects each of the 7 broken fork invariants, inactive comment decoys, and
         ),
     },
     {
-      name: '7b: smoke-win.mjs has Uninstall Boxy.exe only in a comment',
+      name: '7b: WINDOWS_HOLDER_IMAGE is case-sensitive and rejects Boxy.exe',
+      expectedId: '7-windows-lock-smoke-and-no-signtool',
+      mutate: dir =>
+        mutateFile(dir, 'packages/host/src/data-lock.ts', s =>
+          s.replace(
+            '(?:boxy|electron|node)\\.exe",/i;',
+            '(?:boxy|electron|node)\\.exe",/;',
+          ),
+        ),
+    },
+    {
+      name: '7c: smoke-win.mjs has Uninstall Boxy.exe only in a comment',
       expectedId: '7-windows-lock-smoke-and-no-signtool',
       mutate: dir =>
         mutateFile(dir, 'scripts/smoke-win.mjs', s =>
@@ -275,7 +324,7 @@ test('rejects each of the 7 broken fork invariants, inactive comment decoys, and
         ),
     },
     {
-      name: '7c: signtoolOptions present in electron-builder.signed.yml',
+      name: '7d: signtoolOptions present in electron-builder.signed.yml',
       expectedId: '7-windows-lock-smoke-and-no-signtool',
       mutate: dir =>
         writeFileSync(
@@ -315,7 +364,7 @@ test('rejects each of the 7 broken fork invariants, inactive comment decoys, and
   }
 });
 
-test('detectUpstreamSync isolates FETCH_HEAD/local tags, detects renamed sensitive files, measures conflicts, and cleans up', () => {
+test('detectUpstreamSync isolates FETCH_HEAD/remote-tracking refs/local tags, detects renames, measures conflicts, and cleans up', () => {
   const root = mkdtempSync(join(tmpdir(), 'boxy-sync-detect-'));
   const upstreamBare = join(root, 'upstream.git');
   const upstreamWork = join(root, 'upstream-work');
@@ -338,9 +387,16 @@ test('detectUpstreamSync isolates FETCH_HEAD/local tags, detects renamed sensiti
     git(upstreamWork, ['push', 'origin', 'main', '--tags']);
     const baseSha = git(upstreamWork, ['rev-parse', 'HEAD']);
 
-    // Clone fork at base, add a local tag, FETCH_HEAD sentinel, and prune config.
+    // Clone fork at base, add a named remote with fetch refmap, local tag, FETCH_HEAD sentinel, and prune config.
     git(root, ['clone', upstreamBare, forkWork]);
     configureIsolatedRepo(forkWork);
+    git(forkWork, ['remote', 'add', 'named-upstream', upstreamBare]);
+    git(forkWork, ['fetch', 'named-upstream']);
+    const namedRemoteMainBefore = git(forkWork, [
+      'rev-parse',
+      'refs/remotes/named-upstream/main',
+    ]);
+
     git(forkWork, ['config', 'fetch.prune', 'true']);
     git(forkWork, ['config', 'fetch.pruneTags', 'true']);
     git(forkWork, ['tag', 'local-keep']);
@@ -392,13 +448,14 @@ test('detectUpstreamSync isolates FETCH_HEAD/local tags, detects renamed sensiti
       'updater',
     );
 
-    git(upstreamWork, ['tag', 'v0.1.2']);
+    git(upstreamWork, ['tag', '-a', 'v0.1.2', '-m', 'annotated v0.1.2']);
     git(upstreamWork, ['push', 'origin', 'main', '--tags']);
 
+    const v2CommitSha = git(upstreamWork, ['rev-parse', 'v0.1.2^{commit}']);
     const forkHeadBefore = git(forkWork, ['rev-parse', 'HEAD']);
     const report = detectUpstreamSync({
       cwd: forkWork,
-      upstream: upstreamBare,
+      upstream: 'named-upstream',
       branch: 'main',
     });
 
@@ -411,10 +468,10 @@ test('detectUpstreamSync isolates FETCH_HEAD/local tags, detects renamed sensiti
 
     assert.equal(t1?.commits, 1);
     assert.equal(t1?.conflicts, 0);
-    assert.ok(t1?.sha);
+    assert.match(t1?.sha ?? '', /^[0-9a-f]{40}$/);
     assert.equal(t2?.commits, 6);
     assert.equal(t2?.conflicts, 1);
-    assert.ok(t2?.sha);
+    assert.equal(t2?.sha, v2CommitSha);
 
     assert.deepEqual(report.alerts['ci.yml'], ['.github/workflows/ci.yml']);
     assert.deepEqual(report.alerts['electron-builder*.yml'], [
@@ -433,8 +490,13 @@ test('detectUpstreamSync isolates FETCH_HEAD/local tags, detects renamed sensiti
       'apps/desktop/src/main/updater.ts',
     ]);
 
-    // FETCH_HEAD, preexisting tags, checkout, and temp refs remain completely clean.
+    // FETCH_HEAD, named-remote tracking ref, preexisting tags, checkout, and temp refs remain completely clean.
     assert.equal(readFileSync(fetchHeadPath, 'utf8'), 'keep-me\n');
+    assert.equal(
+      git(forkWork, ['rev-parse', 'refs/remotes/named-upstream/main']),
+      namedRemoteMainBefore,
+    );
+
     assert.equal(git(forkWork, ['tag', '-l', 'local-keep']), 'local-keep');
     assert.equal(git(forkWork, ['rev-parse', 'HEAD']), forkHeadBefore);
     assert.equal(git(forkWork, ['status', '--porcelain']), '');

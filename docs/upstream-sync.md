@@ -15,7 +15,7 @@ Boxy is a personal fork of [`n8n-io/werk`](https://github.com/n8n-io/werk). To k
 
 ### 1. Start from clean `main` and detect drift (read-only)
 
-Ensure you are on clean, up-to-date Boxy `main`, then run the detector. It fetches `n8n-io/werk` into temporary refs (`refs/tmp/upstream-sync/*`), measures `merge-base`, pending commits, and per-tag conflict counts via `git merge-tree --write-tree`, prints each target's short SHA, alerts on sensitive areas (`ci.yml`, `electron-builder*.yml`, `telemetry`, `feedback`, `updater`), and cleans up without touching `FETCH_HEAD`, local tags, or your checkout:
+Ensure you are on clean, up-to-date Boxy `main`, then run the detector. It fetches `n8n-io/werk` into temporary refs (`refs/tmp/upstream-sync/*`), measures `merge-base`, pending commits, and per-tag conflict counts via `git merge-tree --write-tree`, prints each target's full peeled 40-character commit SHA, alerts on sensitive areas (`ci.yml`, `electron-builder*.yml`, `telemetry`, `feedback`, `updater`), and cleans up without touching `FETCH_HEAD`, remote-tracking refs, local tags, or your checkout:
 
 ```sh
 git checkout main
@@ -23,13 +23,14 @@ git pull --ff-only origin main
 node scripts/check-upstream-sync.mjs --detect
 ```
 
-### 2. Fetch the exact target tag and merge with `--no-ff`
+### 2. Fetch the exact target commit and merge with `--no-ff`
 
-Create a branch from clean `main`, fetch the exact measured tag from `n8n-io/werk` (without relying on preexisting local tags), and merge `FETCH_HEAD` with `--no-ff`:
+Create a branch from clean `main`, fetch the exact tag from `n8n-io/werk` (without relying on preexisting local tags), verify that the peeled commit matches the `<expected-commit-sha>` printed by `--detect`, and only then merge `FETCH_HEAD` with `--no-ff`:
 
 ```sh
-git checkout -b sync/werk-v0.1.113
-git fetch --no-tags https://github.com/n8n-io/werk.git refs/tags/<tag>
+git checkout -b sync/werk-v0.1.113 &&
+git fetch --no-tags https://github.com/n8n-io/werk.git refs/tags/<tag> &&
+test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "<expected-commit-sha>" &&
 git merge --no-ff FETCH_HEAD
 ```
 
@@ -49,7 +50,7 @@ pnpm exec oxfmt
 node scripts/check-upstream-sync.mjs --verify
 ```
 
-Then run the root regression suites (which `pnpm test` and `Boxy CI` do not run) and the workspace checks:
+Then run the root sync suite (which `Boxy CI` does not run yet) alongside the release suite and workspace checks:
 
 ```sh
 node --test scripts/check-upstream-sync.test.mjs scripts/release*.test.mjs
@@ -70,7 +71,7 @@ Push the branch, open a pull request, wait for `Boxy CI` and human review, and m
 1. **App identity**: `appId` is `com.bernajaber.boxy` and `productName` is `Boxy` in `apps/desktop/electron-builder.yml`.
 2. **Isolated data directory**: `APP_DATA_DIR` is `'.boxy'` in `packages/protocol/src/constants/paths.ts` and `apps/desktop/src/main/index.ts` does not reference `user-data-migration`.
 3. **Telemetry off by default**: `DEFAULT_POSTHOG_KEY` is `''` and `resolveNodeTelemetryConfig` / `resolveBrowserTelemetryConfig` return `enabled: false` in `packages/telemetry/src/config.ts`.
-4. **Opt-in feedback only**: `createFeedbackDelivery` and `createInterviewDelivery` in `packages/host/src/feedback/feedback-delivery.ts` return `configured: false` without explicit env URLs (and when `WERK_FEEDBACK_ENABLED='false'`).
-5. **Release feed, links, and CLI binary**: `apps/desktop/electron-builder.yml`, `apps/desktop/src/main/updater.ts`, `scripts/release-github.mjs`, `scripts/release-candidate.mjs`, and `scripts/install-linux.sh` point to `bernajaber/boxy`, and `apps/cli/package.json` maps `bin.boxy` to a non-empty entry.
-6. **Deep-link protocols**: `apps/desktop/electron-builder.yml` registers `[boxy, werk]` schemes.
-7. **Windows lock, smoke installer, and signing**: `WINDOWS_HOLDER_IMAGE` in `packages/host/src/data-lock.ts` matches `boxy.exe` and rejects `n8n werk.exe`, `scripts/smoke-win.mjs` checks `Boxy.exe` and `Uninstall Boxy.exe`, and `apps/desktop/electron-builder*.yml` contains no `signtoolOptions`.
+4. **Opt-in feedback only**: `createFeedbackDelivery` and `createInterviewDelivery` in `packages/host/src/feedback/feedback-delivery.ts` send zero requests when unset or when `WERK_FEEDBACK_ENABLED='false'`, and send only to the opted-in URL when configured.
+5. **Release feed, links, and CLI binary**: `apps/desktop/electron-builder.yml`, `apps/desktop/src/main/updater.ts` (`RELEASES_URL` and `RELEASES_PAGE_URL` if present), `scripts/release-github.mjs`, `scripts/release-candidate.mjs`, and `scripts/install-linux.sh` point to `bernajaber/boxy`, and `apps/cli/package.json` maps `bin.boxy` to the built CLI entry.
+6. **Deep-link protocols**: `apps/desktop/electron-builder.yml` registers exactly `[boxy, werk]` schemes.
+7. **Windows lock, smoke installer, and signing**: `WINDOWS_HOLDER_IMAGE` in `packages/host/src/data-lock.ts` matches `Boxy.exe`/`boxy.exe` and rejects `n8n Werk.exe`, `scripts/smoke-win.mjs` launches `Boxy.exe` and cleans up with `Uninstall Boxy.exe`, and `apps/desktop/electron-builder*.yml` contains no `signtoolOptions`.

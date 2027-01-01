@@ -64,10 +64,11 @@ pnpm test
 To bring in new work from n8n Werk, follow the canonical recipe in [docs/upstream-sync.md](docs/upstream-sync.md) starting from clean `main` (requires `node scripts/brand.mjs --check` passing on `main` first):
 
 ```sh
-git checkout main && git pull --ff-only origin main
-node scripts/check-upstream-sync.mjs --detect
-git checkout -b sync/werk-<tag>
-git fetch --no-tags https://github.com/n8n-io/werk.git refs/tags/<tag>
+git checkout main && git pull --ff-only origin main &&
+node scripts/check-upstream-sync.mjs --detect &&
+git checkout -b sync/werk-<tag> &&
+git fetch --no-tags https://github.com/n8n-io/werk.git refs/tags/<tag> &&
+test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "<expected-commit-sha>" &&
 git merge --no-ff FETCH_HEAD
 # Resolve any merge conflicts, then:
 node scripts/brand.mjs
