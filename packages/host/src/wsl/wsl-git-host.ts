@@ -4,7 +4,7 @@ import {posix} from 'node:path';
 import {promisify} from 'node:util';
 
 import {type GitHost, gitTimeoutMs, withGitSlot} from '../git/git-host';
-import {parseWslUncPath, toWslUncPath} from './wsl';
+import {parseWslUncPath, toWslUncPath, wslLocaleGitArgs} from './wsl';
 
 const execFileAsync = promisify(execFile);
 
@@ -176,7 +176,7 @@ export function wslGitHost(
       return withGitSlot(async () => {
         const {stdout} = await run(
           distro,
-          ['git', '-C', toLinux(cwd), ...mapArgs(args)],
+          wslLocaleGitArgs(['-C', toLinux(cwd), ...mapArgs(args)]),
           {
             env: gitEnv(args, env),
             timeout: gitTimeoutMs(args),
@@ -201,7 +201,7 @@ export function wslGitHost(
         try {
           const {stdout} = await run(
             distro,
-            ['git', '-C', toLinux(cwd), ...mapArgs(args)],
+            wslLocaleGitArgs(['-C', toLinux(cwd), ...mapArgs(args)]),
             {
               env: gitEnv(args, env),
               timeout: gitTimeoutMs(args),

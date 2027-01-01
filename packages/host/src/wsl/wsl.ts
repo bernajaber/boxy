@@ -119,6 +119,17 @@ export function toWslUncPath(distro: string, linuxPath: string): string {
     : `\\\\wsl.localhost\\${distro}`;
 }
 
+const WSL_GIT_LOCALE_SCRIPT =
+  'if [ -n "${LC_ALL:-}" ]; then export LC_CTYPE="$LC_ALL"; fi; unset LC_ALL; export LC_MESSAGES=C LANGUAGE=C; exec "$@"';
+
+/**
+ * Wraps a `git` invocation for WSL so messages stay in C/English while preserving any inherited `LC_ALL`
+ * character locale as `LC_CTYPE` inside the distro.
+ */
+export function wslLocaleGitArgs(args: readonly string[]): string[] {
+  return ['sh', '-c', WSL_GIT_LOCALE_SCRIPT, '--', 'git', ...args];
+}
+
 /**
  * Detects a Windows drive mounted inside WSL (`/mnt/c/Users/me/app`) and returns the equivalent
  * native Windows path (`C:\Users\me\app`), so we can steer users away from slow 9P mounts.

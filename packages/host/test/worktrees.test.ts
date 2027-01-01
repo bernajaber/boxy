@@ -1206,7 +1206,7 @@ test('a merge refuses to start while Local is in the middle of a rebase, and lea
   );
 
   assert.equal(await localRepos.integrationInProgress(root), 'rebase');
-  assert.match(sh(root, 'status'), /interactive rebase in progress/);
+  assert.match(await git(root, ['status']), /interactive rebase in progress/);
 });
 
 test("when the work can't be put back after a failed merge, the error names the stash, and the stash is kept", async () => {

@@ -5,6 +5,7 @@ import type {TestContext} from 'node:test';
 
 import {listProviders, snapshotCatalog} from '@n8n-werk/core';
 import type {CoreEvent} from '@n8n-werk/protocol';
+import {localSandboxes} from '@n8n-werk/sandbox';
 
 import {connectInMemory, createHost} from '../src/index.ts';
 import {testEnv} from './host-env.ts';
@@ -72,12 +73,18 @@ function fakeModel() {
 }
 
 /** A host with its own settings, sessions and files, a project and a model; only the model's answers are made up. */
-export async function realHost(t: TestContext) {
+export async function realHost(
+  t: TestContext,
+  opts?: {isolation?: Parameters<typeof localSandboxes>[0]},
+) {
   const dir = mkdtempSync(join(tmpdir(), 'boxy-real-host-'));
   const folder = join(dir, 'project');
   mkdirSync(folder);
+  const env = testEnv(join(dir, 'data'));
   const host = await createHost({
-    env: testEnv(join(dir, 'data')),
+    env: opts?.isolation
+      ? {...env, sandboxes: localSandboxes(opts.isolation)}
+      : env,
     loadCatalog: false,
   });
 

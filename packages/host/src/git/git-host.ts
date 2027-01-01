@@ -18,7 +18,7 @@ import {promisify} from 'node:util';
 import {commandEnv} from '@n8n-werk/sandbox';
 
 import {osPlatform} from '../platform';
-import {parseWslUncPath, toWslUncPath} from '../wsl/wsl';
+import {parseWslUncPath, toWslUncPath, wslLocaleGitArgs} from '../wsl/wsl';
 import {getWslGitHost} from '../wsl/wsl-git-host';
 
 const run = promisify(execFile);
@@ -39,16 +39,27 @@ const gitArgs = (args: readonly string[]): string[] => [
 const gitEnv = (
   args: readonly string[],
   env?: Record<string, string>,
-): NodeJS.ProcessEnv =>
+): NodeJS.ProcessEnv => {
   // Scrub model keys and Boxy's database URLs from the base: a repo's own git config can run programs
   // (core.fsmonitor, diff.external), and these commands run in the user's checkout. Explicit `env` overrides
   // (e.g. a token for a push) are applied on top and kept.
-  args.includes('core.untrackedCache=true')
-    ? osPlatform.mergeEnv(commandEnv(process.env), env)
-    : osPlatform.mergeEnv(commandEnv(process.env), {
-        GIT_OPTIONAL_LOCKS: '0',
-        ...env,
-      });
+  const base = commandEnv(process.env);
+  // Pin git's messages to English so internal parsers (revListCount, isRefLockError, reflogBase) stay
+  // locale-independent, while preserving UTF-8 LC_CTYPE for accented paths. Unset LC_ALL because it
+  // overrides LC_MESSAGES; promote its value to LC_CTYPE first when present.
+  const lcAll = base[osPlatform.envKey(base, 'LC_ALL')];
+
+  return osPlatform.mergeEnv(base, {
+    ...(lcAll ? {LC_CTYPE: lcAll} : {}),
+    LC_ALL: undefined,
+    LC_MESSAGES: 'C',
+    LANGUAGE: 'C',
+    ...(args.includes('core.untrackedCache=true')
+      ? {}
+      : {GIT_OPTIONAL_LOCKS: '0'}),
+    ...env,
+  });
+};
 
 /** Caps concurrent local `git` child processes so a multi-hook refresh burst cannot saturate CPU/I/O on large repos. */
 export const MAX_CONCURRENT_GIT = 8;
@@ -318,10 +329,26 @@ export const localGit: GitHost = {
  * the only places Boxy starts git, so how it's run (environment, buffers, error wording) is decided here.
  */
 
+/**
+ * Environment for Windows `wsl.exe` git launchers: scrubs secrets and sets `GIT_OPTIONAL_LOCKS=0` when
+ * appropriate, while leaving `LC_ALL`/`LC_CTYPE`/`LC_MESSAGES`/`LANGUAGE` untouched so `WSLENV` forwarding
+ * reaches the in-distro `wslLocaleGitArgs` wrapper intact.
+ */
+export function wslHostEnv(
+  args: readonly string[],
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const base = commandEnv(baseEnv);
+
+  return args.includes('core.untrackedCache=true')
+    ? osPlatform.mergeEnv(base)
+    : osPlatform.mergeEnv(base, {GIT_OPTIONAL_LOCKS: '0'});
+}
+
 function wslGitExec(
   cwd: string,
   args: readonly string[],
-): {cmd: string; argv: string[]; cwd?: string} {
+): {cmd: string; argv: string[]; cwd?: string; wsl: boolean} {
   const wsl = process.platform === 'win32' ? parseWslUncPath(cwd) : null;
 
   if (wsl) {
@@ -335,11 +362,17 @@ function wslGitExec(
 
     return {
       cmd: 'wsl.exe',
-      argv: ['-d', wsl.distro, '--exec', 'git', '-C', wsl.linuxPath, ...mapped],
+      argv: [
+        '-d',
+        wsl.distro,
+        '--exec',
+        ...wslLocaleGitArgs(['-C', wsl.linuxPath, ...mapped]),
+      ],
+      wsl: true,
     };
   }
 
-  return {cmd: 'git', argv: gitArgs(args), cwd};
+  return {cmd: 'git', argv: gitArgs(args), cwd, wsl: false};
 }
 
 /** git's stdout as bytes, for binary output such as bundles and binary diffs. Fails with git's stderr. */
@@ -359,7 +392,7 @@ export function localGitBuffer(
             ...(spec.cwd ? {cwd: spec.cwd} : {}),
             encoding: 'buffer',
             maxBuffer: 512 * 1024 * 1024,
-            env: gitEnv(args),
+            env: spec.wsl ? wslHostEnv(args) : gitEnv(args),
             windowsHide: true,
           },
           (err, stdout, stderr) =>
@@ -384,7 +417,7 @@ export function localGitWithInput(
       new Promise((resolve, reject) => {
         const child = spawn(spec.cmd, spec.argv, {
           ...(spec.cwd ? {cwd: spec.cwd} : {}),
-          env: gitEnv(args),
+          env: spec.wsl ? wslHostEnv(args) : gitEnv(args),
           windowsHide: true,
         });
 
@@ -417,7 +450,12 @@ export function localGitProbe(
   const wsl = process.platform === 'win32' ? parseWslUncPath(cwd) : null;
   const cmd = wsl ? 'wsl.exe' : 'git';
   const argv = wsl
-    ? ['-d', wsl.distro, '--exec', 'git', '-C', wsl.linuxPath, ...args]
+    ? [
+        '-d',
+        wsl.distro,
+        '--exec',
+        ...wslLocaleGitArgs(['-C', wsl.linuxPath, ...args]),
+      ]
     : gitArgs(['-C', cwd, ...args]);
 
   return withGitSlot(
@@ -426,7 +464,11 @@ export function localGitProbe(
         execFile(
           cmd,
           argv,
-          {timeout: timeoutMs, env: gitEnv(args), windowsHide: true},
+          {
+            timeout: timeoutMs,
+            env: wsl ? wslHostEnv(args) : gitEnv(args),
+            windowsHide: true,
+          },
           (error, stdout) => {
             if (!error) return done({code: 0, stdout});
             const code = typeof error.code === 'number' ? error.code : null;
