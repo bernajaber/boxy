@@ -61,14 +61,19 @@ pnpm typecheck
 pnpm test
 ```
 
-To bring in new work from n8n Werk, start from a clean branch, merge it, then restore the Boxy name in any new text:
+To bring in new work from n8n Werk, follow [docs/upstream-sync.md](docs/upstream-sync.md):
 
 ```sh
-git pull --no-rebase https://github.com/n8n-io/werk main
+node scripts/check-upstream-sync.mjs --detect
+git checkout -b sync/werk-<tag>
+git merge --no-ff <tag>
+# Resolve any merge conflicts, then:
 node scripts/brand.mjs
+pnpm exec oxfmt
+node scripts/check-upstream-sync.mjs --verify
 ```
 
-Resolve any merge conflicts before you run the second command. Many internal names still say `n8n-werk` on purpose, because renaming them would make these merges harder.
+Open a PR for review and merge manually using **Create a merge commit** (never squash, no auto-merge, and no Linear writes). Many internal names still say `n8n-werk` on purpose, because renaming them would make these merges harder.
 
 ## License
 
