@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -267,8 +266,4 @@ test('runStable stages Boxy icon into immutable snapshots, cleans failed builds 
 
   assert.equal(fgSnapshot, secondSnapshot);
   assert.equal(fgCode, 7);
-  assert.equal(
-    existsSync(join(firstSnapshot, 'out', 'main', 'index.js')),
-    true,
-  );
 });

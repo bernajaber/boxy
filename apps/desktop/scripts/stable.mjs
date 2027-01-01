@@ -1,7 +1,7 @@
 // Builds an immutable copy of the app into `.stable/runs/<id>/` and launches it detached so the copy
 // keeps running while the terminal closes, the agent edits the source, or another `desktop:stable` runs.
 // Leaves the shared node_modules Electron bundle untouched; for a full macOS Boxy.app bundle, use `pnpm desktop:package:mac`.
-// Historical snapshots under `.stable/runs/` are reclaimed offline (on checkout teardown or manually after quitting Boxy stable).
+// Historical snapshots under `.stable/runs/` are reclaimed offline only after both Boxy stable and any `desktop:stable` launcher/build have stopped (and remain stopped until deletion finishes), or on inactive checkout teardown.
 import {spawn, spawnSync} from 'node:child_process';
 import {
   copyFileSync,
