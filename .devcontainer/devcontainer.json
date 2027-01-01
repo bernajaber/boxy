@@ -1,0 +1,15 @@
+{
+  "name": "Boxy",
+  "image": "docker.io/library/node:24-bookworm",
+  "hostRequirements": {
+    "cpus": 4,
+    "memory": "8gb"
+  },
+  "customizations": {
+    "infinitary": {
+      "tart": {
+        "linux": "ghcr.io/cirruslabs/ubuntu:24.04"
+      }
+    }
+  }
+}
