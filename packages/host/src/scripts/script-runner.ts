@@ -126,7 +126,7 @@ export class ScriptRunner {
         entry.place.workspaceId !== workspaceId ||
         !entry.place.worktreeId ||
         entry.trigger !== 'worktree:create' ||
-        entry.state.status !== 'running'
+        (entry.state.status !== 'running' && !entry.stopping)
       )
         continue;
 
@@ -191,6 +191,8 @@ export class ScriptRunner {
       return false;
 
     entry.stopping = true;
+    entry.state.status = 'stopped';
+    entry.state.finishedAt = Date.now();
     this.killChild(entry.child);
     this.notifyNow(place.workspaceId);
 
@@ -658,15 +660,17 @@ export class ScriptRunner {
       }
 
       entry.child = null;
+      const wasStopping = entry.stopping;
+      entry.stopping = false;
 
       if (entry.state.status === 'running') {
-        entry.state.status = entry.stopping
+        entry.state.status = wasStopping
           ? 'stopped'
           : !err && code === 0
             ? 'succeeded'
             : 'failed';
 
-        entry.state.exitCode = entry.stopping ? undefined : code;
+        entry.state.exitCode = wasStopping ? undefined : code;
         entry.state.finishedAt = Date.now();
       }
 
