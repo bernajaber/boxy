@@ -73,14 +73,27 @@ async function startLateBgApproval(
 
   t.after(unsub);
 
-  // Trigger a background run_script that waits on a marker file so the main
-  // turn deterministically finishes before sh() requests approval.
+  // Trigger a background run_script that waits on a marker file (bounded poll,
+  // retrying only missing-file errors) so the main turn deterministically
+  // finishes before sh() requests approval.
+  const waitMarker =
+    'let ready = false;\n' +
+    'for (let i = 0; i < 200; i++) {\n' +
+    '  try { await fs.read(".go"); ready = true; break; }\n' +
+    '  catch (e) {\n' +
+    '    const m = String(e);\n' +
+    '    if (!/ENOENT|not found|no such file/i.test(m)) throw e;\n' +
+    '    await new Promise(r => setTimeout(r, 15));\n' +
+    '  }\n' +
+    '}\n' +
+    'if (!ready) throw new Error("marker .go never appeared");\n';
+
   s.model.call = {
     toolName: 'run_script',
     input: {
       title: 'Late background script',
       background: true,
-      code: `for (;;) { try { await fs.read(".go"); break; } catch { await new Promise(r => setTimeout(r, 10)); } }\n${code}`,
+      code: `${waitMarker}${code}`,
     },
   };
 
@@ -412,14 +425,35 @@ test('a background run_script approval requested before turn.finished stays wait
 
   const events: CoreEvent[] = [];
 
+  let resolveApprovalSeen!: () => void;
+  const approvalSeen = new Promise<void>(resolve => {
+    resolveApprovalSeen = resolve;
+  });
+
   const unsub = s.ctx.events.subscribe((name, payload) => {
     if (name === 'event') {
       const event = payload as CoreEvent;
-      if (event.sessionId === thread.id) events.push(event);
+
+      if (event.sessionId === thread.id) {
+        events.push(event);
+        if (event.type === 'approval.request') resolveApprovalSeen();
+      }
     }
   });
 
   t.after(unsub);
+
+  // Gate the model's post-tool reply until the background script has emitted
+  // approval.request, guaranteeing approval.request precedes turn.finished.
+  let streamCalls = 0;
+  const origDoStream = s.model.doStream.bind(s.model);
+
+  s.model.doStream = async args => {
+    streamCalls++;
+    if (streamCalls === 2) await approvalSeen;
+
+    return origDoStream(args);
+  };
 
   const target = 'bg-across-turn-end.txt';
   s.model.call = {
@@ -442,20 +476,21 @@ test('a background run_script approval requested before turn.finished stays wait
     'main turn finished',
   );
 
-  await waitFor(
-    () => events.some(e => e.type === 'approval.request'),
-    'background approval.request',
-  );
-
   await waitFor(() => !s.ctx.threads.running(thread.id), 'session not running');
   assert.equal(s.ctx.threads.status(thread.id), 'waiting');
 
-  const request = events.find(
-    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
-      e.type === 'approval.request',
+  const approvalIdx = events.findIndex(e => e.type === 'approval.request');
+  const turnFinishedIdx = events.findIndex(
+    e => e.type === 'turn.finished' && e.status === 'completed',
   );
 
-  assert.ok(request);
+  assert.ok(
+    approvalIdx >= 0 && turnFinishedIdx > approvalIdx,
+    'approval.request must precede turn.finished in the across-turn test',
+  );
+
+  const request = events[approvalIdx];
+  assert.equal(request?.type, 'approval.request');
 
   await s.client.invoke('sendToThread', thread.id, {
     type: 'approval.respond',
@@ -620,7 +655,17 @@ test('an approval sent from another host sharing the store reaches the owning ho
     input: {
       title: 'Shared-store late script',
       background: true,
-      code: 'for (;;) { try { await fs.read(".go"); break; } catch { await new Promise(r => setTimeout(r, 10)); } }\nawait sh("echo shared-ok > shared.txt"); return "done";',
+      code:
+        'let ready = false;\n' +
+        'for (let i = 0; i < 200; i++) {\n' +
+        '  try { await fs.read(".go"); ready = true; break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        'if (!ready) throw new Error("marker .go never appeared");\n' +
+        'await sh("echo shared-ok > shared.txt"); return "done";',
     },
   };
 
@@ -805,4 +850,44 @@ test('an approval sent from another host sharing the store reaches the owning ho
         e.approved === true,
     ),
   );
+});
+
+test('settings invalidation while a late background approval is open keeps it answerable and retires once resolved', async t => {
+  const target = 'late-after-invalidate.txt';
+  const {ctx, client, folder, threadId, events, request} =
+    await startLateBgApproval(
+      t,
+      `await sh("echo invalidated-ok > ${target}"); return "done";`,
+    );
+
+  // Trigger session invalidation while the late background approval card is waiting.
+  ctx.threads.invalidate(threadId);
+  assert.equal(ctx.threads.status(threadId), 'waiting');
+  assert.ok(ctx.threads.liveSession(threadId));
+
+  await client.invoke('sendToThread', threadId, {
+    type: 'approval.respond',
+    requestId: request.requestId,
+    decision: 'approve',
+  });
+
+  await waitFor(
+    () =>
+      events.some(
+        e =>
+          e.type === 'approval.resolved' &&
+          e.requestId === request.requestId &&
+          e.approved === true,
+      ),
+    'approval.resolved after invalidate',
+  );
+
+  await waitFor(() => existsSync(join(folder, target)), 'file created');
+  assert.equal(
+    readFileSync(join(folder, target), 'utf8').trim(),
+    'invalidated-ok',
+  );
+
+  await waitFor(() => ctx.threads.status(threadId) === 'idle', 'status idle');
+  assert.equal(ctx.threads.liveSession(threadId), null);
 });

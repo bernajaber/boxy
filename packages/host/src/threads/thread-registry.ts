@@ -2240,8 +2240,10 @@ export class ThreadRegistry {
         t,
         t.session?.asks(event.requestId) ? 'question' : 'reply',
       );
-    else if (event.type === 'approval.resolved')
+    else if (event.type === 'approval.resolved') {
       this.append(threadId, t, 'answer');
+      if (t.stale && !t.session?.running && t.asking.size === 0) this.retire(t);
+    }
 
     if (event.type === 'turn.finished') {
       // A withdrawn turn leaves no trace: the session already took its message out of the history.
@@ -2265,7 +2267,7 @@ export class ThreadRegistry {
       }
 
       this.end(threadId, t, event);
-      if (t.stale) this.retire(t);
+      if (t.stale && t.asking.size === 0) this.retire(t);
       // A cancelled turn was stopped by the user, so general finish observers stay quiet;
       // route only to onTurnCancelled so pending board stage-bot reviews can release cleanly.
       if (event.status !== 'cancelled') this.deps.onTurnFinished(threadId);
@@ -2513,7 +2515,7 @@ export class ThreadRegistry {
 
   private invalidateLive(t: LiveThread): void {
     if (!t.session) return;
-    if (t.session.running) t.stale = true;
+    if (t.session.running || t.asking.size > 0) t.stale = true;
     else this.retire(t);
   }
 
@@ -2526,7 +2528,12 @@ export class ThreadRegistry {
     if (session && observing) {
       t.stale = true;
       void observing.then(() => {
-        if (t.session === session && t.stale && !session.running)
+        if (
+          t.session === session &&
+          t.stale &&
+          !session.running &&
+          t.asking.size === 0
+        )
           this.retire(t);
       });
 
