@@ -417,12 +417,16 @@ export class McpService {
     store: AuthStore;
     key: string;
     client?: McpSignInClient;
-    expectedClientId?: string;
+    expectedClientId?: string | null;
     requireTaggedClient: boolean;
   } {
     const client = signInClientFor(url);
     const preset = client ? this.presetFor(client) : undefined;
-    const expectedClientId = preset?.client.client_id;
+    // `null` distinguishes a preset provider with no active client (e.g. broker off, no local client)
+    // from a generic non-preset server (`undefined`).
+    const expectedClientId = client
+      ? (preset?.client.client_id ?? null)
+      : undefined;
 
     if (client && this.allowLocal && hasLocalClient(this.localAuth, client)) {
       return {
@@ -1441,7 +1445,14 @@ export class McpService {
 
     if (url) {
       const target = this.authTargetFor(url);
-      if (!isSignedIn(target.store, target.key))
+      if (
+        !isSignedIn(
+          target.store,
+          target.key,
+          target.expectedClientId,
+          target.requireTaggedClient,
+        )
+      )
         markNeedsSignIn(target.store, target.key);
     }
 

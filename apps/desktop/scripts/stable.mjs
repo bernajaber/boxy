@@ -75,9 +75,24 @@ function readPidFile(filePath) {
   }
 }
 
-function atomicWritePid(filePath, pid) {
+function readOwnerFile(filePath) {
+  try {
+    const raw = readFileSync(filePath, 'utf8').trim();
+    const [pidStr] = raw.split(':');
+    const pid = Number(pidStr);
+
+    return {
+      raw,
+      pid: Number.isInteger(pid) && pid > 0 ? pid : null,
+    };
+  } catch {
+    return {raw: null, pid: null};
+  }
+}
+
+function atomicWriteText(filePath, content) {
   const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  writeFileSync(tmp, `${pid}\n`, {mode: 0o600});
+  writeFileSync(tmp, content, {mode: 0o600});
 
   try {
     renameSync(tmp, filePath);
@@ -90,55 +105,103 @@ function atomicWritePid(filePath, pid) {
   }
 }
 
+function atomicWritePid(filePath, pid) {
+  atomicWriteText(filePath, `${pid}\n`);
+}
+
+function releaseMutexIfOwned(mutexDir, myOwner) {
+  try {
+    if (readOwnerFile(join(mutexDir, 'owner')).raw !== myOwner) return;
+    const trash = `${mutexDir}.release-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    renameSync(mutexDir, trash);
+    rmSync(trash, {recursive: true, force: true});
+  } catch {}
+}
+
 /**
- * Holds an atomic POSIX directory mutex across the entire check -> build -> spawn -> PID-publish
- * transition so spawn and ownership publication are one indivisible step and no contender can
- * displace a live launcher or abandon a live child. Never reclaims a mutex owned by a live PID.
+ * Acquires a POSIX directory mutex using a unique per-launch owner token and a serialized
+ * `.recover` gate for stale-lock recovery. Release verifies the owner token before moving the
+ * directory aside, and stale recovery re-checks liveness inside the recovery gate and installs
+ * the new owner before releasing the gate, so competing contenders cannot remove a newer owner.
  */
 function withLockMutex(mutexDir, isAlive, fn) {
   mkdirSync(dirname(mutexDir), {recursive: true});
+  const token = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const myOwner = `${process.pid}:${token}`;
+  const recoverDir = `${mutexDir}.recover`;
 
-  for (let attempt = 0; attempt < 3; attempt++) {
+  let acquired = false;
+
+  try {
+    mkdirSync(mutexDir, {mode: 0o700});
+    atomicWriteText(join(mutexDir, 'owner'), `${myOwner}\n`);
+    acquired = true;
+  } catch (err) {
+    if (!(err && typeof err === 'object' && err.code === 'EEXIST')) throw err;
+
+    // Serialize stale-lock inspection and replacement under a short-lived recovery gate.
     try {
-      mkdirSync(mutexDir, {mode: 0o700});
-      atomicWritePid(join(mutexDir, 'pid'), process.pid);
-
-      try {
-        return fn();
-      } finally {
-        try {
-          rmSync(mutexDir, {recursive: true, force: true});
-        } catch {}
-      }
-    } catch (err) {
-      if (!(err && typeof err === 'object' && err.code === 'EEXIST')) throw err;
-
-      const ownerPid = readPidFile(join(mutexDir, 'pid'));
-
-      if (ownerPid !== null && isAlive(ownerPid)) {
+      mkdirSync(recoverDir, {mode: 0o700});
+    } catch (recErr) {
+      if (recErr && typeof recErr === 'object' && recErr.code === 'EEXIST') {
         throw new Error(
-          `Another Boxy stable launch is already in progress (pid ${ownerPid}). Try again in a moment.`,
+          'Another Boxy stable launch is already in progress. Try again in a moment.',
         );
       }
 
-      try {
-        const ageMs = Date.now() - statSync(mutexDir).mtimeMs;
+      throw recErr;
+    }
 
-        if (ownerPid !== null || ageMs > MUTEX_RECOVER_MIN_AGE_MS) {
-          rmSync(mutexDir, {recursive: true, force: true});
-          continue;
-        }
-      } catch {
-        continue;
+    try {
+      const owner = readOwnerFile(join(mutexDir, 'owner'));
+      const fallbackPid = owner.pid ?? readPidFile(join(mutexDir, 'pid'));
+
+      if (fallbackPid !== null && isAlive(fallbackPid)) {
+        throw new Error(
+          `Another Boxy stable launch is already in progress (pid ${fallbackPid}). Try again in a moment.`,
+        );
       }
 
-      throw new Error(
-        'Another Boxy stable launch is already in progress. Try again in a moment.',
-      );
+      let ageMs = 0;
+
+      try {
+        ageMs = Date.now() - statSync(mutexDir).mtimeMs;
+      } catch {
+        ageMs = MUTEX_RECOVER_MIN_AGE_MS + 1;
+      }
+
+      if (fallbackPid === null && ageMs <= MUTEX_RECOVER_MIN_AGE_MS) {
+        throw new Error(
+          'Another Boxy stable launch is already in progress. Try again in a moment.',
+        );
+      }
+
+      const staleTrash = `${mutexDir}.stale-${token}`;
+
+      try {
+        renameSync(mutexDir, staleTrash);
+        rmSync(staleTrash, {recursive: true, force: true});
+      } catch {}
+
+      mkdirSync(mutexDir, {mode: 0o700});
+      atomicWriteText(join(mutexDir, 'owner'), `${myOwner}\n`);
+      acquired = true;
+    } finally {
+      try {
+        rmSync(recoverDir, {recursive: true, force: true});
+      } catch {}
     }
   }
 
-  throw new Error('Could not acquire Boxy stable snapshot mutex.');
+  if (!acquired) {
+    throw new Error('Could not acquire Boxy stable snapshot mutex.');
+  }
+
+  try {
+    return fn();
+  } finally {
+    releaseMutexIfOwned(mutexDir, myOwner);
+  }
 }
 
 function releaseLockIfOwner(lockPath, mutexDir, isAlive, ownerPid) {
@@ -213,7 +276,15 @@ export function runStable({
     );
 
     if (spawned.pid) {
-      atomicWritePid(lockPath, spawned.pid);
+      try {
+        atomicWritePid(lockPath, spawned.pid);
+      } catch (err) {
+        try {
+          process.kill(spawned.pid, 'SIGTERM');
+        } catch {}
+
+        throw err;
+      }
     }
 
     return spawned;

@@ -177,3 +177,112 @@ test('runStable detaches by default, refuses rebuilding an active snapshot, and 
   assert.equal(fgCode, 0);
   assert.equal(existsSync(`${stableDir}.lock`), false);
 });
+
+test('runStable serializes stale mutex recovery and stops spawned child if PID publication fails', async () => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'boxy-stable-recovery-'));
+  const stableDir = join(rootDir, '.stable');
+  const mutexDir = `${stableDir}.mutex`;
+  const recoverDir = `${mutexDir}.recover`;
+  const pkg = {
+    name: '@n8n-werk/desktop',
+    productName: 'Boxy',
+    version: '0.1.96',
+  };
+
+  // Seed a stale mutex owned by a dead PID AND an active recovery gate held by another contender.
+  mkdirSync(mutexDir, {recursive: true});
+  writeFileSync(join(mutexDir, 'pid'), '999991\n');
+  writeFileSync(join(mutexDir, 'owner'), '999991:old-token\n');
+  mkdirSync(recoverDir, {recursive: true});
+
+  assert.throws(
+    () =>
+      runStable({
+        argv: [],
+        rootDir,
+        stableDir,
+        pkg,
+        electronBinary: process.execPath,
+        buildFn: () => {
+          throw new Error(
+            'must not build while another contender is recovering',
+          );
+        },
+        isAlive: () => false,
+      }),
+    /already in progress/,
+  );
+
+  // The competing contender must NOT have deleted the mutex while recovery was serialized.
+  assert.equal(existsSync(mutexDir), true);
+
+  // Once recovery gate is clear, stale mutex recovery succeeds.
+  mkdirSync(join(stableDir, 'out', 'main'), {recursive: true});
+  writeFileSync(
+    join(stableDir, 'package.json'),
+    JSON.stringify({name: 'Boxy', main: './out/main/index.js'}),
+  );
+
+  // Remove recovery gate and test PID publication failure: make `.stable.lock` a directory so renameSync fails.
+  const {rmSync} = await import('node:fs');
+  rmSync(recoverDir, {recursive: true, force: true});
+  mkdirSync(`${stableDir}.lock`, {recursive: true});
+
+  let spawnedChild: ReturnType<typeof spawn> | undefined;
+
+  assert.throws(() =>
+    runStable({
+      argv: ['--no-build'],
+      rootDir,
+      stableDir,
+      pkg,
+      electronBinary: process.execPath,
+      isAlive: () => false,
+      spawnFn: (
+        _bin: string,
+        _args: string[],
+        opts: Record<string, unknown>,
+      ) => {
+        spawnedChild = spawn(
+          process.execPath,
+          ['-e', 'setTimeout(() => {}, 30000)'],
+          {
+            ...opts,
+            stdio: 'ignore',
+          },
+        );
+
+        return spawnedChild;
+      },
+    }),
+  );
+
+  assert.ok(spawnedChild?.pid);
+
+  // Wait briefly for SIGTERM to terminate the child that failed PID publication.
+  const exited = await new Promise<boolean>(resolve => {
+    if (spawnedChild!.exitCode !== null || spawnedChild!.signalCode !== null) {
+      resolve(true);
+
+      return;
+    }
+
+    const timer = setTimeout(() => resolve(false), 2000);
+    spawnedChild!.once('exit', () => {
+      clearTimeout(timer);
+      resolve(true);
+    });
+  });
+
+  if (!exited && spawnedChild?.pid) {
+    try {
+      process.kill(spawnedChild.pid, 'SIGKILL');
+    } catch {}
+  }
+
+  assert.equal(
+    exited,
+    true,
+    'spawned child must be stopped when lock PID publication fails',
+  );
+});

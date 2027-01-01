@@ -75,20 +75,41 @@ const loadSaved = (store: AuthStore, key: string): Saved => {
   }
 };
 
+/**
+ * Single ownership check shared across status, reconnection, grant identity, and revocation.
+ * - `expectedClientId === null`: preset provider with no active client (e.g. broker off, no local client) -> never owned.
+ * - `requireTaggedClient === true`: untagged grants are ambiguous and rejected.
+ * - `expectedClientId` string: any tagged grant must match it.
+ */
+function isOwnedGrant(
+  saved: Saved,
+  expectedClientId?: string | null,
+  requireTaggedClient = false,
+): boolean {
+  if (expectedClientId === null) return false;
+  if (requireTaggedClient && !saved.presetClientId) return false;
+
+  if (
+    expectedClientId !== undefined &&
+    saved.presetClientId &&
+    saved.presetClientId !== expectedClientId
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
 /** Older sign-ins have no grant id. Pin those to their original credentials until the next login. */
 export function grantId(
   store: AuthStore,
   key: string,
-  expectedClientId?: string,
+  expectedClientId?: string | null,
   requireTaggedClient = false,
 ): string | undefined {
   const saved = loadSaved(store, key);
-
-  if (expectedClientId) {
-    if (requireTaggedClient && !saved.presetClientId) return undefined;
-    if (saved.presetClientId && saved.presetClientId !== expectedClientId)
-      return undefined;
-  }
+  if (!isOwnedGrant(saved, expectedClientId, requireTaggedClient))
+    return undefined;
 
   return saved.tokens && (saved.grant ?? hash(saved.tokens));
 }
@@ -266,15 +287,15 @@ export class OAuthProvider implements OAuthClientProvider {
     if (this.isStaleProvider) return undefined;
     const saved = this.load();
 
-    if (this.preset) {
-      if (this.requireTaggedClient && !saved.presetClientId) return undefined;
-
-      if (
-        saved.presetClientId &&
-        saved.presetClientId !== this.preset.client.client_id
-      ) {
-        return undefined;
-      }
+    if (
+      this.preset &&
+      !isOwnedGrant(
+        saved,
+        this.preset.client.client_id,
+        this.requireTaggedClient,
+      )
+    ) {
+      return undefined;
     }
 
     return saved.tokens;
@@ -382,17 +403,13 @@ export function savedRedirect(
 export const isSignedIn = (
   store: AuthStore,
   key: string,
-  expectedClientId?: string,
+  expectedClientId?: string | null,
   requireTaggedClient = false,
 ) => {
   try {
     const saved = JSON.parse(store.get(key) ?? '{}') as Saved;
-
-    if (expectedClientId) {
-      if (requireTaggedClient && !saved.presetClientId) return false;
-      if (saved.presetClientId && saved.presetClientId !== expectedClientId)
-        return false;
-    }
+    if (!isOwnedGrant(saved, expectedClientId, requireTaggedClient))
+      return false;
 
     return Boolean(saved.tokens?.access_token);
   } catch {
@@ -403,16 +420,12 @@ export const isSignedIn = (
 export const savedTokens = (
   store: AuthStore,
   key: string,
-  expectedClientId?: string,
+  expectedClientId?: string | null,
   requireTaggedClient = false,
 ): OAuthTokens | undefined => {
   const saved = loadSaved(store, key);
-
-  if (expectedClientId) {
-    if (requireTaggedClient && !saved.presetClientId) return undefined;
-    if (saved.presetClientId && saved.presetClientId !== expectedClientId)
-      return undefined;
-  }
+  if (!isOwnedGrant(saved, expectedClientId, requireTaggedClient))
+    return undefined;
 
   return saved.tokens;
 };

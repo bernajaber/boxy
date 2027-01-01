@@ -2,6 +2,8 @@ import {createHash} from 'node:crypto';
 import {mkdir, readFile, stat, writeFile} from 'node:fs/promises';
 import {dirname, join} from 'node:path';
 
+import {BUILTIN_CLIENTS} from '@n8n-werk/mcp';
+
 import type {SecretCipher} from '../env';
 import {unwrapPlain} from '../key-cipher';
 import type {ThreadData} from '../stores/workspace/types';
@@ -17,6 +19,8 @@ import {
 import {DOCUMENT_NAMES, LOG_PREFIXES} from './copy-storage';
 import {
   DOC_SYNC_META,
+  type DocSyncEntry,
+  type DocSyncMetaFile,
   type DocSyncPair,
   filterDocSyncMeta,
   followSyncKey,
@@ -1193,10 +1197,41 @@ export function transformAuthJson(
   }
 }
 
+function parseMcpAuth(
+  text: string | undefined,
+): Record<string, string> | undefined {
+  if (!text) return undefined;
+
+  try {
+    const parsed = JSON.parse(text) as {mcpAuth?: unknown};
+
+    return isPlainObject(parsed?.mcpAuth)
+      ? (parsed.mcpAuth as Record<string, string>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isKnownBrokerGrant(provider: string, rawGrant: string): boolean {
+  const builtin = BUILTIN_CLIENTS[provider as keyof typeof BUILTIN_CLIENTS];
+  if (!builtin) return false;
+
+  try {
+    const decoded = JSON.parse(unwrapPlain(rawGrant)) as {
+      presetClientId?: unknown;
+    };
+
+    return decoded?.presetClientId === builtin.client_id;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Strips legacy own-client credentials (`client:*`) and untagged ambiguous `signin:<provider>` grants
+ * Strips legacy own-client credentials (`client:*`) and ambiguous `signin:<provider>` grants
  * sitting beside a legacy `client:<provider>` from decoded plaintext `auth.json` at the sync boundary,
- * while preserving tagged known broker grants and unrelated broker grants.
+ * preserving only grants whose `presetClientId` matches the provider's built-in client ID (and unrelated broker grants).
  */
 export function stripLegacyMcpClientsForSync(text: string): string {
   try {
@@ -1223,13 +1258,8 @@ export function stripLegacyMcpClientsForSync(text: string): string {
       if (k.startsWith('signin:')) {
         const provider = k.slice('signin:'.length);
 
-        if (legacyProviders.has(provider)) {
-          try {
-            const decoded = JSON.parse(v) as {presetClientId?: unknown};
-            if (!decoded?.presetClientId) continue;
-          } catch {
-            continue;
-          }
+        if (legacyProviders.has(provider) && !isKnownBrokerGrant(provider, v)) {
+          continue;
         }
       }
 
@@ -1240,6 +1270,94 @@ export function stripLegacyMcpClientsForSync(text: string): string {
   } catch {
     return text;
   }
+}
+
+/**
+ * Filters `doc-sync-meta.json` `auth.json` per-field timestamps and tombstones with the same
+ * ownership decision as `stripLegacyMcpClientsForSync`: never sync `mcpAuth.client:*` metadata,
+ * and drop `mcpAuth.signin:<provider>` metadata (including legacy sign-out tombstones) whenever
+ * `provider` has legacy `client:<provider>` state without a verified built-in broker grant.
+ */
+function stripLegacyMcpDocSyncMeta(
+  meta: DocSyncMetaFile,
+  rawAuthPlainText: string | undefined,
+): DocSyncMetaFile {
+  const authEntry = meta.docs['auth.json'];
+  if (!authEntry) return meta;
+
+  const mcpAuth = parseMcpAuth(rawAuthPlainText);
+  const legacyProviders = new Set<string>();
+
+  if (mcpAuth) {
+    for (const k of Object.keys(mcpAuth)) {
+      if (k.startsWith('client:'))
+        legacyProviders.add(k.slice('client:'.length));
+    }
+  }
+
+  for (const map of [authEntry.updatedAt, authEntry.deletedAt]) {
+    if (!map) continue;
+
+    for (const k of Object.keys(map)) {
+      if (k.startsWith('mcpAuth.client:')) {
+        legacyProviders.add(k.slice('mcpAuth.client:'.length));
+      }
+    }
+  }
+
+  if (legacyProviders.size === 0) return meta;
+
+  const verifiedBrokerProviders = new Set<string>();
+
+  if (mcpAuth) {
+    for (const provider of legacyProviders) {
+      const grant = mcpAuth[`signin:${provider}`];
+
+      if (typeof grant === 'string' && isKnownBrokerGrant(provider, grant)) {
+        verifiedBrokerProviders.add(provider);
+      }
+    }
+  }
+
+  const shouldDrop = (unitKey: string): boolean => {
+    if (unitKey.startsWith('mcpAuth.client:')) return true;
+
+    if (unitKey.startsWith('mcpAuth.signin:')) {
+      const provider = unitKey.slice('mcpAuth.signin:'.length);
+
+      return (
+        legacyProviders.has(provider) && !verifiedBrokerProviders.has(provider)
+      );
+    }
+
+    return false;
+  };
+
+  const filterRecord = (
+    rec: Record<string, number> | undefined,
+  ): Record<string, number> | undefined => {
+    if (!rec) return undefined;
+    const out: Record<string, number> = {};
+
+    for (const [k, v] of Object.entries(rec)) {
+      if (!shouldDrop(k)) out[k] = v;
+    }
+
+    return Object.keys(out).length > 0 ? out : undefined;
+  };
+
+  const nextEntry: DocSyncEntry = {};
+  const nextUpdated = filterRecord(authEntry.updatedAt);
+  const nextDeleted = filterRecord(authEntry.deletedAt);
+  if (nextUpdated) nextEntry.updatedAt = nextUpdated;
+  if (nextDeleted) nextEntry.deletedAt = nextDeleted;
+
+  const nextDocs = {...meta.docs};
+  if (nextEntry.updatedAt || nextEntry.deletedAt)
+    nextDocs['auth.json'] = nextEntry;
+  else delete nextDocs['auth.json'];
+
+  return {version: 1, docs: nextDocs};
 }
 
 function isNewerRecord(
@@ -1682,6 +1800,7 @@ export async function exportSyncMeta(
   ]);
 
   const documents: Record<string, string> = {};
+  let rawDecodedAuth: string | undefined;
 
   for (const name of docNames) {
     if (
@@ -1693,20 +1812,30 @@ export async function exportSyncMeta(
       continue;
     const text = await source.documents.read(name);
     if (text === undefined) continue;
-    documents[name] =
-      name === 'auth.json'
-        ? stripLegacyMcpClientsForSync(
-            decrypt
-              ? transformAuthJson(text, v =>
-                  unwrapPlain(decrypt.decrypt(v) ?? v),
-                )
-              : transformAuthJson(text, v => unwrapPlain(v)),
-          )
-        : name === 'mod-secrets.json' && decrypt
+
+    if (name === 'auth.json') {
+      rawDecodedAuth = decrypt
+        ? transformAuthJson(text, v => unwrapPlain(decrypt.decrypt(v) ?? v))
+        : transformAuthJson(text, v => unwrapPlain(v));
+
+      documents[name] = stripLegacyMcpClientsForSync(rawDecodedAuth);
+    } else {
+      documents[name] =
+        name === 'mod-secrets.json' && decrypt
           ? transformModSecretsJson(text, v =>
               unwrapPlain(decrypt.decrypt(v) ?? v),
             )
           : text;
+    }
+  }
+
+  if (documents[DOC_SYNC_META] !== undefined) {
+    const cleanedMeta = stripLegacyMcpDocSyncMeta(
+      parseDocSyncMeta(documents[DOC_SYNC_META]),
+      rawDecodedAuth,
+    );
+
+    documents[DOC_SYNC_META] = serializeDocSyncMeta(cleanedMeta);
   }
 
   const logStreams = new Set<string>();
@@ -1890,7 +2019,10 @@ export async function importSyncMeta(
 
   if (docEntries.length > 0) {
     const incomingTracked = meta.documents[DOC_SYNC_META] !== undefined;
-    const incomingDocMeta = parseDocSyncMeta(meta.documents[DOC_SYNC_META]);
+    const incomingDocMeta = stripLegacyMcpDocSyncMeta(
+      parseDocSyncMeta(meta.documents[DOC_SYNC_META]),
+      meta.documents['auth.json'],
+    );
 
     await withDocSyncLock(target.documents, async rawDocs => {
       const existingDocMeta = parseDocSyncMeta(
@@ -1992,7 +2124,10 @@ export async function importSyncMeta(
 
       if (mode === 'replace') {
         if (meta.documents[DOC_SYNC_META] !== undefined) {
-          await rawDocs.write(DOC_SYNC_META, meta.documents[DOC_SYNC_META]);
+          await rawDocs.write(
+            DOC_SYNC_META,
+            serializeDocSyncMeta(incomingDocMeta),
+          );
         }
       } else if (meta.documents[DOC_SYNC_META] !== undefined) {
         // Only merge metadata for documents that were actually part of this import pass.

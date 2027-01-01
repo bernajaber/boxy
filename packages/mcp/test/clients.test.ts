@@ -997,32 +997,94 @@ test('legacy imported client migrates to localAuth without moving or deleting am
 
   assert.equal(service.server('gmail')?.signedIn, false);
 
-  // Malformed JSON import throws before touching existing local clients or aborting active sign-ins.
-  await service.handle({
+  // With the broker off (null), removing the local client must ALSO reject the remaining legacy grant
+  // (status must show signedIn: false, and signOut must not revoke the unowned legacy token).
+  const brokerOffService = new McpService({
+    globalFile,
+    auth: syncedAuth,
+    localAuth: new FileAuthStore(path.join(base, 'broker-off-local.json')),
+    oauthBrokerUrl: null,
+  });
+
+  services.push(brokerOffService);
+  await brokerOffService.handle({
+    type: 'mcp.setClient',
+    client: 'google',
+    clientId: null,
+  });
+
+  assert.equal(
+    brokerOffService.server('gmail')?.signedIn,
+    false,
+    'broker-off service must reject legacy grant when no active client is configured',
+  );
+
+  // Malformed JSON import throws before touching existing local clients or aborting active sign-ins
+  // (using a bounded held local callback fixture that pauses at reserve() without any network calls or sleeps).
+  let callbackEntered!: () => void;
+  const enteredReady = new Promise<void>(r => {
+    callbackEntered = r;
+  });
+
+  let releaseReserve!: () => void;
+  const reserveGate = new Promise<void>(r => {
+    releaseReserve = r;
+  });
+
+  const heldCallback = {
+    reserve: async () => {
+      callbackEntered();
+      await reserveGate;
+
+      return {
+        redirectUrl: 'http://127.0.0.1:33418/oauth/callback',
+        release: () => {},
+      };
+    },
+    wait: async () => {
+      throw new Error('Sign-in cancelled.');
+    },
+    close: () => {},
+  };
+
+  const heldService = new McpService({
+    globalFile,
+    auth: new FileAuthStore(path.join(base, 'held-synced.json')),
+    localAuth: new FileAuthStore(path.join(base, 'held-local.json')),
+    oauthBrokerUrl: 'https://broker.example/oauth/mcp',
+    oauthCallback: heldCallback,
+  });
+
+  services.push(heldService);
+  await heldService.handle({
     type: 'mcp.setClient',
     client: 'slack',
     clientId: 'slack-own-id',
   });
 
-  const pendingSignIn = service.signIn('gmail');
-  await new Promise(r => setTimeout(r, 20));
-  assert.equal(service.server('gmail')?.state, 'authorizing');
+  const pendingSignIn = heldService.signIn('gmail');
 
-  await assert.rejects(
-    service.handle({type: 'mcp.importClients', file: '{not valid json'}),
-    /isn't JSON/,
-  );
+  try {
+    await enteredReady;
+    assert.equal(heldService.server('gmail')?.state, 'authorizing');
 
-  assert.equal(
-    service.server('gmail')?.state,
-    'authorizing',
-    'invalid JSON import must not abort active sign-ins',
-  );
+    await assert.rejects(
+      heldService.handle({type: 'mcp.importClients', file: '{not valid json'}),
+      /isn't JSON/,
+    );
 
-  await service.handle({type: 'mcp.cancelSignIn', name: 'gmail'});
-  await pendingSignIn.catch(() => {});
+    assert.equal(
+      heldService.server('gmail')?.state,
+      'authorizing',
+      'invalid JSON import must not abort active sign-ins',
+    );
+  } finally {
+    await heldService.handle({type: 'mcp.cancelSignIn', name: 'gmail'});
+    releaseReserve();
+    await pendingSignIn.catch(() => {});
+  }
 
-  assert.deepEqual(service.view().localClients, [
+  assert.deepEqual(heldService.view().localClients, [
     {client: 'slack', clientId: 'slack-own-id', hasSecret: false},
   ]);
 
@@ -1143,6 +1205,15 @@ test('preset grants are intrinsically bound to client_id, refresh slots retire w
     body,
   });
 
+  // Start a 401 request BEFORE marking stale so it enters the post-await retry path while pending1 is in flight.
+  const pending401 = f2('https://gmailmcp.googleapis.com/mcp/v1', {
+    headers: {Authorization: 'Bearer tok-1'},
+  });
+
+  // Yield a microtask so pending401 receives the 401 and suspends waiting on the in-flight refresh.
+  await Promise.resolve();
+  await Promise.resolve();
+
   // Retiring the slot deletes the entire slot so a new generation's provider cannot inherit pending1.
   clearRefreshCache(auth, key);
   const newGenRes = await singleFlightRefreshFetch(
@@ -1161,15 +1232,26 @@ test('preset grants are intrinsically bound to client_id, refresh slots retire w
     'tok-3',
   );
 
+  // Mark provider stale BEFORE releasing pending1: pending401 must NOT retry with tok-2 after awaiting.
+  stale = true;
   releaseRefresh();
 
-  const [r1, r2] = await Promise.all([pending1, pending2]);
+  const [r1, , stale401AfterAwait] = await Promise.all([
+    pending1,
+    pending2.catch(() => null),
+    pending401,
+  ]);
+
   assert.equal(r1.status, 200);
-  assert.equal(r2.status, 200);
+  assert.equal(
+    stale401AfterAwait.status,
+    401,
+    '401 handler that awaited a refresh must not retry once provider becomes stale',
+  );
+
   assert.equal(refreshCalls, 2);
 
   // Once marked stale, reads return undefined, writes are ignored, refreshes reject, and 401 does NOT retry.
-  stale = true;
   assert.equal(p1.tokens(), undefined);
   p1.saveTokens({access_token: 'stale-write', token_type: 'Bearer'});
   assert.equal(JSON.parse(auth.get(key) ?? '{}').tokens?.access_token, 'tok-1');
