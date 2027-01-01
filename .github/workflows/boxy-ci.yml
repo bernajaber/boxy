@@ -50,7 +50,28 @@ jobs:
       - name: Typecheck and build workspaces
         env:
           NODE_OPTIONS: --max-old-space-size=5120
-        run: pnpm turbo run typecheck build
+        run: pnpm turbo run typecheck build --summarize
+      - name: Prune stale Turborepo cache entries
+        run: |
+          node -e '
+            const {existsSync, readdirSync, readFileSync, rmSync, statSync} = require("node:fs");
+            const {join} = require("node:path");
+            if (!existsSync(".turbo/cache") || !existsSync(".turbo/runs")) process.exit(0);
+            const runs = readdirSync(".turbo/runs")
+              .filter(f => f.endsWith(".json"))
+              .map(f => ({f, mtime: statSync(join(".turbo/runs", f)).mtimeMs}))
+              .sort((a, b) => b.mtime - a.mtime);
+            if (runs.length === 0) process.exit(0);
+            const summary = JSON.parse(readFileSync(join(".turbo/runs", runs[0].f), "utf8"));
+            const keep = new Set((summary.tasks ?? []).map(t => t.hash).filter(Boolean));
+            if (keep.size === 0) process.exit(0);
+            for (const name of readdirSync(".turbo/cache")) {
+              const match = /^([a-f0-9]{16})(?:[.-]|$)/.exec(name);
+              if (match && !keep.has(match[1])) {
+                rmSync(join(".turbo/cache", name), {recursive: true, force: true});
+              }
+            }
+          '
 
   test-host-shard:
     runs-on: ubuntu-24.04
@@ -98,7 +119,10 @@ jobs:
     steps:
       - *checkout
       - uses: ./.github/actions/setup
-      - *ripgrep
+        with:
+          workspace: '@n8n-werk/core'
+      - name: Ensure ripgrep is installed
+        run: command -v rg >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y ripgrep)
       - name: Run core tests (shard ${{ matrix.shard }}/2)
         working-directory: packages/core
         run: |
@@ -166,9 +190,27 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           workspace: '@n8n-werk/sandbox'
+      - name: Read runner image version
+        id: image
+        run: echo "version=${ImageVersion:-}" >> "$GITHUB_OUTPUT"
+      - name: Cache Bubblewrap
+        if: steps.image.outputs.version != ''
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/bwrap
+          key: bwrap-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.version }}
       - name: Install Bubblewrap
         run: |
-          sudo apt-get update && sudo apt-get install -y bubblewrap
+          if [ -x ~/.cache/bwrap/bwrap ] && ~/.cache/bwrap/bwrap --version >/dev/null 2>&1; then
+            sudo install -m 0755 ~/.cache/bwrap/bwrap /usr/bin/bwrap
+            echo "Reused cached Bubblewrap binary"
+          else
+            sudo apt-get update && sudo apt-get install -y bubblewrap
+            if [ -n "${ImageVersion:-}" ]; then
+              mkdir -p ~/.cache/bwrap
+              cp /usr/bin/bwrap ~/.cache/bwrap/bwrap
+            fi
+          fi
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run sandbox test suite with Bubblewrap isolation
         run: |
@@ -198,7 +240,7 @@ jobs:
         working-directory: apps/cli
         run: node --import tsx --import @n8n-werk/host/raw-loader scripts/smoke.mjs "$RUNNER_TEMP/werk/bin/boxy"
       - name: Benchmark installed headless CLI (offline)
-        run: WERK_BENCH_BIN="$RUNNER_TEMP/werk/bin/boxy" node --import tsx scripts/bench-one-shot.mjs
+        run: WERK_BENCH_BIN="$RUNNER_TEMP/werk/bin/boxy" node --import tsx scripts/bench-one-shot.mjs ${{ github.event_name == 'pull_request' && 3 || 7 }}
 
   postgres:
     runs-on: ubuntu-24.04
