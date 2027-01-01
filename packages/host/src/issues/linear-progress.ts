@@ -39,7 +39,7 @@ function hasDuplicateNames(statuses: LinearStatus[]): boolean {
 }
 
 /** Resolve the team's destination workflow state from `status.type` and localized/custom names. */
-export function resolveTargetStatus(
+function resolveTargetStatus(
   statuses: LinearStatus[],
   target: LinearProgressTarget,
 ): LinearStatus | undefined {

@@ -416,6 +416,6 @@ export function ProjectMark({id}: {id: string}): ReactNode {
   return <Box size={16} className={markTone(id)} />;
 }
 
-export function InitiativeMark({id}: {id: string}): ReactNode {
+function InitiativeMark({id}: {id: string}): ReactNode {
   return <Target size={16} className={markTone(id)} />;
 }
