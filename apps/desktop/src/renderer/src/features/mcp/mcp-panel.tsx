@@ -299,6 +299,7 @@ export function McpPanel() {
             <div className="ml-11">
               <N8nOnlyNotice
                 client={entry.client}
+                inlineConfig
                 actionLabel="Continue to sign in"
                 disabled={Boolean(pendingId)}
                 onAction={() => void connect(entry, {acknowledgedNotice: true})}

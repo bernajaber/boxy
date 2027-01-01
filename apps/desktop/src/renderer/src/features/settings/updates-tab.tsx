@@ -59,9 +59,12 @@ function describe(s: UpdateState, work: RunningWork | null): string {
 
   switch (s.status) {
     case 'disabled':
-      return s.disabledReason === 'not-in-applications'
-        ? 'Move Boxy to Applications to enable automatic updates.'
-        : 'The dev build doesn’t update itself.';
+      if (s.disabledReason === 'not-in-applications')
+        return 'Move Boxy to Applications to enable automatic updates.';
+      if (s.disabledReason === 'local-build')
+        return 'Local ad-hoc builds don’t check for automatic updates.';
+
+      return 'The dev build doesn’t update itself.';
     case 'checking':
       return 'Checking for updates…';
     case 'latest':

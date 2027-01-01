@@ -31,7 +31,7 @@ import {COMMUNITY_TRUST_NOTE, CommunityBadge} from './community-section';
 import {SecretFields} from './secret-fields';
 import {saveSecrets} from './secrets';
 import {ServerTile} from './server-row';
-import {type SignInFile, signInNote} from './sign-in-clients';
+import {hasLocalClient, type SignInFile, signInNote} from './sign-in-clients';
 import {SignInFileField} from './sign-in-file';
 import {useN8nDiscovery} from './use-n8n-discovery';
 
@@ -422,6 +422,7 @@ export function ServerDialog({
               onCustom={back('form')}
               disabled={busy}
               allowCommand={allowCommand}
+              localClients={signInFile?.localClients}
             />
           )}
 
@@ -433,18 +434,28 @@ export function ServerDialog({
                   <AlertDescription>{COMMUNITY_TRUST_NOTE}</AlertDescription>
                 </Alert>
               )}
-              {fromEntry.client && signInFile && (
-                <SignInFileField
-                  client={fromEntry.client}
-                  file={signInFile}
-                  disabled={busy}
-                />
-              )}
+              {fromEntry.client &&
+                signInFile &&
+                needsFile &&
+                !hasLocalClient(fromEntry.client, signInFile.localClients) && (
+                  <SignInFileField
+                    client={fromEntry.client}
+                    file={signInFile}
+                    disabled={busy}
+                  />
+                )}
               {!needsFile &&
                 (fromEntry.auth === 'oauth' || fromEntry.config.command) && (
                   <p className="type-caption text-muted-ink">
                     {fromEntry.client
-                      ? signInNote(fromEntry.client, fromEntry.name)
+                      ? signInNote(
+                          fromEntry.client,
+                          fromEntry.name,
+                          hasLocalClient(
+                            fromEntry.client,
+                            signInFile?.localClients,
+                          ),
+                        )
                       : fromEntry.auth === 'oauth'
                         ? `Once it's added, sign in to ${fromEntry.name} in your browser with the Sign in button.`
                         : `It runs on this computer as you, outside the sandbox, ${where}.`}

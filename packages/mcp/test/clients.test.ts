@@ -11,6 +11,7 @@ import {
   BUILTIN_CLIENTS,
   clientAuthKey,
   importSignInFile,
+  localClientAuthKey,
   oauthBrokerUrl,
   oauthClientMetadataUrl,
   parseSignInFile,
@@ -193,7 +194,7 @@ test('one Google sign-in covers Gmail, Drive and Calendar, and signing out of on
   const {auth, service} = setup();
   importSignInFile(auth, SIGN_IN_FILE);
   auth.set(
-    clientAuthKey('google'),
+    localClientAuthKey('google'),
     JSON.stringify({
       tokens: {access_token: 't', token_type: 'Bearer'},
       redirectUrl: 'http://127.0.0.1:33418/oauth/callback',
@@ -222,12 +223,12 @@ test('a sign-in file with a new client drops the sign-in made with the old one',
   const {auth} = setup();
   importSignInFile(auth, SIGN_IN_FILE);
   auth.set(
-    clientAuthKey('google'),
+    localClientAuthKey('google'),
     JSON.stringify({tokens: {access_token: 't'}}),
   );
 
   auth.set(
-    clientAuthKey('slack'),
+    localClientAuthKey('slack'),
     JSON.stringify({tokens: {access_token: 's'}}),
   );
 
@@ -240,8 +241,8 @@ test('a sign-in file with a new client drops the sign-in made with the old one',
     }),
   );
 
-  assert.equal(auth.get(clientAuthKey('google')), undefined);
-  assert.ok(auth.get(clientAuthKey('slack')));
+  assert.equal(auth.get(localClientAuthKey('google')), undefined);
+  assert.ok(auth.get(localClientAuthKey('slack')));
 });
 
 test('desktop loopback CIMD is independent of n8n-loop-*.run.app by default and honors an explicit clientMetadataUrl', () => {
@@ -722,7 +723,7 @@ test('mcp.setClient saves, updates, and removes individual local OAuth clients w
 
   // Changing client_id drops old sign-in tokens.
   auth.set(
-    clientAuthKey('google'),
+    localClientAuthKey('google'),
     JSON.stringify({tokens: {access_token: 'old-token'}}),
   );
 
@@ -733,11 +734,11 @@ test('mcp.setClient saves, updates, and removes individual local OAuth clients w
     clientSecret: 'new-secret',
   });
 
-  assert.equal(auth.get(clientAuthKey('google')), undefined);
+  assert.equal(auth.get(localClientAuthKey('google')), undefined);
 
   // Removing a local client clears both the client and its tokens.
   auth.set(
-    clientAuthKey('google'),
+    localClientAuthKey('google'),
     JSON.stringify({tokens: {access_token: 't2'}}),
   );
 
@@ -748,12 +749,100 @@ test('mcp.setClient saves, updates, and removes individual local OAuth clients w
   });
 
   assert.deepEqual(service.view().localClients, []);
-  assert.equal(auth.get(clientAuthKey('google')), undefined);
+  assert.equal(auth.get(localClientAuthKey('google')), undefined);
 });
 
-test('mcp.setClientMetadataUrl and oauthClientMetadataUrl stay independent of n8n-loop-*.run.app', async () => {
-  const {service} = setup({oauthBrokerUrl: null});
+test('own-client secrets and grants stay in localAuth (never synced auth) and cloud-only hosts reject local mutations', async () => {
+  const base = mkdtempSync(path.join(tmpdir(), 'loop-local-auth-'));
+  const globalFile = path.join(base, 'home', 'mcp.json');
+  mkdirSync(path.dirname(globalFile), {recursive: true});
+  writeFileSync(
+    globalFile,
+    JSON.stringify({
+      mcpServers: {
+        gmail: {url: 'https://gmailmcp.googleapis.com/mcp/v1'},
+      },
+    }),
+  );
+
+  const syncedAuth = new FileAuthStore(path.join(base, 'synced-auth.json'));
+  const localAuth = new FileAuthStore(path.join(base, 'local-auth.json'));
+  const service = new McpService({
+    globalFile,
+    auth: syncedAuth,
+    localAuth,
+    oauthBrokerUrl: 'https://broker.example/oauth/mcp',
+  });
+
+  services.push(service);
+
+  // Seed an existing broker grant under syncedAuth.
+  syncedAuth.set(
+    clientAuthKey('google'),
+    JSON.stringify({
+      tokens: {access_token: 'broker-tok', token_type: 'Bearer'},
+      redirectUrl: 'http://127.0.0.1:33418/oauth/callback',
+    }),
+  );
+
+  assert.equal(service.server('gmail')?.signedIn, true);
+
+  // Adding a first own client drops the broker grant and stores credentials only in localAuth.
+  await service.handle({
+    type: 'mcp.setClient',
+    client: 'google',
+    clientId: 'own-google-id',
+    clientSecret: 'own-google-secret',
+  });
+
+  assert.equal(syncedAuth.get(clientAuthKey('google')), undefined);
+  assert.equal(syncedAuth.get('client:google'), undefined);
+  assert.ok(localAuth.get('client:google'));
+  assert.equal(service.server('gmail')?.signedIn, false);
+
+  // Cloud-only hosts cannot configure local OAuth clients or metadata URLs.
+  const cloudService = new McpService({
+    globalFile,
+    auth: syncedAuth,
+    localAuth,
+    allowLocal: false,
+    oauthBrokerUrl: 'https://broker.example/oauth/mcp',
+  });
+
+  services.push(cloudService);
+  assert.equal(cloudService.view().canConfigureLocalClients, false);
+  assert.deepEqual(cloudService.view().localClients, []);
+
+  await assert.rejects(
+    cloudService.handle({
+      type: 'mcp.setClient',
+      client: 'google',
+      clientId: 'x',
+    }),
+    /desktop hosts/,
+  );
+
+  await assert.rejects(
+    cloudService.handle({
+      type: 'mcp.importClients',
+      file: SIGN_IN_FILE,
+    }),
+    /desktop hosts/,
+  );
+
+  await assert.rejects(
+    cloudService.handle({
+      type: 'mcp.setClientMetadataUrl',
+      url: 'https://boxy.example/oauth/mcp/client-metadata.json',
+    }),
+    /desktop hosts/,
+  );
+});
+
+test('mcp.setClientMetadataUrl rejects root URLs, tracks metadata source, and preserves cloud CIMD callbacks', async () => {
+  const {auth, service} = setup({oauthBrokerUrl: null});
   assert.equal(service.view().clientMetadataUrl, null);
+  assert.equal(service.view().clientMetadataSource, 'none');
 
   await assert.rejects(
     service.handle({
@@ -763,6 +852,14 @@ test('mcp.setClientMetadataUrl and oauthClientMetadataUrl stay independent of n8
     /https:\/\//,
   );
 
+  await assert.rejects(
+    service.handle({
+      type: 'mcp.setClientMetadataUrl',
+      url: 'https://boxy.example/',
+    }),
+    /document path/,
+  );
+
   const customUrl = 'https://boxy.example/oauth/mcp/client-metadata.json';
   await service.handle({
     type: 'mcp.setClientMetadataUrl',
@@ -770,6 +867,7 @@ test('mcp.setClientMetadataUrl and oauthClientMetadataUrl stay independent of n8
   });
 
   assert.equal(service.view().clientMetadataUrl, customUrl);
+  assert.equal(service.view().clientMetadataSource, 'saved');
 
   await service.handle({
     type: 'mcp.setClientMetadataUrl',
@@ -777,6 +875,23 @@ test('mcp.setClientMetadataUrl and oauthClientMetadataUrl stay independent of n8
   });
 
   assert.equal(service.view().clientMetadataUrl, null);
+  assert.equal(service.view().clientMetadataSource, 'none');
+
+  // Even when desktop loopback override is null, known cloud callbacks keep their cloud CIMD URL.
+  const cloudProvider = new OAuthProvider(
+    auth,
+    'https://mcp.example/v1',
+    'https://n8n-werk.app/oauth/mcp/callback',
+    undefined,
+    undefined,
+    undefined,
+    null,
+  );
+
+  assert.equal(
+    cloudProvider.clientMetadataUrl,
+    'https://n8n-werk.app/oauth/mcp/client-metadata.json',
+  );
 
   // Env and custom broker derivation ignore legacy n8n-loop-*.run.app hosts.
   assert.equal(

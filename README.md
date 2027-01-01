@@ -40,6 +40,16 @@ pnpm desktop
 
 When the app opens, connect a model and choose a project folder.
 
+### Local macOS app bundle and `boxy` CLI
+
+To build a local ad-hoc `Boxy.app` for daily use (no Apple Developer ID or notarization required, using `~/Library/Application Support/Boxy`):
+
+```sh
+pnpm desktop:package:mac
+```
+
+Pass `--install` to copy `Boxy.app` into `/Applications` (or `--install-dir ~/Applications`), then open **Settings > Terminal > Shell** to install `/usr/local/bin/boxy` on your `PATH`. To launch a detached local build without packaging a `.app`, run `pnpm desktop:stable`.
+
 ### Ubuntu 24.04 and later
 
 Ubuntu 24.04 and later restrict unprivileged user namespaces, which the Chromium sandbox requires for AppImages. If you install Boxy with `scripts/install-linux.sh`, it offers to add a per-app AppArmor profile using `sudo`.
@@ -70,7 +80,7 @@ fi
 
 Two parts still depend on n8n's servers:
 
-- Signing in to some MCP tools, including Google, Slack and GitHub, goes through n8n's sign-in service. Google and Slack only accept n8n accounts there.
+- Signing in to Google, Slack, GitHub, HubSpot and Asana MCP servers supports your own local OAuth `client_id` / `client_secret` in **Settings > MCP > OAuth clients** (kept locally on your machine, with dynamic client registration independent of `n8n-loop-*.run.app`). n8n's shared sign-in service remains only as an optional fallback (where Google and Slack accept only n8n accounts).
 - Cloud mode, which is off by default, still points to n8n's service. Leave it off.
 
 ## Work on Boxy

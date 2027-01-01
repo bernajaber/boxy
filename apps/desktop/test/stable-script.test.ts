@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {readFileSync} from 'node:fs';
+import {join} from 'node:path';
 import {test} from 'node:test';
 
 import {
@@ -63,4 +66,45 @@ test('stableSpawnOptions detaches by default, strips ELECTRON_RENDERER_URL, and 
   assert.equal(attached.detached, false);
   assert.equal(attached.stdio, 'inherit');
   assert.equal(attached.env.ELECTRON_RENDERER_URL, undefined);
+});
+
+test('stable.mjs never mutates the shared node_modules Electron bundle Info.plist', () => {
+  const src = readFileSync(
+    join(import.meta.dirname, '..', 'scripts', 'stable.mjs'),
+    'utf8',
+  );
+
+  assert.doesNotMatch(src, /plutil|Info\.plist/);
+});
+
+test('detached and foreground spawn options produce working child lifecycles', async () => {
+  const detachedOpts = stableSpawnOptions({
+    cwd: process.cwd(),
+    env: process.env,
+    foreground: false,
+  });
+
+  const detachedChild = spawn(
+    process.execPath,
+    ['-e', 'process.exit(0)'],
+    detachedOpts,
+  );
+
+  detachedChild.unref();
+  assert.ok(detachedChild.pid);
+
+  const fgOpts = stableSpawnOptions({
+    cwd: process.cwd(),
+    env: process.env,
+    foreground: true,
+  });
+
+  const exitCode = await new Promise<number | null>(resolve => {
+    spawn(process.execPath, ['-e', 'process.exit(0)'], {
+      ...fgOpts,
+      stdio: 'ignore',
+    }).on('exit', resolve);
+  });
+
+  assert.equal(exitCode, 0);
 });

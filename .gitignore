@@ -1,6 +1,7 @@
 node_modules/
 .pnpm-store/
 dist/
+dist-local/
 out/
 .stable/
 .turbo/

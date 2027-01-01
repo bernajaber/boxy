@@ -28,6 +28,7 @@ import {saveSecrets} from '@/features/mcp/secrets';
 import {ServerTile} from '@/features/mcp/server-row';
 import {
   GITHUB_INSTALL_URL,
+  hasLocalClient,
   isN8nOnlyClient,
   type SignInFile,
 } from '@/features/mcp/sign-in-clients';
@@ -577,14 +578,18 @@ export function ToolsStep({
                 {entry.client === 'github' &&
                 status?.state === 'connected' &&
                 status.signedIn ? (
-                  <a
-                    href={GITHUB_INSTALL_URL}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="cursor-pointer underline decoration-dotted underline-offset-2 hover:text-ink"
-                  >
-                    Choose repositories
-                  </a>
+                  hasLocalClient('github', view?.localClients) ? (
+                    <span>Manage repositories in your GitHub App settings</span>
+                  ) : (
+                    <a
+                      href={GITHUB_INSTALL_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="cursor-pointer underline decoration-dotted underline-offset-2 hover:text-ink"
+                    >
+                      Choose repositories
+                    </a>
+                  )
                 ) : (
                   entry.description
                 )}

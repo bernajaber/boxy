@@ -2143,7 +2143,7 @@ export interface UpdateState {
   /** Download progress, 0 to 100. */
   percent?: number;
   /** Why updates are disabled, when status is 'disabled'. */
-  disabledReason?: 'dev' | 'not-in-applications';
+  disabledReason?: 'dev' | 'not-in-applications' | 'local-build';
   error?: string;
   /**
    * Set while a restart waits for agents to finish: what it still waits for (null when the host can't say), and once

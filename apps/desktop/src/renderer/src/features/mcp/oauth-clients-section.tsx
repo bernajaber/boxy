@@ -161,7 +161,10 @@ export function OAuthClientsSection({
     }
   };
 
+  if (!view.canConfigureLocalClients) return null;
+
   const localCount = view.localClients?.length ?? 0;
+  const metadataSource = view.clientMetadataSource ?? 'none';
 
   return (
     <SettingsSection
@@ -313,11 +316,20 @@ export function OAuthClientsSection({
             title="Client metadata URL"
             description={
               view.clientMetadataUrl ? (
-                <span className="truncate font-mono">
-                  {view.clientMetadataUrl}
+                <span className="inline-flex max-w-full flex-wrap items-center gap-x-2">
+                  <span className="truncate font-mono">
+                    {view.clientMetadataUrl}
+                  </span>
+                  <span>
+                    {metadataSource === 'saved'
+                      ? 'Saved override · applies to new registrations'
+                      : metadataSource === 'env'
+                        ? 'Inherited from environment · applies to new registrations'
+                        : 'Inherited from custom broker · applies to new registrations'}
+                  </span>
                 </span>
               ) : (
-                'Dynamic registration (local Boxy metadata)'
+                'Dynamic registration (local Boxy metadata) · applies to new registrations'
               )
             }
           >
@@ -355,7 +367,7 @@ export function OAuthClientsSection({
                 autoComplete="off"
               />
               <div className="flex items-center justify-end gap-2">
-                {view.clientMetadataUrl && (
+                {metadataSource === 'saved' && (
                   <Button
                     type="button"
                     size="xs"
@@ -364,7 +376,7 @@ export function OAuthClientsSection({
                     disabled={busy}
                     onClick={() => void saveMetadataUrl(null)}
                   >
-                    Use dynamic registration
+                    Reset override
                   </Button>
                 )}
                 <Button type="submit" size="xs" disabled={busy}>

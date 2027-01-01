@@ -1,5 +1,11 @@
 import {randomUUID} from 'node:crypto';
-import {existsSync, rmSync, writeFileSync} from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import {join} from 'node:path';
 
 import {
@@ -2498,6 +2504,50 @@ export class SettingsStore {
       this.save();
     },
   };
+
+  /**
+   * Local-only encrypted MCP OAuth store (`local-mcp-auth.json` inside `dataDir`, mode 0600).
+   * Kept outside `auth.json` so own-client credentials, custom clientMetadataUrl, and own-client grants
+   * never enter cloud account sync.
+   */
+  readonly localMcpAuth: AuthStore = {
+    get: key => {
+      const saved = this.readLocalMcpAuth();
+
+      return Object.hasOwn(saved, key) ? this.decrypt(saved[key]) : undefined;
+    },
+    set: (key, value) => {
+      const saved = this.readLocalMcpAuth();
+      if (value) saved[key] = this.encrypt(value)!;
+      else delete saved[key];
+      this.writeLocalMcpAuth(saved);
+    },
+  };
+
+  private localMcpAuthPath(): string {
+    return join(this.dataDir, 'local-mcp-auth.json');
+  }
+
+  private readLocalMcpAuth(): Record<string, string> {
+    const file = this.localMcpAuthPath();
+    if (!existsSync(file)) return {};
+
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as unknown;
+
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, string>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private writeLocalMcpAuth(data: Record<string, string>): void {
+    const file = this.localMcpAuthPath();
+    mkdirSync(this.dataDir, {recursive: true});
+    writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, {mode: 0o600});
+  }
 
   toPublic(catalog: Catalog): AppSettings {
     const available = this.models;

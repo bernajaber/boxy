@@ -38,6 +38,7 @@ import {
 } from './server-status';
 import {
   GITHUB_INSTALL_URL,
+  hasLocalClient,
   isN8nOnlyClient,
   type SignInFile,
 } from './sign-in-clients';
@@ -264,14 +265,20 @@ export function ServerRow({
               !readOnly && (
                 <>
                   <span aria-hidden>·</span>
-                  <a
-                    href={GITHUB_INSTALL_URL}
-                    target="_blank"
-                    rel="noreferrer"
-                    className={cn('shrink-0', LINK)}
-                  >
-                    Choose repositories
-                  </a>
+                  {hasLocalClient('github', signInFile?.localClients) ? (
+                    <span className="shrink-0">
+                      Manage repositories in your GitHub App settings
+                    </span>
+                  ) : (
+                    <a
+                      href={GITHUB_INSTALL_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      className={cn('shrink-0', LINK)}
+                    >
+                      Choose repositories
+                    </a>
+                  )}
                 </>
               )}
             {s.state === 'authorizing' && !readOnly && (

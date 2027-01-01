@@ -172,11 +172,19 @@ export class OAuthProvider implements OAuthClientProvider {
 
   /**
    * The SDK prefers an existing client, then CIMD if advertised, then dynamic registration.
-   * Desktop loopback sign-ins are independent of `n8n-loop-*.run.app` by default and only advertise
-   * CIMD when an explicit HTTPS `clientMetadataUrl` is configured (or when running on a cloud callback).
+   * Cloud callbacks always keep their known cloud CIMD fallback, while desktop loopback sign-ins are
+   * independent of `n8n-loop-*.run.app` by default and only advertise CIMD when an explicit HTTPS
+   * `clientMetadataUrl` is configured.
    */
   get clientMetadataUrl(): string | undefined {
     if (this.preset) return undefined;
+
+    for (const origin of CLOUD_OAUTH_ORIGINS) {
+      const {client_id} = mcpClientMetadataForOrigin(origin);
+      if (this.redirect === `${origin}${MCP_OAUTH_CALLBACK_PATH}`)
+        return client_id;
+    }
+
     if (this.configuredClientMetadataUrl === null) return undefined;
 
     const configured =
@@ -192,12 +200,6 @@ export class OAuthProvider implements OAuthClientProvider {
       } catch {
         return undefined;
       }
-    }
-
-    for (const origin of CLOUD_OAUTH_ORIGINS) {
-      const {client_id} = mcpClientMetadataForOrigin(origin);
-      if (this.redirect === `${origin}${MCP_OAUTH_CALLBACK_PATH}`)
-        return client_id;
     }
 
     return undefined;
@@ -509,7 +511,7 @@ function slotFor(store: AuthStore, key: string): RefreshSlot {
   return slot;
 }
 
-function clearRefreshCache(store: AuthStore, key: string): void {
+export function clearRefreshCache(store: AuthStore, key: string): void {
   const slot = refreshSlots.get(store)?.get(key);
   if (slot) slot.last = undefined;
 }

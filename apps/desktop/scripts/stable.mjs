@@ -1,6 +1,7 @@
 // Builds a frozen copy of the app into .stable/ and launches it detached so the copy keeps running
 // while the terminal closes or the agent edits the source, unlike `dev`, which relaunches on changes.
-import {execFileSync, spawn, spawnSync} from 'node:child_process';
+// Leaves the shared node_modules Electron bundle untouched; for a full macOS Boxy.app bundle, use `pnpm desktop:package:mac`.
+import {spawn, spawnSync} from 'node:child_process';
 import {mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {dirname, join, resolve} from 'node:path';
@@ -44,21 +45,6 @@ export function stableSpawnOptions({cwd, env, foreground}) {
   };
 }
 
-/** Renames Electron.app's Info.plist on macOS so the Dock and menu bar show "Boxy" instead of "Electron". */
-function labelMacElectronBundle(electronBinary, appName) {
-  if (process.platform !== 'darwin') return;
-
-  try {
-    const plist = join(dirname(dirname(electronBinary)), 'Info.plist');
-
-    for (const key of ['CFBundleName', 'CFBundleDisplayName']) {
-      try {
-        execFileSync('plutil', ['-replace', key, '-string', appName, plist]);
-      } catch {}
-    }
-  } catch {}
-}
-
 function main() {
   const {noBuild, foreground} = parseStableArgs();
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
@@ -81,8 +67,6 @@ function main() {
   }
 
   const electron = createRequire(import.meta.url)('electron');
-  labelMacElectronBundle(electron, stablePkg.productName);
-
   const child = spawn(
     electron,
     [stable],

@@ -693,6 +693,7 @@ export class AppContext {
         config: mcpStore,
         secrets: settings.mcpSecrets,
         auth: settings.mcpAuth,
+        localAuth: settings.localMcpAuth,
         oauthCallback: env.mcpOAuthCallback,
         allowLocal: !env.cloudOnly,
         openUrl: env.desktop

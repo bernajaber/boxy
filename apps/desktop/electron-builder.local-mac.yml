@@ -1,5 +1,8 @@
 # Local ad-hoc macOS packaging for personal daily use without Apple Developer ID or notarization.
+# Uses a separate output directory (dist-local) so it never collides with release builds in dist/.
 extends: ./electron-builder.yml
+directories:
+  output: dist-local
 mac:
   target:
     - target: dir

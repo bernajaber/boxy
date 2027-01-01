@@ -1,5 +1,6 @@
 // Builds and packages a local ad-hoc macOS Boxy.app without Apple Developer ID or notarization.
-// The resulting app uses ~/Library/Application Support/Boxy and bundles Resources/bin/boxy + Resources/cli.
+// The resulting app uses ~/Library/Application Support/Boxy, disables release auto-updates,
+// and bundles Resources/bin/boxy + Resources/cli.
 import {execFileSync} from 'node:child_process';
 import {
   accessSync,
@@ -7,7 +8,9 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   rmSync,
+  writeFileSync,
 } from 'node:fs';
 import {homedir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
@@ -15,6 +18,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const DESKTOP_ROOT = join(SCRIPT_DIR, '..');
+export const LOCAL_BUILD_MARKER = 'local-build.json';
 
 const APPLE_SIGNING_ENV_KEYS = [
   'APPLE_ID',
@@ -77,7 +81,7 @@ export function parseLocalMacArgs(
 
 /**
  * Strips Apple signing/notarization variables and disables CSC auto-discovery so electron-builder
- * produces an ad-hoc macOS bundle without querying Keychain or notarytool.
+ * skips Keychain queries and notarytool before we apply an explicit ad-hoc signature.
  */
 export function localMacEnv(baseEnv = process.env) {
   const env = {...baseEnv};
@@ -88,20 +92,40 @@ export function localMacEnv(baseEnv = process.env) {
   return env;
 }
 
-/** Where electron-builder `--mac dir` writes Boxy.app for a given architecture. */
+/** Where electron-builder `--config electron-builder.local-mac.yml --mac dir` writes Boxy.app. */
 export function localMacAppPath(desktopRoot, arch) {
   const outFolder = arch === 'x64' ? 'mac' : `mac-${arch}`;
 
-  return join(desktopRoot, 'dist', outFolder, 'Boxy.app');
+  return join(desktopRoot, 'dist-local', outFolder, 'Boxy.app');
 }
 
-/** Verifies the packaged Boxy.app contains the desktop binary, Info.plist branding, and bundled `boxy` CLI. */
+/** Marks the packaged bundle as a local ad-hoc build so release auto-update checks stay disabled. */
+export function markLocalMacBundle(appPath) {
+  const markerPath = join(appPath, 'Contents', 'Resources', LOCAL_BUILD_MARKER);
+  writeFileSync(markerPath, `${JSON.stringify({localAdHoc: true}, null, 2)}\n`);
+
+  return markerPath;
+}
+
+/** Applies an explicit ad-hoc signature (`-`) and verifies it without touching Keychain or Developer IDs. */
+export function adHocSignLocalMacBundle(appPath, run = execFileSync) {
+  run('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', appPath], {
+    stdio: 'inherit',
+  });
+
+  run('/usr/bin/codesign', ['--verify', '--deep', '--strict', appPath], {
+    stdio: 'inherit',
+  });
+}
+
+/** Verifies the packaged Boxy.app contains the desktop binary, Info.plist branding, local marker, and bundled `boxy` CLI. */
 export function verifyLocalMacBundle(appPath) {
   const requiredFiles = [
     join(appPath, 'Contents', 'MacOS', 'Boxy'),
     join(appPath, 'Contents', 'Resources', 'bin', 'boxy'),
     join(appPath, 'Contents', 'Resources', 'cli', 'werk.mjs'),
     join(appPath, 'Contents', 'Resources', 'cli', 'app-modules.mjs'),
+    join(appPath, 'Contents', 'Resources', LOCAL_BUILD_MARKER),
     join(appPath, 'Contents', 'Info.plist'),
   ];
 
@@ -139,14 +163,57 @@ export function verifyLocalMacBundle(appPath) {
   };
 }
 
-/** Copies Boxy.app into `installDir/Boxy.app` using `ditto` on macOS (preserving symlinks and signatures). */
-export function installLocalMacApp(appPath, installDir, run = execFileSync) {
-  mkdirSync(installDir, {recursive: true});
-  const dest = join(installDir, 'Boxy.app');
-  if (existsSync(dest)) rmSync(dest, {recursive: true, force: true});
-  run('/usr/bin/ditto', [appPath, dest], {stdio: 'inherit'});
+/**
+ * Stages and verifies Boxy.app beside `installDir/Boxy.app`, then swaps it in with rollback safety
+ * so a failed copy never deletes an existing working installation (or the source bundle itself).
+ */
+export function installLocalMacApp(
+  appPath,
+  installDir,
+  run = execFileSync,
+  verify = verifyLocalMacBundle,
+) {
+  const src = resolve(appPath);
+  const targetDir = resolve(installDir);
+  const dest = join(targetDir, 'Boxy.app');
 
-  return dest;
+  if (src === dest) {
+    throw new Error(
+      `Refusing to install Boxy.app onto its own build directory (${dest}).`,
+    );
+  }
+
+  mkdirSync(targetDir, {recursive: true});
+  const suffix = `${process.pid}-${Date.now()}`;
+  const staged = join(targetDir, `.Boxy.app.staging-${suffix}`);
+  const backup = join(targetDir, `.Boxy.app.backup-${suffix}`);
+
+  try {
+    run('/usr/bin/ditto', [src, staged], {stdio: 'inherit'});
+    verify(staged);
+
+    const hadExisting = existsSync(dest);
+
+    if (hadExisting) renameSync(dest, backup);
+
+    try {
+      renameSync(staged, dest);
+    } catch (swapErr) {
+      if (hadExisting && existsSync(backup) && !existsSync(dest)) {
+        try {
+          renameSync(backup, dest);
+        } catch {}
+      }
+
+      throw swapErr;
+    }
+
+    if (hadExisting) rmSync(backup, {recursive: true, force: true});
+
+    return dest;
+  } finally {
+    if (existsSync(staged)) rmSync(staged, {recursive: true, force: true});
+  }
 }
 
 function main() {
@@ -180,7 +247,18 @@ function main() {
     execFileSync(cmd, args, {cwd: DESKTOP_ROOT, stdio: 'inherit', env});
   };
 
-  if (!options.skipBuild) {
+  if (options.skipBuild) {
+    for (const required of [
+      join(DESKTOP_ROOT, 'out', 'main', 'index.js'),
+      join(DESKTOP_ROOT, '..', 'cli', 'dist', 'werk.mjs'),
+    ]) {
+      if (!existsSync(required)) {
+        throw new Error(
+          `--no-build requires existing build output (${required}); run without --no-build first.`,
+        );
+      }
+    }
+  } else {
     run('pnpm', ['--filter', '@n8n-werk/cli', 'build']);
     run('pnpm', ['exec', 'electron-vite', 'build']);
   }
@@ -198,6 +276,8 @@ function main() {
   ]);
 
   const builtApp = localMacAppPath(DESKTOP_ROOT, options.arch);
+  markLocalMacBundle(builtApp);
+  adHocSignLocalMacBundle(builtApp);
   verifyLocalMacBundle(builtApp);
 
   const finalApp = options.installDir
@@ -206,7 +286,7 @@ function main() {
 
   const userDataDir = join(homedir(), 'Library', 'Application Support', 'Boxy');
 
-  console.log(`\nPackaged local Boxy.app: ${finalApp}`);
+  console.log(`\nPackaged local ad-hoc Boxy.app: ${finalApp}`);
   console.log(`User data folder: ${userDataDir}`);
   console.log(
     `CLI launcher: ${join(finalApp, 'Contents', 'Resources', 'bin', 'boxy')}`,

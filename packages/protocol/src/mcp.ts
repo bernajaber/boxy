@@ -288,10 +288,16 @@ export const McpView = z.object({
   canSaveSecrets: z.boolean(),
   /** Preset OAuth clients ready for sign-in (locally imported clients take precedence over the OAuth broker fallback). */
   clients: z.array(McpSignInClient).default([]),
+  /** Whether this host supports configuring local own-client OAuth credentials (desktop only; false on cloud-only hosts). */
+  canConfigureLocalClients: z.boolean().default(true),
   /** Preset OAuth clients configured locally with the user's own `client_id` / `client_secret`. */
   localClients: z.array(McpLocalClientInfo).default([]),
   /** Custom HTTPS OAuth Client ID Metadata Document URL, or null when using dynamic client registration. */
   clientMetadataUrl: z.string().nullable().default(null),
+  /** Where `clientMetadataUrl` comes from: a saved local override, environment variable, custom broker, or none (dynamic registration). */
+  clientMetadataSource: z
+    .enum(['saved', 'env', 'broker', 'none'])
+    .default('none'),
 });
 export type McpView = z.infer<typeof McpView>;
 
