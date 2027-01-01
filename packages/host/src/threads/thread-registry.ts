@@ -60,6 +60,7 @@ import {reviewerSession} from './agent-review';
 import {attachmentReader, saveAttachment} from './attachments';
 import {rewindThreadData} from './fork';
 import {
+  type ControlMessage,
   controlOf,
   type ExpiredQuestion,
   expiredOf,
@@ -372,7 +373,7 @@ export class ThreadRegistry {
     const end = next ? waiting.indexOf(next) : waiting.length;
 
     for (const item of waiting.slice(0, end))
-      if (!item.held) this.take(t, item);
+      if (!item.held && !t.seen.has(item.messageId)) this.take(t, item);
     if (!next) return;
     t.openOptions = messageOf(next)?.firstTurn;
     this.take(t, next, t.openOptions);
@@ -408,7 +409,8 @@ export class ThreadRegistry {
   ): Promise<void> {
     t.nextSeq = seq;
     t.seen.clear();
-    if (!t.session?.running) t.status = openTurn(t) ? 'waiting' : 'idle';
+    if (!t.session?.running)
+      t.status = openTurn(t) || t.asking.size ? 'waiting' : 'idle';
     t.version = await this.deps.store.threadVersion(threadId);
     t.bytes = await this.deps.store.threadSize(threadId);
     this.setParked(threadId, openTurn(t) !== undefined);
@@ -514,6 +516,69 @@ export class ThreadRegistry {
         this.take(t, item);
       }
     }
+  }
+
+  /**
+   * Delivers an approval answer directly to a live session whose turn already ended (e.g. a background `run_script`
+   * card). Returns true when handled here so the caller doesn't send it to an idle durable inbox that would drop it.
+   */
+  answerIdle(
+    threadId: string,
+    control: Extract<ControlMessage, {type: 'approval.respond'}>,
+  ): boolean {
+    const t = this.live.get(threadId);
+    if (
+      !t?.session ||
+      t.session.running ||
+      openTurn(t) ||
+      !t.asking.has(control.requestId)
+    )
+      return false;
+
+    void t.session.handle(control).catch(err => {
+      console.error(`Couldn't pass an answer to thread ${threadId}:`, err);
+    });
+
+    return true;
+  }
+
+  /**
+   * Hands answers and expirations waiting in the inbox to a live session whose turn already ended (e.g. a background
+   * `run_script` that requested approval after the main turn finished).
+   */
+  async answerWaiting(
+    threadId: string,
+    waiting: readonly InboxItem[],
+  ): Promise<void> {
+    const t = this.live.get(threadId);
+    const session = t?.session;
+    if (!t || !session || session.running || t.asking.size === 0) return;
+
+    let answered = false;
+
+    for (const item of waiting) {
+      if (this.live.get(threadId) !== t || session.running) break;
+      if (item.held || t.seen.has(item.messageId)) continue;
+      const control = controlOf(item);
+      const expired = expiredOf(item);
+      const requestId =
+        control?.type === 'approval.respond'
+          ? control.requestId
+          : expired?.requestId;
+
+      if (requestId === undefined || !t.asking.has(requestId)) continue;
+
+      try {
+        this.hand(t, session, item);
+        answered = true;
+      } catch (err) {
+        console.error(`Couldn't pass an answer to thread ${threadId}:`, err);
+        t.handed = t.handed.filter(h => h.item !== item);
+        this.take(t, item);
+      }
+    }
+
+    if (answered) await t.writeQueue;
   }
 
   private hand(t: LiveThread, session: Session, item: InboxItem): void {
@@ -772,7 +837,8 @@ export class ThreadRegistry {
     if (waiting) this.parked.add(id);
     else this.parked.delete(id);
     const t = this.live.get(id);
-    if (t && !t.session?.running) t.status = waiting ? 'waiting' : 'idle';
+    if (t && !t.session?.running)
+      t.status = waiting || t.asking.size ? 'waiting' : 'idle';
     this.deps.onStatusChanged();
   }
 
@@ -2146,13 +2212,13 @@ export class ThreadRegistry {
     else if (event.type === 'turn.finished') t.asking.clear();
 
     // Still waiting while any card is open, whatever else the turn does meanwhile (a background command's output, a
-    // parallel call finishing, a subagent working).
-    const status: ThreadStatus =
-      event.type === 'turn.finished'
-        ? 'idle'
-        : t.asking.size
-          ? 'waiting'
-          : 'running';
+    // parallel call finishing, a subagent working). When no turn is running, resolving the last card returns to idle.
+    let status: ThreadStatus = 'idle';
+
+    if (event.type !== 'turn.finished') {
+      if (t.asking.size) status = 'waiting';
+      else if (t.session?.running) status = 'running';
+    }
 
     if (event.type === 'turn.started') {
       t.catchUpBefore = this.deps.store.thread(threadId)?.catchUp;
