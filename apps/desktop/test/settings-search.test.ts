@@ -119,7 +119,7 @@ describe('settings search', () => {
         allowedTabs: desktopSignedIn,
         isDesktop: true,
         signedIn: true,
-      }).some(r => r.entry.id === 'cloud-sync'),
+      }).some(r => r.entry.id === 'cloud-account'),
     );
 
     const webCloudFlagOn = new Set(
@@ -135,7 +135,7 @@ describe('settings search', () => {
         allowedTabs: webCloudFlagOn,
         isDesktop: false,
         signedIn: false,
-      }).some(r => r.entry.id === 'cloud-sync'),
+      }).some(r => r.entry.id === 'cloud-account'),
     );
 
     const webModsOn = new Set(
