@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto';
+
 import {type McpLocalClientInfo, McpSignInClient} from '@n8n-werk/protocol';
 import {
   DEFAULT_OAUTH_BROKER_URL,
@@ -145,12 +147,49 @@ function replaceLocalClient(
 }
 
 const LEGACY_MIGRATED_KEY = 'oauth:legacy-clients-migrated';
+const ambiguousLegacyGrantKey = (client: McpSignInClient) =>
+  `legacy-ambiguous:${client}`;
+
+function grantDigest(raw: string): string {
+  return createHash('sha256').update(raw).digest('hex');
+}
+
+function isBuiltinTaggedGrant(client: McpSignInClient, raw: string): boolean {
+  try {
+    const parsed = JSON.parse(raw) as {presetClientId?: unknown};
+
+    return parsed?.presetClientId === BUILTIN_CLIENTS[client].client_id;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True when `rawGrant` in `syncedStore` is the exact unverified legacy grant that sat beside a migrated
+ * `client:<provider>` during upgrade (requiring a fresh sign-in before trusting it as a broker grant).
+ */
+export function isAmbiguousLegacyGrant(
+  localStore: AuthStore,
+  client: McpSignInClient,
+  rawGrant: string | undefined,
+): boolean {
+  if (!rawGrant) return false;
+
+  try {
+    const recorded = localStore.get(ambiguousLegacyGrantKey(client));
+
+    return Boolean(recorded && recorded === grantDigest(rawGrant));
+  } catch {
+    return false;
+  }
+}
 
 /**
  * One-time idempotent migration for legacy desktop setups that stored imported `client:<provider>`
  * credentials inside `auth.json` before `local-mcp-auth.json` existed.
- * Copies only client definitions into `localStore` without moving or deleting `signin:<provider>`
- * in `syncedStore`, so ambiguous legacy grants require a fresh sign-in and synced broker grants stay intact.
+ * Resolves ownership once: copies each legacy client to `localStore`, records the digest of any
+ * non-builtin `signin:<provider>` grant locally so it is not reused as a broker grant, and removes
+ * `client:<provider>` from `syncedStore` so future broker sign-outs sync normally.
  */
 export function migrateLegacyLocalClients(
   syncedStore: AuthStore,
@@ -166,6 +205,14 @@ export function migrateLegacyLocalClients(
     if (!importedClient(localStore, name)) {
       localStore.set(clientKey(name), JSON.stringify(legacyClient));
     }
+
+    const rawGrant = syncedStore.get(clientAuthKey(name));
+
+    if (rawGrant && !isBuiltinTaggedGrant(name, rawGrant)) {
+      localStore.set(ambiguousLegacyGrantKey(name), grantDigest(rawGrant));
+    }
+
+    syncedStore.set(clientKey(name), null);
   }
 
   localStore.set(LEGACY_MIGRATED_KEY, '1');

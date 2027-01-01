@@ -85,7 +85,7 @@ test('stable.mjs never mutates the shared node_modules Electron bundle Info.plis
   assert.doesNotMatch(src, /plutil|Info\.plist/);
 });
 
-test('runStable detaches by default, refuses rebuilding an active snapshot, and supports --foreground', async () => {
+test('runStable writes isolated immutable snapshots, detaches by default, preserves earlier snapshots on rebuild, and supports --no-build and --foreground', async () => {
   const rootDir = mkdtempSync(join(tmpdir(), 'boxy-stable-'));
   const stableDir = join(rootDir, '.stable');
   const pkg = {
@@ -94,9 +94,23 @@ test('runStable detaches by default, refuses rebuilding an active snapshot, and 
     version: '0.1.96',
   };
 
-  let unrefCalled = false;
-  let spawnCount = 0;
+  // --no-build without a prior snapshot throws clearly.
+  assert.throws(
+    () =>
+      runStable({
+        argv: ['--no-build'],
+        rootDir,
+        stableDir,
+        pkg,
+        electronBinary: process.execPath,
+      }),
+    /No existing snapshot/,
+  );
 
+  const spawnedDirs: string[] = [];
+  let unrefCount = 0;
+
+  // First detached build creates an immutable snapshot under `.stable/runs/<id>`.
   runStable({
     argv: [],
     rootDir,
@@ -105,27 +119,26 @@ test('runStable detaches by default, refuses rebuilding an active snapshot, and 
     electronBinary: process.execPath,
     buildFn: (outDir: string) => {
       mkdirSync(join(outDir, 'main'), {recursive: true});
-      writeFileSync(join(outDir, 'main', 'index.js'), 'export {};\n');
+      writeFileSync(join(outDir, 'main', 'index.js'), 'export const v = 1;\n');
     },
-    spawnFn: () => {
-      spawnCount += 1;
+    spawnFn: (_bin: string, args: string[]) => {
+      spawnedDirs.push(args[0]!);
 
       return {
-        pid: 424242,
+        pid: 1001,
         unref() {
-          unrefCalled = true;
+          unrefCount += 1;
         },
         on() {},
       };
     },
-    isAlive: () => false,
   });
 
-  assert.equal(spawnCount, 1);
-  assert.equal(unrefCalled, true);
-  assert.equal(readFileSync(`${stableDir}.lock`, 'utf8').trim(), '424242');
+  assert.equal(unrefCount, 1);
+  assert.equal(spawnedDirs.length, 1);
+  const firstSnapshot = spawnedDirs[0]!;
   assert.deepEqual(
-    JSON.parse(readFileSync(join(stableDir, 'package.json'), 'utf8')),
+    JSON.parse(readFileSync(join(firstSnapshot, 'package.json'), 'utf8')),
     {
       name: 'Boxy',
       productName: 'Boxy',
@@ -134,29 +147,47 @@ test('runStable detaches by default, refuses rebuilding an active snapshot, and 
     },
   );
 
-  // Relaunching (with or without --no-build) while the snapshot PID is alive refuses to alter `.stable/` or overwrite the lock.
-  for (const argv of [[], ['--no-build']]) {
-    assert.throws(
-      () =>
-        runStable({
-          argv,
-          rootDir,
-          stableDir,
-          pkg,
-          electronBinary: process.execPath,
-          buildFn: () => {
-            throw new Error('should not rebuild');
-          },
-          isAlive: (pid: number) => pid === 424242,
-        }),
-      /already running \(pid 424242\)/,
-    );
-  }
+  // A concurrent or subsequent rebuild creates a second immutable snapshot without altering or deleting the first.
+  runStable({
+    argv: [],
+    rootDir,
+    stableDir,
+    pkg,
+    electronBinary: process.execPath,
+    buildFn: (outDir: string) => {
+      mkdirSync(join(outDir, 'main'), {recursive: true});
+      writeFileSync(join(outDir, 'main', 'index.js'), 'export const v = 2;\n');
+    },
+    spawnFn: (_bin: string, args: string[]) => {
+      spawnedDirs.push(args[0]!);
 
-  assert.ok(existsSync(join(stableDir, 'out', 'main', 'index.js')));
-  assert.equal(readFileSync(`${stableDir}.lock`, 'utf8').trim(), '424242');
+      return {
+        pid: 1002,
+        unref() {
+          unrefCount += 1;
+        },
+        on() {},
+      };
+    },
+  });
 
-  // Foreground mode runs a real child once the prior owner has exited, cleans up the lock, and reports exit code.
+  const secondSnapshot = spawnedDirs[1]!;
+  assert.notEqual(secondSnapshot, firstSnapshot);
+  assert.equal(unrefCount, 2);
+  assert.equal(
+    readFileSync(join(firstSnapshot, 'out', 'main', 'index.js'), 'utf8'),
+    'export const v = 1;\n',
+    'rebuilding must never alter or delete an earlier running snapshot',
+  );
+
+  assert.equal(
+    readFileSync(join(secondSnapshot, 'out', 'main', 'index.js'), 'utf8'),
+    'export const v = 2;\n',
+  );
+
+  // --no-build --foreground launches the latest immutable snapshot and propagates its exit code cleanly.
+  let fgSnapshot = '';
+
   const fgCode = await new Promise<number>(resolve => {
     runStable({
       argv: ['--no-build', '--foreground'],
@@ -164,151 +195,26 @@ test('runStable detaches by default, refuses rebuilding an active snapshot, and 
       stableDir,
       pkg,
       electronBinary: process.execPath,
-      isAlive: () => false,
-      spawnFn: (_bin: string, _args: string[], opts: Record<string, unknown>) =>
-        spawn(process.execPath, ['-e', 'process.exit(0)'], {
+      spawnFn: (
+        _bin: string,
+        args: string[],
+        opts: Record<string, unknown>,
+      ) => {
+        fgSnapshot = args[0]!;
+
+        return spawn(process.execPath, ['-e', 'process.exit(0)'], {
           ...opts,
           stdio: 'ignore',
-        }),
+        });
+      },
       onForegroundExit: resolve,
     });
   });
 
+  assert.equal(fgSnapshot, secondSnapshot);
   assert.equal(fgCode, 0);
-  assert.equal(existsSync(`${stableDir}.lock`), false);
-});
-
-test('runStable serializes stale mutex recovery and stops spawned child if PID publication fails', async () => {
-  const rootDir = mkdtempSync(join(tmpdir(), 'boxy-stable-recovery-'));
-  const stableDir = join(rootDir, '.stable');
-  const mutexDir = `${stableDir}.mutex`;
-  const recoverDir = `${mutexDir}.recover`;
-  const pkg = {
-    name: '@n8n-werk/desktop',
-    productName: 'Boxy',
-    version: '0.1.96',
-  };
-
-  // Seed a stale mutex owned by a dead PID AND an active recovery gate held by another contender.
-  mkdirSync(mutexDir, {recursive: true});
-  writeFileSync(join(mutexDir, 'pid'), '999991\n');
-  writeFileSync(join(mutexDir, 'owner'), '999991:old-token\n');
-  mkdirSync(recoverDir, {recursive: true});
-
-  assert.throws(
-    () =>
-      runStable({
-        argv: [],
-        rootDir,
-        stableDir,
-        pkg,
-        electronBinary: process.execPath,
-        buildFn: () => {
-          throw new Error(
-            'must not build while another contender is recovering',
-          );
-        },
-        isAlive: () => false,
-      }),
-    /already in progress/,
-  );
-
-  // The competing contender must NOT have deleted the mutex while recovery was serialized.
-  assert.equal(existsSync(mutexDir), true);
-
-  // If an existing live owner already holds `.stable.mutex` before runStable starts,
-  // runStable must detect the live owner and leave `.stable.mutex` intact.
-  const {rmSync} = await import('node:fs');
-  rmSync(recoverDir, {recursive: true, force: true});
-  writeFileSync(join(mutexDir, 'owner'), '555555:live-successor\n');
-
-  assert.throws(
-    () =>
-      runStable({
-        argv: [],
-        rootDir,
-        stableDir,
-        pkg,
-        electronBinary: process.execPath,
-        buildFn: () => {
-          throw new Error('must not build while a live successor holds mutex');
-        },
-        isAlive: (pid: number) => pid === 555555,
-      }),
-    /already in progress \(pid 555555\)/,
-  );
-
-  assert.equal(existsSync(mutexDir), true);
   assert.equal(
-    readFileSync(join(mutexDir, 'owner'), 'utf8').trim(),
-    '555555:live-successor',
-  );
-
-  // Restore dead owner so stale recovery runs, and verify PID publication failure stops the spawned child.
-  writeFileSync(join(mutexDir, 'owner'), '999991:old-token\n');
-  mkdirSync(join(stableDir, 'out', 'main'), {recursive: true});
-  writeFileSync(
-    join(stableDir, 'package.json'),
-    JSON.stringify({name: 'Boxy', main: './out/main/index.js'}),
-  );
-
-  mkdirSync(`${stableDir}.lock`, {recursive: true});
-
-  let spawnedChild: ReturnType<typeof spawn> | undefined;
-
-  assert.throws(() =>
-    runStable({
-      argv: ['--no-build'],
-      rootDir,
-      stableDir,
-      pkg,
-      electronBinary: process.execPath,
-      isAlive: () => false,
-      spawnFn: (
-        _bin: string,
-        _args: string[],
-        opts: Record<string, unknown>,
-      ) => {
-        spawnedChild = spawn(
-          process.execPath,
-          ['-e', 'setTimeout(() => {}, 30000)'],
-          {
-            ...opts,
-            stdio: 'ignore',
-          },
-        );
-
-        return spawnedChild;
-      },
-    }),
-  );
-
-  assert.ok(spawnedChild?.pid);
-
-  // Wait briefly for SIGTERM to terminate the child that failed PID publication.
-  const exited = await new Promise<boolean>(resolve => {
-    if (spawnedChild!.exitCode !== null || spawnedChild!.signalCode !== null) {
-      resolve(true);
-
-      return;
-    }
-
-    const timer = setTimeout(() => resolve(false), 2000);
-    spawnedChild!.once('exit', () => {
-      clearTimeout(timer);
-      resolve(true);
-    });
-  });
-
-  if (!exited && spawnedChild?.pid) {
-    try {
-      process.kill(spawnedChild.pid, 'SIGKILL');
-    } catch {}
-  }
-
-  assert.equal(
-    exited,
+    existsSync(join(firstSnapshot, 'out', 'main', 'index.js')),
     true,
-    'spawned child must be stopped when lock PID publication fails',
   );
 });

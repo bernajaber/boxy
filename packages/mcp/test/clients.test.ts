@@ -959,24 +959,8 @@ test('legacy imported client migrates to localAuth without moving or deleting am
     }),
   );
 
-  const service = new McpService({
-    globalFile,
-    auth: syncedAuth,
-    localAuth,
-    oauthBrokerUrl: 'https://broker.example/oauth/mcp',
-  });
-
-  services.push(service);
-
-  // Local client is migrated; ambiguous synced grant is neither moved nor deleted, so desktop requires fresh sign-in.
-  assert.ok(syncedAuth.get(clientAuthKey('google')));
-  assert.deepEqual(service.view().localClients, [
-    {client: 'google', clientId: 'legacy-own-id', hasSecret: true},
-  ]);
-
-  assert.equal(service.server('gmail')?.signedIn, false);
-
-  // Even on cloud (allowLocal=false) or after removing the local client, the untagged ambiguous legacy grant is NOT accepted as a broker grant.
+  // Before desktop migration, a cloud host (allowLocal=false) seeing legacy client:google + untagged signin:google
+  // must NOT accept the untagged ambiguous grant as a broker grant.
   const cloudWithAmbiguousLegacy = new McpService({
     globalFile,
     auth: syncedAuth,
@@ -987,6 +971,26 @@ test('legacy imported client migrates to localAuth without moving or deleting am
 
   services.push(cloudWithAmbiguousLegacy);
   assert.equal(cloudWithAmbiguousLegacy.server('gmail')?.signedIn, false);
+
+  const service = new McpService({
+    globalFile,
+    auth: syncedAuth,
+    localAuth,
+    oauthBrokerUrl: 'https://broker.example/oauth/mcp',
+  });
+
+  services.push(service);
+
+  // Desktop migration resolves ownership once: copies client:google to localAuth, removes client:google
+  // from syncedAuth (so future broker sign-outs sync normally), and leaves signin:google untouched in
+  // syncedAuth while recording its digest locally so desktop requires a fresh sign-in.
+  assert.equal(syncedAuth.get('client:google'), undefined);
+  assert.ok(syncedAuth.get(clientAuthKey('google')));
+  assert.deepEqual(service.view().localClients, [
+    {client: 'google', clientId: 'legacy-own-id', hasSecret: true},
+  ]);
+
+  assert.equal(service.server('gmail')?.signedIn, false);
 
   // Removing the local client on desktop still refuses the untagged ambiguous legacy grant in syncedAuth.
   await service.handle({

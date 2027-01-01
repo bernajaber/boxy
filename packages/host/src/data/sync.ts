@@ -1275,8 +1275,9 @@ export function stripLegacyMcpClientsForSync(text: string): string {
 /**
  * Filters `doc-sync-meta.json` `auth.json` per-field timestamps and tombstones with the same
  * ownership decision as `stripLegacyMcpClientsForSync`: never sync `mcpAuth.client:*` metadata,
- * and drop `mcpAuth.signin:<provider>` metadata (including legacy sign-out tombstones) whenever
- * `provider` has legacy `client:<provider>` state without a verified built-in broker grant.
+ * and drop `mcpAuth.signin:<provider>` metadata only when an un-migrated `client:<provider>` is
+ * still present in `auth.json` without a verified built-in broker grant (so genuine broker sign-outs
+ * on migrated profiles sync normally).
  */
 function stripLegacyMcpDocSyncMeta(
   meta: DocSyncMetaFile,
@@ -1286,31 +1287,19 @@ function stripLegacyMcpDocSyncMeta(
   if (!authEntry) return meta;
 
   const mcpAuth = parseMcpAuth(rawAuthPlainText);
-  const legacyProviders = new Set<string>();
+  const unmigratedLegacyProviders = new Set<string>();
 
   if (mcpAuth) {
     for (const k of Object.keys(mcpAuth)) {
       if (k.startsWith('client:'))
-        legacyProviders.add(k.slice('client:'.length));
+        unmigratedLegacyProviders.add(k.slice('client:'.length));
     }
   }
-
-  for (const map of [authEntry.updatedAt, authEntry.deletedAt]) {
-    if (!map) continue;
-
-    for (const k of Object.keys(map)) {
-      if (k.startsWith('mcpAuth.client:')) {
-        legacyProviders.add(k.slice('mcpAuth.client:'.length));
-      }
-    }
-  }
-
-  if (legacyProviders.size === 0) return meta;
 
   const verifiedBrokerProviders = new Set<string>();
 
   if (mcpAuth) {
-    for (const provider of legacyProviders) {
+    for (const provider of unmigratedLegacyProviders) {
       const grant = mcpAuth[`signin:${provider}`];
 
       if (typeof grant === 'string' && isKnownBrokerGrant(provider, grant)) {
@@ -1326,7 +1315,8 @@ function stripLegacyMcpDocSyncMeta(
       const provider = unitKey.slice('mcpAuth.signin:'.length);
 
       return (
-        legacyProviders.has(provider) && !verifiedBrokerProviders.has(provider)
+        unmigratedLegacyProviders.has(provider) &&
+        !verifiedBrokerProviders.has(provider)
       );
     }
 

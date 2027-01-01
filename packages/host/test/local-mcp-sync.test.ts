@@ -272,3 +272,80 @@ test('exportSyncMeta and importSyncMeta strip legacy client deletion tombstones 
 
   assert.equal(afterLegacyPeer.mcpAuth['client:google'], undefined);
 });
+
+test('migrated profile that later signs out of the broker syncs its real broker sign-out to other devices', async () => {
+  // After desktop migration removes client:google from auth.json (leaving only its local deletion marker
+  // in doc-sync-meta.json), the user removes their local client, signs in via the broker, and later signs out.
+  // That real broker sign-out tombstone MUST sync to other devices.
+  const {storage: migratedSource} = memoryStorage({
+    'auth.json': JSON.stringify({
+      mcpAuth: {},
+    }),
+    [DOC_SYNC_META]: JSON.stringify({
+      version: 1,
+      docs: {
+        'auth.json': {
+          deletedAt: {
+            // Historical local removal of legacy client:google during migration:
+            'mcpAuth.client:google': 2000,
+            // Later genuine broker sign-out after switching back to broker:
+            'mcpAuth.signin:google': 5000,
+          },
+        },
+      },
+    }),
+  });
+
+  const exported = await exportSyncMeta(migratedSource);
+  const exportedMeta = JSON.parse(exported.documents[DOC_SYNC_META]!) as {
+    docs: {
+      'auth.json'?: {
+        deletedAt?: Record<string, number>;
+      };
+    };
+  };
+
+  assert.equal(
+    exportedMeta.docs['auth.json']?.deletedAt?.['mcpAuth.client:google'],
+    undefined,
+    'legacy client deletion marker must not sync',
+  );
+
+  assert.equal(
+    exportedMeta.docs['auth.json']?.deletedAt?.['mcpAuth.signin:google'],
+    5000,
+    'genuine broker sign-out on a migrated profile must be preserved on export',
+  );
+
+  const {storage: otherDevice, docs: otherDocs} = memoryStorage({
+    'auth.json': JSON.stringify({
+      mcpAuth: {
+        'signin:google':
+          'plain:' +
+          JSON.stringify({
+            presetClientId: BUILTIN_CLIENTS.google.client_id,
+            tokens: {access_token: 'broker-tok-on-other-device'},
+          }),
+      },
+    }),
+    [DOC_SYNC_META]: JSON.stringify({
+      version: 1,
+      docs: {
+        'auth.json': {
+          updatedAt: {'mcpAuth.signin:google': 3000},
+        },
+      },
+    }),
+  });
+
+  await importSyncMeta(otherDevice, exported, 'merge');
+  const merged = JSON.parse(otherDocs.get('auth.json')!) as {
+    mcpAuth: Record<string, string>;
+  };
+
+  assert.equal(
+    merged.mcpAuth['signin:google'],
+    undefined,
+    'other device must honor genuine broker sign-out from a migrated profile',
+  );
+});

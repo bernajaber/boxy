@@ -46,6 +46,7 @@ import {
   clientAuthKey,
   hasLocalClient,
   importSignInFile,
+  isAmbiguousLegacyGrant,
   listLocalClients,
   localClientAuthKey,
   migrateLegacyLocalClients,
@@ -438,15 +439,19 @@ export class McpService {
       };
     }
 
-    // If synced auth still holds a legacy `client:<provider>` definition, an untagged `signin:<provider>`
-    // grant has ambiguous ownership and must not be reused as a broker grant.
+    // Reject untagged grants when either an un-migrated `client:<provider>` sits in synced auth
+    // or desktop migration recorded this exact grant digest as ambiguous.
+    const key = signInKey(url);
     const requireTaggedClient = Boolean(
-      client && hasLocalClient(this.auth, client),
+      client &&
+      (hasLocalClient(this.auth, client) ||
+        (this.allowLocal &&
+          isAmbiguousLegacyGrant(this.localAuth, client, this.auth.get(key)))),
     );
 
     return {
       store: this.auth,
-      key: signInKey(url),
+      key,
       client,
       expectedClientId,
       requireTaggedClient,
