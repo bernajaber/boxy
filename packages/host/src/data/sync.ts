@@ -296,14 +296,21 @@ export function mergeAuthJson(
       const v = incomingMap?.[k];
       if (typeof v !== 'string' || v.length === 0) continue;
       const rawPrev = existingMap[k];
-      const prev =
+      const prevIsLegacyMarker =
         field === 'mcpAuth' &&
+        k.startsWith('signin:') &&
         typeof rawPrev === 'string' &&
         isLegacyAmbiguousMarker(
           decrypt ? (decrypt(rawPrev) ?? rawPrev) : rawPrev,
-        )
-          ? undefined
-          : rawPrev;
+        );
+
+      if (prevIsLegacyMarker) {
+        const provider = k.slice('signin:'.length);
+        const incomingDecoded = decrypt ? (decrypt(v) ?? v) : v;
+        if (!isKnownBrokerGrant(provider, incomingDecoded)) continue;
+      }
+
+      const prev = prevIsLegacyMarker ? undefined : rawPrev;
 
       const prevIsNewerChatGpt =
         field === 'credentials' &&
@@ -2059,6 +2066,7 @@ export async function importSyncMeta(
       const processedDocNames = new Set<string>();
 
       let effectiveExistingDocMeta = existingDocMeta;
+      let existingAuthMetaSanitized = false;
 
       for (const [name, rawText] of docEntries) {
         if (
@@ -2157,6 +2165,15 @@ export async function importSyncMeta(
             if (merged === null) continue;
             await rawDocs.write(name, merged);
             result.documents++;
+
+            if (
+              name === 'auth.json' &&
+              serializeDocSyncMeta(effectiveExistingDocMeta) !==
+                serializeDocSyncMeta(existingDocMeta)
+            ) {
+              existingAuthMetaSanitized = true;
+            }
+
             continue;
           }
         }
@@ -2184,9 +2201,16 @@ export async function importSyncMeta(
           scopedIncoming,
         );
 
-        if (metaChanged) {
+        if (metaChanged || existingAuthMetaSanitized) {
           await rawDocs.write(DOC_SYNC_META, serializeDocSyncMeta(mergedMeta));
         }
+      } else if (existingAuthMetaSanitized) {
+        // Untracked peer replaced a local `{legacyAmbiguous: true}` placeholder: persist removal
+        // of the placeholder's synthetic timestamp so future tracked deletions/updates compare cleanly.
+        await rawDocs.write(
+          DOC_SYNC_META,
+          serializeDocSyncMeta(effectiveExistingDocMeta),
+        );
       }
     });
   }

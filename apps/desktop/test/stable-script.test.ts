@@ -323,6 +323,40 @@ test('runStable stages Boxy icon into immutable snapshots, keeps earlier snapsho
   assert.equal(existsSync(activeStaging), true);
   assert.equal(existsSync(firstSnapshot), true);
 
+  // --prune must abort without deleting if `current` changes or a launch starts between the initial scan and deletion (handoff race).
+  let currentChecks = 0;
+  assert.throws(
+    () =>
+      pruneStableSnapshots(stableDir, {
+        hasLiveProcess: () => false,
+        isAlive: () => false,
+        resolveCurrent: () => {
+          currentChecks += 1;
+
+          return currentChecks === 1 ? secondSnapshot : firstSnapshot;
+        },
+      }),
+    /new snapshot was published while pruning/,
+  );
+
+  assert.equal(existsSync(firstSnapshot), true);
+
+  let scanCount = 0;
+  assert.throws(
+    () =>
+      pruneStableSnapshots(stableDir, {
+        hasLiveProcess: () => {
+          scanCount += 1;
+
+          return scanCount > 1;
+        },
+        isAlive: () => false,
+      }),
+    /started running or building while pruning/,
+  );
+
+  assert.equal(existsSync(firstSnapshot), true);
+
   // Once offline (and staging PID is dead), --prune removes firstSnapshot and the dead staging dir while keeping secondSnapshot.
   const pruned = pruneStableSnapshots(stableDir, {
     hasLiveProcess: () => false,

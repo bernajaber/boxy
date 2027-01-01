@@ -101,7 +101,8 @@ function defaultIsAlive(pid) {
 }
 
 function defaultHasLiveStableProcess(stableDir) {
-  if (process.platform === 'win32') return false;
+  // Fail closed on Windows or if `ps` cannot confirm quiescence.
+  if (process.platform === 'win32') return true;
   const resolved = resolve(stableDir);
   const res = spawnSync('ps', ['-eo', 'pid=,args='], {encoding: 'utf8'});
   if (res.status !== 0 || !res.stdout) return true;
@@ -129,23 +130,31 @@ function buildingDirPid(name) {
 
 /**
  * Offline cleanup: removes obsolete immutable snapshots and dead `.building-*` staging directories
- * under `.stable/runs/` while preserving `current`. Refuses to delete anything if any Boxy stable
- * process or in-progress build is active for `stableDir`.
+ * under `.stable/runs/` while preserving `current`. Fails closed where quiescence cannot be
+ * guaranteed (Windows, live Boxy stable or builder process, live `.building-*` PID, or any
+ * `current` pointer change / launch handoff detected before each removal).
  */
 export function pruneStableSnapshots(
   stableDir = stable,
-  {hasLiveProcess = defaultHasLiveStableProcess, isAlive = defaultIsAlive} = {},
+  {
+    hasLiveProcess = defaultHasLiveStableProcess,
+    isAlive = defaultIsAlive,
+    resolveCurrent = resolveCurrentSnapshot,
+  } = {},
 ) {
   const runsDir = join(stableDir, 'runs');
   if (!existsSync(runsDir)) return 0;
+
+  // Snapshot the candidate list and current pointer BEFORE checking quiescence so any snapshot
+  // renamed into `runs/` after this point is never a deletion candidate.
+  const entries = readdirSync(runsDir);
+  const beforeCurrent = resolveCurrent(stableDir);
 
   if (hasLiveProcess(stableDir)) {
     throw new Error(
       'Cannot prune .stable snapshots while Boxy stable is running or building. Quit Boxy first.',
     );
   }
-
-  const entries = readdirSync(runsDir);
 
   for (const entry of entries) {
     if (!entry.startsWith('.building-')) continue;
@@ -158,12 +167,26 @@ export function pruneStableSnapshots(
     }
   }
 
-  const current = resolveCurrentSnapshot(stableDir);
   let removed = 0;
 
   for (const entry of entries) {
     const full = resolve(runsDir, entry);
-    if (current && full === current) continue;
+    if (beforeCurrent && full === beforeCurrent) continue;
+
+    // Re-verify quiescence and pointer stability right before each deletion to catch a concurrent
+    // publication or launch handoff that started after the initial scan.
+    if (resolveCurrent(stableDir) !== beforeCurrent) {
+      throw new Error(
+        'Aborting .stable prune: a new snapshot was published while pruning.',
+      );
+    }
+
+    if (hasLiveProcess(stableDir)) {
+      throw new Error(
+        'Aborting .stable prune: Boxy stable started running or building while pruning.',
+      );
+    }
+
     rmSync(full, {recursive: true, force: true});
     removed += 1;
   }

@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 
-import {BUILTIN_CLIENTS, McpService, OAuthProvider} from '@n8n-werk/mcp';
+import {BUILTIN_CLIENTS, McpService} from '@n8n-werk/mcp';
 
 import {DOC_SYNC_META, withDocSyncTracking} from '../src/data/doc-sync-meta.ts';
 import type {Storage} from '../src/data/storage.ts';
@@ -527,51 +527,220 @@ test('real host SettingsStore + McpService migration neutralizes legacy grants/d
     'stale mcp.signOut on a migration placeholder must NOT delete another device broker grant',
   );
 
-  // 2) Reverse import: importing an older verified broker grant (updatedAt=1500, dated before migration)
-  // into the migrated profile MUST replace `{legacyAmbiguous: true}` so the upgraded desktop picks it up.
-  const fromOtherDevice = await exportSyncMeta(otherDevice);
-  await importSyncMeta(hostStorage, fromOtherDevice, 'merge');
-  const hostAfterReverseImport = JSON.parse(hostDocs.get('auth.json')!) as {
+  // 2) Reverse import on an independent migrated profile:
+  //    a) an UNTAGGED incoming signin:google (no client:google) must NOT replace `{legacyAmbiguous: true}`.
+  //    b) a VERIFIED broker grant from an UNTRACKED peer (no doc-sync-meta.json) MUST replace `{legacyAmbiguous: true}`
+  //       AND remove the marker's synthetic timestamp from doc-sync-meta.json so a later tracked deletion (dated before migration) wins.
+  const {storage: reverseStorage, docs: reverseDocs} = memoryStorage({
+    'auth.json': hostDocs.get('auth.json')!,
+    [DOC_SYNC_META]: hostDocs.get(DOC_SYNC_META)!,
+  });
+
+  await importSyncMeta(
+    reverseStorage,
+    {
+      version: 1,
+      collections: {},
+      logs: {},
+      documents: {
+        'auth.json': JSON.stringify({
+          mcpAuth: {
+            'signin:google': JSON.stringify({
+              tokens: {access_token: 'unverified-legacy-tok'},
+            }),
+          },
+        }),
+      },
+    },
+    'merge',
+  );
+
+  const afterUntaggedImport = JSON.parse(reverseDocs.get('auth.json')!) as {
     mcpAuth: Record<string, string>;
   };
 
   assert.equal(
     JSON.parse(
-      hostAfterReverseImport.mcpAuth['signin:google']!.replace(/^plain:/, ''),
+      afterUntaggedImport.mcpAuth['signin:google']!.replace(/^plain:/, ''),
+    ).legacyAmbiguous,
+    true,
+    'unverified untagged incoming grant must NOT replace a migration placeholder',
+  );
+
+  // Untracked peer (no doc-sync-meta.json) delivers a verified broker grant:
+  await importSyncMeta(
+    reverseStorage,
+    {
+      version: 1,
+      collections: {},
+      logs: {},
+      documents: {
+        'auth.json': JSON.stringify({
+          mcpAuth: {
+            'signin:google': JSON.stringify({
+              presetClientId: BUILTIN_CLIENTS.google.client_id,
+              tokens: {access_token: 'valid-broker-google'},
+            }),
+          },
+        }),
+      },
+    },
+    'merge',
+  );
+
+  const afterVerifiedUntracked = JSON.parse(reverseDocs.get('auth.json')!) as {
+    mcpAuth: Record<string, string>;
+  };
+
+  assert.equal(
+    JSON.parse(
+      afterVerifiedUntracked.mcpAuth['signin:google']!.replace(/^plain:/, ''),
     ).tokens?.access_token,
     'valid-broker-google',
-    'migrated profile must accept an older verified broker grant on reverse sync import',
+    'verified broker grant from an untracked peer must replace the migration placeholder',
   );
 
-  // 3) Exercise OAuthProvider.saveTokens on the migrated store (clearing legacyAmbiguous on a fresh
-  // broker login), then perform a genuine broker mcp.signOut and verify otherDevice IS signed out.
-  const brokerProvider = new OAuthProvider(
-    store2.mcpAuth,
-    'signin:google',
-    'http://127.0.0.1:33418/oauth/callback',
+  const metaAfterUntracked = JSON.parse(reverseDocs.get(DOC_SYNC_META)!) as {
+    docs: {'auth.json'?: {updatedAt?: Record<string, number>}};
+  };
+
+  assert.equal(
+    metaAfterUntracked.docs['auth.json']?.updatedAt?.['mcpAuth.signin:google'],
     undefined,
-    {client: {client_id: BUILTIN_CLIENTS.google.client_id}},
+    'synthetic marker timestamp must be removed when an untracked peer replaces the placeholder',
   );
 
-  brokerProvider.saveTokens({
-    access_token: 'fresh-broker-google',
-    token_type: 'Bearer',
-  });
+  // Now a tracked broker sign-out dated BEFORE migration (3000) merges into reverseStorage and must win:
+  await importSyncMeta(
+    reverseStorage,
+    {
+      version: 1,
+      collections: {},
+      logs: {},
+      documents: {
+        'auth.json': JSON.stringify({mcpAuth: {}}),
+        [DOC_SYNC_META]: JSON.stringify({
+          version: 1,
+          docs: {
+            'auth.json': {
+              deletedAt: {'mcpAuth.signin:google': 3000},
+            },
+          },
+        }),
+      },
+    },
+    'merge',
+  );
 
-  await store2.flush();
+  const afterOlderTrackedSignOut = JSON.parse(
+    reverseDocs.get('auth.json')!,
+  ) as {mcpAuth: Record<string, string>};
+
+  assert.equal(
+    afterOlderTrackedSignOut.mcpAuth['signin:google'],
+    undefined,
+    'tracked broker sign-out older than migration must win after untracked broker import removed synthetic marker timestamp',
+  );
+
+  // 3) Controlled broker sign-in through McpService.signIn() starting from the asserted `{legacyAmbiguous: true}`
+  // marker, followed by genuine mcp.signOut and peer merge.
+  assert.equal(
+    JSON.parse(store2.mcpAuth.get('signin:google') ?? '{}').legacyAmbiguous,
+    true,
+  );
+
+  await svc2.close();
 
   const origFetch = globalThis.fetch;
-  globalThis.fetch = (async () =>
-    new Response(null, {status: 200})) as typeof fetch;
+  const brokerCallback = {
+    reserve: async () => ({
+      redirectUrl: 'http://127.0.0.1:33418/oauth/callback',
+      release: () => {},
+    }),
+    wait: async () => ({code: 'broker-auth-code'}),
+    close: () => {},
+  };
+
+  const svcBroker = new McpService({
+    globalFile,
+    auth: store2.mcpAuth,
+    localAuth: store2.localMcpAuth,
+    oauthBrokerUrl: 'https://broker.example/oauth/mcp',
+    oauthCallback: brokerCallback,
+  });
+
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+
+    if (url.includes('/.well-known/oauth-protected-resource')) {
+      return Response.json({
+        resource: 'https://gmailmcp.googleapis.com/mcp/v1',
+        authorization_servers: ['https://accounts.google.com'],
+      });
+    }
+
+    if (url.includes('/.well-known/oauth-authorization-server')) {
+      return Response.json({
+        issuer: 'https://accounts.google.com',
+        authorization_endpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
+        token_endpoint: 'https://oauth2.googleapis.com/token',
+        response_types_supported: ['code'],
+        code_challenge_methods_supported: ['S256'],
+      });
+    }
+
+    if (url.includes('broker.example/oauth/mcp/google/token')) {
+      return Response.json({
+        access_token: 'fresh-broker-google',
+        refresh_token: 'fresh-broker-refresh',
+        token_type: 'Bearer',
+      });
+    }
+
+    if (url.includes('oauth2.googleapis.com/revoke')) {
+      return new Response(null, {status: 200});
+    }
+
+    if (url.includes('gmailmcp.googleapis.com')) {
+      const authHeader = new Headers(init?.headers).get('authorization');
+
+      if (!authHeader) {
+        return new Response(null, {
+          status: 401,
+          headers: {
+            'www-authenticate':
+              'Bearer resource_metadata="https://gmailmcp.googleapis.com/.well-known/oauth-protected-resource"',
+          },
+        });
+      }
+
+      return Response.json({jsonrpc: '2.0', id: 1, result: {}});
+    }
+
+    return origFetch(input, init);
+  }) as typeof fetch;
 
   try {
-    await svc2.handle({type: 'mcp.signOut', name: 'gmail'});
+    await svcBroker.signIn('gmail');
+    await store2.flush();
+
+    const savedAfterSignIn = JSON.parse(
+      store2.mcpAuth.get('signin:google') ?? '{}',
+    ) as {legacyAmbiguous?: unknown; presetClientId?: string};
+
+    assert.equal(savedAfterSignIn.legacyAmbiguous, undefined);
+    assert.equal(
+      savedAfterSignIn.presetClientId,
+      BUILTIN_CLIENTS.google.client_id,
+    );
+
+    await svcBroker.handle({type: 'mcp.signOut', name: 'gmail'});
   } finally {
     globalThis.fetch = origFetch;
+    await svcBroker.close();
   }
 
   await store2.flush();
-  await svc2.close();
 
   // Export and merge the genuine broker sign-out into otherDevice: its broker google grant MUST now be removed.
   const exportedAfterBrokerSignOut = await exportSyncMeta(hostStorage);
