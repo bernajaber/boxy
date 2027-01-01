@@ -339,16 +339,27 @@ test('CI must be a green main push with all required jobs for the selected SHA',
   await assert.rejects(requireCI(disabledUpstream.api, sha), /boxy-ci\.yml/);
 });
 
-test('requireCI requires all nine Boxy CI jobs and rejects six-job runs', async () => {
-  const sha = 'a'.repeat(40);
-  const {api, jobs} = githubFixture(sha);
+test('planRelease requires all nine Boxy CI jobs even when boxy-ci.yml lists only six', async t => {
+  const checkout = repo(t);
+  const wf = join(checkout.cwd, '.github/workflows/boxy-ci.yml');
+  mkdirSync(join(checkout.cwd, '.github/workflows'), {recursive: true});
+  writeFileSync(
+    wf,
+    'jobs:\n  check: {}\n  linux-appimage: {}\n  linux-sandbox: {}\n  workflow-lint: {}\n  cli-package: {}\n  postgres: {}\n',
+  );
+
+  const sha = checkout.commit('six-job boxy-ci');
+  const {api, jobs} = githubFixture(sha, checkout.cwd);
 
   for (const name of ['test-host', 'test-workspaces', 'macos-tests']) {
     const idx = jobs.findIndex(j => j.name === name);
     if (idx >= 0) jobs.splice(idx, 1);
   }
 
-  await assert.rejects(requireCI(api, sha, 1), /Missing/);
+  await assert.rejects(
+    planRelease(api, dispatch(checkout.cwd, sha, 'rehearse'), checkout.cwd),
+    /Missing/,
+  );
 });
 
 test('recovery only accepts original completed builds from the release workflow', async () => {
