@@ -302,7 +302,11 @@ export class ScriptRunner {
     const prefix = `${placeKey(place)}::`;
 
     for (const [k, set] of this.retiring) {
-      if (k.startsWith(prefix) && set.size > 0) return false;
+      if (!k.startsWith(prefix)) continue;
+
+      for (const entry of set) {
+        if (entry.trigger === 'worktree:create') return false;
+      }
     }
 
     const ws = this.store.workspace(place.workspaceId);

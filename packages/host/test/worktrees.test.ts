@@ -1897,3 +1897,68 @@ test('removeWorktrees scopes prBaseBranchesByRoot per repository and preserves s
     'warning must report kept sibling branch',
   );
 });
+
+test('removeWorktrees atomic branch delete keeps moved tips and checked-out/rebasing branches', async () => {
+  const runGit = (cwd: string, ...args: string[]) =>
+    execFileSync('git', args, {cwd, encoding: 'utf8'}).trim();
+
+  const {root, dir} = repo();
+  const wtDir = dir('wt-moved-tip');
+  runGit(root, 'worktree', 'add', '-b', 'feat/moved-tip', wtDir, 'main');
+  writeFileSync(path.join(wtDir, 'm.txt'), 'v1\n');
+  runGit(wtDir, 'add', '.');
+  runGit(wtDir, 'commit', '-m', 'v1');
+  runGit(root, 'merge', '--ff-only', 'feat/moved-tip');
+
+  // Advance refs/heads/feat/moved-tip right before the atomic delete push runs (simulating a concurrent commit/push).
+  let movedBeforeDelete = false;
+  const racingGit = new Git({
+    ...localRepos.host,
+    async gitRaw(cwd, args, env, opts) {
+      if (!movedBeforeDelete && args[0] === 'push') {
+        movedBeforeDelete = true;
+        const tree = runGit(
+          root,
+          'rev-parse',
+          'refs/heads/feat/moved-tip^{tree}',
+        );
+        const parent = runGit(root, 'rev-parse', 'refs/heads/feat/moved-tip');
+        const extra = runGit(
+          root,
+          'commit-tree',
+          tree,
+          '-p',
+          parent,
+          '-m',
+          'concurrent commit',
+        );
+
+        runGit(root, 'update-ref', 'refs/heads/feat/moved-tip', extra);
+      }
+
+      return localRepos.host.gitRaw(cwd, args, env, opts);
+    },
+  });
+
+  const report = await removeWorktrees(
+    [
+      {
+        repoRoot: root,
+        path: wtDir,
+        branch: 'feat/moved-tip',
+        baseBranch: 'main',
+      },
+    ],
+    {deleteBranch: true, force: false},
+    racingGit,
+  );
+
+  assert.equal(movedBeforeDelete, true);
+  assert.equal(
+    runGit(root, 'branch', '--list', 'feat/moved-tip'),
+    'feat/moved-tip',
+    'branch whose tip moved before delete must be kept atomically',
+  );
+
+  assert.ok(report.warnings.some(w => /feat\/moved-tip.*kept/i.test(w)));
+});

@@ -138,6 +138,11 @@ async function ghPr(root: string, branch: string): Lookup {
   return failedAnswer(full.stderr);
 }
 
+/** Fresh, uncached lookup of a specific pull request number via `gh pr view <number>` (for destructive cleanup verification). */
+export function lookUpPullRequestFresh(root: string, prNumber: number): Lookup {
+  return ghPr(root, String(prNumber));
+}
+
 /**
  * The newest pull request opened from `branch` in a `owner/repo` on GitHub, looked up via the REST API with the
  * account's GitHub token (used for cloud threads where `gh` isn't signed in on the host).
@@ -172,6 +177,83 @@ export function lookUpBranchPrFromGitHub(
   cache.set(key, {at: Date.now(), pr});
 
   return pr;
+}
+
+/** Fresh, uncached lookup of a specific pull request number on GitHub via REST API (for Cloud destructive cleanup verification). */
+export async function lookUpPullRequestFromGitHubFresh(
+  slug: string,
+  prNumber: number,
+  token: string,
+): Lookup {
+  const [owner, repo] = slug.split('/');
+  if (!owner || !repo) return null;
+
+  const url = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${prNumber}`;
+
+  try {
+    const res = await fetch(url, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${token}`,
+        'User-Agent': 'n8n-werk',
+      },
+      signal: AbortSignal.timeout(GH_TIMEOUT_MS),
+    });
+
+    if (res.status === 404) return null;
+    if (!res.ok) return undefined;
+
+    const raw = (await res.json()) as {
+      number?: unknown;
+      title?: unknown;
+      body?: unknown;
+      html_url?: unknown;
+      state?: unknown;
+      draft?: unknown;
+      head?: {sha?: unknown};
+      base?: {ref?: unknown};
+    };
+
+    if (
+      typeof raw.number !== 'number' ||
+      typeof raw.title !== 'string' ||
+      typeof raw.html_url !== 'string' ||
+      !raw.html_url.startsWith('https://')
+    )
+      return null;
+
+    let state: BranchPr['state'] = raw.draft ? 'draft' : 'open';
+    if (raw.state === 'closed') state = 'closed';
+
+    if (
+      (raw as {merged?: unknown; merged_at?: unknown}).merged === true ||
+      (raw as {merged_at?: unknown}).merged_at
+    ) {
+      state = 'merged';
+    }
+
+    const headSha =
+      typeof raw.head?.sha === 'string' && raw.head.sha
+        ? raw.head.sha
+        : undefined;
+
+    const baseRefName =
+      typeof raw.base?.ref === 'string' && raw.base.ref
+        ? raw.base.ref
+        : undefined;
+
+    return {
+      number: raw.number,
+      title: raw.title,
+      url: raw.html_url,
+      state,
+      ...(headSha && {headSha}),
+      ...(baseRefName && {baseRefName}),
+      ...(typeof raw.body === 'string' && raw.body.trim() && {body: raw.body}),
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 async function fetchGitHubPr(

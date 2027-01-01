@@ -692,6 +692,14 @@ export class WorkspaceStore {
     this.file.refresh();
     const source = this.thread(sourceId);
     if (!source) throw new Error('Thread not found.');
+
+    if (
+      source.worktreeId &&
+      this.isWorktreeClosing(source.workspaceId, source.worktreeId)
+    ) {
+      throw new Error('This worktree is being removed.');
+    }
+
     const id = randomUUID();
     const data = cut(id);
     const thread = this.threadIndex.fork(source, id, turns, title);

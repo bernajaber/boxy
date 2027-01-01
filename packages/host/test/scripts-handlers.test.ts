@@ -585,6 +585,21 @@ test('manual rerun does not clear setupError while a displaced retiring create h
 
     assert.equal(runner.runningCreateHooks(project.id).length, 0);
 
+    // Restarting an unrelated normal script while its displaced child is retiring must NOT mark setup incomplete.
+    const normalScript = store.addWorkspaceScript(project.id, {
+      name: 'Dev server',
+      command: `"${process.execPath}" -e "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 200)); setInterval(() => {}, 1000);"`,
+    });
+
+    runner.run(place, {id: normalScript.id, kind: 'script'});
+    await new Promise(r => setTimeout(r, 40));
+    runner.run(place, {id: normalScript.id, kind: 'script'});
+    assert.equal(
+      runner.isCreateSetupComplete(place),
+      true,
+      'an unrelated retiring normal script must not block worktree:create setup readiness',
+    );
+
     runner.shutdown();
     await store.flush();
   } finally {

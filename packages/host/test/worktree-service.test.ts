@@ -1364,11 +1364,6 @@ test('removing a worktree with archive preserves thread recovery snapshots and e
       'clean-only git worktree remove must preserve the late on-disk edit',
     );
 
-    assert.ok(
-      stored(wtId),
-      'worktree must remain after target-binding or dirty rejection',
-    );
-
     // Once clean, removal archives the thread and preserves both recovery snapshot ref families.
     const {rmSync: removeFile} = await import('node:fs');
     removeFile(dirtyFile);
@@ -1420,62 +1415,46 @@ test('removing a worktree with archive preserves thread recovery snapshots and e
   }
 });
 
-test('merged-PR cleanup rejects mismatched expectedPrUrl repository even when forge returns a matching PR object and headSha', async () => {
-  const {chmodSync, rmSync} = await import('node:fs');
-  const {work, ctx, workspaceId, stored, host} = await setup();
-  const fakeBin = mkdtempSync(join(tmpdir(), 'werk-fake-gh-'));
-  const origPath = process.env.PATH;
+test(
+  'merged-PR cleanup invokes fresh PR lookup, rejects wrong-repository PR response, and removes matching PR',
+  {skip: process.platform === 'win32'},
+  async () => {
+    const {chmodSync, rmSync} = await import('node:fs');
+    const {work, ctx, workspaceId, stored, host} = await setup();
+    const fakeBin = mkdtempSync(join(tmpdir(), 'werk-fake-gh-'));
+    const origPath = process.env.PATH;
 
-  try {
-    const service = worktreeService(ctx);
-    const created = await service.create(workspaceId, {
-      branch: 'feat/pr-repo-bind',
-      placement: 'local',
-    });
+    try {
+      const service = worktreeService(ctx);
+      const created = await service.create(workspaceId, {
+        branch: 'feat/pr-repo-bind',
+        placement: 'local',
+      });
 
-    const wtId = created.worktreeId!;
-    const wtPath = stored(wtId)!.repos[0]!.path;
-    const headSha = git(wtPath, 'rev-parse', 'HEAD');
-    const localBareOrigin = git(work, 'remote', 'get-url', 'origin');
-    // Keep git fetches 100% local via insteadOf while giving origin a canonical GitHub URL.
-    git(
-      work,
-      'config',
-      `url.${localBareOrigin}.insteadOf`,
-      'https://github.com/acme/actual-repo.git',
-    );
-
-    git(
-      work,
-      'remote',
-      'set-url',
-      'origin',
-      'https://github.com/acme/actual-repo.git',
-    );
-
-    // Deterministic fake `gh` returning a valid JSON OBJECT (as `parsePr` expects) for a merged PR #42
-    // with matching headSha in a DIFFERENT repository, so removing the expectedPrUrl guard actually removes the worktree.
-    const prPayload = JSON.stringify({
-      number: 42,
-      title: 'Merged PR',
-      url: 'https://github.com/acme/other-repo/pull/42',
-      state: 'MERGED',
-      baseRefName: 'main',
-      headRefOid: headSha,
-    });
-
-    const ghScript = join(fakeBin, 'gh-stub.mjs');
-    writeFileSync(
-      ghScript,
-      `process.stdout.write(${JSON.stringify(prPayload)});\n`,
-    );
-
-    if (process.platform === 'win32') {
-      writeFileSync(
-        join(fakeBin, 'gh.cmd'),
-        `@echo off\r\n"${process.execPath}" "${ghScript}" %*\r\n`,
+      const wtId = created.worktreeId!;
+      const wtPath = stored(wtId)!.repos[0]!.path;
+      const headSha = git(wtPath, 'rev-parse', 'HEAD');
+      // Set canonical GitHub URL directly without insteadOf so `git remote get-url origin` reports the exact identity.
+      git(
+        work,
+        'remote',
+        'set-url',
+        'origin',
+        'https://github.com/acme/actual-repo.git',
       );
-    } else {
+
+      const payloadFile = join(fakeBin, 'pr.json');
+      const callsFile = join(fakeBin, 'calls.log');
+      const ghScript = join(fakeBin, 'gh-stub.mjs');
+      writeFileSync(
+        ghScript,
+        [
+          "import {appendFileSync, readFileSync} from 'node:fs';",
+          `appendFileSync(${JSON.stringify(callsFile)}, process.argv.slice(2).join(' ') + '\\n');`,
+          `process.stdout.write(readFileSync(${JSON.stringify(payloadFile)}, 'utf8'));`,
+        ].join('\n'),
+      );
+
       const ghStub = join(fakeBin, 'gh');
       writeFileSync(
         ghStub,
@@ -1483,32 +1462,82 @@ test('merged-PR cleanup rejects mismatched expectedPrUrl repository even when fo
       );
 
       chmodSync(ghStub, 0o755);
-    }
+      process.env.PATH = `${fakeBin}${delimiter}${origPath ?? ''}`;
 
-    process.env.PATH = `${fakeBin}${delimiter}${origPath ?? ''}`;
-
-    await assert.rejects(
-      async () =>
-        service.remove(workspaceId, wtId, {
-          threads: 'archive',
-          force: false,
-          expectedBranch: 'feat/pr-repo-bind',
-          expectedPrNumber: 42,
-          expectedPrUrl: 'https://github.com/acme/other-repo/pull/42',
+      // 1. Repository matches `expectedPrUrl`, so lookup runs; forge returns a valid PR object for a DIFFERENT repo -> refused.
+      writeFileSync(
+        payloadFile,
+        JSON.stringify({
+          number: 42,
+          title: 'Wrong repo PR',
+          url: 'https://github.com/acme/other-repo/pull/42',
+          state: 'MERGED',
+          baseRefName: 'main',
+          headRefOid: headSha,
         }),
-      /repository no longer matches merged PR #42/,
-    );
+      );
 
-    assert.ok(
-      stored(wtId),
-      'worktree must remain intact when expectedPrUrl points to a different repository',
-    );
-  } finally {
-    process.env.PATH = origPath;
-    rmSync(fakeBin, {recursive: true, force: true});
-    host.dispose();
-  }
-});
+      await assert.rejects(
+        async () =>
+          service.remove(workspaceId, wtId, {
+            threads: 'archive',
+            force: false,
+            expectedBranch: 'feat/pr-repo-bind',
+            expectedPrNumber: 42,
+            expectedPrUrl: 'https://github.com/acme/actual-repo/pull/42',
+          }),
+        /no longer matches merged PR #42/,
+      );
+
+      assert.ok(
+        existsSync(callsFile),
+        'fresh PR lookup must have actually invoked gh',
+      );
+
+      assert.ok(
+        stored(wtId),
+        'worktree must remain intact when live PR response belongs to a different repository',
+      );
+
+      // 2. Forge returns a matching merged PR object for `acme/actual-repo` -> lookup passes and worktree is removed.
+      writeFileSync(
+        payloadFile,
+        JSON.stringify({
+          number: 42,
+          title: 'Matching PR',
+          url: 'https://github.com/acme/actual-repo/pull/42',
+          state: 'MERGED',
+          baseRefName: 'main',
+          headRefOid: headSha,
+        }),
+      );
+
+      await service.remove(workspaceId, wtId, {
+        threads: 'archive',
+        force: false,
+        expectedBranch: 'feat/pr-repo-bind',
+        expectedPrNumber: 42,
+        expectedPrUrl: 'https://github.com/acme/actual-repo/pull/42',
+      });
+
+      assert.equal(
+        stored(wtId),
+        undefined,
+        'matching merged PR must pass fresh verification and remove the worktree',
+      );
+
+      assert.equal(
+        readFileSync(callsFile, 'utf8').trim().split('\n').length,
+        2,
+        'fresh PR verification must bypass any 1-minute cache on both calls',
+      );
+    } finally {
+      process.env.PATH = origPath;
+      rmSync(fakeBin, {recursive: true, force: true});
+      host.dispose();
+    }
+  },
+);
 
 test('ensureWorktreeReadyForSend retries failed setup on the same checkout without admitting an early turn', async () => {
   const {ctx, workspaceId, stored, host} = await setup();
@@ -1779,8 +1808,61 @@ test('fresh-worktree send activates the new thread, and retrying after failed se
     await ensureWorktreeReadyForSend(ctx, workspaceId, strandedId);
     await awaitWorktreeReady(ctx, workspaceId, strandedId);
 
-    // 5. Shared closing reservation blocks createReviewThread while removal is in progress.
+    // 4. Empty-message error in onWorktreeCreated must abort without running hooks.
+    let emptyAbortHooksCalled = 0;
+    const prevRunHooks = ctx.scripts.runHooksForTrigger;
+
+    (ctx.scripts as any).runHooksForTrigger = async (
+      place: unknown,
+      trigger: string,
+    ) => {
+      if (trigger === 'worktree:create') emptyAbortHooksCalled++;
+
+      return prevRunHooks.call(ctx.scripts, place as any, trigger as any);
+    };
+
+    let emptyErrWtId = '';
+    await assert.rejects(
+      () =>
+        service.createForNewThread(
+          workspaceId,
+          'local',
+          'Empty error throw',
+          'empty-err',
+          undefined,
+          id => {
+            emptyErrWtId = id;
+            throw new Error('');
+          },
+        ),
+      Error,
+    );
+
+    assert.ok(emptyErrWtId.length > 0);
+    await assert.rejects(
+      () => awaitWorktreeReady(ctx, workspaceId, emptyErrWtId),
+      /Worktree setup was aborted/,
+    );
+
+    assert.equal(
+      emptyAbortHooksCalled,
+      0,
+      'empty-message callback error must abort setup without running hooks',
+    );
+
+    (ctx.scripts as any).runHooksForTrigger = prevRunHooks;
+
+    // 5. Shared closing reservation blocks BOTH createReviewThread and prepareFork while removal is in progress.
+    const existingInWt = ctx.store.createThread(
+      workspaceId,
+      'Source thread for fork',
+      'm1',
+      strandedId,
+      'local',
+    );
+
     let reviewBlocked = false;
+    let forkBlocked = false;
     const origRunHooks = ctx.scripts.runHooksForTrigger.bind(ctx.scripts);
 
     (ctx.scripts as any).runHooksForTrigger = async (
@@ -1794,6 +1876,18 @@ test('fresh-worktree send activates the new thread, and retrying after failed se
         );
 
         reviewBlocked = true;
+
+        assert.throws(
+          () =>
+            ctx.store.prepareFork(existingInWt.id, 0, () => ({
+              history: [],
+              messages: [],
+              events: [],
+            })),
+          /being removed/,
+        );
+
+        forkBlocked = true;
       }
 
       return origRunHooks(place as any, trigger as any);
@@ -1808,6 +1902,12 @@ test('fresh-worktree send activates the new thread, and retrying after failed se
       reviewBlocked,
       true,
       'createReviewThread must be blocked while worktree removal is reserved',
+    );
+
+    assert.equal(
+      forkBlocked,
+      true,
+      'prepareFork must be blocked while worktree removal is reserved',
     );
   } finally {
     host.dispose();

@@ -27,6 +27,8 @@ import {
   listPullRequests,
   lookUpBranchPr,
   lookUpBranchPrFromGitHub,
+  lookUpPullRequestFresh,
+  lookUpPullRequestFromGitHubFresh,
   prMatchesCheckout,
 } from '../git/branch-pr';
 import {gitRoots, refreshWorktreeBranches} from '../git/branch-sync';
@@ -98,8 +100,6 @@ interface WorktreeLifecycleGuards {
   setup: Map<string, Promise<void>>;
   /** Failed/cancelled `worktree:create` setup reasons keyed by `${workspaceId}:${worktreeId}` so retries don't silently skip setup. */
   failedSetup: Map<string, string>;
-  /** Worktrees currently being removed, preventing new turns from starting in them mid-removal. */
-  closing: Set<string>;
 }
 
 const lifecycleGuards = new WeakMap<object, WorktreeLifecycleGuards>();
@@ -108,7 +108,7 @@ function guardsFor(ctx: object): WorktreeLifecycleGuards {
   let g = lifecycleGuards.get(ctx);
 
   if (!g) {
-    g = {setup: new Map(), failedSetup: new Map(), closing: new Set()};
+    g = {setup: new Map(), failedSetup: new Map()};
     lifecycleGuards.set(ctx, g);
   }
 
@@ -140,8 +140,13 @@ export function beginWorktreeSetup(
   const key = guardKey(place.workspaceId, place.worktreeId);
   guards.failedSetup.delete(key);
 
-  let startSetup!: (abortReason?: string) => void;
-  const started = new Promise<string | undefined>(resolve => {
+  let startSetup!: (
+    signal: {aborted: false} | {aborted: true; reason: string},
+  ) => void;
+
+  const started = new Promise<
+    {aborted: false} | {aborted: true; reason: string}
+  >(resolve => {
     startSetup = resolve;
   });
 
@@ -163,12 +168,13 @@ export function beginWorktreeSetup(
   }
 
   const barrier = (async () => {
-    const abortReason = await started;
+    const signal = await started;
 
-    if (abortReason) {
-      guards.failedSetup.set(key, abortReason);
-      setPersistedSetupError(abortReason);
-      throw new Error(abortReason);
+    if (signal.aborted) {
+      const reason = signal.reason || 'Worktree setup was aborted.';
+      guards.failedSetup.set(key, reason);
+      setPersistedSetupError(reason);
+      throw new Error(reason);
     }
 
     const outcome = await ctx.scripts?.runHooksForTrigger(
@@ -236,11 +242,11 @@ export function beginWorktreeSetup(
 
   return {
     run: async () => {
-      startSetup(undefined);
+      startSetup({aborted: false});
       await barrier;
     },
     abort: (reason: string) => {
-      startSetup(reason);
+      startSetup({aborted: true, reason});
     },
   };
 }
@@ -258,7 +264,7 @@ export async function awaitWorktreeReady(
   const guards = guardsFor(ctx);
   const key = guardKey(workspaceId, worktreeId);
 
-  if (guards.closing.has(key)) {
+  if (ctx.store.isWorktreeClosing?.(workspaceId, worktreeId)) {
     throw new Error('This worktree is being removed.');
   }
 
@@ -287,7 +293,7 @@ export async function awaitWorktreeReady(
     throw new Error(failed);
   }
 
-  if (guards.closing.has(key)) {
+  if (ctx.store.isWorktreeClosing?.(workspaceId, worktreeId)) {
     throw new Error('This worktree is being removed.');
   }
 }
@@ -306,7 +312,7 @@ export async function ensureWorktreeReadyForSend(
   const guards = guardsFor(ctx);
   const key = guardKey(workspaceId, worktreeId);
 
-  if (guards.closing.has(key)) {
+  if (ctx.store.isWorktreeClosing?.(workspaceId, worktreeId)) {
     throw new Error('This worktree is being removed.');
   }
 
@@ -863,8 +869,12 @@ export function worktreeService(ctx: AppContext) {
       for (const repo of w.repos) {
         const remoteUrl = repo.repoRoot
           ? await m.g
-              .git(repo.repoRoot, ['remote', 'get-url', 'origin'])
-              .catch(() => '')
+              .git(repo.repoRoot, ['config', '--get', 'remote.origin.url'])
+              .catch(() =>
+                m.g
+                  .git(repo.repoRoot, ['remote', 'get-url', 'origin'])
+                  .catch(() => ''),
+              )
           : '';
 
         if (
@@ -884,39 +894,50 @@ export function worktreeService(ctx: AppContext) {
 
       targetRepo = matched;
 
-      const lookupBranch =
-        input.expectedBranch ??
-        (targetRepo.path
-          ? await m.g.currentBranch(targetRepo.path).catch(() => null)
-          : null);
-
       const livePr =
-        targetRepo.repoRoot && lookupBranch
-          ? await lookUpBranchPr(targetRepo.repoRoot, lookupBranch).catch(
-              () => undefined,
-            )
-          : undefined;
+        m.placement === 'cloud'
+          ? (() => {
+              const token = ctx.cloud.gitToken;
+              const slug = wantRepo.startsWith('github.com/')
+                ? wantRepo.slice('github.com/'.length)
+                : null;
 
-      const livePrRepo = livePr?.url ? prRepoFromUrl(livePr.url) : null;
+              return token && slug
+                ? lookUpPullRequestFromGitHubFresh(
+                    slug,
+                    input.expectedPrNumber,
+                    token,
+                  ).catch(() => undefined)
+                : Promise.resolve(undefined);
+            })()
+          : targetRepo.repoRoot
+            ? lookUpPullRequestFresh(
+                targetRepo.repoRoot,
+                input.expectedPrNumber,
+              ).catch(() => undefined)
+            : Promise.resolve(undefined);
+
+      const resolvedPr = await livePr;
+      const livePrRepo = resolvedPr?.url ? prRepoFromUrl(resolvedPr.url) : null;
 
       if (
-        !livePr ||
-        livePr.number !== input.expectedPrNumber ||
-        livePr.state !== 'merged' ||
-        !livePr.headSha ||
+        !resolvedPr ||
+        resolvedPr.number !== input.expectedPrNumber ||
+        resolvedPr.state !== 'merged' ||
+        !resolvedPr.headSha ||
         !livePrRepo ||
         livePrRepo !== wantRepo ||
-        !livePr.baseRefName ||
-        (input.prBaseBranch && livePr.baseRefName !== input.prBaseBranch)
+        !resolvedPr.baseRefName ||
+        (input.prBaseBranch && resolvedPr.baseRefName !== input.prBaseBranch)
       ) {
         throw new Error(
           `This worktree no longer matches merged PR #${input.expectedPrNumber}. Refresh and confirm again.`,
         );
       }
 
-      verifiedPrHeadSha = livePr.headSha;
+      verifiedPrHeadSha = resolvedPr.headSha;
       verifiedPrBaseBranches = new Map([
-        [targetRepo.repoRoot, livePr.baseRefName],
+        [targetRepo.repoRoot, resolvedPr.baseRefName],
       ]);
     }
 
@@ -939,14 +960,6 @@ export function worktreeService(ctx: AppContext) {
                 root,
                 branch,
               })),
-              m.g,
-              {timeoutMs: 3_000},
-            )
-            .catch(() => {});
-        } else if (input.prBaseBranch && input.expectedPrNumber === undefined) {
-          await wt
-            .fetchRemoteBranches(
-              repoRoots.map(root => ({root, branch: input.prBaseBranch!})),
               m.g,
               {timeoutMs: 3_000},
             )
@@ -1025,7 +1038,6 @@ export function worktreeService(ctx: AppContext) {
 
     const guards = guardsFor(ctx);
     const key = guardKey(workspaceId, worktreeId);
-    guards.closing.add(key);
     store.beginWorktreeRemoval?.(workspaceId, worktreeId);
 
     try {
@@ -1092,11 +1104,9 @@ export function worktreeService(ctx: AppContext) {
             {
               deleteBranch: !input.keepBranch,
               force: input.force,
-              ...(verifiedPrBaseBranches
-                ? {prBaseBranchesByRoot: verifiedPrBaseBranches}
-                : input.prBaseBranch
-                  ? {prBaseBranch: input.prBaseBranch}
-                  : {}),
+              ...(verifiedPrBaseBranches && {
+                prBaseBranchesByRoot: verifiedPrBaseBranches,
+              }),
               ...(ownedPrRefs && {prRefs: ownedPrRefs}),
             },
             m.g,
@@ -1141,7 +1151,6 @@ export function worktreeService(ctx: AppContext) {
         });
       }
 
-      guards.closing.delete(key);
       store.endWorktreeRemoval?.(workspaceId, worktreeId);
     }
   }
