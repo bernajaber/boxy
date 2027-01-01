@@ -82,17 +82,10 @@ async function startLateBgApproval(
   const unsub = s.ctx.events.subscribe((name, payload) => {
     if (name === 'event') {
       const event = payload as CoreEvent;
-
-      if (event.sessionId === thread.id) {
-        events.push(event);
-        if (s.ctx.threads.status(thread.id) === 'waiting') sawWaiting = true;
-      }
-    } else if (
-      name === 'statusChanged' &&
-      s.ctx.threads.status(thread.id) === 'waiting'
-    ) {
-      sawWaiting = true;
+      if (event.sessionId === thread.id) events.push(event);
     }
+
+    if (s.ctx.threads.status(thread.id) === 'waiting') sawWaiting = true;
   });
 
   t.after(unsub);
