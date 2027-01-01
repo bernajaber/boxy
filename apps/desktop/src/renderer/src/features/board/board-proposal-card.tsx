@@ -16,7 +16,9 @@ function proposalTitle(
 ): string {
   if (tense === 'pending') {
     if (proposal.action === 'send') {
-      return `Send "${proposal.title}" to board${proposal.stage ? ` (${proposal.stage})` : ''}`;
+      return proposal.createsCard
+        ? `Create board card "${proposal.title}"${proposal.stage ? ` (${proposal.stage})` : ''}`
+        : `Send "${proposal.title}" to board${proposal.stage ? ` (${proposal.stage})` : ''}`;
     }
 
     if (proposal.action === 'send_back') {
@@ -32,7 +34,9 @@ function proposalTitle(
 
   if (tense === 'rejected') {
     if (proposal.action === 'send') {
-      return `Declined sending "${proposal.title}" to board`;
+      return proposal.createsCard
+        ? `Declined creating board card "${proposal.title}"`
+        : `Declined sending "${proposal.title}" to board`;
     }
 
     if (proposal.action === 'send_back') {
@@ -47,7 +51,9 @@ function proposalTitle(
   }
 
   if (proposal.action === 'send') {
-    return `Sent "${proposal.title}" to board${proposal.stage ? ` (${proposal.stage})` : ''}`;
+    return proposal.createsCard
+      ? `Created board card "${proposal.title}"${proposal.stage ? ` (${proposal.stage})` : ''}`
+      : `Sent "${proposal.title}" to board${proposal.stage ? ` (${proposal.stage})` : ''}`;
   }
 
   if (proposal.action === 'send_back') {

@@ -411,6 +411,8 @@ const AppProposalSchema = z.discriminatedUnion('domain', [
     title: z.string().max(400),
     stage: z.string().max(60).optional(),
     reason: z.string().max(500).optional(),
+    /** True when `send` will create a brand-new board card and worktree rather than targeting an existing thread. */
+    createsCard: z.boolean().optional(),
   }),
 ]);
 

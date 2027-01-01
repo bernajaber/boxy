@@ -111,11 +111,12 @@ export function boardToolProvider(
     if (input.action === 'status') return null;
 
     if (input.action === 'send') {
-      if (input.title) {
+      if (!input.thread_id && input.title) {
         return {
           domain: 'board',
           action: 'send',
           title: input.title,
+          createsCard: true,
           ...(input.stage && {stage: input.stage}),
         };
       }
@@ -151,8 +152,9 @@ export function boardToolProvider(
           'Inspect and manage threads on a workspace board (Prepare -> Build -> Proof -> Prepare PR). Use action "status" to see stages and active board threads; "send" to place this thread (or a new worktree thread with title) onto the board; "move" to advance a thread to another stage (gated stages pause for user approval); "send_back" to return a thread to an earlier stage with a reason; "remove" to take a thread off the board.',
         schema: Input,
         propose,
-        // Board stage gates themselves pause for user approval; transitions run directly.
-        autoApprove: () => true,
+        // Board stage gates pause for user approval on moves, while creating a brand-new card/worktree requires confirmation.
+        autoApprove: proposal =>
+          !(proposal.action === 'send' && proposal.createsCard),
         async run(input) {
           if (!ctx.settings.featureFlag('board')) {
             return fail(
@@ -205,11 +207,12 @@ export function boardToolProvider(
             }
 
             if (input.action === 'send') {
-              if (input.title) {
+              if (!input.thread_id && input.title) {
                 const p = resolveProject(input.workspace ?? input.project);
                 const res = await svc.sendToBoard({
                   workspaceId: p.id,
                   title: input.title,
+                  originThreadId: currentThreadId,
                   ...(input.prompt && {prompt: input.prompt}),
                   ...(input.stage && {stageId: input.stage}),
                 });

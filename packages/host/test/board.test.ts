@@ -118,6 +118,7 @@ function makeFakeContext(opts?: {
           effort: extra?.effort,
           worktreeId: worktreeId ?? null,
           placement,
+          startedBy: extra?.startedBy,
           board: extra?.board,
           updatedAt: Date.now(),
         };
@@ -1496,8 +1497,12 @@ test('failed or incomplete stage bot turns do not check off or auto-advance wait
 
   await svc.onTurnFinished(prepareBot.threadId);
   assert.equal(threads.get(card.threadId).board.stageId, 'prepare');
-  assert.equal(threads.get(card.threadId).board.botReview.phase, 'waiting');
-  assert.deepEqual(threads.get(card.threadId).board.botReview.pendingBotIds, [
+  assert.equal(threads.get(card.threadId).board.botReview.phase, 'failed');
+  assert.deepEqual(
+    threads.get(card.threadId).board.botReview.pendingBotIds,
+    [],
+  );
+  assert.deepEqual(threads.get(card.threadId).board.botReview.failedBotIds, [
     prepareBot.id,
   ]);
 });
@@ -1819,4 +1824,203 @@ test('werk_board instructs the current thread to end its turn when moving itself
   const doneMove = String(await runTool({action: 'move'}));
   assert.match(doneMove, /"status": "done"/);
   assert.doesNotMatch(doneMove, /End your turn now/);
+});
+
+test('non-completed stage bot turns clear pendingBotIds, record failedBotIds, and unblock moveBoardCard', async () => {
+  const {ctx, threads, savedBots, cachedEventsByThread} = makeFakeContext();
+  const svc = boardService(ctx);
+
+  svc.enableBoard({workspaceId: 'p1'});
+  const prepareBot = savedBots.find(b => b.name === 'Prepare Challenger');
+  assert.ok(prepareBot);
+
+  const card = await svc.sendToBoard({
+    workspaceId: 'p1',
+    title: 'Validate webhook payload',
+  });
+
+  await svc.onTurnFinished(card.threadId);
+  assert.equal(threads.get(card.threadId).board.botReview.phase, 'waiting');
+
+  cachedEventsByThread.set(prepareBot.threadId, [
+    {
+      type: 'turn.started',
+      text: `Review [Validate webhook payload](loop://thread/${card.threadId})`,
+    },
+    {type: 'turn.finished', status: 'failed'},
+  ]);
+
+  ctx.threads.lastTurnStatus = (id: string) =>
+    id === prepareBot.threadId ? 'failed' : 'completed';
+
+  await svc.onTurnFinished(prepareBot.threadId);
+
+  const review = threads.get(card.threadId).board.botReview;
+  assert.equal(threads.get(card.threadId).board.stageId, 'prepare');
+  assert.equal(review.phase, 'failed');
+  assert.deepEqual(review.pendingBotIds, []);
+  assert.deepEqual(review.failedBotIds, [prepareBot.id]);
+
+  // Moving forward with enforceBotReview must no longer deadlock.
+  const moved = await svc.moveBoardCard(
+    {threadId: card.threadId, toStageId: 'build'},
+    {enforceBotReview: true},
+  );
+
+  assert.equal(moved.stageId, 'build');
+});
+
+test('post-review turn finishing without move transitions gated stages to waiting and flags auto stages idleAfterCheck', async () => {
+  const {ctx, threads, savedBots, cachedEventsByThread} = makeFakeContext();
+  const svc = boardService(ctx);
+
+  svc.enableBoard({workspaceId: 'p1'});
+  const prepareBot = savedBots.find(b => b.name === 'Prepare Challenger');
+  const proofBot = savedBots.find(b => b.name === 'Proof Auditor');
+  assert.ok(prepareBot);
+  assert.ok(proofBot);
+
+  const card = await svc.sendToBoard({
+    workspaceId: 'p1',
+    title: 'Rotate expired refresh tokens',
+  });
+
+  // Auto stage (Prepare): bot checks in -> post-review turn ends without move -> idleAfterCheck set
+  await svc.onTurnFinished(card.threadId);
+  cachedEventsByThread.set(prepareBot.threadId, [
+    {
+      type: 'turn.started',
+      text: `Review [Rotate expired refresh tokens](loop://thread/${card.threadId})`,
+    },
+    {type: 'turn.finished', status: 'completed'},
+  ]);
+
+  await svc.onTurnFinished(prepareBot.threadId);
+  assert.equal(threads.get(card.threadId).board.botReview.phase, 'checked');
+
+  await svc.onTurnFinished(card.threadId);
+  assert.equal(threads.get(card.threadId).board.botReview.idleAfterCheck, true);
+
+  // Gated stage (Proof): bot checks in -> post-review turn ends without move -> pauses at gate (waiting)
+  await svc.moveBoardCard({
+    threadId: card.threadId,
+    toStageId: 'proof',
+    force: true,
+  });
+
+  await svc.onTurnFinished(card.threadId);
+  cachedEventsByThread.set(proofBot.threadId, [
+    {
+      type: 'turn.started',
+      text: `Review [Rotate expired refresh tokens](loop://thread/${card.threadId})`,
+    },
+    {type: 'turn.finished', status: 'completed'},
+  ]);
+
+  await svc.onTurnFinished(proofBot.threadId);
+  assert.equal(threads.get(card.threadId).board.botReview.phase, 'checked');
+
+  await svc.onTurnFinished(card.threadId);
+  assert.equal(threads.get(card.threadId).board.status, 'waiting');
+  assert.equal(threads.get(card.threadId).board.pendingStageId, 'prepare-pr');
+});
+
+test('final stage Prepare PR allows explicit completion with force: true and preserves originThreadId', async () => {
+  const {ctx, threads} = makeFakeContext();
+  const svc = boardService(ctx);
+
+  const origin = await svc.sendToBoard({
+    workspaceId: 'p1',
+    title: 'Origin task',
+  });
+
+  const child = await svc.sendToBoard({
+    workspaceId: 'p1',
+    title: 'Publish v2 release notes',
+    originThreadId: origin.threadId,
+  });
+
+  assert.equal(
+    threads.get(child.threadId).board.originThreadId,
+    origin.threadId,
+  );
+
+  await svc.moveBoardCard({
+    threadId: child.threadId,
+    toStageId: 'prepare-pr',
+    force: true,
+  });
+
+  assert.equal(
+    threads.get(child.threadId).board.originThreadId,
+    origin.threadId,
+  );
+
+  const done = await svc.moveBoardCard({
+    threadId: child.threadId,
+    toStageId: 'prepare-pr',
+    force: true,
+  });
+
+  assert.equal(done.stageId, 'prepare-pr');
+  assert.equal(done.status, 'done');
+  assert.equal(threads.get(child.threadId).board.status, 'done');
+  assert.equal(
+    threads.get(child.threadId).board.originThreadId,
+    origin.threadId,
+  );
+});
+
+test('werk_board send prefers thread_id over title, requires approval for new cards, and records origin link', async () => {
+  const {ctx, threads} = makeFakeContext();
+  const svc = boardService(ctx);
+
+  const origin = await svc.sendToBoard({
+    workspaceId: 'p1',
+    title: 'Fix OAuth token refresh',
+  });
+
+  const provider = boardToolProvider(ctx, origin.threadId);
+  const tool = provider.tools!.werk_board as any;
+
+  // 1. Passing both thread_id and title must target thread_id, NOT create a brand-new card.
+  const countBefore = threads.size;
+  const bothInput = {
+    action: 'send',
+    thread_id: origin.threadId,
+    title: 'Accidental duplicate title',
+    stage: 'Build',
+  };
+
+  const bothApproval = await tool.policy.approval(bothInput, {});
+  assert.equal(bothApproval.decision, 'allow');
+  assert.equal(bothApproval.action.proposal.createsCard, undefined);
+
+  await tool.run(bothInput, {
+    toolCallId: 'tc-both',
+    emit: () => {},
+    approved: bothApproval.action,
+  });
+
+  assert.equal(threads.size, countBefore);
+  assert.equal(threads.get(origin.threadId).board.stageId, 'build');
+
+  // 2. Passing title without thread_id creates a new card: must NOT auto-approve (confirm-and-link), and records originThreadId.
+  const newInput = {action: 'send', title: 'Rotate expired refresh tokens'};
+  const newApproval = await tool.policy.approval(newInput, {});
+
+  assert.equal(newApproval.action.proposal.createsCard, true);
+  assert.notEqual(newApproval.decision, 'allow');
+
+  const createdRes = await tool.run(newInput, {
+    toolCallId: 'tc-new',
+    emit: () => {},
+    approved: newApproval.action,
+  });
+
+  const parsed = JSON.parse(createdRes.output);
+  const createdThread = threads.get(parsed.threadId);
+  assert.ok(createdThread);
+  assert.equal(createdThread.board.originThreadId, origin.threadId);
+  assert.equal(createdThread.startedBy, origin.threadId);
 });

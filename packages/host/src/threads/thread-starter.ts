@@ -501,7 +501,7 @@ export function threadStarterHost(
         childWorktreeId === (parent.worktreeId ?? null) &&
         place.placement === (parent.placement ?? 'local');
 
-      const linked = Boolean(bot) || samePlace;
+      const linked = Boolean(bot) || samePlace || Boolean(parent.board);
 
       // The project a child with a new worktree or none joins: the one the card named. Read now, after Git, so one
       // deleted meanwhile leaves the child in No project. One in an existing worktree stays in that worktree's project.

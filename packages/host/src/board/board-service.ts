@@ -675,6 +675,7 @@ export function boardService(ctx: AppContext) {
     const boardState: ThreadBoardState = {
       stageId: stage.id,
       status: 'working',
+      ...(input.originThreadId && {originThreadId: input.originThreadId}),
       updatedAt: Date.now(),
     };
 
@@ -687,6 +688,7 @@ export function boardService(ctx: AppContext) {
       {
         ...own,
         ...(boardEffort && {effort: boardEffort}),
+        ...(input.originThreadId && {startedBy: input.originThreadId}),
         board: boardState,
         source: 'board',
       },
@@ -780,12 +782,17 @@ export function boardService(ctx: AppContext) {
 
     if (opts?.enforceBotReview && isForwardOrFinalStage && !input.force) {
       const stageBots = stageBotsFor(ctx, project.id, currentStage.id);
+      const reviewPhase = thread.board.botReview?.phase;
 
-      if (stageBots.length > 0 && thread.board.botReview?.phase !== 'checked') {
-        if (thread.board.botReview?.phase === 'waiting') {
+      if (
+        stageBots.length > 0 &&
+        reviewPhase !== 'checked' &&
+        reviewPhase !== 'failed'
+      ) {
+        if (reviewPhase === 'waiting') {
           const activeBotIds = new Set(stageBots.map(b => b.id));
-          const stillPending = thread.board.botReview.pendingBotIds.filter(id =>
-            activeBotIds.has(id),
+          const stillPending = thread.board.botReview!.pendingBotIds.filter(
+            id => activeBotIds.has(id),
           );
 
           if (stillPending.length > 0) {
@@ -801,11 +808,16 @@ export function boardService(ctx: AppContext) {
       }
     }
 
+    const originLink = thread.board.originThreadId
+      ? {originThreadId: thread.board.originThreadId}
+      : {};
+
     if (currentIdx >= 0 && targetIdx === currentIdx) {
-      if (currentIdx === stages.length - 1 && !input.force) {
+      if (currentIdx === stages.length - 1 && thread.board.status !== 'done') {
         const done: ThreadBoardState = {
           stageId: currentStage.id,
           status: 'done',
+          ...originLink,
           updatedAt: Date.now(),
         };
 
@@ -855,6 +867,7 @@ export function boardService(ctx: AppContext) {
     const nextState: ThreadBoardState = {
       stageId: target.id,
       status: nextStatus,
+      ...originLink,
       ...(isSendBack && input.reason ? {sentBackReason: input.reason} : {}),
       ...(isSendBack ? {sentBackFrom: currentStage.id} : {}),
       updatedAt: Date.now(),
@@ -959,6 +972,9 @@ export function boardService(ctx: AppContext) {
       store.setThreadBoard(thread.id, {
         stageId: thread.board.stageId,
         status: 'done',
+        ...(thread.board.originThreadId && {
+          originThreadId: thread.board.originThreadId,
+        }),
         updatedAt: Date.now(),
       });
 
@@ -1398,13 +1414,15 @@ export function boardService(ctx: AppContext) {
    */
   async function onTurnFinished(threadId: string): Promise<void> {
     if (!ctx.settings.featureFlag('board')) return;
-    if (ctx.threads.lastTurnStatus(threadId) !== 'completed') return;
+    const turnStatus = ctx.threads.lastTurnStatus(threadId);
 
     const bot = ctx.bots?.ofThread(threadId);
 
     if (bot) {
       const reviewedIds = reviewedCardIdsFromLastTurn(ctx, threadId);
       if (reviewedIds.size === 0) return;
+
+      const botCompleted = turnStatus === 'completed';
 
       const waitingCards = store.threads.filter(
         t =>
@@ -1425,19 +1443,27 @@ export function boardService(ctx: AppContext) {
           id => id !== bot.id && activeBotIds.has(id),
         );
 
-        const queuedFromBot = ctx.queue
-          .list(card.id)
-          .some(
-            m =>
-              m.botQueue &&
-              m.intent?.kind === 'task' &&
-              m.intent.fromId === bot.id,
-          );
+        const queuedFromBot =
+          botCompleted &&
+          ctx.queue
+            .list(card.id)
+            .some(
+              m =>
+                m.botQueue &&
+                m.intent?.kind === 'task' &&
+                m.intent.fromId === bot.id,
+            );
 
         const feedbackBotIds =
           queuedFromBot && !review.feedbackBotIds.includes(bot.id)
             ? [...review.feedbackBotIds, bot.id]
             : review.feedbackBotIds;
+
+        const existingFailed = review.failedBotIds ?? [];
+        const failedBotIds =
+          !botCompleted && !existingFailed.includes(bot.id)
+            ? [...existingFailed, bot.id]
+            : existingFailed;
 
         if (remaining.length > 0) {
           store.setThreadBoard(card.id, {
@@ -1446,23 +1472,33 @@ export function boardService(ctx: AppContext) {
               phase: 'waiting',
               pendingBotIds: remaining,
               feedbackBotIds,
+              ...(failedBotIds.length > 0 && {failedBotIds}),
             },
+            updatedAt: Date.now(),
           });
 
           ctx.broadcastWorkspace();
           continue;
         }
 
+        const reviewFailed = failedBotIds.length > 0;
+
         store.setThreadBoard(card.id, {
           ...board,
           botReview: {
-            phase: 'checked',
+            phase: reviewFailed ? 'failed' : 'checked',
             pendingBotIds: [],
             feedbackBotIds,
+            ...(reviewFailed && {failedBotIds}),
           },
+          updatedAt: Date.now(),
         });
 
         ctx.broadcastWorkspace();
+
+        if (reviewFailed) {
+          continue;
+        }
 
         const project = store.workspace(card.workspaceId);
         if (!project) continue;
@@ -1527,18 +1563,59 @@ export function boardService(ctx: AppContext) {
       return;
     }
 
+    if (turnStatus !== 'completed') return;
+
     const thread = store.thread(threadId);
 
     if (!thread?.board || thread.archivedAt || thread.board.status === 'done') {
       return;
     }
 
-    if (thread.board.botReview) return;
-
-    // Do not start stage bot review while a non-bot message (such as a "[Board: moved to ...]" entry prompt queued
-    // during this turn) is still waiting. The thread itself still counts as running here: the session reports the end
-    // of a turn just before it stops.
+    // Do not start stage bot review or mark post-review idle while a non-bot message (such as a "[Board: moved to ...]"
+    // entry prompt queued during this turn) is still waiting. The thread itself still counts as running here: the
+    // session reports the end of a turn just before it stops.
     if (ctx.queue.list(threadId).some(m => !m.botQueue)) return;
+
+    if (thread.board.botReview) {
+      if (
+        thread.board.botReview.phase === 'checked' &&
+        thread.board.status === 'working'
+      ) {
+        const project = store.workspace(thread.workspaceId);
+        const stages = workspaceBoardStages(project?.board);
+        const curIdx = stages.findIndex(s => s.id === thread.board!.stageId);
+        const currentStage = curIdx >= 0 ? stages[curIdx] : undefined;
+        const nextStage = curIdx >= 0 ? stages[curIdx + 1] : undefined;
+
+        if (currentStage?.gate === 'you' && nextStage) {
+          store.setThreadBoard(threadId, {
+            ...thread.board,
+            status: 'waiting',
+            pendingStageId: nextStage.id,
+            updatedAt: Date.now(),
+          });
+
+          ctx.broadcastWorkspace();
+
+          return;
+        }
+
+        if (!thread.board.botReview.idleAfterCheck) {
+          store.setThreadBoard(threadId, {
+            ...thread.board,
+            botReview: {
+              ...thread.board.botReview,
+              idleAfterCheck: true,
+            },
+            updatedAt: Date.now(),
+          });
+
+          ctx.broadcastWorkspace();
+        }
+      }
+
+      return;
+    }
 
     const stageBots = stageBotsFor(
       ctx,

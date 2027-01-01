@@ -72,6 +72,8 @@ export type BoardCardStatus = z.infer<typeof BoardCardStatus>;
 export interface ThreadBoardState {
   stageId: string;
   status: BoardCardStatus;
+  /** Origin thread/card id when this card was created as a continuation from another thread. */
+  originThreadId?: string;
   /** When paused at a gate (`status: 'waiting'`), the stage the card wants to move to next. */
   pendingStageId?: string;
   /** Reason provided when sent back from a later stage. */
@@ -86,9 +88,13 @@ export interface ThreadBoardState {
   };
   /** Bot check-in state for the current stage. Absent when no check-in has started yet. */
   botReview?: {
-    phase: 'waiting' | 'checked';
+    phase: 'waiting' | 'checked' | 'failed';
     pendingBotIds: string[];
     feedbackBotIds: string[];
+    /** Bots whose review turn ended in a non-completed status (failed, interrupted, etc.). */
+    failedBotIds?: string[];
+    /** True when the card finished a post-review turn without advancing to the next stage. */
+    idleAfterCheck?: boolean;
   };
   /** Timestamp of the last stage transition. */
   updatedAt: number;
@@ -220,6 +226,8 @@ export const SendToBoardInput = z.union([
     prompt: z.string().max(20_000).optional(),
     stageId: z.string().trim().min(1).max(60).optional(),
     placement: Placement.optional(),
+    /** Origin thread/card id when created as a continuation from another thread. */
+    originThreadId: Id.optional(),
   }),
 ]);
 export type SendToBoardInput = z.infer<typeof SendToBoardInput>;

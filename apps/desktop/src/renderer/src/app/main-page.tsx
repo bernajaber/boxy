@@ -1067,6 +1067,7 @@ function Transcript({
 
                 if (!parent) return true;
                 if (bots?.bots.some(b => b.threadId === parent.id)) return true;
+                if (parent.board || thread.board?.originThreadId) return true;
 
                 return (
                   parent.workspaceId === thread.workspaceId &&
