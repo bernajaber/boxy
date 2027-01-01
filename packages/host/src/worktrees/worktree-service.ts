@@ -180,6 +180,13 @@ export function beginWorktreeSetup(
       'worktree:create',
     );
 
+    // Wait for any displaced/retiring create-hook writers using the same shared readiness gate as manual Scripts Run.
+    await ctx.scripts?.awaitRetiringCreateHooks?.({
+      workspaceId: place.workspaceId,
+      worktreeId: place.worktreeId,
+      placement: 'local',
+    });
+
     const stillExists = ctx.store
       .workspace(place.workspaceId)
       ?.worktrees?.some(w => w.id === place.worktreeId);
@@ -198,6 +205,20 @@ export function beginWorktreeSetup(
             ? 'Worktree setup timed out before finishing.'
             : `Worktree setup hook failed${outcome.failedHooks.length ? `: ${outcome.failedHooks.join(', ')}` : '.'}`;
 
+      guards.failedSetup.set(key, msg);
+      setPersistedSetupError(msg);
+      throw new Error(msg);
+    }
+
+    if (
+      ctx.scripts?.isCreateSetupComplete &&
+      !ctx.scripts.isCreateSetupComplete({
+        workspaceId: place.workspaceId,
+        worktreeId: place.worktreeId,
+        placement: 'local',
+      })
+    ) {
+      const msg = 'Worktree setup is still incomplete.';
       guards.failedSetup.set(key, msg);
       setPersistedSetupError(msg);
       throw new Error(msg);
@@ -820,65 +841,61 @@ export function worktreeService(ctx: AppContext) {
     let w = worktree(p, worktreeId);
     const m = machineFor(workspaceId, placementOf(w));
 
-    let targetRepo = w.repos[0];
+    let targetRepo: WorktreeRepo | undefined = w.repos[0];
     let verifiedPrHeadSha: string | undefined;
-    let verifiedPrBaseBranch = input.prBaseBranch;
+    let verifiedPrBaseBranches: Map<string, string> | undefined;
 
-    // Bind displayed merged PR identity (repository, PR number, actual base branch, and merged head SHA) BEFORE
-    // reserving deletion, then re-verify live checkout branch & HEAD after lookup and after archive hooks.
+    // Bind displayed merged PR identity (repository, PR number, actual base branch, and merged head SHA) to ONLY
+    // its matching repository so sibling repos in a multi-repo worktree are verified independently.
     if (input.expectedPrNumber !== undefined) {
-      if (input.expectedPrUrl) {
-        const wantRepo = prRepoFromUrl(input.expectedPrUrl);
+      const wantRepo = input.expectedPrUrl
+        ? prRepoFromUrl(input.expectedPrUrl)
+        : null;
 
-        if (!wantRepo) {
-          throw new Error(
-            `This worktree no longer matches merged PR #${input.expectedPrNumber}. Refresh and confirm again.`,
-          );
-        }
-
-        let matched: WorktreeRepo | undefined;
-
-        for (const repo of w.repos) {
-          const remoteUrl = repo.repoRoot
-            ? await m.g
-                .git(repo.repoRoot, ['remote', 'get-url', 'origin'])
-                .catch(() => '')
-            : '';
-
-          if (
-            remoteUrl &&
-            canonicalRemote(remoteUrl).toLowerCase() === wantRepo
-          ) {
-            matched = repo;
-            break;
-          }
-        }
-
-        if (!matched) {
-          throw new Error(
-            `This worktree's repository no longer matches merged PR #${input.expectedPrNumber}. Refresh and confirm again.`,
-          );
-        }
-
-        targetRepo = matched;
+      if (!wantRepo) {
+        throw new Error(
+          `This worktree no longer matches merged PR #${input.expectedPrNumber}. Refresh and confirm again.`,
+        );
       }
+
+      let matched: WorktreeRepo | undefined;
+
+      for (const repo of w.repos) {
+        const remoteUrl = repo.repoRoot
+          ? await m.g
+              .git(repo.repoRoot, ['remote', 'get-url', 'origin'])
+              .catch(() => '')
+          : '';
+
+        if (
+          remoteUrl &&
+          canonicalRemote(remoteUrl).toLowerCase() === wantRepo
+        ) {
+          matched = repo;
+          break;
+        }
+      }
+
+      if (!matched) {
+        throw new Error(
+          `This worktree's repository no longer matches merged PR #${input.expectedPrNumber}. Refresh and confirm again.`,
+        );
+      }
+
+      targetRepo = matched;
 
       const lookupBranch =
         input.expectedBranch ??
-        (targetRepo?.path
+        (targetRepo.path
           ? await m.g.currentBranch(targetRepo.path).catch(() => null)
           : null);
 
       const livePr =
-        targetRepo?.repoRoot && lookupBranch
+        targetRepo.repoRoot && lookupBranch
           ? await lookUpBranchPr(targetRepo.repoRoot, lookupBranch).catch(
               () => undefined,
             )
           : undefined;
-
-      const expectedPrRepo = input.expectedPrUrl
-        ? prRepoFromUrl(input.expectedPrUrl)
-        : null;
 
       const livePrRepo = livePr?.url ? prRepoFromUrl(livePr.url) : null;
 
@@ -887,10 +904,10 @@ export function worktreeService(ctx: AppContext) {
         livePr.number !== input.expectedPrNumber ||
         livePr.state !== 'merged' ||
         !livePr.headSha ||
-        (expectedPrRepo && livePrRepo && expectedPrRepo !== livePrRepo) ||
-        (input.prBaseBranch &&
-          livePr.baseRefName &&
-          livePr.baseRefName !== input.prBaseBranch)
+        !livePrRepo ||
+        livePrRepo !== wantRepo ||
+        !livePr.baseRefName ||
+        (input.prBaseBranch && livePr.baseRefName !== input.prBaseBranch)
       ) {
         throw new Error(
           `This worktree no longer matches merged PR #${input.expectedPrNumber}. Refresh and confirm again.`,
@@ -898,11 +915,13 @@ export function worktreeService(ctx: AppContext) {
       }
 
       verifiedPrHeadSha = livePr.headSha;
-      verifiedPrBaseBranch = livePr.baseRefName ?? input.prBaseBranch;
+      verifiedPrBaseBranches = new Map([
+        [targetRepo.repoRoot, livePr.baseRefName],
+      ]);
     }
 
-    // Refresh origin/<default> (and verified PR base branch if non-default) BEFORE asserting idle or reserving
-    // removal, so network I/O never opens a window for new turns or threads to race deletion.
+    // Refresh origin/<default> (and verified PR base branch on its matched repo only) BEFORE asserting idle or
+    // reserving removal, so network I/O never opens a window for new turns or threads to race deletion.
     if (!w.adopted && !input.keepBranch) {
       const repoRoots = [
         ...new Set(w.repos.map(r => r.repoRoot).filter(Boolean)),
@@ -913,10 +932,21 @@ export function worktreeService(ctx: AppContext) {
           .fetchDefaultBranches(repoRoots, m.g, {timeoutMs: 3_000})
           .catch(() => {});
 
-        if (verifiedPrBaseBranch) {
+        if (verifiedPrBaseBranches && verifiedPrBaseBranches.size > 0) {
           await wt
             .fetchRemoteBranches(
-              repoRoots.map(root => ({root, branch: verifiedPrBaseBranch!})),
+              [...verifiedPrBaseBranches.entries()].map(([root, branch]) => ({
+                root,
+                branch,
+              })),
+              m.g,
+              {timeoutMs: 3_000},
+            )
+            .catch(() => {});
+        } else if (input.prBaseBranch && input.expectedPrNumber === undefined) {
+          await wt
+            .fetchRemoteBranches(
+              repoRoots.map(root => ({root, branch: input.prBaseBranch!})),
               m.g,
               {timeoutMs: 3_000},
             )
@@ -938,13 +968,17 @@ export function worktreeService(ctx: AppContext) {
 
     assertIdle(workspaceId, [worktreeId]);
 
-    const bindingRepo =
-      (targetRepo
-        ? w.repos.find(
-            r =>
-              r.repoRoot === targetRepo.repoRoot && r.path === targetRepo.path,
-          )
-        : undefined) ?? w.repos[0];
+    const bindingRepo = targetRepo
+      ? w.repos.find(
+          r => r.repoRoot === targetRepo.repoRoot && r.path === targetRepo.path,
+        )
+      : w.repos[0];
+
+    if (input.expectedPrNumber !== undefined && !bindingRepo) {
+      throw new Error(
+        `This worktree's repository no longer matches merged PR #${input.expectedPrNumber}. Refresh and confirm again.`,
+      );
+    }
 
     // Validate caller-confirmed target binding against LIVE git state AFTER lookup and again AFTER archive hooks.
     const verifyCheckoutState = async () => {
@@ -992,6 +1026,7 @@ export function worktreeService(ctx: AppContext) {
     const guards = guardsFor(ctx);
     const key = guardKey(workspaceId, worktreeId);
     guards.closing.add(key);
+    store.beginWorktreeRemoval?.(workspaceId, worktreeId);
 
     try {
       if (m.placement === 'local' && !w.adopted) {
@@ -1057,7 +1092,11 @@ export function worktreeService(ctx: AppContext) {
             {
               deleteBranch: !input.keepBranch,
               force: input.force,
-              ...(verifiedPrBaseBranch && {prBaseBranch: verifiedPrBaseBranch}),
+              ...(verifiedPrBaseBranches
+                ? {prBaseBranchesByRoot: verifiedPrBaseBranches}
+                : input.prBaseBranch
+                  ? {prBaseBranch: input.prBaseBranch}
+                  : {}),
               ...(ownedPrRefs && {prRefs: ownedPrRefs}),
             },
             m.g,
@@ -1103,6 +1142,7 @@ export function worktreeService(ctx: AppContext) {
       }
 
       guards.closing.delete(key);
+      store.endWorktreeRemoval?.(workspaceId, worktreeId);
     }
   }
 

@@ -79,6 +79,8 @@ export class WorkspaceStore {
   onCreated?: (thread: ThreadMeta, source: ThreadSource) => void;
   /** Told of every new worktree, however it was made, and what started it. */
   onWorktreeAdded?: (worktree: StoredWorktree, source: WorktreeSource) => void;
+  /** Worktrees currently reserved for removal: no new thread creation or reassignment may attach to them. */
+  private readonly closingWorktrees = new Set<string>();
 
   private constructor(
     legacyWorkspace: string | null,
@@ -457,10 +459,32 @@ export class WorkspaceStore {
     this.file.save();
   }
 
+  beginWorktreeRemoval(workspaceId: string, worktreeId: string): void {
+    this.closingWorktrees.add(`${workspaceId}:${worktreeId}`);
+  }
+
+  endWorktreeRemoval(workspaceId: string, worktreeId: string): void {
+    this.closingWorktrees.delete(`${workspaceId}:${worktreeId}`);
+  }
+
+  isWorktreeClosing(workspaceId: string, worktreeId: string): boolean {
+    return this.closingWorktrees.has(`${workspaceId}:${worktreeId}`);
+  }
+
   setThreadsWorktree(
     threadIds: readonly string[],
     worktreeId: string | null,
   ): void {
+    if (worktreeId) {
+      for (const id of threadIds) {
+        const meta = this.thread(id);
+
+        if (meta && this.isWorktreeClosing(meta.workspaceId, worktreeId)) {
+          throw new Error('This worktree is being removed.');
+        }
+      }
+    }
+
     this.threadIndex.setWorktree(threadIds, worktreeId);
   }
 
@@ -578,6 +602,10 @@ export class WorkspaceStore {
     placement: 'local' | 'cloud' = 'local',
     run?: ThreadRunOptions,
   ): ThreadMeta {
+    if (worktreeId && this.isWorktreeClosing(workspaceId, worktreeId)) {
+      throw new Error('This worktree is being removed.');
+    }
+
     const parent = run?.startedBy ? this.thread(run.startedBy) : undefined;
     const groupId =
       run?.workspaceGroupId ??

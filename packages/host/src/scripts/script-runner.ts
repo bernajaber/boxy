@@ -273,16 +273,36 @@ export class ScriptRunner {
     });
   }
 
+  /** Waits until every displaced/retiring `worktree:create` writer for `place` has exited. */
+  async awaitRetiringCreateHooks(place: Place): Promise<void> {
+    const prefix = `${placeKey(place)}::`;
+
+    for (;;) {
+      const pending: Promise<ScriptRunState>[] = [];
+
+      for (const [k, set] of this.retiring) {
+        if (!k.startsWith(prefix)) continue;
+
+        for (const entry of set) {
+          if (entry.trigger === 'worktree:create') pending.push(entry.done);
+        }
+      }
+
+      if (pending.length === 0) return;
+      await Promise.allSettled(pending);
+    }
+  }
+
   /**
-   * Clears persisted `setupError` for a worktree ONLY when EVERY enabled `worktree:create` hook for that place has
-   * succeeded AND no displaced/retiring setup writers are still exiting.
+   * Single shared readiness predicate for both automatic setup/draft retry and manual Scripts Run:
+   * true only when no retiring writers remain and every enabled `worktree:create` hook has succeeded.
    */
-  private maybeClearSetupError(place: Place): void {
-    if (!place.worktreeId) return;
+  isCreateSetupComplete(place: Place): boolean {
+    if (!place.worktreeId) return true;
     const prefix = `${placeKey(place)}::`;
 
     for (const [k, set] of this.retiring) {
-      if (k.startsWith(prefix) && set.size > 0) return;
+      if (k.startsWith(prefix) && set.size > 0) return false;
     }
 
     const ws = this.store.workspace(place.workspaceId);
@@ -293,13 +313,20 @@ export class ScriptRunner {
         h.command.trim().length > 0,
     );
 
-    const allSucceeded = requiredHooks.every(h => {
+    return requiredHooks.every(h => {
       const run = this.runs.get(`${prefix}${h.id}`);
 
       return run?.state.status === 'succeeded' && !run.stopping;
     });
+  }
 
-    if (allSucceeded) {
+  /**
+   * Clears persisted `setupError` for a worktree ONLY when `isCreateSetupComplete(place)` holds.
+   */
+  private maybeClearSetupError(place: Place): void {
+    if (!place.worktreeId) return;
+
+    if (this.isCreateSetupComplete(place)) {
       this.store.setWorktreeSetupError?.(
         place.workspaceId,
         place.worktreeId,

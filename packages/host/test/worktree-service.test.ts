@@ -1778,6 +1778,37 @@ test('fresh-worktree send activates the new thread, and retrying after failed se
     hookFail = false;
     await ensureWorktreeReadyForSend(ctx, workspaceId, strandedId);
     await awaitWorktreeReady(ctx, workspaceId, strandedId);
+
+    // 5. Shared closing reservation blocks createReviewThread while removal is in progress.
+    let reviewBlocked = false;
+    const origRunHooks = ctx.scripts.runHooksForTrigger.bind(ctx.scripts);
+
+    (ctx.scripts as any).runHooksForTrigger = async (
+      place: {worktreeId: string | null},
+      trigger: string,
+    ) => {
+      if (trigger === 'worktree:archive' && place.worktreeId === strandedId) {
+        assert.throws(
+          () => h.createReviewThread(workspaceId, strandedId, 'Late review'),
+          /being removed/,
+        );
+
+        reviewBlocked = true;
+      }
+
+      return origRunHooks(place as any, trigger as any);
+    };
+
+    await service.remove(workspaceId, strandedId, {
+      threads: 'archive',
+      force: false,
+    });
+
+    assert.equal(
+      reviewBlocked,
+      true,
+      'createReviewThread must be blocked while worktree removal is reserved',
+    );
   } finally {
     host.dispose();
   }

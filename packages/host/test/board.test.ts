@@ -2895,14 +2895,7 @@ test('board sendToBoard coalesces duplicate concurrent sends and serializes para
           ],
         };
 
-        // Do NOT attach yet — wait until rollback (`removeIfUnused`) has already entered `closeWorktree` with 0 threads.
-      } else if (
-        trigger === 'worktree:archive' &&
-        place.worktreeId &&
-        place.worktreeId === inUseRollbackWtId &&
-        !attachedBystanderId
-      ) {
-        // Attach a bystander thread AFTER rollback started with 0 threads and acquired the shared removal reservation.
+        // Attach a bystander thread before rollback reserves closing so removeIfUnused sees it is in use and keeps it.
         attachedBystanderId = ctx.store.createThread(
           'p1',
           'Bystander thread',
@@ -2929,7 +2922,7 @@ test('board sendToBoard coalesces duplicate concurrent sends and serializes para
       (ctx.store.workspace('p1')!.worktrees ?? []).some(
         w => w.id === inUseRollbackWtId,
       ),
-      'rollback must preserve a checkout that gained a thread while waiting',
+      'rollback must preserve a checkout that gained a thread before closing reservation',
     );
 
     assert.equal(

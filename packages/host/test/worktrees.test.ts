@@ -15,7 +15,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
 
-import {type GitHost, localGit} from '../src/git/git-host.ts';
+import {localGit} from '../src/git/git-host.ts';
 import {
   cachesUntracked,
   currentBranch,
@@ -1823,53 +1823,77 @@ test('fetchDefaultBranches enforces timeoutMs on git fetch without overlapping r
   }
 });
 
-test('removeWorktrees fails closed and keeps branch when git metadata read returns non-ENOENT error', async () => {
+test('removeWorktrees scopes prBaseBranchesByRoot per repository and preserves sibling unmerged branches', async () => {
   const runGit = (cwd: string, ...args: string[]) =>
     execFileSync('git', args, {cwd, encoding: 'utf8'}).trim();
 
-  const {root, dir} = repo();
-  const wtDir = dir('wt-meta-err');
-  runGit(root, 'worktree', 'add', '-b', 'feat/meta-err', wtDir, 'main');
-  writeFileSync(path.join(wtDir, 'm.txt'), 'm\n');
-  runGit(wtDir, 'add', '.');
-  runGit(wtDir, 'commit', '-m', 'feat');
-  // Merge into main so isBranchSquashMerged returns true; only isBranchInUse should protect it.
-  runGit(root, 'merge', '--ff-only', 'feat/meta-err');
+  const repoA = repo();
+  const repoB = repo();
+  const wtA = repoA.dir('wt-a');
+  const wtB = repoB.dir('wt-b');
 
-  const failingMetaHost: GitHost = {
-    ...localRepos.host,
-    async readFile(abs: string) {
-      if (abs.endsWith('BISECT_START')) {
-        const err = new Error('permission denied') as NodeJS.ErrnoException;
-        err.code = 'EACCES';
-        throw err;
-      }
+  // Repo A: create non-default base `release`, squash-merge `feat/multi` into `release` only.
+  runGit(repoA.root, 'checkout', '-b', 'release');
+  runGit(repoA.root, 'checkout', 'main');
+  runGit(repoA.root, 'worktree', 'add', '-b', 'feat/multi', wtA, 'release');
+  writeFileSync(path.join(wtA, 'a.txt'), 'merged into release\n');
+  runGit(wtA, 'add', '.');
+  runGit(wtA, 'commit', '-m', 'feat a');
+  runGit(repoA.root, 'checkout', 'release');
+  runGit(repoA.root, 'merge', '--squash', 'feat/multi');
+  runGit(repoA.root, 'commit', '-m', 'squash feat a');
+  runGit(repoA.root, 'checkout', 'main');
 
-      return localRepos.host.readFile(abs);
-    },
-  };
+  // Repo B: also has a branch named `release` containing the feature, plus `feat/multi` unmerged into `main`,
+  // but PR proof was ONLY for Repo A.
+  runGit(repoB.root, 'checkout', '-b', 'release');
+  runGit(repoB.root, 'checkout', 'main');
+  runGit(repoB.root, 'worktree', 'add', '-b', 'feat/multi', wtB, 'release');
+  writeFileSync(path.join(wtB, 'b.txt'), 'unverified sibling\n');
+  runGit(wtB, 'add', '.');
+  runGit(wtB, 'commit', '-m', 'feat b');
+  runGit(repoB.root, 'checkout', 'release');
+  runGit(repoB.root, 'merge', '--squash', 'feat/multi');
+  runGit(repoB.root, 'commit', '-m', 'squash feat b');
+  runGit(repoB.root, 'checkout', 'main');
 
   const report = await removeWorktrees(
     [
       {
-        repoRoot: root,
-        path: wtDir,
-        branch: 'feat/meta-err',
+        repoRoot: repoA.root,
+        path: wtA,
+        branch: 'feat/multi',
+        baseBranch: 'main',
+      },
+      {
+        repoRoot: repoB.root,
+        path: wtB,
+        branch: 'feat/multi',
         baseBranch: 'main',
       },
     ],
-    {deleteBranch: true, force: false},
-    new Git(failingMetaHost),
+    {
+      deleteBranch: true,
+      force: false,
+      prBaseBranchesByRoot: new Map([[repoA.root, 'release']]),
+    },
+    localRepos,
   );
 
   assert.equal(
-    runGit(root, 'branch', '--list', 'feat/meta-err'),
-    'feat/meta-err',
-    'branch must be kept when git metadata read fails with a non-ENOENT error',
+    runGit(repoA.root, 'branch', '--list', 'feat/multi'),
+    '',
+    'verified repo A branch merged into its PR base must be deleted',
+  );
+
+  assert.equal(
+    runGit(repoB.root, 'branch', '--list', 'feat/multi'),
+    'feat/multi',
+    'sibling repo B branch without its own PR proof must be kept',
   );
 
   assert.ok(
-    report.warnings.some(w => /kept/i.test(w)),
-    'warning must report kept branch on unreadable git metadata',
+    report.warnings.some(w => /feat\/multi.*kept/i.test(w)),
+    'warning must report kept sibling branch',
   );
 });

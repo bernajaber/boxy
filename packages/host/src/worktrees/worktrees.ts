@@ -180,10 +180,8 @@ async function sharedFetch(
     .then(out => out.trim())
     .catch(() => root);
 
-  const remainingForJoin = Math.max(
-    1,
-    effectiveTimeoutMs - (Date.now() - startedAt),
-  );
+  const remainingForJoin = effectiveTimeoutMs - (Date.now() - startedAt);
+  if (remainingForJoin <= 0) return;
 
   const key = `${repo}\0${branch}`;
   let inFlight = fetching.get(g.host);
@@ -1332,99 +1330,6 @@ async function cleanupTempRefs(
 }
 
 /**
- * Reads a git metadata file directly via `readFile`, returning `missing` only when the error reports
- * `ENOENT`/`ENOTDIR` (either via typed `errno` code or WSL/cloud adapter error text) and `error` for any
- * permission, I/O, or unknown failure.
- */
-async function readOptionalGitMeta(
-  g: Git,
-  path: string,
-): Promise<
-  {status: 'ok'; content: string} | {status: 'missing'} | {status: 'error'}
-> {
-  try {
-    return {status: 'ok', content: (await g.host.readFile(path)).trim()};
-  } catch (err) {
-    const e = err as {code?: string; stderr?: string; message?: string};
-
-    if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') {
-      return {status: 'missing'};
-    }
-
-    const text = `${e?.stderr ?? ''} ${e?.message ?? ''}`;
-
-    if (/no such file or directory|not a directory|enoent/i.test(text)) {
-      return {status: 'missing'};
-    }
-
-    return {status: 'error'};
-  }
-}
-
-/**
- * Checks whether `branch` is checked out, rebasing, or bisecting in any worktree without relying on `existsSync`
- * or `test -e` (which turn metadata access errors into `false`). Fails closed to `true` on any read or enumeration
- * error so in-use branches are preserved.
- */
-async function isBranchInUse(
-  g: Git,
-  repoRoot: string,
-  branch: string,
-): Promise<boolean> {
-  let list: {path: string; branch: string | null}[];
-
-  try {
-    list = await g.listWorktrees(repoRoot);
-  } catch {
-    return true;
-  }
-
-  if (list.some(w => w.branch === branch)) return true;
-
-  const fullRef = `refs/heads/${branch}`;
-  const symRef = `ref: ${fullRef}`;
-
-  for (const w of list) {
-    let gitDir: string;
-
-    try {
-      gitDir = (
-        await g.git(w.path, [
-          'rev-parse',
-          '--path-format=absolute',
-          '--git-dir',
-        ])
-      ).trim();
-    } catch {
-      return true;
-    }
-
-    if (!gitDir) return true;
-
-    const head = await readOptionalGitMeta(g, join(gitDir, 'HEAD'));
-    if (head.status !== 'ok' || head.content === symRef) return true;
-
-    for (const sub of ['rebase-merge/head-name', 'rebase-apply/head-name']) {
-      const meta = await readOptionalGitMeta(g, join(gitDir, sub));
-      if (meta.status === 'error') return true;
-      if (meta.status === 'ok' && meta.content === fullRef) return true;
-    }
-
-    // Fail closed if a bisect is active on this branch (BISECT_START stores the original branch name).
-    const bisect = await readOptionalGitMeta(g, join(gitDir, 'BISECT_START'));
-    if (bisect.status === 'error') return true;
-
-    if (
-      bisect.status === 'ok' &&
-      (bisect.content === branch || bisect.content === fullRef)
-    )
-      return true;
-  }
-
-  return false;
-}
-
-/**
  * Removes worktrees. Without `force`, one with uncommitted changes stops it before anything is removed. Commits that are
  * on no branch get one.
  */
@@ -1435,6 +1340,8 @@ export async function removeWorktrees(
     force: boolean;
     /** Base branch a merged PR targeted, checked alongside the repository default branch. */
     prBaseBranch?: string;
+    /** Per-repository verified PR base branches keyed by `repoRoot`, so sibling repos never inherit another repo's PR proof. */
+    prBaseBranchesByRoot?: ReadonlyMap<string, string>;
     /** Pull request refs explicitly owned by this worktree checkout and no other active worktree. */
     prRefs?: readonly {repoRoot: string; pr: number; oid: string}[];
   },
@@ -1487,8 +1394,11 @@ export async function removeWorktrees(
 
     await g.removeWorktree(r.repoRoot, r.path, options.force);
 
-    // The default branch is never deleted, and a branch checked out or mid-rebase in any worktree is preserved.
+    // The default branch is never deleted; merged branches are deleted via Git's native `branch -D` so Git's own
+    // worktree/rebase/bisect safeguards protect in-use branches, and uncertain or moved branches are kept.
     const defBranch = await g.defaultBranch(r.repoRoot);
+    const repoPrBase =
+      options.prBaseBranchesByRoot?.get(r.repoRoot) ?? options.prBaseBranch;
 
     if (options.deleteBranch && r.branch !== defBranch && branchSha) {
       const safelyMerged = await isBranchSquashMerged(
@@ -1498,31 +1408,37 @@ export async function removeWorktrees(
         branchSha,
         defBranch,
         r.baseBranch,
-        options.prBaseBranch,
+        repoPrBase,
       );
 
       if (!safelyMerged) {
         report.warnings.push(
           `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it has commits that aren't merged.`,
         );
-      } else if (await isBranchInUse(g, r.repoRoot, r.branch)) {
-        report.warnings.push(
-          `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it is checked out, rebasing, or bisecting in another worktree.`,
-        );
       } else {
-        // Atomic compare-and-delete against the verified tip immediately after confirming not in use.
-        await g
+        const currentSha = await g
           .git(r.repoRoot, [
-            'update-ref',
-            '-d',
+            'rev-parse',
+            '--verify',
+            '--quiet',
             `refs/heads/${r.branch}`,
-            branchSha,
           ])
-          .catch(() =>
-            report.warnings.push(
-              `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it moved or has commits that aren't merged.`,
-            ),
+          .then(out => out.trim())
+          .catch(() => '');
+
+        if (!currentSha || currentSha !== branchSha) {
+          report.warnings.push(
+            `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it moved or has commits that aren't merged.`,
           );
+        } else {
+          await g
+            .git(r.repoRoot, ['branch', '-D', '--', r.branch])
+            .catch(() =>
+              report.warnings.push(
+                `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it is checked out, rebasing, or bisecting in another worktree.`,
+              ),
+            );
+        }
       }
     }
 
