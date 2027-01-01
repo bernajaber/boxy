@@ -1451,13 +1451,13 @@ test('narrowing thread network access aborts the old script so it cannot take an
   }
 });
 
-test('in-flight turn.finished release write defers background approval publication until lease is reacquired, and preserves strict event order on held-append resolution', async t => {
+test('active background script holds the thread lease and pins the thread from script start until completion without releasing at turn end', async t => {
   const s = await realHost(t);
   applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'ask'});
 
   const thread = s.ctx.store.createThread(
     s.project.id,
-    'Release boundary',
+    'Lease for live script',
     s.modelId,
   );
 
@@ -1468,33 +1468,13 @@ test('in-flight turn.finished release write defers background approval publicati
 
   t.after(unsub);
 
-  let releaseFinishWrite: (() => void) | undefined;
-  let finishWriteHeld = false;
-  let holdTakeOpen = false;
-  let takeOpenHeld = false;
-  let releaseTakeOpen: (() => void) | undefined;
+  let releaseCallsBeforeScriptEnd = 0;
+  let scriptDone = false;
   const origAppend = s.ctx.store.runs.append.bind(s.ctx.store.runs);
 
   s.ctx.store.runs.append = async (id, owner, nextSeq, step) => {
-    if (id === thread.id && step.release === 'finish' && !finishWriteHeld) {
-      finishWriteHeld = true;
-      await new Promise<void>(resolve => {
-        releaseFinishWrite = resolve;
-      });
-    }
-
-    if (
-      id === thread.id &&
-      holdTakeOpen &&
-      !takeOpenHeld &&
-      step.entries.some(e =>
-        e.events?.some(ev => ev.type === 'approval.request'),
-      )
-    ) {
-      takeOpenHeld = true;
-      await new Promise<void>(resolve => {
-        releaseTakeOpen = resolve;
-      });
+    if (id === thread.id && step.release === 'finish' && !scriptDone) {
+      releaseCallsBeforeScriptEnd++;
     }
 
     return origAppend(id, owner, nextSeq, step);
@@ -1503,7 +1483,7 @@ test('in-flight turn.finished release write defers background approval publicati
   s.model.call = {
     toolName: 'run_script',
     input: {
-      title: 'release-boundary-bg',
+      title: 'lease-for-live-script-bg',
       background: true,
       code:
         'let ready = false;\n' +
@@ -1515,96 +1495,73 @@ test('in-flight turn.finished release write defers background approval publicati
         '  }\n' +
         '}\n' +
         'if (!ready) throw new Error("marker .go never appeared");\n' +
-        'try { await sh("echo boundary > boundary.txt"); } catch {}\n' +
+        'try { await sh("echo pinned > pinned.txt"); } catch {}\n' +
         'return "done";',
     },
   };
 
-  try {
-    await s.ctx.startTurn(thread.id, {text: 'start', attachments: []});
-    await waitFor(
-      () => finishWriteHeld,
-      'turn.finished release write in flight in storage',
+  await s.ctx.startTurn(thread.id, {text: 'start', attachments: []});
+  await waitFor(
+    () => events.some(e => e.type === 'turn.finished'),
+    'turn finished while bg script runs',
+  );
+
+  await waitFor(() => !s.ctx.threads.running(thread.id), 'not running');
+  await s.ctx.threads.flush(thread.id);
+
+  // Lease MUST still be held even before any approval.request exists.
+  assert.equal(
+    releaseCallsBeforeScriptEnd,
+    0,
+    'turn.finished must not release the run lease while a background script is active',
+  );
+
+  assert.notEqual(
+    s.ctx.threads.runs.owner(thread.id),
+    undefined,
+    'originating host must keep owning the thread lease while the background script runs',
+  );
+
+  // Trigger eviction pressure: the thread must stay pinned in memory while the background script runs.
+  for (let i = 0; i < 40; i++) {
+    const other = s.ctx.store.createThread(
+      s.project.id,
+      `Other ${i}`,
+      s.modelId,
     );
 
-    // Emit the background approval.request WHILE turn.finished's release: 'finish' is actively in flight.
-    holdTakeOpen = true;
-    writeFileSync(join(s.folder, '.go'), '1');
-
-    // Wait briefly for the script to emit approval.request into ThreadRegistry.onSessionEvent.
-    await new Promise(resolve => setTimeout(resolve, 120));
-
-    // Neither push nor read paths may expose the card before the in-flight release finishes and takeOpen holds the lease.
-    assert.equal(
-      events.some(e => e.type === 'approval.request'),
-      false,
-      'approval.request must not be broadcast while release: finish is in flight',
-    );
-
-    const visibleDuringRelease = await s.ctx.threads.events(thread.id);
-    assert.equal(
-      visibleDuringRelease.some(e => e.type === 'approval.request'),
-      false,
-      'approval.request must not appear in threads.events() while release: finish is in flight',
-    );
-
-    // Let the in-flight release complete; takeOpen will now acquire the lease and block on our takeOpen barrier.
-    releaseFinishWrite?.();
-    await waitFor(() => takeOpenHeld, 'deferred request takeOpen append held');
-
-    // While the deferred request's append is held, trigger a synchronous downgrade rejection (approval.resolved).
-    applySettings(s.ctx, {
-      type: 'settings.setThreadAccess',
-      threadId: thread.id,
-      network: 'off',
-    });
-
-    await new Promise(resolve => setTimeout(resolve, 80));
-
-    // approval.resolved MUST NOT be exposed ahead of its deferred approval.request!
-    assert.equal(
-      events.some(e => e.type === 'approval.resolved'),
-      false,
-      'approval.resolved must not stream ahead of its deferred approval.request',
-    );
-  } finally {
-    releaseFinishWrite?.();
-    releaseTakeOpen?.();
+    s.ctx.threads.seedEmpty(other.id);
   }
 
+  writeFileSync(join(s.folder, '.go'), '1');
+
   await waitFor(
-    () =>
-      events.some(e => e.type === 'approval.request') &&
-      events.some(e => e.type === 'approval.resolved'),
-    'both deferred request and resolution published',
+    () => events.some(e => e.type === 'approval.request'),
+    'late approval.request after eviction pressure',
   );
 
-  const reqIdx = events.findIndex(e => e.type === 'approval.request');
-  const resIdx = events.findIndex(e => e.type === 'approval.resolved');
-  assert.ok(
-    reqIdx !== -1 && resIdx !== -1 && reqIdx < resIdx,
-    `expected approval.request before approval.resolved, got indices ${reqIdx} and ${resIdx}`,
+  const req = events.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request',
   );
 
-  assert.ok(
-    events[reqIdx]!.seq < events[resIdx]!.seq,
-    'expected strictly increasing seq from deferred request to resolution',
+  assert.ok(req);
+  scriptDone = true;
+
+  await s.client.invoke('sendToThread', thread.id, {
+    type: 'approval.respond',
+    requestId: req.requestId,
+    decision: 'reject',
+  });
+
+  await waitFor(
+    () => s.ctx.threads.runs.owner(thread.id) === undefined,
+    'lease released once background script completes',
   );
 
-  await s.ctx.threads.flush(thread.id);
-  const stored = await s.ctx.store.loadThread(thread.id);
-  const storedReqIdx = stored.events.findIndex(
-    e => e.type === 'approval.request',
-  );
-
-  const storedResIdx = stored.events.findIndex(
-    e => e.type === 'approval.resolved',
-  );
-
-  assert.ok(
-    storedReqIdx !== -1 && storedResIdx !== -1 && storedReqIdx < storedResIdx,
-    'reloaded transcript must preserve request before resolution',
-  );
+  const runAfter = await s.ctx.store.runs.run(thread.id);
+  assert.equal(runAfter?.state, 'idle');
+  assert.equal(s.ctx.threads.status(thread.id), 'idle');
 });
 
 test('foreground approvalTimeout on a parked unattended turn does not expire an older interactive background script card', async t => {
@@ -1967,18 +1924,41 @@ test('restart recovery with an overlapping open foreground turn closes only the 
     return r;
   };
 
-  await host2.context.threads.noteOpen([{id: thread.id, run: agedRun}]);
+  // Inspect the FIRST recovery load view BEFORE noteOpen() invalidates it:
+  // `get()` must put the background script's rejection strictly before the synthetic interrupted `turn.finished`.
+  const firstLoad = await host2.context.threads.events(thread.id);
+  const bgResolvedIdx = firstLoad.findIndex(
+    e =>
+      e.type === 'approval.resolved' &&
+      e.requestId === bgReq.requestId &&
+      e.approved === false,
+  );
 
-  // Also check the live transcript returned by `threads.events()` directly on aged load:
-  // the synthetic interrupted `turn.finished` must be strictly ordered after recovery notices.
-  const liveEvents = await host2.context.threads.events(thread.id);
+  const interruptedIdx = firstLoad.findIndex(
+    e => e.type === 'turn.finished' && e.status === 'interrupted',
+  );
 
-  for (let i = 1; i < liveEvents.length; i++) {
+  assert.ok(
+    bgResolvedIdx !== -1 &&
+      interruptedIdx !== -1 &&
+      bgResolvedIdx < interruptedIdx,
+    `expected bg approval.resolved before synthetic interrupted turn.finished on first load, got ${bgResolvedIdx} and ${interruptedIdx}`,
+  );
+
+  assert.ok(
+    firstLoad[bgResolvedIdx]!.seq < firstLoad[interruptedIdx]!.seq,
+    `expected bg approval.resolved seq (${firstLoad[bgResolvedIdx]!.seq}) < synthetic interrupted seq (${firstLoad[interruptedIdx]!.seq})`,
+  );
+
+  for (let i = 1; i < firstLoad.length; i++) {
     assert.ok(
-      liveEvents[i]!.seq > liveEvents[i - 1]!.seq,
-      `expected strictly increasing live seqs on aged recovery, got ${liveEvents[i - 1]!.seq} then ${liveEvents[i]!.seq}`,
+      firstLoad[i]!.seq > firstLoad[i - 1]!.seq,
+      `expected strictly increasing live seqs on first aged recovery load, got ${firstLoad[i - 1]!.seq} then ${firstLoad[i]!.seq}`,
     );
   }
+
+  await host2.context.threads.flush(thread.id);
+  await host2.context.threads.noteOpen([{id: thread.id, run: agedRun}]);
 
   const reloaded = await host2.context.store.loadThread(thread.id);
   assert.ok(
@@ -2023,7 +2003,13 @@ test('a background run_script with a long provider callId still stamps backgroun
   const longCallId = `call_${'x'.repeat(100)}`;
   const origStream = s.model.doStream.bind(s.model);
   let useLongId = true;
-  let holdSecondTurn: (() => void) | undefined;
+  let secondTurnEntered = false;
+  let releaseSecondTurn!: () => void;
+  const secondTurnGate = new Promise<void>(resolve => {
+    releaseSecondTurn = resolve;
+  });
+
+  t.after(() => releaseSecondTurn());
 
   s.model.doStream = async (...args) => {
     if (useLongId) {
@@ -2077,13 +2063,9 @@ test('a background run_script with a long provider callId still stamps backgroun
       };
     }
 
-    if (
-      holdSecondTurn === undefined &&
-      events.some(e => e.type === 'turn.finished')
-    ) {
-      await new Promise<void>(resolve => {
-        holdSecondTurn = resolve;
-      });
+    if (!secondTurnEntered && events.some(e => e.type === 'turn.finished')) {
+      secondTurnEntered = true;
+      await secondTurnGate;
     }
 
     return origStream(...args);
@@ -2097,16 +2079,16 @@ test('a background run_script with a long provider callId still stamps backgroun
 
   // Start turn 2 so t.session.running is true when the old background script emits approval.request.
   const turn2 = s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
-  await waitFor(() => holdSecondTurn !== undefined, 'turn 2 running');
 
   try {
+    await waitFor(() => secondTurnEntered, 'turn 2 running');
     writeFileSync(join(s.folder, '.go'), '1');
     await waitFor(
       () => events.some(e => e.type === 'approval.request'),
       'bg approval.request while turn 2 runs',
     );
   } finally {
-    holdSecondTurn?.();
+    releaseSecondTurn();
   }
 
   await turn2;
@@ -2132,6 +2114,344 @@ test('a background run_script with a long provider callId still stamps backgroun
     () => s.ctx.threads.status(thread.id) === 'idle',
     'status idle',
   );
+});
+
+test('a second eligible worker cannot steal the thread at turn end while the original host background script is still active', async t => {
+  const shared = memoryStorage();
+  const dir = mkdtempSync(join(tmpdir(), 'boxy-release-steal-'));
+  const folder = join(dir, 'project');
+  mkdirSync(folder);
+  const sharedDataDir = join(dir, 'data');
+
+  const hostA = await createHost({
+    env: {
+      ...testEnv(sharedDataDir),
+      mcp: 'disabled',
+      globalSkills: false,
+      runTiming: {renewMs: 30, patienceMs: 300},
+    },
+    storage: shared,
+    loadCatalog: false,
+  });
+
+  t.after(async () => {
+    await hostA.dispose(1000);
+    rmSync(dir, {recursive: true, force: true});
+  });
+
+  const usage = {
+    inputTokens: {total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0},
+    outputTokens: {total: 5, text: 5, reasoning: 0},
+  };
+
+  let callOnceA: {toolName: string; input: object} | undefined = {
+    toolName: 'run_script',
+    input: {
+      title: 'Contested release bg script',
+      background: true,
+      code:
+        'let ready = false;\n' +
+        'for (let i = 0; i < 200; i++) {\n' +
+        '  try { await fs.read(".go"); ready = true; break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        'if (!ready) throw new Error("marker .go never appeared");\n' +
+        'await sh("echo owner-kept > owner-kept.txt");\n' +
+        'return "done";',
+    },
+  };
+
+  const makeModel = (
+    takeCall: () => {toolName: string; input: object} | undefined,
+  ) => ({
+    specificationVersion: 'v4' as const,
+    provider: 'fake',
+    modelId: 'fake',
+    supportedUrls: {},
+    async doGenerate() {
+      throw new Error('unused');
+    },
+    async doStream() {
+      const call = takeCall();
+
+      return {
+        stream: new ReadableStream({
+          start(c) {
+            c.enqueue({type: 'text-start', id: 't'});
+            c.enqueue({type: 'text-delta', id: 't', delta: 'ok'});
+            c.enqueue({type: 'text-end', id: 't'});
+            if (call)
+              c.enqueue({
+                type: 'tool-call',
+                toolCallId: 'call',
+                toolName: call.toolName,
+                input: JSON.stringify(call.input),
+              });
+            const reason = call ? 'tool-calls' : 'stop';
+            c.enqueue({
+              type: 'finish',
+              usage,
+              finishReason: {unified: reason, raw: reason},
+            });
+
+            c.close();
+          },
+        }),
+      };
+    },
+  });
+
+  const modelA = makeModel(() => {
+    const c = callOnceA;
+    callOnceA = undefined;
+
+    return c;
+  });
+
+  const rtA = hostA.context.runtime.bind(hostA.context);
+  hostA.context.runtime = ((...args: Parameters<typeof rtA>) => ({
+    ...rtA(...args),
+    model: modelA,
+    memoryModel: undefined,
+  })) as unknown as typeof hostA.context.runtime;
+
+  const catalog = snapshotCatalog();
+  const credentialId = hostA.context.settings.addCredential(
+    {
+      name: 'Local',
+      providerId: 'custom',
+      adapter: 'openai-compatible',
+      baseURL: 'http://127.0.0.1:9/v1',
+      apiKey: 'x',
+    },
+    listProviders(catalog),
+  );
+
+  const [modelId] = hostA.context.settings.addModels(
+    [
+      {
+        kind: 'custom',
+        name: 'Fake',
+        modelId: 'fake',
+        credentialId,
+        contextWindow: 100_000,
+        reasoning: [],
+      },
+    ],
+    catalog,
+  );
+
+  assert.ok(modelId);
+  applySettings(hostA.context, {type: 'settings.setPolicy', policy: 'ask'});
+
+  const project = hostA.context.store.createWorkspace({
+    name: 'demo',
+    sources: [{kind: 'folder', path: folder}],
+  });
+
+  const thread = hostA.context.store.createThread(
+    project.id,
+    'Contested release',
+    modelId,
+  );
+
+  const hostB = await createHost({
+    env: {
+      ...testEnv(sharedDataDir),
+      mcp: 'disabled',
+      globalSkills: false,
+      runTiming: {renewMs: 30, patienceMs: 300},
+    },
+    storage: shared,
+    loadCatalog: false,
+  });
+
+  t.after(() => hostB.dispose(1000));
+
+  await hostB.context.store.refreshAsync();
+
+  const eventsA: CoreEvent[] = [];
+  const unsubA = hostA.events.subscribe((name, payload) => {
+    if (name === 'event') {
+      const e = payload as CoreEvent;
+      if (e.sessionId === thread.id) eventsA.push(e);
+    }
+  });
+
+  t.after(unsubA);
+
+  await hostA.handlers.messageThread(thread.id, {
+    text: 'start bg',
+    attachments: [],
+  });
+
+  await waitFor(
+    () => eventsA.some(e => e.type === 'turn.finished'),
+    'hostA turn finished',
+  );
+
+  await waitFor(() => !hostA.context.threads.running(thread.id), 'not running');
+  await hostA.context.threads.flush(thread.id);
+
+  // Immediately after turn.finished (before any approval.request exists), Host B tries to take ownership:
+  // Host A still holds the lease for the live script, so Host B cannot steal it!
+  assert.equal(
+    await hostB.context.threads.runs.take(thread.id),
+    false,
+    'competing worker must not steal the thread lease while the original host background script is active',
+  );
+
+  await hostB.context.pickUp();
+  assert.equal(hostB.context.threads.runs.owner(thread.id), undefined);
+  assert.notEqual(hostA.context.threads.runs.owner(thread.id), undefined);
+
+  // Now the script requests approval; Host B sends the answer and Host A executes it under its held lease.
+  writeFileSync(join(folder, '.go'), '1');
+  await waitFor(
+    () => eventsA.some(e => e.type === 'approval.request'),
+    'hostA approval.request',
+  );
+
+  const req = eventsA.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request',
+  );
+
+  assert.ok(req);
+
+  await hostB.handlers.sendToThread(thread.id, {
+    type: 'approval.respond',
+    requestId: req.requestId,
+    decision: 'approve',
+  });
+
+  await waitForFileContent(
+    join(folder, 'owner-kept.txt'),
+    'owner-kept',
+    'approved file from original owner',
+  );
+
+  await waitFor(
+    () => hostA.context.threads.runs.owner(thread.id) === undefined,
+    'hostA releases lease once script completes',
+  );
+
+  assert.equal(hostA.context.threads.status(thread.id), 'idle');
+});
+
+test('narrowing thread network access stops detached shell jobs from a broader sandbox while keeping safe jobs running', async t => {
+  const s = await realHost(t);
+  // Auto-approve shell commands so the script immediately detaches a long-running shell job.
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'yolo'});
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Detached jobs revocation',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.client.on('event', e => {
+    if (e.sessionId === thread.id) events.push(e);
+  });
+
+  t.after(unsub);
+
+  // 1. Start a detached shell job under default `network: 'full'`.
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Detach unsafe job',
+      code: 'const r = await sh("sleep 30", {timeoutMs: 100}); return {job: r.job?.id ?? null};',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'detach unsafe', attachments: []});
+  await waitFor(
+    () =>
+      events.some(e => e.type === 'job.updated' && e.state === 'running') &&
+      events.some(e => e.type === 'turn.finished'),
+    'unsafe detached job running',
+  );
+
+  const unsafeJobId = events.find(
+    (e): e is Extract<CoreEvent, {type: 'job.updated'}> =>
+      e.type === 'job.updated' && e.state === 'running',
+  )?.jobId;
+
+  assert.ok(unsafeJobId);
+
+  // Narrow network access: the unsafe detached job must stop!
+  applySettings(s.ctx, {
+    type: 'settings.setThreadAccess',
+    threadId: thread.id,
+    network: 'off',
+  });
+
+  await waitFor(
+    () =>
+      events.some(
+        e =>
+          e.type === 'job.updated' &&
+          e.jobId === unsafeJobId &&
+          e.state !== 'running',
+      ),
+    'unsafe detached job stopped on network downgrade',
+  );
+
+  // 2. Start a second detached shell job under the already-narrowed `network: 'off'` policy.
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Detach safe job',
+      code: 'const r = await sh("sleep 30", {timeoutMs: 100}); return {job: r.job?.id ?? null};',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'detach safe', attachments: []});
+  await waitFor(
+    () =>
+      events.some(
+        e =>
+          e.type === 'job.updated' &&
+          e.state === 'running' &&
+          e.jobId !== unsafeJobId,
+      ) && events.filter(e => e.type === 'turn.finished').length === 2,
+    'safe detached job running',
+  );
+
+  const safeJobId = events.find(
+    (e): e is Extract<CoreEvent, {type: 'job.updated'}> =>
+      e.type === 'job.updated' &&
+      e.state === 'running' &&
+      e.jobId !== unsafeJobId,
+  )?.jobId;
+
+  assert.ok(safeJobId);
+
+  // Re-applying the same narrowed network policy (not narrowing further) must keep the safe job running!
+  applySettings(s.ctx, {
+    type: 'settings.setThreadAccess',
+    threadId: thread.id,
+    network: 'off',
+  });
+
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(
+    events.some(
+      e =>
+        e.type === 'job.updated' &&
+        e.jobId === safeJobId &&
+        e.state !== 'running',
+    ),
+    false,
+    'safe detached job within the current network limit must remain running',
+  );
+
+  s.ctx.threads.stopJobs(thread.id);
 });
 
 test('answering a parked foreground question while a live background approval holds the lease resumes the foreground turn', async t => {

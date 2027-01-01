@@ -131,22 +131,10 @@ interface LiveThread {
   turnQuestions: Set<string>;
   /** Originating session for each open approval, so answers still reach it if the thread's session is rebuilt. */
   approvalSessions: Map<string, Session>;
-  /** Sessions that launched a background `run_script` on this thread, so access downgrades can abort them. */
-  bgSessions: Set<Session>;
-  /** Tool callIds for background `run_script` calls on this thread, so their approvals carry `background: true`. */
+  /** Active background `run_script` count per originating session; holds the lease and pins the thread while non-empty. */
+  activeBgScripts: Map<Session, number>;
+  /** Normalized tool callIds for background `run_script` calls on this thread, so their approvals carry `background: true`. */
   bgScriptCallIds?: Set<string>;
-  /** True while a `release` write (from `append` or `settle`) is in flight to storage. */
-  releasing?: boolean;
-  /** Number of queued `append` steps carrying a `release` that have not finished yet. */
-  pendingRelease?: number;
-  /** In-flight `settle()` release promise that queued `append` steps wait on before checking ownership. */
-  settling?: Promise<void>;
-  /** Events held behind a deferred background `approval.request` until its lease write commits, preserving strict order. */
-  heldEvents?: CoreEvent[];
-  /** How many of `heldEvents` have already been claimed by a queued `append` step. */
-  heldSaved?: number;
-  /** Count of pending lease-acquisition barriers holding `heldEvents` from visibility. */
-  heldBarriers?: number;
   /** Raw callIds for artifact tools (show_page, show_code_guide) whose previewKey depends on the original ID. */
   artifactCallIds?: Set<string>;
   /** Rebuild the session after the current turn, because its sources or settings changed. */
@@ -309,6 +297,8 @@ export class ThreadRegistry {
   private readonly expiries = new Map<string, NodeJS.Timeout>();
   /** Network access level each Session was created with, to close unsafe background approvals on downgrade. */
   private readonly sessionNetwork = new WeakMap<Session, string>();
+  /** Effective network access each running detached shell job was started under, so downgrades stop only unsafe jobs. */
+  private readonly jobNetwork = new Map<string, string>();
 
   constructor(private readonly deps: ThreadRegistryDeps) {
     const {store} = deps;
@@ -407,46 +397,37 @@ export class ThreadRegistry {
     if (!t || !this.runs.owner(threadId)) return;
     const open = openTurn(t);
 
-    // Keep the owner lease while a live background script waits on an approval (even if a newer foreground turn parked)
-    // so no other worker steals it. Still schedule foreground expiry timers when a foreground turn is parked.
-    if (hasLiveBgAsking(t)) {
+    // Keep the owner lease while any live background script is running or awaiting approval (even if a newer
+    // foreground turn parked) so no competing worker steals it. Still schedule foreground expiry timers when parked.
+    if (hasLiveBgWork(t)) {
       const took = t.took.splice(0);
-      if (took.length > 0) await this.runs.append(threadId, {entries: took});
+      const entries = [...t.deferred, ...took];
+
+      if (entries.length > 0) {
+        await this.runs.append(threadId, {entries});
+        t.deferred = [];
+      }
+
       if (open) this.expireLater(threadId, t, Date.now());
 
       return;
     }
 
     const took = t.took.splice(0);
-    t.releasing = true;
+    const seq = await this.runs.append(threadId, {
+      entries: [...t.deferred, ...took, {kind: open ? 'question' : 'end'}],
+      release: open ? 'wait' : 'finish',
+    });
 
-    const releaseWork = (async () => {
-      try {
-        const seq = await this.runs.append(threadId, {
-          entries: [...took, {kind: open ? 'question' : 'end'}],
-          release: open ? 'wait' : 'finish',
-        });
+    if (seq === null) {
+      t.took.unshift(...took);
+      this.deps.onWaiting?.(threadId);
 
-        if (seq === null) {
-          t.took.unshift(...took);
-          this.deps.onWaiting?.(threadId);
-
-          return;
-        }
-
-        await this.released(threadId, t, seq);
-      } finally {
-        t.releasing = false;
-      }
-    })();
-
-    t.settling = releaseWork;
-
-    try {
-      await releaseWork;
-    } finally {
-      if (t.settling === releaseWork) t.settling = undefined;
+      return;
     }
+
+    t.deferred = [];
+    await this.released(threadId, t, seq);
   }
 
   /** The thread was let go of, with everything here saved. */
@@ -971,6 +952,9 @@ export class ThreadRegistry {
       this.expiries.delete(requestId);
     }
 
+    for (const s of t.activeBgScripts.keys()) s.stopBackgroundScripts();
+    t.activeBgScripts.clear();
+    t.approvalSessions.clear();
     t.session?.cancel();
     t.session?.dispose();
     if (t.status !== 'idle') this.deps.onStatusChanged();
@@ -1089,7 +1073,7 @@ export class ThreadRegistry {
               asking: new Set(),
               turnQuestions: new Set(),
               approvalSessions: new Map(),
-              bgSessions: new Set(),
+              activeBgScripts: new Map(),
               stale: false,
               version: tail.version,
               saved: tail.events.length,
@@ -1520,7 +1504,14 @@ export class ThreadRegistry {
       const at = t.events.length;
 
       try {
-        await this.changeIdle(threadId, t, {kind: 'notice', events: [event]});
+        const entry: LogEntry = {kind: 'notice', events: [event]};
+
+        if (this.runs.owner(threadId)) {
+          await this.runs.append(threadId, {entries: [...t.deferred, entry]});
+          t.deferred = [];
+        } else {
+          await this.changeIdle(threadId, t, entry);
+        }
       } catch (err) {
         if (t.minNextSeq === event.seq) t.minNextSeq = prevMinSeq;
         if (!(err instanceof ThreadMovedError)) throw err;
@@ -1693,6 +1684,7 @@ export class ThreadRegistry {
           this.live.get(threadId)?.events ?? [],
         ),
       onEvent: event => this.onSessionEvent(threadId, t, event, created),
+      onBgScript: state => this.onBgScript(threadId, t, created, state),
       onCheckpoint: checkpoint =>
         this.append(threadId, t, kindOf(checkpoint), {checkpoint}),
       saved: () => this.saved(threadId, t),
@@ -1857,7 +1849,12 @@ export class ThreadRegistry {
 
   /** Stops a thread's background commands, e.g. when it's archived. */
   stopJobs(id: string): void {
-    this.jobs.get(id)?.stopAll();
+    const jobs = this.jobs.get(id);
+
+    if (jobs) {
+      for (const job of jobs.running()) this.jobNetwork.delete(job.id);
+      jobs.stopAll();
+    }
   }
 
   discard(id: string): void {
@@ -2057,7 +2054,7 @@ export class ThreadRegistry {
       asking: new Set(),
       turnQuestions: new Set(),
       approvalSessions: new Map(),
-      bgSessions: new Set(),
+      activeBgScripts: new Map(),
       stale: false,
       version: 0,
       saved: 0,
@@ -2088,7 +2085,7 @@ export class ThreadRegistry {
       asking: new Set(),
       turnQuestions: new Set(),
       approvalSessions: new Map(),
-      bgSessions: new Set(),
+      activeBgScripts: new Map(),
       stale: false,
       version: 0,
       saved: 0,
@@ -2268,7 +2265,7 @@ export class ThreadRegistry {
           open?.asked.flatMap(a => (a.resolved ? [] : [a.requestId])),
         ),
         approvalSessions: new Map(),
-        bgSessions: new Set(),
+        activeBgScripts: new Map(),
         ...(open && {open}),
         ...(options && {openOptions: options}),
         ...(left && {shownEnd: shown.at(-1)!}),
@@ -2329,7 +2326,7 @@ export class ThreadRegistry {
         t.stale ||
         t.writing ||
         this.jobs.get(id)?.running().length ||
-        (t.heldEvents?.length ?? 0) > 0 ||
+        t.activeBgScripts.size > 0 ||
         t.saved < t.events.length - (t.shownEnd ? 1 : 0);
 
       if (busy) continue;
@@ -2340,6 +2337,28 @@ export class ThreadRegistry {
       excess--;
       bytes -= t.bytes;
     }
+  }
+
+  private onBgScript(
+    threadId: string,
+    t: LiveThread,
+    session: Session,
+    state: 'start' | 'end',
+  ): void {
+    if (this.quitting || this.live.get(threadId) !== t) return;
+
+    if (state === 'start') {
+      t.activeBgScripts.set(session, (t.activeBgScripts.get(session) ?? 0) + 1);
+
+      return;
+    }
+
+    const next = (t.activeBgScripts.get(session) ?? 0) - 1;
+    if (next > 0) t.activeBgScripts.set(session, next);
+    else t.activeBgScripts.delete(session);
+
+    if (!t.session?.running && !hasLiveBgWork(t) && this.runs.owner(threadId))
+      this.append(threadId, t, 'end', {}, openTurn(t) ? 'wait' : 'finish');
   }
 
   private onSessionEvent(
@@ -2368,7 +2387,6 @@ export class ThreadRegistry {
       typeof normalized.callId === 'string'
     ) {
       (t.bgScriptCallIds ??= new Set()).add(normalized.callId);
-      if (session) t.bgSessions.add(session);
     }
 
     // Keep one strictly monotonic thread-level sequence across session rebuilds so interleaved events from an older
@@ -2391,25 +2409,17 @@ export class ThreadRegistry {
         : seqAdjusted;
 
     t.minNextSeq = Math.max(t.minNextSeq ?? -1, event.seq);
-    // For a post-turn/background approval emitted while unowned or while a release write is queued/in-flight,
-    // hold both this event and any subsequent events in a FIFO barrier until the lease write commits so push and
-    // read paths preserve one strictly ordered visible prefix.
-    const needsLeaseBarrier =
-      event.type === 'approval.request' &&
-      !session?.asks(event.requestId) &&
-      (!this.runs.owner(threadId) ||
-        Boolean(t.releasing) ||
-        (t.pendingRelease ?? 0) > 0);
+    t.events.push(event);
+    this.deps.onEvent(event);
+    this.deps.onThreadEvent?.(threadId, event);
 
-    if (needsLeaseBarrier) t.heldBarriers = (t.heldBarriers ?? 0) + 1;
-    const deferVisible = (t.heldBarriers ?? 0) > 0;
-
-    if (deferVisible) {
-      (t.heldEvents ??= []).push(event);
-    } else {
-      t.events.push(event);
-      this.deps.onEvent(event);
-      this.deps.onThreadEvent?.(threadId, event);
+    if (event.type === 'job.updated') {
+      if (event.state === 'running') {
+        const net = session ? this.sessionNetwork.get(session) : undefined;
+        if (net !== undefined) this.jobNetwork.set(event.jobId, net);
+      } else {
+        this.jobNetwork.delete(event.jobId);
+      }
     }
 
     // A background command's output and endings arrive between turns too; they don't make the thread busy.
@@ -2483,36 +2493,9 @@ export class ThreadRegistry {
         threadId,
         t,
         session?.asks(event.requestId) ? 'question' : 'reply',
-        {},
-        undefined,
-        needsLeaseBarrier
-          ? () => {
-              if (this.quitting || this.live.get(threadId) !== t) return;
-              t.heldBarriers = Math.max(0, (t.heldBarriers ?? 1) - 1);
-              if (t.heldBarriers > 0) return;
-              const drained = t.heldEvents ?? [];
-              const drainedSaved = t.heldSaved ?? 0;
-              const prevLen = t.events.length;
-              t.heldEvents = [];
-              t.heldSaved = 0;
-
-              for (const ev of drained) t.events.push(ev);
-              t.saved = prevLen + drainedSaved;
-
-              for (const ev of drained) {
-                this.deps.onEvent(ev);
-                this.deps.onThreadEvent?.(threadId, ev);
-              }
-
-              this.deps.onStatusChanged();
-            }
-          : undefined,
       );
 
-      if (unsafeAfterDowngrade) {
-        session.stopBackgroundScripts();
-        t.bgSessions.delete(session);
-      }
+      if (unsafeAfterDowngrade) session.stopBackgroundScripts();
     } else if (event.type === 'approval.resolved') {
       this.append(threadId, t, 'answer');
       if (t.stale && !t.session?.running) this.retire(t);
@@ -2554,7 +2537,7 @@ export class ThreadRegistry {
 
     if (status !== t.status || event.type === 'turn.started') {
       t.status = status;
-      if (!deferVisible) this.deps.onStatusChanged();
+      this.deps.onStatusChanged();
     }
   }
 
@@ -2572,18 +2555,9 @@ export class ThreadRegistry {
     kind: EntryKind,
     more: Pick<LogEntry, 'checkpoint' | 'toSeq'> = {},
     release?: 'finish' | 'wait',
-    afterSave?: () => void,
   ): void {
     if (this.quitting || this.live.get(threadId) !== t) return;
-    const unsavedVisible = t.events
-      .slice(t.saved)
-      .filter(e => e !== t.shownEnd);
-
-    const unsavedHeld = (t.heldEvents ?? []).slice(t.heldSaved ?? 0);
-    const events =
-      unsavedHeld.length > 0
-        ? [...unsavedVisible, ...unsavedHeld]
-        : unsavedVisible;
+    const events = t.events.slice(t.saved).filter(e => e !== t.shownEnd);
 
     if (more.checkpoint) this.takeSteered(t);
     const took = t.took.splice(0);
@@ -2596,7 +2570,6 @@ export class ThreadRegistry {
     if (empty && took.length === 0) return;
     // The next step mustn't repeat these events while this one is being saved.
     t.saved = t.events.length;
-    if (t.heldEvents) t.heldSaved = t.heldEvents.length;
     t.fresh = false;
     const entry: LogEntry = {
       kind,
@@ -2611,28 +2584,11 @@ export class ThreadRegistry {
         ? [...took.slice(0, -1), {...last, ...entry}]
         : [...took, entry];
 
-    if (release) t.pendingRelease = (t.pendingRelease ?? 0) + 1;
-
     this.enqueue(threadId, t, async () => {
-      if (t.unsaved !== undefined) {
-        if (release)
-          t.pendingRelease = Math.max(0, (t.pendingRelease ?? 1) - 1);
-
-        return;
-      }
+      if (t.unsaved !== undefined) return;
 
       try {
-        if (t.settling) await t.settling;
-
         if (!this.runs.owner(threadId)) {
-          if (!t.session?.running && hasLiveBgAsking(t)) {
-            await this.takeOpen(threadId, t, entries);
-            if (openTurn(t)) this.expireLater(threadId, t, Date.now());
-            afterSave?.();
-
-            return;
-          }
-
           const finishIdle =
             !t.session?.running && !openTurn(t) && kind === 'answer';
 
@@ -2641,43 +2597,29 @@ export class ThreadRegistry {
             else await this.changeIdle(threadId, t, e);
           }
 
-          afterSave?.();
-
           return;
         }
 
         let effectiveRelease = release;
 
-        // If a live background approval arrived while an earlier turn.finished write was queued, keep the lease.
-        if (effectiveRelease === 'finish' && hasLiveBgAsking(t))
+        // Keep the lease while any live background script is still active or awaiting approval.
+        if (effectiveRelease === 'finish' && hasLiveBgWork(t))
           effectiveRelease = undefined;
 
         if (
           !effectiveRelease &&
           !t.session?.running &&
           kind === 'answer' &&
-          !hasLiveBgAsking(t)
+          !hasLiveBgWork(t)
         ) {
           effectiveRelease = openTurn(t) ? 'wait' : 'finish';
         }
 
         const step = {entries: [...t.deferred, ...entries]};
-        let seq: number | null;
-
-        if (effectiveRelease) {
-          t.releasing = true;
-
-          try {
-            seq = await this.runs.append(threadId, {
-              ...step,
-              release: effectiveRelease,
-            });
-          } finally {
-            t.releasing = false;
-          }
-        } else {
-          seq = await this.runs.append(threadId, step);
-        }
+        const seq = await this.runs.append(threadId, {
+          ...step,
+          ...(effectiveRelease && {release: effectiveRelease}),
+        });
 
         // Something came in as the turn ended: the thread stays here to go on with that.
         if (seq === null) {
@@ -2689,13 +2631,9 @@ export class ThreadRegistry {
         t.deferred = [];
         if (seq !== null && effectiveRelease)
           await this.released(threadId, t, seq);
-        afterSave?.();
       } catch (err) {
         t.unsaved = err;
         throw err;
-      } finally {
-        if (release)
-          t.pendingRelease = Math.max(0, (t.pendingRelease ?? 1) - 1);
       }
     });
   }
@@ -2731,7 +2669,7 @@ export class ThreadRegistry {
       t,
       'end',
       event.withdrawn ? {toSeq: t.events.at(-1)?.seq ?? -1} : {},
-      t.asking.size > 0 ? undefined : 'finish',
+      t.asking.size > 0 || hasLiveBgWork(t) ? undefined : 'finish',
     );
   }
 
@@ -2776,25 +2714,6 @@ export class ThreadRegistry {
       this.outdated(threadId, t);
       throw new ThreadMovedError(threadId);
     }
-  }
-
-  /** Takes and holds the thread's run lease so a live background approval stays owned by this host. */
-  private async takeOpen(
-    threadId: string,
-    t: LiveThread,
-    entries: readonly LogEntry[],
-  ): Promise<void> {
-    const messageId = randomUUID();
-    await this.runs.put(threadId, {messageId, body: null});
-
-    if (!(await this.runs.take(threadId))) {
-      await this.deps.store.runs.withdraw(threadId, messageId).catch(() => {});
-      throw new ThreadMovedError(threadId);
-    }
-
-    await this.runs.append(threadId, {
-      entries: [{kind: 'message' as const, messageId}, ...entries],
-    });
   }
 
   /** Changes a thread by taking it for a moment, whatever it was in the middle of. */
@@ -2885,9 +2804,9 @@ export class ThreadRegistry {
       this.deps.settings.network ??
       'full';
 
-    // Abort any running background scripts whose originating sandbox exceeds the thread's narrowed network limits.
-    // Aborting cancels open approvals, aborts `onceSaved` before execution, and blocks any post-rejection actions.
-    const candidates = new Set<Session>(t.bgSessions);
+    // Abort any active background scripts and stop any detached shell jobs whose originating sandbox exceeds the
+    // thread's narrowed network limits. Jobs within the new limits continue running.
+    const candidates = new Set<Session>(t.activeBgScripts.keys());
     for (const [requestId, origin] of t.approvalSessions)
       if (!t.turnQuestions.has(requestId)) candidates.add(origin);
 
@@ -2895,7 +2814,17 @@ export class ThreadRegistry {
       if (!networkNarrowed(this.sessionNetwork.get(origin), currentNetwork))
         continue;
       origin.stopBackgroundScripts();
-      t.bgSessions.delete(origin);
+    }
+
+    const jobs = this.jobs.get(threadId);
+
+    if (jobs) {
+      for (const job of jobs.running()) {
+        if (!networkNarrowed(this.jobNetwork.get(job.id), currentNetwork))
+          continue;
+        job.stop();
+        this.jobNetwork.delete(job.id);
+      }
     }
 
     if (!t.session) return;
@@ -2990,6 +2919,9 @@ const hasLiveBgAsking = (t: LiveThread): boolean => {
 
   return false;
 };
+
+const hasLiveBgWork = (t: LiveThread): boolean =>
+  hasLiveBgAsking(t) || t.activeBgScripts.size > 0;
 
 const networkRank = (network: string | undefined): number => {
   if (!network || network === 'full') return 2;

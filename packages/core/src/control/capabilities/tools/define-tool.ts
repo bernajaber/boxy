@@ -72,6 +72,8 @@ export interface RunContext {
   scriptState?: Record<string, unknown>;
   /** Aborts background scripts launched by this session when fired (e.g. thread access narrowed). */
   bgSignal?: AbortSignal;
+  /** Notifies the host when a background `run_script` starts or finishes so ownership and eviction stay aligned. */
+  onBgScript?: (state: 'start' | 'end') => void;
 }
 
 /**

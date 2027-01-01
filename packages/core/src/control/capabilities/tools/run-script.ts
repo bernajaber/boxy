@@ -1984,6 +1984,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           }
         };
 
+        ctx.onBgScript?.('start');
         record.done = execute(
           abort.signal,
           () => {
@@ -2028,6 +2029,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           )
           .finally(() => {
             bgSignal?.removeEventListener('abort', onBgAbort);
+            ctx.onBgScript?.('end');
           });
 
         bgScripts.set(scriptId, record);

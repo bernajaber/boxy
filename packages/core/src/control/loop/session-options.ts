@@ -49,6 +49,8 @@ export interface SessionOptions {
   /** Shapes each call for `model`: prompt, tools, messages, request options. From `resolveModel`; the base harness by default. */
   modelHarness?: ModelHarness;
   sandbox: Sandbox;
+  /** Notifies the host when a background `run_script` starts or finishes in this session. */
+  onBgScript?: (state: 'start' | 'end') => void;
   /**
    * The thread's background commands, kept by the host across the sessions it builds for the thread. Without it (or on
    * a sandbox that isn't `longRunning`), commands end with their call. Read-only subagents never get it; full subagents
