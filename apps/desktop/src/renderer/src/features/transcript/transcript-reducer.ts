@@ -1427,8 +1427,14 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
         if (item.kind === 'approval' && item.status === 'pending') {
           const toolPos = item.callId ? idx.byId.get(item.callId) : undefined;
           const tool = toolPos !== undefined ? items[toolPos] : undefined;
-          if (tool?.kind === 'tool' && tool.job?.state === 'running')
-            return item;
+          const isBgScript =
+            tool?.kind === 'tool' &&
+            (tool.job?.state === 'running' ||
+              (tool.tool === 'run_script' &&
+                (tool.input as {background?: boolean} | undefined)
+                  ?.background === true));
+
+          if (isBgScript) return item;
 
           return {...item, status: 'rejected'};
         }

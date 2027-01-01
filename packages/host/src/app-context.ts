@@ -1691,8 +1691,6 @@ export class AppContext {
 
   /** Leaves an item for the thread's turn, and has it taken in when that's here. */
   private async send(threadId: string, item: InboxItem): Promise<void> {
-    if (item.stops && !this.threads.running(threadId))
-      await this.threads.flush(threadId);
     if (!(await this.threads.runs.put(threadId, item))) return;
     if (
       this.threads.running(threadId) ||

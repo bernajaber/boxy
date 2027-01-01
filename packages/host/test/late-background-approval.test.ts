@@ -849,9 +849,18 @@ test('an approval sent from another worker at the same place reaches the owning 
   holdResolvedAppend = true;
 
   try {
-    // Host B (another eligible worker at the same place) refreshes workspace state, tries pickUp (must not steal),
-    // and sends the approval answer. No manual savedElsewhere wakeup: Host A's own RunKeeper renewal delivers it.
+    // Host B (another eligible worker at the same place) opens the transcript (must NOT close Host A's live card),
+    // tries pickUp (must NOT steal), and sends the approval answer. No manual savedElsewhere wakeup.
     await hostB.context.store.refreshAsync();
+    const readByB = await hostB.context.threads.get(thread.id);
+    assert.equal(
+      readByB.events.some(
+        e => e.type === 'approval.resolved' && e.requestId === req.requestId,
+      ),
+      false,
+      'second worker reading the transcript while owner holds a live lease must not close the live card',
+    );
+
     await hostB.context.pickUp();
     await hostB.handlers.sendToThread(thread.id, {
       type: 'approval.respond',
@@ -1258,9 +1267,20 @@ test('settings invalidation while a late background approval is open rebuilds th
   );
 
   await waitFor(() => ctx.threads.status(threadId) === 'idle', 'status idle');
+
+  // Now append a host-authored event (appendMcpUpdate) on the replacement session after the old session's
+  // approval.resolved consumed a thread seq: nextSeq() must not collide with the old session's resolution seq.
+  const added = await ctx.threads.appendMcpUpdate(
+    threadId,
+    'mcp-refresh-1',
+    'MCP refreshed',
+    () => true,
+  );
+
+  assert.equal(added, true);
   await ctx.threads.flush(threadId);
 
-  // Verify one strictly monotonic seq stream and that reload retains the interleaved approval.resolved.
+  // Verify one strictly monotonic seq stream and that reload retains BOTH the host event and approval.resolved.
   const stored = await ctx.store.loadThread(threadId);
   const seqs = stored.events.map(e => e.seq);
 
@@ -1274,6 +1294,11 @@ test('settings invalidation while a late background approval is open rebuilds th
   }
 
   assert.ok(
+    stored.events.some(e => e.type === 'mcp.update'),
+    'reloaded transcript must retain interleaved host-authored mcp.update event',
+  );
+
+  assert.ok(
     stored.events.some(
       e =>
         e.type === 'approval.resolved' &&
@@ -1282,4 +1307,129 @@ test('settings invalidation while a late background approval is open rebuilds th
     ),
     'reloaded transcript must retain interleaved approval.resolved from old session',
   );
+});
+
+test('narrowing thread network access via setThreadAccess closes an open background approval without running the command', async t => {
+  const target = 'late-downgraded.txt';
+  const {ctx, folder, threadId, events, request, logFile} =
+    await startLateBgApproval(
+      t,
+      `try { await sh("echo should-not-run > ${target}"); } catch {} return "done";`,
+    );
+
+  applySettings(ctx, {
+    type: 'settings.setThreadAccess',
+    threadId,
+    network: 'off',
+  });
+
+  await waitFor(
+    () =>
+      events.some(
+        e =>
+          e.type === 'approval.resolved' &&
+          e.requestId === request.requestId &&
+          e.approved === false,
+      ),
+    'approval.resolved (rejected on network downgrade)',
+  );
+
+  await waitForScriptDone(logFile);
+  await waitFor(() => ctx.threads.status(threadId) === 'idle', 'status idle');
+  assert.equal(existsSync(join(folder, target)), false);
+});
+
+test('answering a parked foreground question while a live background approval holds the lease resumes the foreground turn', async t => {
+  const bgTarget = 'late-fg-overlap-bg.txt';
+  const {
+    ctx,
+    client,
+    folder,
+    threadId,
+    events,
+    request: bgReq,
+    model,
+  } = await startLateBgApproval(
+    t,
+    `await sh("echo bg-ok > ${bgTarget}"); return "done";`,
+  );
+
+  // Give this thread a direct foreground tool (`run_command`) so a follow-up turn parks at a foreground question
+  // while the background script's approval is still open.
+  const {tools} = await import('@n8n-werk/core');
+  const {deps} = ctx.threads as unknown as {
+    deps: {
+      extraTools: (
+        ...args: unknown[]
+      ) => Promise<{tools: Record<string, unknown>}>;
+    };
+  };
+
+  const origExtra = deps.extraTools;
+
+  deps.extraTools = async (...args: unknown[]) => {
+    const provider = await origExtra(...args);
+
+    return {
+      ...provider,
+      tools: {...provider.tools, run_command: tools.run_command},
+    };
+  };
+
+  // Rebuild session so the follow-up turn has direct run_command (keeping bgReq in approvalSessions).
+  ctx.threads.invalidate(threadId);
+
+  const fgTarget = 'late-fg-overlap-fg.txt';
+  model.call = {
+    toolName: 'run_command',
+    input: {command: `echo fg-ok > ${fgTarget}`},
+  };
+
+  await ctx.startTurn(threadId, {
+    text: 'run foreground command',
+    attachments: [],
+  });
+
+  await waitFor(
+    () =>
+      events.some(
+        e => e.type === 'approval.request' && e.requestId !== bgReq.requestId,
+      ),
+    'foreground approval.request',
+  );
+
+  await waitFor(() => !ctx.threads.running(threadId), 'foreground turn parked');
+  const fgReq = events.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request' && e.requestId !== bgReq.requestId,
+  );
+
+  assert.ok(fgReq);
+
+  // Answer the FOREGROUND card FIRST while the background card is still open.
+  await client.invoke('sendToThread', threadId, {
+    type: 'approval.respond',
+    requestId: fgReq.requestId,
+    decision: 'approve',
+  });
+
+  await waitForFileContent(join(folder, fgTarget), 'fg-ok', 'foreground file');
+  await waitFor(
+    () =>
+      events.filter(e => e.type === 'turn.finished' && e.status === 'completed')
+        .length === 2,
+    'foreground turn completed after resume',
+  );
+
+  // Background card must still be waiting and answerable!
+  assert.equal(ctx.threads.status(threadId), 'waiting');
+
+  await client.invoke('sendToThread', threadId, {
+    type: 'approval.respond',
+    requestId: bgReq.requestId,
+    decision: 'approve',
+  });
+
+  await waitForFileContent(join(folder, bgTarget), 'bg-ok', 'background file');
+  await waitFor(() => ctx.threads.status(threadId) === 'idle', 'status idle');
 });

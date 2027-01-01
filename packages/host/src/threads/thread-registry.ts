@@ -291,6 +291,8 @@ export class ThreadRegistry {
   private readonly parked = new Set<string>();
   /** Questions that are skipped when nobody answers in time, by request. */
   private readonly expiries = new Map<string, NodeJS.Timeout>();
+  /** Network access level each Session was created with, to close unsafe background approvals on downgrade. */
+  private readonly sessionNetwork = new WeakMap<Session, string>();
 
   constructor(private readonly deps: ThreadRegistryDeps) {
     const {store} = deps;
@@ -390,10 +392,11 @@ export class ThreadRegistry {
     const open = openTurn(t);
 
     // Keep the owner lease while a live background script waits on an approval (even if a newer foreground turn parked)
-    // so no other worker steals it.
+    // so no other worker steals it. Still schedule foreground expiry timers when a foreground turn is parked.
     if (hasLiveBgAsking(t)) {
       const took = t.took.splice(0);
       if (took.length > 0) await this.runs.append(threadId, {entries: took});
+      if (open) this.expireLater(threadId, t, Date.now());
 
       return;
     }
@@ -513,7 +516,7 @@ export class ThreadRegistry {
     const t = this.live.get(threadId);
 
     if (!t?.session?.running) {
-      if (t && this.runs.owner(threadId) && t.asking.size > 0) {
+      if (t && this.runs.owner(threadId) && hasLiveBgAsking(t)) {
         const items = waiting ?? (await this.deps.store.runs.inbox(threadId));
         let answered = false;
 
@@ -521,18 +524,24 @@ export class ThreadRegistry {
           if (this.live.get(threadId) !== t || t.session?.running) break;
           if (item.held || t.seen.has(item.messageId)) continue;
 
-          // Preserve strict FIFO: never drain answers placed behind an unread user message.
-          if (messageOf(item)) {
-            if (!waiting) this.deps.onWaiting?.(threadId);
-            break;
-          }
-
           const control = controlOf(item);
           const expired = expiredOf(item);
           const requestId =
             control?.type === 'approval.respond'
               ? control.requestId
               : expired?.requestId;
+
+          const needsForegroundResume =
+            messageOf(item) !== undefined ||
+            (openTurn(t) !== undefined &&
+              (control?.type === 'session.cancel' ||
+                (requestId !== undefined && t.turnQuestions.has(requestId))));
+
+          // Preserve strict FIFO and hand foreground messages/answers/stops back to AppContext.begin() to resume.
+          if (needsForegroundResume) {
+            if (!waiting) this.deps.onWaiting?.(threadId);
+            break;
+          }
 
           const targetSession =
             requestId !== undefined
@@ -542,6 +551,7 @@ export class ThreadRegistry {
           if (
             requestId === undefined ||
             !t.asking.has(requestId) ||
+            t.turnQuestions.has(requestId) ||
             !targetSession
           )
             continue;
@@ -759,10 +769,14 @@ export class ThreadRegistry {
 
   /** The number for an event that is added at once: one that no event has had, also none that is no longer shown. */
   private nextSeq(t: LiveThread): number {
-    return (
-      t.session?.reserveEventSeq() ??
-      Math.max(t.events.at(-1)?.seq ?? -1, t.minNextSeq ?? -1) + 1
-    );
+    const floor = Math.max(t.events.at(-1)?.seq ?? -1, t.minNextSeq ?? -1) + 1;
+    const fromSession = t.session?.reserveEventSeq();
+    const seq =
+      fromSession !== undefined ? Math.max(fromSession, floor) : floor;
+
+    t.minNextSeq = Math.max(t.minNextSeq ?? -1, seq);
+
+    return seq;
   }
 
   /** A reply the app was closed in the middle of is asked for again, so what was shown of it goes. */
@@ -1689,6 +1703,11 @@ export class ThreadRegistry {
       ...(meta.reviewOf && reviewerSession),
     });
 
+    this.sessionNetwork.set(
+      created,
+      meta.network ?? this.deps.settings.network ?? 'full',
+    );
+
     t.session = created;
     t.open = undefined;
 
@@ -1750,7 +1769,7 @@ export class ThreadRegistry {
         this.deps.store.thread(id)?.workspaceId !== workspaceId
       )
         continue;
-      this.invalidateLive(t);
+      this.invalidateLive(id, t);
     }
   }
 
@@ -1789,7 +1808,7 @@ export class ThreadRegistry {
   /** Rebuilds one thread's session with current settings, after its turn if one is running. */
   invalidate(id: string): void {
     const t = this.live.get(id);
-    if (t) this.invalidateLive(t);
+    if (t) this.invalidateLive(id, t);
   }
 
   /** How many background commands are running, in every thread: the app asks before quitting stops them. */
@@ -1881,7 +1900,7 @@ export class ThreadRegistry {
     if (!this.runs.owner(id)) {
       const place = this.deps.place ?? this.deps.store.hostId;
       const run = await this.deps.store.runs.run(id);
-      if (run && run.place !== place) return false;
+      if (run && (run.place !== place || isLive(run, Date.now()))) return false;
       if (await this.deps.store.runsElsewhere(id)) return false;
     }
 
@@ -1941,11 +1960,18 @@ export class ThreadRegistry {
     // Close unresolved approval cards whose background script cannot survive a restart, while preserving
     // legitimate foreground questions of a newer open turn.
     const liveAsking = this.live.get(threadId)?.asking;
-    const resolved = new Set(
-      events.flatMap(e =>
-        e.type === 'approval.resolved' ? [e.requestId] : [],
-      ),
-    );
+    const bgScriptCallIds = new Set<string>();
+    const resolved = new Set<string>();
+
+    for (const e of events) {
+      if (e.type === 'approval.resolved') resolved.add(e.requestId);
+      else if (
+        e.type === 'tool.started' &&
+        e.tool === 'run_script' &&
+        (e.input as {background?: boolean} | undefined)?.background === true
+      )
+        bgScriptCallIds.add(e.callId);
+    }
 
     const lastStart = events.findLastIndex(e => e.type === 'turn.started');
     const lastFinish = events.findLastIndex(e => e.type === 'turn.finished');
@@ -1963,7 +1989,8 @@ export class ThreadRegistry {
       const belongsToLostOrClosed =
         !turnOpen ||
         i < lastStart ||
-        (e.callId !== undefined && lostCallIds.has(e.callId));
+        (e.callId !== undefined &&
+          (lostCallIds.has(e.callId) || bgScriptCallIds.has(e.callId)));
 
       if (!belongsToLostOrClosed) continue;
 
@@ -2288,16 +2315,15 @@ export class ThreadRegistry {
         : normalized;
 
     t.minNextSeq = Math.max(t.minNextSeq ?? -1, event.seq);
-    t.events.push(event);
-
-    // For a post-turn background approval emitted while unowned, defer broadcasting until takeOpen acquires the run
-    // lease so no worker can send a `stops: true` reply against an idle row before the lease is established.
+    // For a post-turn background approval emitted while unowned, defer BOTH pushing into t.events and broadcasting
+    // until takeOpen acquires the run lease so neither push nor read paths expose the card before the lease is held.
     const deferBroadcast =
       event.type === 'approval.request' &&
       !t.session?.running &&
       !this.runs.owner(threadId);
 
     if (!deferBroadcast) {
+      t.events.push(event);
       this.deps.onEvent(event);
       this.deps.onThreadEvent?.(threadId, event);
     }
@@ -2358,7 +2384,17 @@ export class ThreadRegistry {
     }
 
     // A question is saved before the turn stops there, and an answer before its call runs.
-    if (event.type === 'approval.request')
+    if (event.type === 'approval.request') {
+      const currentNetwork =
+        this.deps.store.thread(threadId)?.network ??
+        this.deps.settings.network ??
+        'full';
+
+      const unsafeAfterDowngrade =
+        session !== null &&
+        !session.asks(event.requestId) &&
+        networkNarrowed(this.sessionNetwork.get(session), currentNetwork);
+
       this.append(
         threadId,
         t,
@@ -2368,13 +2404,32 @@ export class ThreadRegistry {
         deferBroadcast
           ? () => {
               if (this.quitting || this.live.get(threadId) !== t) return;
+              t.events.push(event);
+              t.saved = t.events.length;
               this.deps.onEvent(event);
               this.deps.onThreadEvent?.(threadId, event);
               this.deps.onStatusChanged();
             }
           : undefined,
+        deferBroadcast ? [event] : undefined,
       );
-    else if (event.type === 'approval.resolved') {
+
+      if (unsafeAfterDowngrade) {
+        void session
+          .handle({
+            type: 'approval.respond',
+            requestId: event.requestId,
+            decision: 'reject',
+            note: 'Cancelled: thread network access was narrowed',
+          })
+          .catch(err => {
+            console.error(
+              `Couldn't reject downgraded background approval in ${threadId}:`,
+              err,
+            );
+          });
+      }
+    } else if (event.type === 'approval.resolved') {
       this.append(threadId, t, 'answer');
       if (t.stale && !t.session?.running) this.retire(t);
     }
@@ -2434,9 +2489,11 @@ export class ThreadRegistry {
     more: Pick<LogEntry, 'checkpoint' | 'toSeq'> = {},
     release?: 'finish' | 'wait',
     afterSave?: () => void,
+    extraEvents?: CoreEvent[],
   ): void {
     if (this.quitting || this.live.get(threadId) !== t) return;
-    const events = t.events.slice(t.saved).filter(e => e !== t.shownEnd);
+    const unsaved = t.events.slice(t.saved).filter(e => e !== t.shownEnd);
+    const events = extraEvents ? [...unsaved, ...extraEvents] : unsaved;
     if (more.checkpoint) this.takeSteered(t);
     const took = t.took.splice(0);
     const empty =
@@ -2488,6 +2545,10 @@ export class ThreadRegistry {
         }
 
         let effectiveRelease = release;
+
+        // If a live background approval arrived while an earlier turn.finished write was queued, keep the lease.
+        if (effectiveRelease === 'finish' && hasLiveBgAsking(t))
+          effectiveRelease = undefined;
 
         if (
           !effectiveRelease &&
@@ -2690,7 +2751,33 @@ export class ThreadRegistry {
     t.writeQueue = next;
   }
 
-  private invalidateLive(t: LiveThread): void {
+  private invalidateLive(threadId: string, t: LiveThread): void {
+    const currentNetwork =
+      this.deps.store.thread(threadId)?.network ??
+      this.deps.settings.network ??
+      'full';
+
+    // Close any open background approvals whose originating sandbox exceeds the thread's narrowed network limits.
+    for (const [requestId, origin] of Array.from(t.approvalSessions)) {
+      if (t.turnQuestions.has(requestId)) continue;
+      if (!networkNarrowed(this.sessionNetwork.get(origin), currentNetwork))
+        continue;
+
+      void origin
+        .handle({
+          type: 'approval.respond',
+          requestId,
+          decision: 'reject',
+          note: 'Cancelled: thread network access was narrowed',
+        })
+        .catch(err => {
+          console.error(
+            `Couldn't reject downgraded background approval in ${threadId}:`,
+            err,
+          );
+        });
+    }
+
     if (!t.session) return;
     if (t.session.running) t.stale = true;
     else this.retire(t);
@@ -2783,6 +2870,18 @@ const hasLiveBgAsking = (t: LiveThread): boolean => {
 
   return false;
 };
+
+const networkRank = (network: string | undefined): number => {
+  if (!network || network === 'full') return 2;
+  if (network === 'off') return 0;
+
+  return 1;
+};
+
+const networkNarrowed = (
+  before: string | undefined,
+  after: string | undefined,
+): boolean => networkRank(after) < networkRank(before);
 
 /** The state of a thread that hasn't been run here since it was loaded. */
 const unrun = () => ({

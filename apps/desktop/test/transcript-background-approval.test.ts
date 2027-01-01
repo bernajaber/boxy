@@ -17,7 +17,7 @@ const done = () =>
     usage: {inputTokens: 0, outputTokens: 0},
   });
 
-test('turn.finished keeps pending approvals for a running background script open while closing foreground approvals', () => {
+test('turn.finished keeps pending approvals for a background run_script open (even without job.updated) while closing foreground approvals', () => {
   const state = reduce(emptyTranscript, {
     type: 'load',
     events: [
@@ -28,14 +28,8 @@ test('turn.finished keeps pending approvals for a running background script open
         tool: 'run_script',
         input: {title: 'bg', background: true, code: 'await sh("echo hi")'},
       }),
-      ev({
-        type: 'job.updated',
-        callId: 'bg-call',
-        jobId: 'job-1',
-        command: 'bg',
-        state: 'running',
-        startedAt: 1,
-      }),
+      // Real host sequence: background run_script finishes its tool call with no job.updated yet
+      // before its first gated sh() requests approval.
       ev({
         type: 'tool.finished',
         callId: 'bg-call',
@@ -50,7 +44,7 @@ test('turn.finished keeps pending approvals for a running background script open
         callId: 'bg-call',
         action: {kind: 'exec', command: 'echo hi'},
       }),
-      // Follow-up turn starts, asks a foreground approval, and finishes while bg job is still running.
+      // Follow-up turn starts, asks a foreground approval, and finishes while bg script still waits.
       ev({type: 'turn.started', text: 'follow up'}),
       ev({
         type: 'tool.started',
