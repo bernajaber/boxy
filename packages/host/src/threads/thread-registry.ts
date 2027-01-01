@@ -126,8 +126,10 @@ interface LiveThread {
   history: History | null;
   events: CoreEvent[];
   status: ThreadStatus;
-  /** Cards (questions, approvals) the running turn is waiting on the user to answer, by request id. */
+  /** Cards (questions, approvals) the thread is waiting on the user to answer, by request id. */
   asking: Set<string>;
+  /** Subset of `asking` belonging to the turn itself (paused questions), cleared when that turn finishes. */
+  turnQuestions: Set<string>;
   /** Raw callIds for artifact tools (show_page, show_code_guide) whose previewKey depends on the original ID. */
   artifactCallIds?: Set<string>;
   /** Rebuild the session after the current turn, because its sources or settings changed. */
@@ -790,6 +792,7 @@ export class ThreadRegistry {
     t.session = null;
     t.open = t.openOptions = t.shownEnd = undefined;
     t.asking.clear();
+    t.turnQuestions.clear();
     t.history = closed.history;
     t.events = closed.events;
     t.saved = Math.min(t.saved, events.length);
@@ -1008,6 +1011,7 @@ export class ThreadRegistry {
               events: tail.events,
               status: 'idle',
               asking: new Set(),
+              turnQuestions: new Set(),
               stale: false,
               version: tail.version,
               saved: tail.events.length,
@@ -1339,6 +1343,7 @@ export class ThreadRegistry {
     t.stale = false;
     t.open = t.openOptions = t.shownEnd = undefined;
     t.asking.clear();
+    t.turnQuestions.clear();
     t.minNextSeq = Math.max(t.minNextSeq ?? -1, prevMaxSeq);
     t.events = cut.events;
     t.history = cut.history;
@@ -1908,6 +1913,7 @@ export class ThreadRegistry {
       events: [],
       status: 'idle',
       asking: new Set(),
+      turnQuestions: new Set(),
       stale: false,
       version: 0,
       saved: 0,
@@ -1936,6 +1942,7 @@ export class ThreadRegistry {
       events: [...data.events],
       status: 'idle',
       asking: new Set(),
+      turnQuestions: new Set(),
       stale: false,
       version: 0,
       saved: 0,
@@ -2111,6 +2118,9 @@ export class ThreadRegistry {
         asking: new Set(
           open?.asked.flatMap(a => (a.resolved ? [] : [a.requestId])),
         ),
+        turnQuestions: new Set(
+          open?.asked.flatMap(a => (a.resolved ? [] : [a.requestId])),
+        ),
         ...(open && {open}),
         ...(options && {openOptions: options}),
         ...(left && {shownEnd: shown.at(-1)!}),
@@ -2207,9 +2217,17 @@ export class ThreadRegistry {
 
     this.takeHanded(threadId, t, event);
 
-    if (event.type === 'approval.request') t.asking.add(event.requestId);
-    else if (event.type === 'approval.resolved')
+    if (event.type === 'approval.request') {
+      t.asking.add(event.requestId);
+      if (t.session?.asks(event.requestId))
+        t.turnQuestions.add(event.requestId);
+    } else if (event.type === 'approval.resolved') {
       t.asking.delete(event.requestId);
+      t.turnQuestions.delete(event.requestId);
+    } else if (event.type === 'turn.finished') {
+      for (const id of t.turnQuestions) t.asking.delete(id);
+      t.turnQuestions.clear();
+    }
 
     // Still waiting while any card is open, whatever else the turn does meanwhile (a background command's output, a
     // parallel call finishing, a subagent working, or the turn finishing while a background script still waits on a
