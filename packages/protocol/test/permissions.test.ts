@@ -54,7 +54,10 @@ test('an omitted sandbox flag equals an explicit false flag', () => {
 
   assert.equal(sameRule(a, b), true);
   assert.equal(
-    sameRule(a, {...b, match: {...b.match, outsideSandbox: true}}),
+    sameRule(a, {
+      decision: 'allow',
+      match: {kind: 'exec', command: 'test', outsideSandbox: true},
+    }),
     false,
   );
 });
