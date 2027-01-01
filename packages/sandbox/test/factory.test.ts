@@ -22,7 +22,6 @@ import {
   EMPTY_LOCALIZED_CATALOG,
   loadLocalizedDenialCatalog,
   loadLocalizedDenialCatalogBounded,
-  MAX_LOCALE_ENTRIES_PER_DIR,
   MAX_MO_BYTES,
   parseMoCatalog,
   readBoundedLocales,
@@ -473,36 +472,35 @@ test('trusted runtime discovery finds configured git prefix and GIT_TEXTDOMAINDI
 });
 
 test('catalog directory traversal counts filtered entries toward MAX_LOCALE_ENTRIES_PER_DIR', async () => {
-  const crowded = realpathSync(
-    mkdtempSync(path.join(tmpdir(), 'loop-crowded-')),
+  // Deterministic filtered-first stream: 4 filtered `en_*` entries followed by 2 non-English entries.
+  // With maxVisited = 4, a visited-entry counter stops after reading 4 entries and returns [].
+  // An accepted-name counter would keep reading all 6 entries and return ['pt_BR', 'fr'].
+  const entries = ['en_0', 'en_1', 'en_2', 'en_3', 'pt_BR', 'fr'];
+  let reads = 0;
+
+  const fakeOpenDir = async () => ({
+    async *[Symbol.asyncIterator]() {
+      for (const name of entries) {
+        reads++;
+        yield {name};
+      }
+    },
+  });
+
+  const stoppedAtFiltered = await readBoundedLocales('/unused', 4, fakeOpenDir);
+  assert.deepEqual(stoppedAtFiltered, []);
+  // `for await` pulls the 5th item to detect `++visited > 4` and then breaks before reading the 6th.
+  assert.equal(reads, 5);
+
+  reads = 0;
+  const acceptedAfterFiltered = await readBoundedLocales(
+    '/unused',
+    5,
+    fakeOpenDir,
   );
 
-  try {
-    // 1. Filtered `en_*` entries count toward the visited budget (10 filtered + 5 non-English with cap 4 => <= 4).
-    for (let i = 0; i < 10; i++) {
-      mkdirSync(path.join(crowded, `en_${String(i).padStart(4, '0')}`));
-    }
-
-    for (let i = 0; i < 5; i++) {
-      mkdirSync(path.join(crowded, `fr_${String(i).padStart(4, '0')}`));
-    }
-
-    const capped = await readBoundedLocales(crowded, 4);
-    assert.ok(capped.length <= 4, `expected <= 4, got ${capped.length}`);
-
-    // 2. More than MAX_LOCALE_ENTRIES_PER_DIR entries never returns more than MAX_LOCALE_ENTRIES_PER_DIR.
-    for (let i = 5; i < MAX_LOCALE_ENTRIES_PER_DIR + 10; i++) {
-      mkdirSync(path.join(crowded, `fr_${String(i).padStart(4, '0')}`));
-    }
-
-    const bounded = await readBoundedLocales(crowded);
-    assert.ok(
-      bounded.length <= MAX_LOCALE_ENTRIES_PER_DIR,
-      `expected <= ${MAX_LOCALE_ENTRIES_PER_DIR}, got ${bounded.length}`,
-    );
-  } finally {
-    rmSync(crowded, {recursive: true, force: true});
-  }
+  assert.deepEqual(acceptedAfterFiltered, ['pt_BR']);
+  assert.equal(reads, 6);
 });
 
 test('localized libc .mo catalog lookup detects non-English strerror messages independently of parent env', async () => {

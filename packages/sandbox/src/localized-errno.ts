@@ -253,11 +253,14 @@ export async function discoverTrustedLocaleDirs(
 export async function readBoundedLocales(
   dir: string,
   maxVisited = MAX_LOCALE_ENTRIES_PER_DIR,
+  openDir: (
+    p: string,
+  ) => Promise<AsyncIterable<{readonly name: string}>> = opendir,
 ): Promise<string[]> {
-  let handle;
+  let handle: AsyncIterable<{readonly name: string}>;
 
   try {
-    handle = await opendir(dir);
+    handle = await openDir(dir);
   } catch {
     return [];
   }
