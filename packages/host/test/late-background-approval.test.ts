@@ -3219,8 +3219,7 @@ test('approval resolution and script exit while mcp.update write is held stay du
     const stolen = await s.ctx.store.runs.take(
       thread.id,
       s.ctx.store.hostId,
-      'competing-worker',
-      60_000,
+      `${s.ctx.store.hostId}:competing-worker`,
     );
 
     assert.equal(
@@ -3397,8 +3396,7 @@ test('rewind keeps earlier turn background script running, stops discarded turn 
   const stolenAfterRewind = await s.ctx.store.runs.take(
     thread.id,
     s.ctx.store.hostId,
-    'competing-worker',
-    60_000,
+    `${s.ctx.store.hostId}:competing-worker`,
   );
 
   assert.equal(
