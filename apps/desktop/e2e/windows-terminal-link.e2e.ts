@@ -1,0 +1,190 @@
+import assert from 'node:assert/strict';
+import {execFile} from 'node:child_process';
+import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {test} from 'node:test';
+import {setTimeout as wait} from 'node:timers/promises';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+import {promisify} from 'node:util';
+
+const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
+const SKILL = join(ROOT, '.agents/skills/verify-werk');
+const run = promisify(execFile);
+
+interface Page {
+  evaluate(expression: string): Promise<unknown>;
+  send(method: string, params: object): Promise<unknown>;
+  close(): void;
+}
+
+async function werkctl<T = Record<string, unknown>>(
+  ...args: string[]
+): Promise<T> {
+  const {stdout} = await run(
+    process.execPath,
+    [join(SKILL, 'werkctl.mjs'), ...args, '--task', 'windows-terminal-link'],
+    {cwd: ROOT, maxBuffer: 32 * 1024 * 1024},
+  ).catch((err: {stdout?: string; message: string}) => {
+    throw new Error(`werkctl ${args.join(' ')}: ${err.stdout || err.message}`);
+  });
+
+  return JSON.parse(stdout) as T;
+}
+
+async function until(check: () => Promise<unknown>, what: string) {
+  const deadline = Date.now() + 20_000;
+
+  while (!(await check())) {
+    assert.ok(Date.now() < deadline, `Timed out: ${what}`);
+    await wait(200);
+  }
+}
+
+test(
+  'Control-click opens a Windows diagnostic at the requested file line',
+  {skip: process.platform !== 'win32', timeout: 240_000},
+  async () => {
+    const temp = mkdtempSync(join(tmpdir(), 'boxy-link-'));
+    const fixture = join(temp, 'fixture');
+    const model = join(temp, 'model.json');
+    const marker = 'WINDOWS_LINK_TARGET_LINE_42';
+    mkdirSync(join(fixture, 'with space'), {recursive: true});
+    writeFileSync(
+      join(fixture, 'with space', 'target.ts'),
+      Array.from({length: 80}, (_, i) =>
+        i === 41 ? `// ${marker}` : `// line ${i + 1}`,
+      ).join('\n'),
+    );
+
+    writeFileSync(model, JSON.stringify({turns: [{say: 'Ready.'}]}));
+
+    let page: Page | undefined;
+
+    try {
+      await werkctl('launch', '--fresh');
+      const {path} = await werkctl<{path: string}>(
+        'seed',
+        'project',
+        'demo',
+        '--files',
+        fixture,
+      );
+
+      const diagnostic = `${join(path, 'with space', 'target.ts')}:42`;
+      await werkctl('model', model);
+      await werkctl('send', 'Open a terminal for this project.');
+      await werkctl('wait-settle', '--timeout', '30000');
+      await werkctl('click', 'button', 'Hide sidebar');
+      await werkctl('click', 'button', 'Open terminal');
+      await werkctl(
+        'wait-for',
+        'textbox',
+        'Terminal input',
+        '--timeout',
+        '20000',
+      );
+
+      const helpers = (await import(
+        pathToFileURL(join(SKILL, 'lib/instance.mjs')).href
+      )) as {page: () => Promise<Page>};
+
+      page = await helpers.page();
+      await until(
+        async () =>
+          Boolean(
+            await page!.evaluate(
+              `Array.from(document.querySelectorAll('.xterm-rows > div')).some(r => /[>]\\s*$/.test(r.textContent || ''))`,
+            ),
+          ),
+        'the Windows shell prompt',
+      );
+
+      await werkctl(
+        'type',
+        'textbox',
+        'Terminal input',
+        `Write-Output '"${diagnostic}"'`,
+      );
+
+      await werkctl('press', 'Enter');
+      const locate = `(() => {
+        const path = ${JSON.stringify(diagnostic)};
+        for (const row of document.querySelectorAll('.xterm-rows > div')) {
+          if ((row.textContent || '').trim() !== '"' + path + '"') continue;
+          const at = (row.textContent || '').indexOf(path);
+          const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+          let offset = at + 3;
+          while (walker.nextNode()) {
+            const node = walker.currentNode;
+            if (offset < node.textContent.length) {
+              const range = document.createRange();
+              range.setStart(node, offset);
+              range.setEnd(node, offset + 1);
+              const r = range.getBoundingClientRect();
+              return {x: r.x + r.width / 2, y: r.y + r.height / 2};
+            }
+            offset -= node.textContent.length;
+          }
+        }
+        return null;
+      })()`;
+
+      await until(
+        async () => Boolean(await page!.evaluate(locate)),
+        'the diagnostic in terminal output',
+      );
+
+      await werkctl('screenshot', 'before-control-click');
+      const point = (await page.evaluate(locate)) as {x: number; y: number};
+      await page.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        ...point,
+      });
+
+      await wait(500);
+
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await page.send('Input.dispatchMouseEvent', {
+          type,
+          ...point,
+          button: 'left',
+          buttons: type === 'mousePressed' ? 1 : 0,
+          clickCount: 1,
+          modifiers: 2,
+        });
+      }
+
+      await until(
+        async () =>
+          Boolean(
+            await page!.evaluate(`(() => {
+              const editor = document.querySelector('.monaco-editor');
+              if (!editor) return false;
+              const line = Array.from(editor.querySelectorAll('.view-line')).find(e => e.textContent.includes(${JSON.stringify(marker)}));
+              if (!line) return false;
+              const box = line.getBoundingClientRect();
+              const viewport = editor.getBoundingClientRect();
+              return box.top >= viewport.top && box.bottom <= viewport.bottom &&
+                Array.from(editor.querySelectorAll('.line-numbers')).some(n => n.textContent.trim() === '42' && Math.abs(n.getBoundingClientRect().top - box.top) < 3);
+            })()`),
+          ),
+        'Control-click opens the Windows file at line 42',
+      );
+
+      await werkctl('screenshot', 'after-control-click');
+      await werkctl('snapshot', '--root', 'main');
+    } catch (error) {
+      await werkctl('screenshot', 'failure').catch(() => {});
+      await werkctl('logs', '--tail', '100')
+        .then(console.error)
+        .catch(() => {});
+
+      throw error;
+    } finally {
+      page?.close();
+      await werkctl('cleanup').catch(err => console.error(err));
+      rmSync(temp, {recursive: true, force: true});
+    }
+  },
+);
