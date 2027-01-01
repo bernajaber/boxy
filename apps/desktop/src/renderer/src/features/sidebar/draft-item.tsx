@@ -308,7 +308,7 @@ export function DraftItem({
           aria-current={active ? 'page' : undefined}
           className="gap-2 pr-1 focus-visible:outline-none"
           title={rowTitle}
-          aria-label={`Draft: ${title}`}
+          aria-label={`${title}, Draft`}
           onClick={open}
         >
           {showProject && (
@@ -335,8 +335,8 @@ export function DraftItem({
               </Tooltip>
             </span>
           )}
-          <SidebarLabel className="text-[12.5px]">{title}</SidebarLabel>
-          <span className="shrink-0 rounded bg-hairline-soft px-1 py-px text-[10px] font-medium text-muted-ink group-hover/row:hidden group-has-[[data-row-actions]_:focus-visible]/row:hidden">
+          <SidebarLabel className="text-[12.5px]">{title}</SidebarLabel>{' '}
+          <span className="shrink-0 rounded bg-surface-soft px-1 py-px text-[10px] font-medium text-muted-ink ring-1 ring-hairline-soft ring-inset group-hover/row:hidden group-has-[[data-row-actions]_:focus-visible]/row:hidden">
             Draft
           </span>
         </SidebarRowMain>

@@ -242,6 +242,14 @@ export function ModelEffortPicker({
 
   const triggerModel = modelId === null ? undefined : model;
   const triggerRoute = triggerModel && bifrostRoute(triggerModel);
+  const triggerAriaLabel = [
+    'Model',
+    triggerLabel,
+    triggerRoute,
+    triggerAuthBadge,
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   if (isMobile) {
     const providers = [...new Set(models.map(groupOf))];
@@ -257,7 +265,7 @@ export function ModelEffortPicker({
             'min-w-0 max-w-full px-1.5 text-[0.75rem] font-normal',
             className,
           )}
-          aria-label={`Model ${triggerLabel}${triggerRoute ? ` via ${triggerRoute}` : ''}`}
+          aria-label={triggerAriaLabel}
           onClick={() => setSheetOpen(true)}
         >
           {model?.reasoning && level && (
@@ -271,9 +279,21 @@ export function ModelEffortPicker({
             />
           )}
           <span className="min-w-0 truncate">{triggerLabel}</span>
-          <RouteTag model={triggerModel} />
+          {triggerRoute && (
+            <>
+              {' '}
+              <RouteTag model={triggerModel} />
+            </>
+          )}
           {triggerAuthBadge && (
-            <ModelAuthBadge badge={triggerAuthBadge} tooltip={false} compact />
+            <>
+              {' '}
+              <ModelAuthBadge
+                badge={triggerAuthBadge}
+                tooltip={false}
+                compact
+              />
+            </>
           )}
           <ChevronDownIcon className="shrink-0 opacity-60" />
         </Button>
@@ -428,7 +448,7 @@ export function ModelEffortPicker({
                     'max-w-64 px-1.5 text-[0.75rem] font-normal',
                     className,
                   )}
-                  aria-label={`Model ${triggerLabel}${triggerRoute ? ` via ${triggerRoute}` : ''}`}
+                  aria-label={triggerAriaLabel}
                 />
               }
             />
@@ -445,9 +465,21 @@ export function ModelEffortPicker({
             />
           )}
           <span className="min-w-0 truncate">{triggerLabel}</span>
-          <RouteTag model={triggerModel} />
+          {triggerRoute && (
+            <>
+              {' '}
+              <RouteTag model={triggerModel} />
+            </>
+          )}
           {triggerAuthBadge && (
-            <ModelAuthBadge badge={triggerAuthBadge} tooltip={false} compact />
+            <>
+              {' '}
+              <ModelAuthBadge
+                badge={triggerAuthBadge}
+                tooltip={false}
+                compact
+              />
+            </>
           )}
           <ChevronDownIcon className="opacity-60" />
         </TooltipTrigger>
