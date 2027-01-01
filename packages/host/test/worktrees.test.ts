@@ -2162,11 +2162,8 @@ test('fetchDefaultBranches bounds initiating caller on a held provider reply whi
   holder.release?.();
 });
 
-test('fetchDefaultBranches enforces default discovery budget without options and bounds held symbolic-ref, defaultBranch fallback, and git-common-dir without starting late fetch', async () => {
+test('fetchDefaultBranches enforces default discovery budget without options and bounds held symbolic-ref, defaultBranch fallback, and git-common-dir without continuing after release', async () => {
   const {root} = repo();
-
-  // 1. Callers omitting options (manual create, Board, thread-move, thread-starter) still get a finite discovery budget,
-  // while an explicit shorter budget (e.g. createForNewThread) still wins.
   const seenTimeouts: Array<number | undefined> = [];
   const spyGit = new Git({
     ...localRepos.host,
@@ -2175,6 +2172,10 @@ test('fetchDefaultBranches enforces default discovery budget without options and
         seenTimeouts.push(opts?.timeoutMs);
 
         return 'origin/main\n';
+      }
+
+      if (args[0] === 'rev-parse' && args.includes('--git-common-dir')) {
+        return `${root}/.git\n`;
       }
 
       if (args[0] === 'fetch') return '';
@@ -2200,187 +2201,147 @@ test('fetchDefaultBranches enforces default discovery budget without options and
     `explicit shorter refresh budget must win, got ${String(seenTimeouts[1])}`,
   );
 
-  // 2. Held symbolic-ref: entered, still pending at return, released afterward -> no late fetch.
-  let symEntered = false;
-  let symPending = false;
-  let symFetchStarted = 0;
-  const symHolder: {release?: () => void} = {};
-  const heldSymbolicRefGit = new Git({
-    ...localRepos.host,
-    async gitRaw(cwd, args, env, opts) {
-      if (args[0] === 'symbolic-ref') {
-        symEntered = true;
-        symPending = true;
+  const createHeldReply = (value: string) => {
+    let entered = false;
+    let pending = false;
+    const holder: {release?: () => void} = {};
+
+    return {
+      enter: () => {
+        entered = true;
+        pending = true;
 
         return new Promise<string>(resolve => {
           const fallback = setTimeout(() => {
-            symPending = false;
-            resolve('origin/main\n');
+            pending = false;
+            resolve(value);
           }, 600);
 
           fallback.unref();
 
-          symHolder.release = () => {
+          holder.release = () => {
             clearTimeout(fallback);
-            symPending = false;
-            resolve('origin/main\n');
+            pending = false;
+            resolve(value);
           };
         });
-      }
+      },
+      entered: () => entered,
+      pending: () => pending,
+      release: () => holder.release?.(),
+    };
+  };
 
-      if (args[0] === 'fetch') symFetchStarted++;
+  const assertHeldDiscoveryStops = async (
+    label: string,
+    held: ReturnType<typeof createHeldReply>,
+    fakeGit: Git,
+    nextCommands: () => number,
+  ) => {
+    const start = Date.now();
+    await fetchDefaultBranches([root], fakeGit, {timeoutMs: 80});
+    const elapsed = Date.now() - start;
+    assert.equal(held.entered(), true, `${label} must have been entered`);
+    assert.equal(
+      held.pending(),
+      true,
+      `${label} must still be pending when caller returns`,
+    );
 
-      return localRepos.host.gitRaw(cwd, args, env, opts);
-    },
-  });
+    assert.ok(
+      elapsed < 450,
+      `${label} must return within budget, took ${elapsed}ms`,
+    );
 
-  const symStart = Date.now();
-  await fetchDefaultBranches([root], heldSymbolicRefGit, {timeoutMs: 80});
-  const symElapsed = Date.now() - symStart;
-  assert.equal(symEntered, true, 'held symbolic-ref must have been entered');
-  assert.equal(
-    symPending,
-    true,
-    'held symbolic-ref must still be pending when caller returns',
+    held.release();
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(
+      nextCommands(),
+      0,
+      `releasing expired ${label} must not invoke the next git command`,
+    );
+  };
+
+  const symHeld = createHeldReply('origin/main\n');
+  let symNextCalls = 0;
+  await assertHeldDiscoveryStops(
+    'held symbolic-ref',
+    symHeld,
+    new Git({
+      ...localRepos.host,
+      async gitRaw(_cwd, args) {
+        if (args[0] === 'symbolic-ref') return symHeld.enter();
+
+        if (
+          (args[0] === 'rev-parse' && args.includes('--git-common-dir')) ||
+          args[0] === 'fetch'
+        ) {
+          symNextCalls++;
+
+          return `${root}/.git\n`;
+        }
+
+        return '';
+      },
+    }),
+    () => symNextCalls,
   );
 
-  assert.ok(
-    symElapsed < 450,
-    `held symbolic-ref discovery must return within budget, took ${symElapsed}ms`,
-  );
-
-  symHolder.release?.();
-  await new Promise(r => setTimeout(r, 30));
-  assert.equal(
-    symFetchStarted,
-    0,
-    'releasing expired symbolic-ref must not start a late git fetch',
-  );
-
-  // 3. Forced symbolic-ref failure followed by held defaultBranch fallback: entered, pending at return, released -> no late fetch.
-  let defEntered = false;
-  let defPending = false;
-  let defFetchStarted = 0;
-  const defHolder: {release?: () => void} = {};
+  const defHeld = createHeldReply('main');
+  let defNextCalls = 0;
   const heldDefaultBranchGit = new Git({
     ...localRepos.host,
-    async gitRaw(cwd, args, env, opts) {
+    async gitRaw(_cwd, args) {
       if (args[0] === 'symbolic-ref') {
         throw new Error(
           'fatal: ref refs/remotes/origin/HEAD is not a symbolic ref',
         );
       }
 
-      if (args[0] === 'fetch') defFetchStarted++;
+      if (
+        (args[0] === 'rev-parse' && args.includes('--git-common-dir')) ||
+        args[0] === 'fetch'
+      ) {
+        defNextCalls++;
 
-      return localRepos.host.gitRaw(cwd, args, env, opts);
-    },
-  });
-
-  heldDefaultBranchGit.defaultBranch = async () => {
-    defEntered = true;
-    defPending = true;
-
-    return new Promise<string>(resolve => {
-      const fallback = setTimeout(() => {
-        defPending = false;
-        resolve('main');
-      }, 600);
-
-      fallback.unref();
-
-      defHolder.release = () => {
-        clearTimeout(fallback);
-        defPending = false;
-        resolve('main');
-      };
-    });
-  };
-
-  const defStart = Date.now();
-  await fetchDefaultBranches([root], heldDefaultBranchGit, {timeoutMs: 80});
-  const defElapsed = Date.now() - defStart;
-  assert.equal(
-    defEntered,
-    true,
-    'held defaultBranch fallback must have been entered',
-  );
-
-  assert.equal(
-    defPending,
-    true,
-    'held defaultBranch fallback must still be pending when caller returns',
-  );
-
-  assert.ok(
-    defElapsed < 450,
-    `held defaultBranch fallback must return within budget, took ${defElapsed}ms`,
-  );
-
-  defHolder.release?.();
-  await new Promise(r => setTimeout(r, 30));
-  assert.equal(
-    defFetchStarted,
-    0,
-    'releasing expired defaultBranch fallback must not start a late git fetch',
-  );
-
-  // 4. Held rev-parse --git-common-dir (after immediate symbolic-ref): entered, pending at return, released -> no late fetch.
-  let dirEntered = false;
-  let dirPending = false;
-  let dirFetchStarted = 0;
-  const dirHolder: {release?: () => void} = {};
-  const heldCommonDirGit = new Git({
-    ...localRepos.host,
-    async gitRaw(cwd, args, env, opts) {
-      if (args[0] === 'symbolic-ref') return 'origin/main\n';
-
-      if (args[0] === 'rev-parse' && args.includes('--git-common-dir')) {
-        dirEntered = true;
-        dirPending = true;
-
-        return new Promise<string>(resolve => {
-          const fallback = setTimeout(() => {
-            dirPending = false;
-            resolve(`${root}/.git\n`);
-          }, 600);
-
-          fallback.unref();
-
-          dirHolder.release = () => {
-            clearTimeout(fallback);
-            dirPending = false;
-            resolve(`${root}/.git\n`);
-          };
-        });
+        return `${root}/.git\n`;
       }
 
-      if (args[0] === 'fetch') dirFetchStarted++;
-
-      return localRepos.host.gitRaw(cwd, args, env, opts);
+      return '';
     },
   });
 
-  const dirStart = Date.now();
-  await fetchDefaultBranches([root], heldCommonDirGit, {timeoutMs: 80});
-  const dirElapsed = Date.now() - dirStart;
-  assert.equal(dirEntered, true, 'held git-common-dir must have been entered');
-  assert.equal(
-    dirPending,
-    true,
-    'held git-common-dir must still be pending when caller returns',
+  heldDefaultBranchGit.defaultBranch = () => defHeld.enter();
+  await assertHeldDiscoveryStops(
+    'held defaultBranch fallback',
+    defHeld,
+    heldDefaultBranchGit,
+    () => defNextCalls,
   );
 
-  assert.ok(
-    dirElapsed < 450,
-    `held git-common-dir discovery must return within budget, took ${dirElapsed}ms`,
-  );
+  const dirHeld = createHeldReply(`${root}/.git\n`);
+  let dirNextCalls = 0;
+  await assertHeldDiscoveryStops(
+    'held git-common-dir',
+    dirHeld,
+    new Git({
+      ...localRepos.host,
+      async gitRaw(_cwd, args) {
+        if (args[0] === 'symbolic-ref') return 'origin/main\n';
 
-  dirHolder.release?.();
-  await new Promise(r => setTimeout(r, 30));
-  assert.equal(
-    dirFetchStarted,
-    0,
-    'releasing expired git-common-dir must not start a late git fetch',
+        if (args[0] === 'rev-parse' && args.includes('--git-common-dir')) {
+          return dirHeld.enter();
+        }
+
+        if (args[0] === 'fetch') {
+          dirNextCalls++;
+
+          return '';
+        }
+
+        return '';
+      },
+    }),
+    () => dirNextCalls,
   );
 });
