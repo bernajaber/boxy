@@ -169,6 +169,8 @@ export class Updater {
 
     if (
       !(process.env.WERK_UPDATE_FEED || process.env.LOOP_UPDATE_FEED) &&
+      typeof process.resourcesPath === 'string' &&
+      process.resourcesPath &&
       existsSync(join(process.resourcesPath, 'local-build.json'))
     ) {
       return 'local-build';
