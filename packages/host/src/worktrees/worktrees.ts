@@ -60,19 +60,14 @@ function withWarnings(err: unknown, report: Report): unknown {
   return new Error([message, ...report.warnings].join('\n'), {cause: err});
 }
 
-/**
- * Quietly fetches each repository's default branch from `origin` so new worktrees start from the latest remote commit
- * without touching the local checkout. Never prompts and never throws when offline or when no `origin` exists.
- */
+/** Default upper bound (ms) on background/default-branch refreshes so discovery and fetch never hang unboundedly. */
+const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
+
 async function awaitWithinBudget<T>(
   promise: Promise<T>,
-  budgetMs: number | undefined,
+  budgetMs: number,
   fallback: T,
 ): Promise<T> {
-  if (budgetMs === undefined) {
-    return promise.catch(() => fallback);
-  }
-
   if (budgetMs <= 0) {
     promise.catch(() => {});
 
@@ -94,6 +89,12 @@ async function awaitWithinBudget<T>(
   }
 }
 
+/**
+ * Quietly fetches each repository's default branch from `origin` so new worktrees start from the latest remote commit
+ * without touching the local checkout. Never prompts and never throws when offline or when no `origin` exists.
+ * Always enforces a finite budget (`options.timeoutMs` when provided, otherwise `DEFAULT_FETCH_TIMEOUT_MS`) across
+ * both discovery reads and the shared fetch.
+ */
 export async function fetchDefaultBranches(
   roots: string[],
   g: Git = localRepos,
@@ -104,18 +105,15 @@ export async function fetchDefaultBranches(
     Number.isFinite(options.timeoutMs) &&
     options.timeoutMs > 0
       ? options.timeoutMs
-      : undefined;
+      : DEFAULT_FETCH_TIMEOUT_MS;
 
-  const deadlineAt =
-    timeoutMs !== undefined ? Date.now() + timeoutMs : undefined;
-
-  const remainingMs = () =>
-    deadlineAt !== undefined ? deadlineAt - Date.now() : undefined;
+  const deadlineAt = Date.now() + timeoutMs;
+  const remainingMs = () => deadlineAt - Date.now();
 
   await Promise.all(
     roots.map(async root => {
       const symBudget = remainingMs();
-      if (symBudget !== undefined && symBudget <= 0) return;
+      if (symBudget <= 0) return;
 
       let def = await awaitWithinBudget(
         g
@@ -123,7 +121,7 @@ export async function fetchDefaultBranches(
             root,
             ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
             undefined,
-            symBudget !== undefined ? {timeoutMs: symBudget} : undefined,
+            {timeoutMs: symBudget},
           )
           .then(out => out.trim().replace(/^origin\//, '') || null),
         symBudget,
@@ -132,15 +130,10 @@ export async function fetchDefaultBranches(
 
       if (!def) {
         const fallbackBudget = remainingMs();
-        if (fallbackBudget !== undefined && fallbackBudget <= 0) return;
+        if (fallbackBudget <= 0) return;
 
         def = await awaitWithinBudget(
-          g.defaultBranch(
-            root,
-            fallbackBudget !== undefined
-              ? {timeoutMs: fallbackBudget}
-              : undefined,
-          ),
+          g.defaultBranch(root, {timeoutMs: fallbackBudget}),
           fallbackBudget,
           null,
         );
@@ -148,7 +141,7 @@ export async function fetchDefaultBranches(
 
       if (!def) return;
       const fetchBudget = remainingMs();
-      if (fetchBudget !== undefined && fetchBudget <= 0) return;
+      if (fetchBudget <= 0) return;
       await sharedFetch(g, root, def, fetchBudget);
     }),
   );
@@ -182,9 +175,6 @@ export async function fetchRemoteBranches(
     }),
   );
 }
-
-/** Default upper bound (ms) on background/default-branch fetches so a shared fetch can never hang unboundedly. */
-const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
 
 /** Fetches under way, per machine (`GitHost`), by repository (its shared git folder) and branch. */
 const fetching = new WeakMap<GitHost, Map<string, Promise<void>>>();
