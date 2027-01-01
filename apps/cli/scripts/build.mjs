@@ -14,7 +14,9 @@ import {build} from 'esbuild';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const outDir = resolve(root, process.env.BOXY_CLI_OUT_DIR || 'dist');
-const outfile = resolve(outDir, 'werk.mjs');
+const outfile = process.env.BOXY_CLI_OUT_DIR
+  ? resolve(outDir, 'werk.mjs')
+  : resolve(root, 'dist/werk.mjs');
 
 /** The release's version, which the desktop app carries (scripts/release.mjs): `boxy --version` prints it. */
 export const {version} = JSON.parse(
