@@ -75,3 +75,46 @@ test('turn.finished keeps pending approvals for a background run_script open (ev
   assert.equal(fgApproval?.kind, 'approval');
   assert.equal(fgApproval.status, 'rejected');
 });
+
+test('turn.finished in a paged tail without the launching tool.started row still keeps background approval pending', () => {
+  const state = reduce(emptyTranscript, {
+    type: 'load',
+    events: [
+      // Bounded tail starts at turn 2: turn 1's launching `run_script` tool.started is not present in this page.
+      ev({type: 'turn.started', text: 'follow up'}),
+      ev({
+        type: 'approval.request',
+        requestId: 'req-bg-paged',
+        callId: 'bg-call-earlier-page',
+        background: true,
+        action: {kind: 'exec', command: 'echo hi'},
+      }),
+      ev({
+        type: 'tool.started',
+        callId: 'fg-call-paged',
+        tool: 'run_command',
+        input: {command: 'ls'},
+      }),
+      ev({
+        type: 'approval.request',
+        requestId: 'req-fg-paged',
+        callId: 'fg-call-paged',
+        action: {kind: 'exec', command: 'ls'},
+      }),
+      done(),
+    ],
+  });
+
+  const bgApproval = state.items.find(
+    i => i.kind === 'approval' && i.id === 'req-bg-paged',
+  );
+
+  const fgApproval = state.items.find(
+    i => i.kind === 'approval' && i.id === 'req-fg-paged',
+  );
+
+  assert.equal(bgApproval?.kind, 'approval');
+  assert.equal(bgApproval.status, 'pending');
+  assert.equal(fgApproval?.kind, 'approval');
+  assert.equal(fgApproval.status, 'rejected');
+});

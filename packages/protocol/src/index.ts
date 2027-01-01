@@ -749,6 +749,8 @@ export const CoreEvent = z.discriminatedUnion('type', [
     requestId: z.string(),
     /** The tool call waiting for the answer. */
     callId: z.string().optional(),
+    /** True when asked by a background script/job rather than the foreground turn itself. */
+    background: z.literal(true).optional(),
     action: PendingAction,
     /** Rules the client can offer to save with an approval ("don't ask again"); absent when the action can't be remembered. */
     suggest: z.array(PermissionRule).max(MAX_REMEMBERED_RULES).optional(),

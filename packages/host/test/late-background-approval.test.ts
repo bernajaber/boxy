@@ -46,9 +46,12 @@ async function waitForScriptDone(logFile: string) {
     if (!existsSync(logFile)) return false;
 
     try {
+      const {status} = JSON.parse(readFileSync(logFile, 'utf8')) as {
+        status?: string;
+      };
+
       return (
-        (JSON.parse(readFileSync(logFile, 'utf8')) as {status?: string})
-          .status === 'completed'
+        status === 'completed' || status === 'failed' || status === 'stopped'
       );
     } catch {
       return false;
@@ -1337,6 +1340,653 @@ test('narrowing thread network access via setThreadAccess closes an open backgro
   await waitForScriptDone(logFile);
   await waitFor(() => ctx.threads.status(threadId) === 'idle', 'status idle');
   assert.equal(existsSync(join(folder, target)), false);
+});
+
+test('narrowing thread network access aborts the old script so it cannot take an already-permitted action after rejection or execute an already-approved command held at commit', async t => {
+  // Case A: script catches rejection and attempts an already-permitted fs.write (policy: 'edit' permits workspace writes
+  // while still asking for sh()) without triggering another approval card.
+  {
+    const blockedCmd = 'downgrade-cmd.txt';
+    const afterRevoke = 'downgrade-after-revoke.txt';
+    const {ctx, folder, threadId, events, request, logFile} =
+      await startLateBgApproval(
+        t,
+        `try { await sh("echo no > ${blockedCmd}"); } catch {} await fs.write("${afterRevoke}", "leaked"); return "done";`,
+      );
+
+    // Permit workspace file writes ('auto' allows workspace edits while still asking for sh()) so after rejection the
+    // script could write without another approval card if not aborted.
+    applySettings(ctx, {type: 'settings.setPolicy', policy: 'auto'});
+    applySettings(ctx, {
+      type: 'settings.setThreadAccess',
+      threadId,
+      network: 'off',
+    });
+
+    await waitFor(
+      () =>
+        events.some(
+          e =>
+            e.type === 'approval.resolved' &&
+            e.requestId === request.requestId &&
+            e.approved === false,
+        ),
+      'downgrade approval.resolved',
+    );
+
+    await waitForScriptDone(logFile);
+    assert.equal(existsSync(join(folder, blockedCmd)), false);
+    assert.equal(
+      existsSync(join(folder, afterRevoke)),
+      false,
+      'revoked background script must not execute subsequent fs.write after rejection',
+    );
+  }
+
+  // Case B: downgrade arrives while an already-approved command's durable append is held before execution.
+  {
+    const target = 'downgrade-during-commit.txt';
+    const {ctx, client, folder, threadId, request, logFile} =
+      await startLateBgApproval(
+        t,
+        `await sh("echo leaked > ${target}"); return "done";`,
+      );
+
+    let releaseAppend: (() => void) | undefined;
+    let appendHeld = false;
+    const origAppend = ctx.store.runs.append.bind(ctx.store.runs);
+
+    ctx.store.runs.append = async (id, owner, nextSeq, step) => {
+      if (
+        id === threadId &&
+        step.entries.some(e =>
+          e.events?.some(
+            ev =>
+              ev.type === 'approval.resolved' &&
+              ev.requestId === request.requestId &&
+              ev.approved === true,
+          ),
+        )
+      ) {
+        appendHeld = true;
+        await new Promise<void>(resolve => {
+          releaseAppend = resolve;
+        });
+      }
+
+      return origAppend(id, owner, nextSeq, step);
+    };
+
+    let sendPromise: Promise<unknown> | undefined;
+
+    try {
+      sendPromise = client.invoke('sendToThread', threadId, {
+        type: 'approval.respond',
+        requestId: request.requestId,
+        decision: 'approve',
+      });
+
+      await waitFor(() => appendHeld, 'approval.resolved append held');
+
+      // Narrow network access while the approved command is waiting on its durable append.
+      applySettings(ctx, {
+        type: 'settings.setThreadAccess',
+        threadId,
+        network: 'off',
+      });
+    } finally {
+      releaseAppend?.();
+    }
+
+    await sendPromise;
+
+    await waitForScriptDone(logFile);
+    assert.equal(
+      existsSync(join(folder, target)),
+      false,
+      'command approved before network downgrade must not execute if downgraded while commit is held',
+    );
+  }
+});
+
+test('in-flight turn.finished release write defers background approval publication until lease is reacquired, and preserves strict event order on held-append resolution', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'ask'});
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Release boundary',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.client.on('event', event => {
+    if (event.sessionId === thread.id) events.push(event);
+  });
+
+  t.after(unsub);
+
+  let releaseFinishWrite: (() => void) | undefined;
+  let finishWriteHeld = false;
+  let holdTakeOpen = false;
+  let takeOpenHeld = false;
+  let releaseTakeOpen: (() => void) | undefined;
+  const origAppend = s.ctx.store.runs.append.bind(s.ctx.store.runs);
+
+  s.ctx.store.runs.append = async (id, owner, nextSeq, step) => {
+    if (id === thread.id && step.release === 'finish' && !finishWriteHeld) {
+      finishWriteHeld = true;
+      await new Promise<void>(resolve => {
+        releaseFinishWrite = resolve;
+      });
+    }
+
+    if (
+      id === thread.id &&
+      holdTakeOpen &&
+      !takeOpenHeld &&
+      step.entries.some(e =>
+        e.events?.some(ev => ev.type === 'approval.request'),
+      )
+    ) {
+      takeOpenHeld = true;
+      await new Promise<void>(resolve => {
+        releaseTakeOpen = resolve;
+      });
+    }
+
+    return origAppend(id, owner, nextSeq, step);
+  };
+
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'release-boundary-bg',
+      background: true,
+      code:
+        'let ready = false;\n' +
+        'for (let i = 0; i < 200; i++) {\n' +
+        '  try { await fs.read(".go"); ready = true; break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        'if (!ready) throw new Error("marker .go never appeared");\n' +
+        'try { await sh("echo boundary > boundary.txt"); } catch {}\n' +
+        'return "done";',
+    },
+  };
+
+  try {
+    await s.ctx.startTurn(thread.id, {text: 'start', attachments: []});
+    await waitFor(
+      () => finishWriteHeld,
+      'turn.finished release write in flight in storage',
+    );
+
+    // Emit the background approval.request WHILE turn.finished's release: 'finish' is actively in flight.
+    holdTakeOpen = true;
+    writeFileSync(join(s.folder, '.go'), '1');
+
+    // Wait briefly for the script to emit approval.request into ThreadRegistry.onSessionEvent.
+    await new Promise(resolve => setTimeout(resolve, 120));
+
+    // Neither push nor read paths may expose the card before the in-flight release finishes and takeOpen holds the lease.
+    assert.equal(
+      events.some(e => e.type === 'approval.request'),
+      false,
+      'approval.request must not be broadcast while release: finish is in flight',
+    );
+
+    const visibleDuringRelease = await s.ctx.threads.events(thread.id);
+    assert.equal(
+      visibleDuringRelease.some(e => e.type === 'approval.request'),
+      false,
+      'approval.request must not appear in threads.events() while release: finish is in flight',
+    );
+
+    // Let the in-flight release complete; takeOpen will now acquire the lease and block on our takeOpen barrier.
+    releaseFinishWrite?.();
+    await waitFor(() => takeOpenHeld, 'deferred request takeOpen append held');
+
+    // While the deferred request's append is held, trigger a synchronous downgrade rejection (approval.resolved).
+    applySettings(s.ctx, {
+      type: 'settings.setThreadAccess',
+      threadId: thread.id,
+      network: 'off',
+    });
+
+    await new Promise(resolve => setTimeout(resolve, 80));
+
+    // approval.resolved MUST NOT be exposed ahead of its deferred approval.request!
+    assert.equal(
+      events.some(e => e.type === 'approval.resolved'),
+      false,
+      'approval.resolved must not stream ahead of its deferred approval.request',
+    );
+  } finally {
+    releaseFinishWrite?.();
+    releaseTakeOpen?.();
+  }
+
+  await waitFor(
+    () =>
+      events.some(e => e.type === 'approval.request') &&
+      events.some(e => e.type === 'approval.resolved'),
+    'both deferred request and resolution published',
+  );
+
+  const reqIdx = events.findIndex(e => e.type === 'approval.request');
+  const resIdx = events.findIndex(e => e.type === 'approval.resolved');
+  assert.ok(
+    reqIdx !== -1 && resIdx !== -1 && reqIdx < resIdx,
+    `expected approval.request before approval.resolved, got indices ${reqIdx} and ${resIdx}`,
+  );
+
+  assert.ok(
+    events[reqIdx]!.seq < events[resIdx]!.seq,
+    'expected strictly increasing seq from deferred request to resolution',
+  );
+
+  await s.ctx.threads.flush(thread.id);
+  const stored = await s.ctx.store.loadThread(thread.id);
+  const storedReqIdx = stored.events.findIndex(
+    e => e.type === 'approval.request',
+  );
+
+  const storedResIdx = stored.events.findIndex(
+    e => e.type === 'approval.resolved',
+  );
+
+  assert.ok(
+    storedReqIdx !== -1 && storedResIdx !== -1 && storedReqIdx < storedResIdx,
+    'reloaded transcript must preserve request before resolution',
+  );
+});
+
+test('foreground approvalTimeout on a parked unattended turn does not expire an older interactive background script card', async t => {
+  const bgTarget = 'bg-survives-fg-expiry.txt';
+  const {
+    ctx,
+    client,
+    folder,
+    threadId,
+    events,
+    request: bgReq,
+    model,
+  } = await startLateBgApproval(
+    t,
+    `await sh("echo bg-still-alive > ${bgTarget}"); return "done";`,
+  );
+
+  // Give this thread a direct foreground tool and configure a short approvalTimeout for foreground turns.
+  const {tools} = await import('@n8n-werk/core');
+  const {deps} = ctx.threads as unknown as {
+    deps: {
+      extraTools: (
+        ...args: unknown[]
+      ) => Promise<{tools: Record<string, unknown>}>;
+      approvalTimeout?: (
+        threadId: string,
+      ) => ((intent: unknown) => number | undefined) | undefined;
+    };
+  };
+
+  const origExtra = deps.extraTools;
+
+  deps.extraTools = async (...args: unknown[]) => {
+    const provider = await origExtra(...args);
+
+    return {
+      ...provider,
+      tools: {...provider.tools, run_command: tools.run_command},
+    };
+  };
+
+  deps.approvalTimeout = () => () => 60;
+  ctx.threads.invalidate(threadId);
+
+  model.call = {
+    toolName: 'run_command',
+    input: {command: 'echo fg-expires > fg-expires.txt'},
+  };
+
+  await ctx.startTurn(threadId, {text: 'routine turn', attachments: []});
+
+  await waitFor(
+    () =>
+      events.some(
+        e => e.type === 'approval.request' && e.requestId !== bgReq.requestId,
+      ),
+    'foreground approval.request',
+  );
+
+  const fgReq = events.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request' && e.requestId !== bgReq.requestId,
+  );
+
+  assert.ok(fgReq);
+
+  // Wait for the foreground question to expire and its turn to finish.
+  await waitFor(
+    () =>
+      events.some(
+        e =>
+          e.type === 'approval.resolved' &&
+          e.requestId === fgReq.requestId &&
+          e.expired === true,
+      ),
+    'foreground question expired',
+  );
+
+  await waitFor(
+    () =>
+      events.filter(e => e.type === 'turn.finished' && e.status === 'completed')
+        .length === 2,
+    'foreground turn finished after expiry',
+  );
+
+  // Older interactive background script card must NOT have been expired!
+  assert.equal(
+    events.some(
+      e => e.type === 'approval.resolved' && e.requestId === bgReq.requestId,
+    ),
+    false,
+    'older background script card must not expire under the newer foreground turn timeout',
+  );
+
+  assert.equal(ctx.threads.status(threadId), 'waiting');
+
+  // Approving the older background card still runs its command and returns to idle.
+  await client.invoke('sendToThread', threadId, {
+    type: 'approval.respond',
+    requestId: bgReq.requestId,
+    decision: 'approve',
+  });
+
+  await waitForFileContent(
+    join(folder, bgTarget),
+    'bg-still-alive',
+    'background file after fg expiry',
+  );
+
+  await waitFor(() => ctx.threads.status(threadId) === 'idle', 'status idle');
+});
+
+test('restart recovery with an overlapping open foreground turn closes only the lost background script card and preserves the foreground question', async t => {
+  const shared = memoryStorage();
+  const dir = mkdtempSync(join(tmpdir(), 'boxy-restart-overlap-'));
+  const folder = join(dir, 'project');
+  mkdirSync(folder);
+
+  const bgTarget = 'restart-overlap-bg.txt';
+  const fgTarget = 'restart-overlap-fg.txt';
+
+  const host1 = await createHost({
+    env: {...testEnv(join(dir, 'data')), mcp: 'disabled', globalSkills: false},
+    storage: shared,
+    loadCatalog: false,
+  });
+
+  t.after(() => host1.dispose());
+
+  const usage = {
+    inputTokens: {total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0},
+    outputTokens: {total: 5, text: 5, reasoning: 0},
+  };
+
+  let callOnce: {toolName: string; input: object} | undefined = {
+    toolName: 'run_script',
+    input: {
+      title: 'Overlap restart bg script',
+      background: true,
+      code:
+        'let ready = false;\n' +
+        'for (let i = 0; i < 200; i++) {\n' +
+        '  try { await fs.read(".go"); ready = true; break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        'if (!ready) throw new Error("marker .go never appeared");\n' +
+        `await sh("echo never > ${bgTarget}"); return "done";`,
+    },
+  };
+
+  const fakeModel = {
+    specificationVersion: 'v4',
+    provider: 'fake',
+    modelId: 'fake',
+    supportedUrls: {},
+    async doGenerate() {
+      throw new Error('unused');
+    },
+    async doStream() {
+      const call = callOnce;
+      callOnce = undefined;
+
+      return {
+        stream: new ReadableStream({
+          start(c) {
+            c.enqueue({type: 'text-start', id: 't'});
+            c.enqueue({type: 'text-delta', id: 't', delta: 'ok'});
+            c.enqueue({type: 'text-end', id: 't'});
+            if (call)
+              c.enqueue({
+                type: 'tool-call',
+                toolCallId: 'call',
+                toolName: call.toolName,
+                input: JSON.stringify(call.input),
+              });
+            c.enqueue({
+              type: 'finish',
+              finishReason: {
+                unified: call ? 'tool-calls' : 'stop',
+                raw: undefined,
+              },
+              usage,
+            });
+
+            c.close();
+          },
+        }),
+      };
+    },
+  };
+
+  const rt1 = host1.context.runtime.bind(host1.context);
+  host1.context.runtime = ((...args: Parameters<typeof rt1>) => ({
+    ...rt1(...args),
+    model: fakeModel,
+    memoryModel: undefined,
+  })) as unknown as typeof host1.context.runtime;
+
+  const catalog = snapshotCatalog();
+  const credentialId = host1.context.settings.addCredential(
+    {
+      name: 'Local',
+      providerId: 'custom',
+      adapter: 'openai-compatible',
+      baseURL: 'http://127.0.0.1:9/v1',
+      apiKey: 'x',
+    },
+    listProviders(catalog),
+  );
+
+  const [modelId] = host1.context.settings.addModels(
+    [
+      {
+        kind: 'custom',
+        name: 'Fake',
+        modelId: 'fake',
+        credentialId,
+        contextWindow: 100_000,
+        reasoning: [],
+      },
+    ],
+    catalog,
+  );
+
+  assert.ok(modelId);
+
+  applySettings(host1.context, {type: 'settings.setPolicy', policy: 'ask'});
+
+  const project = host1.context.store.createWorkspace({
+    name: 'demo',
+    sources: [{kind: 'folder', path: folder}],
+  });
+
+  const thread = host1.context.store.createThread(
+    project.id,
+    'Overlap restart',
+    modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = host1.events.subscribe((name, payload) => {
+    if (name === 'event') {
+      const e = payload as CoreEvent;
+      if (e.sessionId === thread.id) events.push(e);
+    }
+  });
+
+  t.after(unsub);
+
+  await host1.handlers.messageThread(thread.id, {
+    text: 'start bg',
+    attachments: [],
+  });
+
+  await waitFor(
+    () => events.some(e => e.type === 'turn.finished'),
+    'bg turn finished',
+  );
+
+  await host1.context.threads.flush(thread.id);
+  writeFileSync(join(folder, '.go'), '1');
+
+  await waitFor(
+    () => events.some(e => e.type === 'approval.request'),
+    'bg approval.request',
+  );
+
+  const bgReq = events.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request',
+  );
+
+  assert.ok(bgReq);
+
+  // Add direct run_command so a newer foreground turn parks on its own foreground question.
+  const {tools} = await import('@n8n-werk/core');
+  const {deps} = host1.context.threads as unknown as {
+    deps: {
+      extraTools: (
+        ...args: unknown[]
+      ) => Promise<{tools: Record<string, unknown>}>;
+    };
+  };
+
+  const origExtra = deps.extraTools;
+
+  deps.extraTools = async (...args: unknown[]) => {
+    const provider = await origExtra(...args);
+
+    return {
+      ...provider,
+      tools: {...provider.tools, run_command: tools.run_command},
+    };
+  };
+
+  host1.context.threads.invalidate(thread.id);
+  callOnce = {
+    toolName: 'run_command',
+    input: {command: `echo fg-ok > ${fgTarget}`},
+  };
+
+  await host1.context.startTurn(thread.id, {
+    text: 'open fg turn',
+    attachments: [],
+  });
+
+  await waitFor(
+    () =>
+      events.some(
+        e => e.type === 'approval.request' && e.requestId !== bgReq.requestId,
+      ),
+    'foreground approval.request',
+  );
+
+  await waitFor(
+    () => !host1.context.threads.running(thread.id),
+    'foreground turn parked',
+  );
+
+  const fgReq = events.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request' && e.requestId !== bgReq.requestId,
+  );
+
+  assert.ok(fgReq);
+  await host1.context.threads.flush(thread.id);
+
+  // Simulate an aged crash/restart (lease past pickup window, no fresh inbox work):
+  // open a fresh host against the same storage and run noteOpen.
+  await host1.dispose();
+  const host2 = await createHost({
+    env: {...testEnv(join(dir, 'data')), mcp: 'disabled', globalSkills: false},
+    storage: shared,
+    loadCatalog: false,
+  });
+
+  t.after(() => host2.dispose());
+
+  // Simulate an aged crash/restart (lease past pickup window, no fresh inbox work):
+  // backdate the run's lastAt/until in storage and run noteOpen on a fresh host.
+  const runBefore = await host2.context.store.runs.run(thread.id);
+  assert.ok(runBefore);
+  const agedRun = {
+    ...runBefore,
+    state: 'running' as const,
+    until: 0,
+    lastAt: Date.now() - 24 * 60 * 60 * 1000,
+  };
+
+  const origRun = host2.context.store.runs.run.bind(host2.context.store.runs);
+
+  host2.context.store.runs.run = async id => {
+    const r = await origRun(id);
+    if (id === thread.id && r && r.state === 'running' && !r.owner)
+      return agedRun;
+
+    return r;
+  };
+
+  await host2.context.threads.noteOpen([{id: thread.id, run: agedRun}]);
+
+  const reloaded = await host2.context.store.loadThread(thread.id);
+  assert.ok(
+    reloaded.events.some(
+      e =>
+        e.type === 'approval.resolved' &&
+        e.requestId === bgReq.requestId &&
+        e.approved === false,
+    ),
+    'aged restart recovery must close the dead background script card even while a newer foreground turn is open',
+  );
+
+  assert.equal(
+    reloaded.events.some(
+      e => e.type === 'approval.resolved' && e.requestId === fgReq.requestId,
+    ),
+    false,
+    'aged restart recovery must preserve the newer foreground turn question',
+  );
+
+  assert.equal(existsSync(join(folder, bgTarget)), false);
 });
 
 test('answering a parked foreground question while a live background approval holds the lease resumes the foreground turn', async t => {

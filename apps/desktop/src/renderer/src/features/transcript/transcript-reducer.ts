@@ -139,6 +139,8 @@ export type Item =
       id: string;
       /** The tool call waiting for it. */
       callId?: string;
+      /** True when asked by a background script/job so paged transcripts preserve it across turn completion. */
+      background?: true;
       /** What was asked, or what was approved when the user changed it. */
       action: PendingAction;
       status: 'pending' | 'approved' | 'rejected';
@@ -1211,6 +1213,7 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
             kind: 'approval',
             id: e.requestId,
             callId: e.callId,
+            ...(e.background ? {background: true as const} : {}),
             action: e.action,
             status: 'pending',
             ...(e.suggest?.length ? {suggest: e.suggest} : {}),
@@ -1428,11 +1431,12 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
           const toolPos = item.callId ? idx.byId.get(item.callId) : undefined;
           const tool = toolPos !== undefined ? items[toolPos] : undefined;
           const isBgScript =
-            tool?.kind === 'tool' &&
-            (tool.job?.state === 'running' ||
-              (tool.tool === 'run_script' &&
-                (tool.input as {background?: boolean} | undefined)
-                  ?.background === true));
+            item.background === true ||
+            (tool?.kind === 'tool' &&
+              (tool.job?.state === 'running' ||
+                (tool.tool === 'run_script' &&
+                  (tool.input as {background?: boolean} | undefined)
+                    ?.background === true)));
 
           if (isBgScript) return item;
 

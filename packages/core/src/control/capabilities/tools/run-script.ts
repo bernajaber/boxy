@@ -99,6 +99,8 @@ export interface RunScriptOptions {
   liveNamespaces?: () => readonly ToolNamespace[];
   /** Optional shared session state object so `reloadTools()` preserves `state`. */
   state?: Record<string, unknown>;
+  /** Aborts all background scripts started by this session when fired (e.g. thread access narrowed). */
+  bgSignal?: AbortSignal;
 }
 
 interface BgScriptRecord {
@@ -1934,6 +1936,11 @@ export function runScriptTool(options: RunScriptOptions = {}) {
         );
 
         const abort = new AbortController();
+        const bgSignal = options.bgSignal ?? ctx.bgSignal;
+        const onBgAbort = () => abort.abort();
+
+        if (bgSignal?.aborted) abort.abort();
+        else bgSignal?.addEventListener('abort', onBgAbort, {once: true});
         const record: BgScriptRecord = {
           id: scriptId,
           title,
@@ -1996,28 +2003,32 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           [],
           undefined,
           record.detachedJobs,
-        ).then(
-          async value => {
-            if (record.status === 'running') {
-              record.status = 'completed';
-              record.result = value;
-              record.endedAt = Date.now();
-            }
+        )
+          .then(
+            async value => {
+              if (record.status === 'running') {
+                record.status = 'completed';
+                record.result = value;
+                record.endedAt = Date.now();
+              }
 
-            await persist();
-          },
-          async err => {
-            abort.abort();
+              await persist();
+            },
+            async err => {
+              abort.abort();
 
-            if (record.status === 'running') {
-              record.status = 'failed';
-              record.error = err instanceof Error ? err.message : String(err);
-              record.endedAt = Date.now();
-            }
+              if (record.status === 'running') {
+                record.status = 'failed';
+                record.error = err instanceof Error ? err.message : String(err);
+                record.endedAt = Date.now();
+              }
 
-            await persist();
-          },
-        );
+              await persist();
+            },
+          )
+          .finally(() => {
+            bgSignal?.removeEventListener('abort', onBgAbort);
+          });
 
         bgScripts.set(scriptId, record);
 

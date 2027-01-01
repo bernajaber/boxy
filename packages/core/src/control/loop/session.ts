@@ -213,6 +213,8 @@ export class Session {
   private open: OpenTurn | undefined;
   /** Persistent `run_script` heap (`state`) owned by the session so `reloadTools()` never wipes it. */
   private readonly scriptState: Record<string, unknown> = Object.create(null);
+  /** Aborts any background scripts launched by this session when access is revoked. */
+  private readonly bgAbort = new AbortController();
   /** The last script of an earlier session that may have used `state`, which this one starts without. */
   private lostState: string | undefined;
 
@@ -229,7 +231,10 @@ export class Session {
 
     this.opts = {policy: 'ask', maxSteps: 200, ...opts};
     this.tools = opts.tools ?? {
-      run_script: runScriptTool({state: this.scriptState}),
+      run_script: runScriptTool({
+        state: this.scriptState,
+        bgSignal: this.bgAbort.signal,
+      }),
     };
 
     this.seq = firstSeq ?? 0;
@@ -295,6 +300,7 @@ export class Session {
       jobs: () => this.jobs,
       history: () => this.historyAccess(),
       scriptState: () => this.scriptState,
+      bgSignal: () => this.bgAbort.signal,
       steered: () => this.steers.length > 0,
       emit,
       checkpoint: pending => this.checkpoint(pending),
@@ -509,6 +515,11 @@ export class Session {
     this.unwatch?.();
     this.unwatch = undefined;
     this.memory.dispose();
+  }
+
+  /** Aborts any background scripts still running in this session (e.g. after thread access was narrowed). */
+  stopBackgroundScripts(): void {
+    this.bgAbort.abort();
   }
 
   /** A child run on this session's engine, e.g. a subagent: same ports, no more permissive than this session. */
@@ -1570,6 +1581,7 @@ export class Session {
                 liveNamespaces: this.extra.liveDeferred,
               }),
               state: this.scriptState,
+              bgSignal: this.bgAbort.signal,
             }),
           };
 
