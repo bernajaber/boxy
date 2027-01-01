@@ -1046,10 +1046,19 @@ test('legacy imported client migrates to localAuth without moving or deleting am
   );
 
   // Malformed JSON import throws before touching existing local clients or aborting active sign-ins
-  // (using a local callback fixture bounded by a 5s safety timer so it never hangs or hits the network).
+  // (using a local callback fixture bounded by 5s safety timers on both entry and release).
   let callbackEntered!: () => void;
-  const enteredReady = new Promise<void>(r => {
-    callbackEntered = r;
+  let enterTimer: ReturnType<typeof setTimeout> | undefined;
+  const enteredReady = new Promise<void>((resolve, reject) => {
+    callbackEntered = () => {
+      clearTimeout(enterTimer);
+      resolve();
+    };
+
+    enterTimer = setTimeout(
+      () => reject(new Error('held callback reserve was never entered')),
+      5_000,
+    );
   });
 
   let releaseReserve!: () => void;
@@ -1426,6 +1435,41 @@ test('McpService.setClient retires active provider generations, clears refresh s
     clientSecret: 'svc-sec-2',
   });
 
+  // Save a token for the replacement client and obtain a fresh provider from McpService while pendingRefresh
+  // is still held: because McpService evicted the refresh slot, pNew must NOT wait on pendingRefresh.
+  localAuth.set(
+    localClientAuthKey('google'),
+    JSON.stringify({
+      presetClientId: 'svc-own-2',
+      redirectUrl: 'http://127.0.0.1:33418/oauth/callback',
+      tokens: {
+        access_token: 'svc-tok-new-1',
+        refresh_token: 'svc-ref-new',
+        token_type: 'Bearer',
+      },
+    }),
+  );
+
+  const pNew = getProvider();
+  assert.ok(pNew);
+
+  const newGenRes = await singleFlightRefreshFetch(pNew, baseFetch)(
+    'https://oauth2.googleapis.com/token',
+    {
+      method: 'POST',
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: 'svc-ref-new',
+      }),
+    },
+  );
+
+  assert.equal(
+    ((await newGenRes.json()) as {access_token?: string}).access_token,
+    'svc-tok-3',
+    'fresh provider after McpService.setClient must use a new refresh slot instead of joining the held old refresh',
+  );
+
   releaseRefresh();
 
   const [refreshRes, retried401] = await Promise.all([
@@ -1441,5 +1485,5 @@ test('McpService.setClient retires active provider generations, clears refresh s
   );
 
   assert.equal(p1.tokens(), undefined);
-  assert.equal(refreshCalls, 1);
+  assert.equal(refreshCalls, 2);
 });

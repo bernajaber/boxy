@@ -216,8 +216,8 @@ test('runStable serializes stale mutex recovery and stops spawned child if PID p
   // The competing contender must NOT have deleted the mutex while recovery was serialized.
   assert.equal(existsSync(mutexDir), true);
 
-  // If a live successor has already taken ownership of `.stable.mutex` before a contender runs,
-  // the contender must detect the live owner inside the recovery gate and leave `.stable.mutex` intact.
+  // If an existing live owner already holds `.stable.mutex` before runStable starts,
+  // runStable must detect the live owner and leave `.stable.mutex` intact.
   const {rmSync} = await import('node:fs');
   rmSync(recoverDir, {recursive: true, force: true});
   writeFileSync(join(mutexDir, 'owner'), '555555:live-successor\n');
