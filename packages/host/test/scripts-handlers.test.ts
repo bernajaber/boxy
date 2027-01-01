@@ -500,3 +500,94 @@ test('worktree:create hook blocks until child exits on stop() or timeout, and st
     rmSync(dir, {recursive: true, force: true});
   }
 });
+
+test('manual rerun does not clear setupError while a displaced retiring create hook is still running', async () => {
+  const {existsSync} = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'loop-retiring-hook-'));
+
+  try {
+    const store = await WorkspaceStore.open(null, join(dir, 'data'));
+    const project = store.createWorkspace({
+      name: 'Retiring Hook Project',
+      sources: [{kind: 'folder', path: dir}],
+    });
+
+    store.addWorktree(project.id, {
+      id: 'wt-retire',
+      createdAt: Date.now(),
+      repos: [{repoRoot: dir, path: dir, branch: 'feat/r', baseBranch: 'main'}],
+      setupError: 'Worktree setup failed.',
+    });
+
+    const place: Place = {
+      workspaceId: project.id,
+      worktreeId: 'wt-retire',
+      placement: 'local',
+    };
+
+    const runner = new ScriptRunner(store, () => {});
+    const startedFile = join(dir, 'first-started');
+    const exitedFile = join(dir, 'first-exited');
+    const slowHookScript = join(dir, 'slow-hook.mjs');
+
+    writeFileSync(
+      slowHookScript,
+      [
+        "import {existsSync, writeFileSync} from 'node:fs';",
+        `const started = ${JSON.stringify(startedFile)};`,
+        `const exited = ${JSON.stringify(exitedFile)};`,
+        'if (!existsSync(started)) {',
+        "  writeFileSync(started, '1');",
+        "  process.on('SIGTERM', () => {",
+        "    setTimeout(() => { writeFileSync(exited, '1'); process.exit(0); }, 250);",
+        '  });',
+        '  setInterval(() => {}, 1000);',
+        '} else {',
+        '  process.exit(0);',
+        '}',
+      ].join('\n'),
+    );
+
+    const hook = store.addWorkspaceHook(project.id, {
+      trigger: 'worktree:create',
+      command: `"${process.execPath}" "${slowHookScript}"`,
+    });
+
+    // Start the slow first run.
+    runner.run(place, {id: hook.id, kind: 'hook'});
+    await waitFor(() => existsSync(startedFile));
+
+    // Displace it with a fast manual rerun (second invocation exits 0 immediately).
+    runner.run(place, {id: hook.id, kind: 'hook'});
+    await waitFor(
+      () => runner.runsForPlace(place)[hook.id]?.status === 'succeeded',
+    );
+
+    // While the displaced first child has not yet exited, setupError must stay set and runningCreateHooks must still list it.
+    assert.equal(existsSync(exitedFile), false);
+    assert.ok(
+      store.workspace(project.id)?.worktrees?.[0]?.setupError,
+      'setupError must remain set while displaced retiring child is still exiting',
+    );
+
+    assert.equal(
+      runner.runningCreateHooks(project.id).length,
+      1,
+      'runningCreateHooks must still report retiring create hook until it exits',
+    );
+
+    // Once the retiring child finishes exiting, setupError clears and runningCreateHooks becomes empty.
+    await waitFor(() => existsSync(exitedFile));
+    await waitFor(
+      () =>
+        store.workspace(project.id)?.worktrees?.[0]?.setupError === undefined,
+    );
+
+    assert.equal(runner.runningCreateHooks(project.id).length, 0);
+
+    runner.shutdown();
+    await store.flush();
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});

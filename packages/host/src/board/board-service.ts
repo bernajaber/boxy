@@ -742,14 +742,8 @@ export function boardService(ctx: AppContext) {
         if (created) {
           // Revalidate live thread, workspace, project, placement, stage (including prompt), and running state after setup.
           const unmakeCreated = async () => {
-            const {threadsIn} = worktreePlaces(ctx);
-            if (threadsIn(project.id, created.id, placement).length > 0) return;
-
             try {
-              await worktreeService(ctx).remove(project.id, created.id, {
-                threads: 'local',
-                force: false,
-              });
+              await worktreeService(ctx).removeIfUnused(project.id, created.id);
             } catch {}
           };
 
@@ -895,16 +889,9 @@ export function boardService(ctx: AppContext) {
       resolveNewCardPlacement(liveProject, input.placement) !== placement
     ) {
       if (worktree) {
-        const {threadsIn} = worktreePlaces(ctx);
-
-        if (threadsIn(project.id, worktree.id, placement).length === 0) {
-          try {
-            await worktreeService(ctx).remove(project.id, worktree.id, {
-              threads: 'local',
-              force: false,
-            });
-          } catch {}
-        }
+        try {
+          await worktreeService(ctx).removeIfUnused(project.id, worktree.id);
+        } catch {}
       }
 
       throw new Error(
@@ -920,20 +907,20 @@ export function boardService(ctx: AppContext) {
     const own = threadOwnSettings(ctx.settings, model?.id);
     const boardEffort =
       boardModel &&
-      project.board?.effort &&
-      boardModel.reasoning?.levels?.includes(project.board.effort)
-        ? project.board.effort
+      liveProject.board?.effort &&
+      boardModel.reasoning?.levels?.includes(liveProject.board.effort)
+        ? liveProject.board.effort
         : undefined;
 
     const boardState: ThreadBoardState = {
-      stageId: stage.id,
+      stageId: liveStage.id,
       status: 'working',
       ...(input.originThreadId && {originThreadId: input.originThreadId}),
       updatedAt: Date.now(),
     };
 
     const thread = store.createThread(
-      project.id,
+      liveProject.id,
       input.title,
       model?.id,
       worktree?.id,
@@ -952,8 +939,8 @@ export function boardService(ctx: AppContext) {
     const branch = branchOfWorktree(worktree ?? undefined);
     ctx.loopEvents.boardStageEntered({
       threadId: thread.id,
-      stageId: stage.id,
-      stageName: stage.name,
+      stageId: liveStage.id,
+      stageName: liveStage.name,
       branch,
     });
 
@@ -963,15 +950,15 @@ export function boardService(ctx: AppContext) {
 
     const boardStateSnapshot = buildBoardStateSnapshot(
       ctx,
-      project.id,
-      stages,
-      stage.id,
+      liveProject.id,
+      liveStages,
+      liveStage.id,
       boardState.status,
     );
 
-    const text = stageTurnMessage(stage, {
+    const text = stageTurnMessage(liveStage, {
       userPrompt,
-      hasStageBots: stageBotsFor(ctx, project.id, stage.id).length > 0,
+      hasStageBots: stageBotsFor(ctx, liveProject.id, liveStage.id).length > 0,
       boardState: boardStateSnapshot,
     });
 
@@ -981,8 +968,8 @@ export function boardService(ctx: AppContext) {
       text,
       {
         kind: 'board',
-        stageId: stage.id,
-        stageName: stage.name,
+        stageId: liveStage.id,
+        stageName: liveStage.name,
         userPrompt,
         boardState: boardStateSnapshot,
       },
@@ -992,7 +979,7 @@ export function boardService(ctx: AppContext) {
     return {
       threadId: thread.id,
       worktreeId: worktree?.id ?? null,
-      stageId: stage.id,
+      stageId: liveStage.id,
       branch,
     };
   }

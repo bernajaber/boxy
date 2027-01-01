@@ -1393,3 +1393,236 @@ test('removing a worktree with archive preserves thread recovery snapshots and e
     host.dispose();
   }
 });
+
+test('merged-PR cleanup rejects mismatched expectedPrUrl repository before removing worktree', async () => {
+  const {work, ctx, workspaceId, stored, host} = await setup();
+
+  try {
+    const service = worktreeService(ctx);
+    const created = await service.create(workspaceId, {
+      branch: 'feat/pr-repo-bind',
+      placement: 'local',
+    });
+
+    const wtId = created.worktreeId!;
+    git(
+      work,
+      'remote',
+      'set-url',
+      'origin',
+      'https://github.com/acme/actual-repo.git',
+    );
+
+    await assert.rejects(
+      async () =>
+        service.remove(workspaceId, wtId, {
+          threads: 'archive',
+          force: false,
+          expectedBranch: 'feat/pr-repo-bind',
+          expectedPrNumber: 42,
+          expectedPrUrl: 'https://github.com/acme/other-repo/pull/42',
+        }),
+      /repository no longer matches merged PR #42/,
+    );
+
+    assert.ok(
+      stored(wtId),
+      'worktree must remain intact when expectedPrUrl points to a different repository',
+    );
+  } finally {
+    host.dispose();
+  }
+});
+
+test('ensureWorktreeReadyForSend retries failed setup on the same checkout without admitting an early turn', async () => {
+  const {ctx, workspaceId, stored, host} = await setup();
+
+  try {
+    const {ensureWorktreeReadyForSend} =
+      await import('../src/worktrees/worktree-service.ts');
+
+    const service = worktreeService(ctx);
+    let attempts = 0;
+    let shouldFail = true;
+
+    (ctx.scripts as any).runHooksForTrigger = async (
+      _place: unknown,
+      trigger: string,
+    ) => {
+      if (trigger !== 'worktree:create') {
+        return {ok: true, status: 'succeeded', failedHooks: []};
+      }
+
+      attempts++;
+
+      return shouldFail
+        ? {ok: false, status: 'failed', failedHooks: ['npm ci']}
+        : {ok: true, status: 'succeeded', failedHooks: []};
+    };
+
+    let createdId = '';
+    await assert.rejects(
+      () =>
+        service.createForNewThread(
+          workspaceId,
+          'local',
+          'Retry setup',
+          'retry-setup',
+          undefined,
+          id => {
+            createdId = id;
+          },
+        ),
+      /Worktree setup hook failed/,
+    );
+
+    assert.ok(createdId.length > 0);
+    assert.ok(stored(createdId)?.setupError);
+
+    // Retrying while the hook still fails rejects without clearing setupError.
+    await assert.rejects(
+      () => ensureWorktreeReadyForSend(ctx, workspaceId, createdId),
+      /Worktree setup hook failed/,
+    );
+
+    assert.equal(attempts, 2);
+    assert.ok(stored(createdId)?.setupError);
+
+    // Once the hook passes, retrying on the same checkout succeeds and clears setupError.
+    shouldFail = false;
+    await ensureWorktreeReadyForSend(ctx, workspaceId, createdId);
+    assert.equal(attempts, 3);
+    assert.equal(stored(createdId)?.setupError, undefined);
+  } finally {
+    host.dispose();
+  }
+});
+
+test('fresh-worktree send activates the new thread, and retrying after failed setup reuses the checkout without empty threads', async () => {
+  const {h, ctx, workspaceId, host} = await setup();
+
+  try {
+    // Stub runtime and startTurn so we test thread creation/activation/setup admission without calling a model.
+    const startedThreads: string[] = [];
+    (ctx as any).runtime = () => ({});
+
+    (ctx as any).startTurn = async (tid: string) => {
+      startedThreads.push(tid);
+    };
+
+    // 1. Successful fresh-worktree send must activate the newly created thread (not leave the blank draft selected).
+    ctx.activate(workspaceId, null, null, 'local');
+    await h.sendMessage({
+      text: 'Build feature',
+      attachments: [],
+      freshWorktree: true,
+    });
+
+    assert.ok(
+      ctx.store.activeThreadId,
+      'successful fresh-worktree send must activate the newly created thread',
+    );
+
+    const firstThread = ctx.store.thread(ctx.store.activeThreadId!);
+    assert.ok(firstThread?.worktreeId);
+    assert.equal(startedThreads.length, 1);
+
+    // 2. Failed setup binds the draft to the created worktree, creates NO empty thread, and retries the same checkout.
+    let hookFail = true;
+
+    (ctx.scripts as any).runHooksForTrigger = async (
+      _place: unknown,
+      trigger: string,
+    ) => {
+      if (trigger !== 'worktree:create') {
+        return {ok: true, status: 'succeeded', failedHooks: []};
+      }
+
+      return hookFail
+        ? {ok: false, status: 'failed', failedHooks: ['npm ci']}
+        : {ok: true, status: 'succeeded', failedHooks: []};
+    };
+
+    const countThreads = () =>
+      ctx.store.threads.filter(t => t.workspaceId === workspaceId).length;
+
+    ctx.activate(workspaceId, null, null, 'local');
+    const threadsBeforeFail = countThreads();
+    const wtsBeforeFail = (ctx.store.workspace(workspaceId)?.worktrees ?? [])
+      .length;
+
+    await assert.rejects(
+      async () =>
+        h.sendMessage({
+          text: 'Retry draft',
+          attachments: [],
+          freshWorktree: true,
+        }),
+      /Worktree setup hook failed/,
+    );
+
+    const boundWtId = ctx.store.draftWorktreeId;
+    assert.ok(
+      boundWtId,
+      'failed setup must bind the blank draft to the created worktree',
+    );
+
+    assert.equal(ctx.store.activeThreadId, null);
+    assert.equal(
+      countThreads(),
+      threadsBeforeFail,
+      'failed setup must not create an empty thread',
+    );
+
+    assert.equal(
+      (ctx.store.workspace(workspaceId)?.worktrees ?? []).length,
+      wtsBeforeFail + 1,
+    );
+
+    // Resending while setup still fails must NOT allocate a second worktree or create an empty thread.
+    await assert.rejects(
+      async () =>
+        h.sendMessage({
+          text: 'Retry draft',
+          attachments: [],
+          freshWorktree: true,
+        }),
+      /Worktree setup hook failed/,
+    );
+
+    assert.equal(ctx.store.draftWorktreeId, boundWtId);
+    assert.equal(
+      countThreads(),
+      threadsBeforeFail,
+      'failed retry must not leave an empty conversation',
+    );
+
+    assert.equal(
+      (ctx.store.workspace(workspaceId)?.worktrees ?? []).length,
+      wtsBeforeFail + 1,
+      'retry must reuse the same worktree instead of allocating a second one',
+    );
+
+    // Once setup passes, resending reuses boundWtId and activates the new thread.
+    hookFail = false;
+    await h.sendMessage({
+      text: 'Retry draft',
+      attachments: [],
+      freshWorktree: true,
+    });
+
+    assert.ok(ctx.store.activeThreadId);
+    assert.equal(
+      ctx.store.thread(ctx.store.activeThreadId!)?.worktreeId,
+      boundWtId,
+      'successful retry must start the thread on the same checkout',
+    );
+
+    assert.equal(
+      (ctx.store.workspace(workspaceId)?.worktrees ?? []).length,
+      wtsBeforeFail + 1,
+    );
+  } finally {
+    host.dispose();
+  }
+});

@@ -89,8 +89,8 @@ export class ScriptRunner {
   private readonly hookQueues = new Map<string, QueuedHookRun[]>();
   /** Places currently closing/removing: no new scripts or hooks may start in them while processes drain. */
   private readonly closingPlaces = new Set<string>();
-  /** Replaced children still exiting, keyed by `${placeKey}::${itemId}` so stopPlaceAndWait awaits them too. */
-  private readonly retiring = new Map<string, Set<Promise<ScriptRunState>>>();
+  /** Replaced children still exiting, keyed by `${placeKey}::${itemId}` so stopPlaceAndWait and setup readiness await them too. */
+  private readonly retiring = new Map<string, Set<ActiveRun>>();
   /** Pending throttled change notifications keyed by workspaceId. */
   private readonly pendingPush = new Map<
     string,
@@ -120,19 +120,23 @@ export class ScriptRunner {
     return result;
   }
 
-  /** Currently running `worktree:create` hooks across any worktree in `workspaceId`. */
+  /** Currently running or retiring `worktree:create` hooks across any worktree in `workspaceId`. */
   runningCreateHooks(workspaceId: string): ActiveSetupHook[] {
     const out: ActiveSetupHook[] = [];
+    const seen = new Set<string>();
     const workspace = this.store.workspace(workspaceId);
 
-    for (const entry of this.runs.values()) {
+    const pushEntry = (entry: ActiveRun) => {
       if (
         entry.place.workspaceId !== workspaceId ||
         !entry.place.worktreeId ||
-        entry.trigger !== 'worktree:create' ||
-        (entry.state.status !== 'running' && !entry.stopping)
+        entry.trigger !== 'worktree:create'
       )
-        continue;
+        return;
+
+      const dedupKey = `${entry.place.worktreeId}::${entry.state.id}`;
+      if (seen.has(dedupKey)) return;
+      seen.add(dedupKey);
 
       const wt = workspace?.worktrees?.find(
         w => w.id === entry.place.worktreeId,
@@ -150,6 +154,15 @@ export class ScriptRunner {
         command: entry.command,
         ...(lastOutput ? {lastLine: lastOutput} : {}),
       });
+    };
+
+    for (const entry of this.runs.values()) {
+      if (entry.state.status !== 'running' && !entry.stopping) continue;
+      pushEntry(entry);
+    }
+
+    for (const set of this.retiring.values()) {
+      for (const entry of set) pushEntry(entry);
     }
 
     return out;
@@ -236,19 +249,63 @@ export class ScriptRunner {
         entry.state.status = 'stopped';
         entry.state.finishedAt = Date.now();
         this.killChild(entry.child);
-        let set = this.retiring.get(key);
-        if (!set) this.retiring.set(key, (set = new Set()));
-        set.add(entry.done);
-        void entry.done.finally(() => {
-          set?.delete(entry.done);
-          if (set?.size === 0) this.retiring.delete(key);
-        });
+        this.trackRetiring(key, entry);
       }
 
       this.runs.delete(key);
     }
 
     this.notifyNow(workspaceId);
+  }
+
+  private trackRetiring(key: string, entry: ActiveRun): void {
+    let set = this.retiring.get(key);
+    if (!set) this.retiring.set(key, (set = new Set()));
+    set.add(entry);
+    void entry.done.finally(() => {
+      set?.delete(entry);
+      if (set?.size === 0) this.retiring.delete(key);
+
+      if (entry.trigger === 'worktree:create') {
+        this.maybeClearSetupError(entry.place);
+        this.notifyNow(entry.place.workspaceId);
+      }
+    });
+  }
+
+  /**
+   * Clears persisted `setupError` for a worktree ONLY when EVERY enabled `worktree:create` hook for that place has
+   * succeeded AND no displaced/retiring setup writers are still exiting.
+   */
+  private maybeClearSetupError(place: Place): void {
+    if (!place.worktreeId) return;
+    const prefix = `${placeKey(place)}::`;
+
+    for (const [k, set] of this.retiring) {
+      if (k.startsWith(prefix) && set.size > 0) return;
+    }
+
+    const ws = this.store.workspace(place.workspaceId);
+    const requiredHooks = (ws?.hooks ?? []).filter(
+      h =>
+        h.enabled &&
+        h.trigger === 'worktree:create' &&
+        h.command.trim().length > 0,
+    );
+
+    const allSucceeded = requiredHooks.every(h => {
+      const run = this.runs.get(`${prefix}${h.id}`);
+
+      return run?.state.status === 'succeeded' && !run.stopping;
+    });
+
+    if (allSucceeded) {
+      this.store.setWorktreeSetupError?.(
+        place.workspaceId,
+        place.worktreeId,
+        undefined,
+      );
+    }
   }
 
   /** Stops all running scripts/hooks in `place` and drops their run history (e.g. when removing a worktree). */
@@ -287,7 +344,7 @@ export class ScriptRunner {
 
         for (const [key, set] of this.retiring) {
           if (!key.startsWith(prefix)) continue;
-          for (const done of set) exiting.push(done);
+          for (const entry of set) exiting.push(entry.done);
         }
 
         if (exiting.length === 0) break;
@@ -580,13 +637,7 @@ export class ScriptRunner {
       existing.state.status = 'stopped';
       existing.state.finishedAt = Date.now();
       this.killChild(existing.child);
-      let set = this.retiring.get(key);
-      if (!set) this.retiring.set(key, (set = new Set()));
-      set.add(existing.done);
-      void existing.done.finally(() => {
-        set?.delete(existing.done);
-        if (set?.size === 0) this.retiring.delete(key);
-      });
+      this.trackRetiring(key, existing);
     }
 
     const child = osPlatform.spawnShell(command, {
@@ -760,28 +811,7 @@ export class ScriptRunner {
         entry.trigger === 'worktree:create' &&
         entry.place.worktreeId
       ) {
-        // Clear persisted setupError only when EVERY enabled `worktree:create` hook for this place has succeeded.
-        const ws = this.store.workspace(entry.place.workspaceId);
-        const requiredHooks = (ws?.hooks ?? []).filter(
-          h =>
-            h.enabled &&
-            h.trigger === 'worktree:create' &&
-            h.command.trim().length > 0,
-        );
-
-        const allSucceeded = requiredHooks.every(h => {
-          const run = this.runs.get(`${placeKey(entry.place)}::${h.id}`);
-
-          return run?.state.status === 'succeeded' && !run.stopping;
-        });
-
-        if (allSucceeded) {
-          this.store.setWorktreeSetupError?.(
-            entry.place.workspaceId,
-            entry.place.worktreeId,
-            undefined,
-          );
-        }
+        this.maybeClearSetupError(entry.place);
       }
 
       this.notifyNow(place.workspaceId);

@@ -49,11 +49,13 @@ export interface BoxGit {
     cwd: string,
     args: readonly string[],
     env?: Record<string, string>,
+    options?: {timeoutMs?: number},
   ): Promise<string>;
   gitRaw(
     cwd: string,
     args: readonly string[],
     env?: Record<string, string>,
+    options?: {timeoutMs?: number},
   ): Promise<string>;
   exists(abs: string): Promise<boolean>;
   realpath(abs: string): Promise<string>;
@@ -157,15 +159,15 @@ export class CloudSandbox implements Sandbox {
       const parent = view.parent;
 
       this.git = {
-        git: async (cwd, args, env) => {
+        git: async (cwd, args, env, options) => {
           await this.ensureMountsReady();
 
-          return parent.git.git(cwd, args, env);
+          return parent.git.git(cwd, args, env, options);
         },
-        gitRaw: async (cwd, args, env) => {
+        gitRaw: async (cwd, args, env, options) => {
           await this.ensureMountsReady();
 
-          return parent.git.gitRaw(cwd, args, env);
+          return parent.git.gitRaw(cwd, args, env, options);
         },
         exists: async abs => {
           await this.ensureMountsReady();
@@ -219,11 +221,15 @@ export class CloudSandbox implements Sandbox {
       cwd: string,
       args: readonly string[],
       env: Record<string, string> = {},
+      options?: {timeoutMs?: number},
     ) => {
       const res = await this.withBox(id =>
         provider.exec(id, gitCommand(args), {
           cwd,
           env: {...this.gitEnv(), ...env},
+          ...(options?.timeoutMs !== undefined && {
+            timeoutMs: options.timeoutMs,
+          }),
         }),
       );
 
@@ -236,7 +242,8 @@ export class CloudSandbox implements Sandbox {
     };
 
     this.git = {
-      git: async (cwd, args, env) => (await gitRaw(cwd, args, env)).trim(),
+      git: async (cwd, args, env, options) =>
+        (await gitRaw(cwd, args, env, options)).trim(),
       gitRaw,
       exists: async abs =>
         (await this.withBox(id => provider.stat(id, abs))) !== undefined,

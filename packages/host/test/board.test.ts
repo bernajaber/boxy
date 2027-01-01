@@ -2793,8 +2793,8 @@ test('board sendToBoard coalesces duplicate concurrent sends and serializes para
       'rejected stale board send must not queue a stale stage prompt',
     );
 
-    // New-card path: editing the requested stage prompt mid-setup must reject without queueing a stale prompt
-    // and roll back the unused worktree on disk cleanly.
+    // New-card path: editing ONLY the same stage's prompt (same stage id) mid-setup must reject without queueing
+    // a stale prompt and roll back the unused worktree on disk cleanly.
     const wtsBeforeStageEdit = (ctx.store.workspace('p1')!.worktrees ?? [])
       .length;
 
@@ -2821,9 +2821,9 @@ test('board sendToBoard coalesces duplicate concurrent sends and serializes para
           ...ws.board,
           stages: [
             {
-              id: 'spec',
-              name: 'Spec',
-              prompt: 'Completely different prompt',
+              id: 'prepare',
+              name: 'Prepare',
+              prompt: 'Edited prompt for the same prepare stage',
               gate: 'auto',
             },
           ],
@@ -2841,20 +2841,100 @@ test('board sendToBoard coalesces duplicate concurrent sends and serializes para
     assert.equal(
       (ctx.store.workspace('p1')!.worktrees ?? []).length,
       wtsBeforeStageEdit,
-      'unused worktree from stale-stage new card must be removed from store',
+      'unused worktree from same-stage prompt edit must be removed from store',
     );
 
     assert.ok(stageEditPath.length > 0);
     assert.equal(
       existsSync(stageEditPath),
       false,
-      'unused worktree from stale-stage new card must be removed from disk',
+      'unused worktree from same-stage prompt edit must be removed from disk',
     );
 
     assert.equal(
       events.filter(e => e.startsWith('queue:')).length,
       queueBeforeStageEdit,
-      'rejected stale-stage new card must not queue a stale stage prompt',
+      'rejected same-stage prompt edit must not queue a stale stage prompt',
+    );
+
+    // Existing-thread path: editing ONLY the same stage's prompt mid-setup must also reject and preserve a checkout
+    // if another thread attaches to it before rollback finishes.
+    const existingPromptThread = ctx.store.createThread(
+      'p1',
+      'Prompt-edit existing thread',
+      'm1',
+    );
+
+    let inUseRollbackWtId = '';
+    let inUseRollbackPath = '';
+    let attachedBystanderId = '';
+
+    (ctx as any).scripts.runHooksForTrigger = async (
+      place: {worktreeId: string | null},
+      trigger: string,
+    ) => {
+      const res = await origRun(place, trigger);
+
+      if (trigger === 'worktree:create' && place.worktreeId) {
+        inUseRollbackWtId = place.worktreeId;
+        const wtObj = (ctx.store.workspace('p1')!.worktrees ?? []).find(
+          w => w.id === place.worktreeId,
+        );
+
+        if (wtObj) inUseRollbackPath = wtObj.repos[0]?.path ?? '';
+        const ws = ctx.store.workspace('p1')!;
+        ws.board = {
+          ...ws.board,
+          stages: [
+            {
+              id: 'prepare',
+              name: 'Prepare',
+              prompt: 'Second edited prompt for the same prepare stage',
+              gate: 'auto',
+            },
+          ],
+        };
+
+        // Simulate a thread attaching to this worktree before rollback can remove it.
+        attachedBystanderId = ctx.store.createThread(
+          'p1',
+          'Bystander thread',
+          'm1',
+          place.worktreeId,
+          'local',
+        ).id;
+      }
+
+      return res;
+    };
+
+    await assert.rejects(
+      () =>
+        svc.sendToBoard({
+          workspaceId: 'p1',
+          threadId: existingPromptThread.id,
+        }),
+      /changed while setting up/,
+    );
+
+    assert.ok(inUseRollbackWtId.length > 0);
+    assert.ok(
+      (ctx.store.workspace('p1')!.worktrees ?? []).some(
+        w => w.id === inUseRollbackWtId,
+      ),
+      'rollback must preserve a checkout that gained a thread while waiting',
+    );
+
+    assert.equal(
+      existsSync(inUseRollbackPath),
+      true,
+      'rollback must keep on-disk directory when checkout is now in use',
+    );
+
+    assert.equal(
+      ctx.store.thread(attachedBystanderId)?.worktreeId,
+      inUseRollbackWtId,
+      'bystander thread must remain attached to the preserved worktree',
     );
   } finally {
     rmSync(tmp, {recursive: true, force: true});

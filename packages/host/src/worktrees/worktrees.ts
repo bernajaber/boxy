@@ -12,6 +12,7 @@ import {
   type Strategy,
   unfinishedMessage,
 } from '../git/git';
+import type {GitHost} from '../git/git-host';
 import {logger} from '../log';
 
 const log = logger('worktrees');
@@ -93,11 +94,21 @@ export async function fetchDefaultBranches(
           defBudget !== undefined ? {timeoutMs: defBudget} : undefined,
         )
         .then(out => out.trim().replace(/^origin\//, '') || null)
-        .catch(() =>
-          deadlineAt !== undefined && Date.now() >= deadlineAt
-            ? null
-            : g.defaultBranch(root).catch(() => null),
-        );
+        .catch(() => {
+          const fallbackBudget =
+            deadlineAt !== undefined ? deadlineAt - Date.now() : undefined;
+
+          if (fallbackBudget !== undefined && fallbackBudget <= 0) return null;
+
+          return g
+            .defaultBranch(
+              root,
+              fallbackBudget !== undefined
+                ? {timeoutMs: fallbackBudget}
+                : undefined,
+            )
+            .catch(() => null);
+        });
 
       if (!def) return;
       const remaining =
@@ -141,8 +152,8 @@ export async function fetchRemoteBranches(
 /** Default upper bound (ms) on background/default-branch fetches so a shared fetch can never hang unboundedly. */
 const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
 
-/** Fetches under way, per machine, by repository (its shared git folder) and branch. */
-const fetching = new WeakMap<Git, Map<string, Promise<void>>>();
+/** Fetches under way, per machine (`GitHost`), by repository (its shared git folder) and branch. */
+const fetching = new WeakMap<GitHost, Map<string, Promise<void>>>();
 
 /**
  * Fetches a branch from `origin`, or joins the fetch of it already running for the same repository. Every checkout of
@@ -175,8 +186,8 @@ async function sharedFetch(
   );
 
   const key = `${repo}\0${branch}`;
-  let inFlight = fetching.get(g);
-  if (!inFlight) fetching.set(g, (inFlight = new Map()));
+  let inFlight = fetching.get(g.host);
+  if (!inFlight) fetching.set(g.host, (inFlight = new Map()));
 
   const running = inFlight.get(key);
 
@@ -1324,6 +1335,36 @@ async function cleanupTempRefs(
  * Whether `branch` is currently checked out, mid-rebase, or mid-bisect in any worktree of `repoRoot`.
  * Fails closed (`true`) if worktree enumeration or git-dir inspection fails.
  */
+/**
+ * Reads a git metadata file (`HEAD`, `rebase-merge/head-name`, `BISECT_START`) without relying on `existsSync` or
+ * `test -e`, which turn permission/I/O errors into `false`. Returns `missing` ONLY on explicit `ENOENT`/`ENOTDIR`,
+ * and `error` on any access or I/O failure so callers fail closed.
+ */
+async function readOptionalGitMeta(
+  g: Git,
+  path: string,
+): Promise<
+  {status: 'ok'; content: string} | {status: 'missing'} | {status: 'error'}
+> {
+  try {
+    return {status: 'ok', content: (await g.host.readFile(path)).trim()};
+  } catch (err) {
+    const e = err as {code?: string; stderr?: string; message?: string};
+
+    if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') {
+      return {status: 'missing'};
+    }
+
+    const text = `${e?.stderr ?? ''} ${e?.message ?? ''}`;
+
+    if (/no such file or directory|not a directory|enoent/i.test(text)) {
+      return {status: 'missing'};
+    }
+
+    return {status: 'error'};
+  }
+}
+
 async function isBranchInUse(
   g: Git,
   repoRoot: string,
@@ -1340,6 +1381,7 @@ async function isBranchInUse(
   if (list.some(w => w.branch === branch)) return true;
 
   const fullRef = `refs/heads/${branch}`;
+  const symRef = `ref: ${fullRef}`;
 
   for (const w of list) {
     let gitDir: string;
@@ -1358,35 +1400,24 @@ async function isBranchInUse(
 
     if (!gitDir) return true;
 
+    const head = await readOptionalGitMeta(g, join(gitDir, 'HEAD'));
+    if (head.status !== 'ok' || head.content === symRef) return true;
+
     for (const sub of ['rebase-merge/head-name', 'rebase-apply/head-name']) {
-      const p = join(gitDir, sub);
-
-      if (await g.exists(p).catch(() => true)) {
-        const headName = await g.host
-          .readFile(p)
-          .then(s => s.trim())
-          .catch(() => null);
-
-        if (headName === null || headName === fullRef) return true;
-      }
+      const meta = await readOptionalGitMeta(g, join(gitDir, sub));
+      if (meta.status === 'error') return true;
+      if (meta.status === 'ok' && meta.content === fullRef) return true;
     }
 
     // Fail closed if a bisect is active on this branch (BISECT_START stores the original branch name).
-    const bisectStart = join(gitDir, 'BISECT_START');
+    const bisect = await readOptionalGitMeta(g, join(gitDir, 'BISECT_START'));
+    if (bisect.status === 'error') return true;
 
-    if (await g.exists(bisectStart).catch(() => true)) {
-      const bisectBranch = await g.host
-        .readFile(bisectStart)
-        .then(s => s.trim())
-        .catch(() => null);
-
-      if (
-        bisectBranch === null ||
-        bisectBranch === branch ||
-        bisectBranch === fullRef
-      )
-        return true;
-    }
+    if (
+      bisect.status === 'ok' &&
+      (bisect.content === branch || bisect.content === fullRef)
+    )
+      return true;
   }
 
   return false;

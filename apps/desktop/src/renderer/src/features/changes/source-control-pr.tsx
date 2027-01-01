@@ -682,6 +682,7 @@ export function SourceControlPrTab({
 
   const cleanupWorktree = async (prInfo?: {
     number?: number;
+    url?: string;
     headRefName?: string;
     baseRefName?: string;
   }) => {
@@ -708,6 +709,7 @@ export function SourceControlPrTab({
           ...(prInfo?.number !== undefined && {
             expectedPrNumber: prInfo.number,
           }),
+          ...(prInfo?.url && {expectedPrUrl: prInfo.url}),
         },
       );
 
@@ -956,6 +958,7 @@ export function SourceControlPrTab({
                 onClick={() =>
                   void cleanupWorktree({
                     number: pr.number,
+                    url: pr.url,
                     headRefName: pr.headRefName,
                     baseRefName: pr.baseRefName,
                   })

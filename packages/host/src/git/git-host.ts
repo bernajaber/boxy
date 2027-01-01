@@ -15,13 +15,124 @@ import {tmpdir} from 'node:os';
 import {dirname, join, posix} from 'node:path';
 import {promisify} from 'node:util';
 
-import {commandEnv} from '@n8n-werk/sandbox';
+import {commandEnv, killTree} from '@n8n-werk/sandbox';
 
 import {osPlatform} from '../platform';
 import {parseWslUncPath, toWslUncPath, wslLocaleGitArgs} from '../wsl/wsl';
 import {getWslGitHost} from '../wsl/wsl-git-host';
 
 const run = promisify(execFile);
+
+/**
+ * Runs `git` with a real deadline that kills the entire child process tree (`git` + `ssh`/`uploadpack`/helpers)
+ * on timeout so a stalled fetch cannot leave orphan children running after its budget expires.
+ */
+function runGitCommand(
+  args: readonly string[],
+  opts: {
+    cwd?: string;
+    env: NodeJS.ProcessEnv;
+    maxBuffer: number;
+    timeout?: number;
+  },
+): Promise<{stdout: string; stderr: string}> {
+  if (opts.timeout === undefined) {
+    return run('git', args, {
+      cwd: opts.cwd,
+      env: opts.env,
+      maxBuffer: opts.maxBuffer,
+      windowsHide: true,
+    });
+  }
+
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', args, {
+      cwd: opts.cwd,
+      env: opts.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+    });
+
+    let stdout = '';
+    let stderr = '';
+    let outBytes = 0;
+    let timedOut = false;
+    let overflowed = false;
+    let settled = false;
+    let killEscalation: ReturnType<typeof setTimeout> | undefined;
+
+    const killAll = () => {
+      killTree(child, 'SIGTERM');
+      killEscalation = setTimeout(() => killTree(child), 500);
+      killEscalation.unref();
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killAll();
+    }, opts.timeout);
+
+    timer.unref();
+
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (killEscalation) clearTimeout(killEscalation);
+      if (err) reject(err);
+      else resolve({stdout, stderr});
+    };
+
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      outBytes += Buffer.byteLength(chunk);
+
+      if (outBytes > opts.maxBuffer) {
+        overflowed = true;
+        killAll();
+
+        return;
+      }
+
+      stdout += chunk;
+    });
+
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      stderr += chunk;
+    });
+
+    child.on('error', err => finish(err));
+
+    child.on('close', (code, signal) => {
+      if (!timedOut && !overflowed && code === 0) {
+        finish();
+
+        return;
+      }
+
+      const err = new Error(
+        timedOut
+          ? `git ${args.slice(0, 2).join(' ')} timed out after ${opts.timeout}ms`
+          : overflowed
+            ? `git ${args.slice(0, 2).join(' ')} stdout maxBuffer exceeded`
+            : stderr.trim() ||
+              stdout.trim() ||
+              `git exited with ${code ?? signal ?? 'unknown'}`,
+      ) as Error & {
+        code?: number | null;
+        signal?: string | null;
+        stdout?: string;
+        stderr?: string;
+      };
+
+      err.code = code;
+      err.signal = signal;
+      err.stdout = stdout;
+      err.stderr = stderr;
+      finish(err);
+    });
+  });
+}
 
 const gitArgs = (args: readonly string[]): string[] => [
   ...osPlatform.gitFlags,
@@ -253,11 +364,10 @@ export const localGit: GitHost = {
           ? Math.max(1, deadline - (Date.now() - startedAt))
           : undefined;
 
-      const {stdout} = await run('git', gitArgs(['-C', cwd, ...args]), {
+      const {stdout} = await runGitCommand(gitArgs(['-C', cwd, ...args]), {
         env: gitEnv(args, env),
         maxBuffer: 256 * 1024 * 1024,
         timeout: remaining,
-        windowsHide: true,
       });
 
       return stdout.trim();
@@ -277,12 +387,11 @@ export const localGit: GitHost = {
             ? Math.max(1, deadline - (Date.now() - startedAt))
             : undefined;
 
-        const {stdout} = await run('git', gitArgs(args), {
+        const {stdout} = await runGitCommand(gitArgs(args), {
           cwd,
           maxBuffer: 20 * 1024 * 1024,
           env: gitEnv(args, env),
           timeout: remaining,
-          windowsHide: true,
         });
 
         return stdout;

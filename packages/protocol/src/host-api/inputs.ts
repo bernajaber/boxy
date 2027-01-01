@@ -465,6 +465,8 @@ export const RemoveWorktreeInput = z.strictObject({
   prBaseBranch: z.string().max(255).optional(),
   /** Merged pull request number confirmed in the PR tab, verified against the live checkout before removal. */
   expectedPrNumber: z.number().int().positive().optional(),
+  /** Full URL of the confirmed merged PR, binding removal to the displayed repository. */
+  expectedPrUrl: z.string().max(1000).optional(),
 });
 export type RemoveWorktreeInput = z.infer<typeof RemoveWorktreeInput>;
 

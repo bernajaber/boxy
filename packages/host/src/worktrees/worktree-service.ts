@@ -271,6 +271,54 @@ export async function awaitWorktreeReady(
   }
 }
 
+/**
+ * Ensures a worktree is ready before creating a new thread in it (for example when retrying a draft whose initial
+ * `worktree:create` setup failed, was cancelled, or was interrupted across a restart). Retries setup on the same
+ * checkout rather than allocating a second worktree or creating an empty conversation on failure.
+ */
+export async function ensureWorktreeReadyForSend(
+  ctx: Pick<AppContext, 'scripts' | 'store'>,
+  workspaceId: string,
+  worktreeId: string | null | undefined,
+): Promise<void> {
+  if (!worktreeId) return;
+  const guards = guardsFor(ctx);
+  const key = guardKey(workspaceId, worktreeId);
+
+  if (guards.closing.has(key)) {
+    throw new Error('This worktree is being removed.');
+  }
+
+  const pending = guards.setup.get(key);
+
+  if (pending) {
+    await pending;
+  }
+
+  const wt = ctx.store
+    .workspace(workspaceId)
+    ?.worktrees?.find(w => w.id === worktreeId);
+
+  if (!wt) {
+    throw new Error('This worktree is no longer available.');
+  }
+
+  if (
+    placementOf(wt) === 'local' &&
+    (wt.setupError || guards.failedSetup.has(key))
+  ) {
+    const setup = beginWorktreeSetup(ctx, {
+      workspaceId,
+      worktreeId,
+      placement: 'local',
+    });
+
+    await setup.run();
+  }
+
+  await awaitWorktreeReady(ctx, workspaceId, worktreeId);
+}
+
 /** Runs and awaits `worktree:create` hooks for a newly created local worktree before the first agent turn begins. */
 export async function runWorktreeCreateHooks(
   ctx: Pick<AppContext, 'scripts' | 'store'>,
@@ -753,18 +801,108 @@ export function worktreeService(ctx: AppContext) {
     });
   }
 
+  /** Canonical repository identity (`host/owner/repo`) parsed from a GitHub pull request URL. */
+  const prRepoFromUrl = (url: string): string | null => {
+    const stripped = url.trim().replace(/\/pull\/\d+(?:[/?#].*)?$/i, '');
+    if (!stripped || stripped === url.trim()) return null;
+
+    return canonicalRemote(stripped).toLowerCase();
+  };
+
   /** Removes a worktree and its branch (if merged), then settles its threads. Callers hold the machine's lock. */
   async function closeWorktree(
     workspaceId: string,
     worktreeId: string,
     input: RemoveWorktreeInput,
+    internalOpts?: {ifUnused?: boolean},
   ): Promise<{warnings: string[]; conflicts: string[]}> {
     let p = project(workspaceId);
     let w = worktree(p, worktreeId);
     const m = machineFor(workspaceId, placementOf(w));
 
-    // Refresh origin/<default> (and PR base branch if non-default) BEFORE asserting idle or reserving removal,
-    // so network I/O never opens a window for new turns or threads to race deletion.
+    let targetRepo = w.repos[0];
+    let verifiedPrHeadSha: string | undefined;
+    let verifiedPrBaseBranch = input.prBaseBranch;
+
+    // Bind displayed merged PR identity (repository, PR number, actual base branch, and merged head SHA) BEFORE
+    // reserving deletion, then re-verify live checkout branch & HEAD after lookup and after archive hooks.
+    if (input.expectedPrNumber !== undefined) {
+      if (input.expectedPrUrl) {
+        const wantRepo = prRepoFromUrl(input.expectedPrUrl);
+
+        if (!wantRepo) {
+          throw new Error(
+            `This worktree no longer matches merged PR #${input.expectedPrNumber}. Refresh and confirm again.`,
+          );
+        }
+
+        let matched: WorktreeRepo | undefined;
+
+        for (const repo of w.repos) {
+          const remoteUrl = repo.repoRoot
+            ? await m.g
+                .git(repo.repoRoot, ['remote', 'get-url', 'origin'])
+                .catch(() => '')
+            : '';
+
+          if (
+            remoteUrl &&
+            canonicalRemote(remoteUrl).toLowerCase() === wantRepo
+          ) {
+            matched = repo;
+            break;
+          }
+        }
+
+        if (!matched) {
+          throw new Error(
+            `This worktree's repository no longer matches merged PR #${input.expectedPrNumber}. Refresh and confirm again.`,
+          );
+        }
+
+        targetRepo = matched;
+      }
+
+      const lookupBranch =
+        input.expectedBranch ??
+        (targetRepo?.path
+          ? await m.g.currentBranch(targetRepo.path).catch(() => null)
+          : null);
+
+      const livePr =
+        targetRepo?.repoRoot && lookupBranch
+          ? await lookUpBranchPr(targetRepo.repoRoot, lookupBranch).catch(
+              () => undefined,
+            )
+          : undefined;
+
+      const expectedPrRepo = input.expectedPrUrl
+        ? prRepoFromUrl(input.expectedPrUrl)
+        : null;
+
+      const livePrRepo = livePr?.url ? prRepoFromUrl(livePr.url) : null;
+
+      if (
+        !livePr ||
+        livePr.number !== input.expectedPrNumber ||
+        livePr.state !== 'merged' ||
+        !livePr.headSha ||
+        (expectedPrRepo && livePrRepo && expectedPrRepo !== livePrRepo) ||
+        (input.prBaseBranch &&
+          livePr.baseRefName &&
+          livePr.baseRefName !== input.prBaseBranch)
+      ) {
+        throw new Error(
+          `This worktree no longer matches merged PR #${input.expectedPrNumber}. Refresh and confirm again.`,
+        );
+      }
+
+      verifiedPrHeadSha = livePr.headSha;
+      verifiedPrBaseBranch = livePr.baseRefName ?? input.prBaseBranch;
+    }
+
+    // Refresh origin/<default> (and verified PR base branch if non-default) BEFORE asserting idle or reserving
+    // removal, so network I/O never opens a window for new turns or threads to race deletion.
     if (!w.adopted && !input.keepBranch) {
       const repoRoots = [
         ...new Set(w.repos.map(r => r.repoRoot).filter(Boolean)),
@@ -775,10 +913,10 @@ export function worktreeService(ctx: AppContext) {
           .fetchDefaultBranches(repoRoots, m.g, {timeoutMs: 3_000})
           .catch(() => {});
 
-        if (input.prBaseBranch) {
+        if (verifiedPrBaseBranch) {
           await wt
             .fetchRemoteBranches(
-              repoRoots.map(root => ({root, branch: input.prBaseBranch!})),
+              repoRoots.map(root => ({root, branch: verifiedPrBaseBranch!})),
               m.g,
               {timeoutMs: 3_000},
             )
@@ -790,15 +928,31 @@ export function worktreeService(ctx: AppContext) {
     // Re-read live state after any network fetch.
     p = project(workspaceId);
     w = worktree(p, worktreeId);
+
+    if (
+      internalOpts?.ifUnused &&
+      threadsIn(workspaceId, worktreeId).length > 0
+    ) {
+      return {warnings: [], conflicts: []};
+    }
+
     assertIdle(workspaceId, [worktreeId]);
 
-    // Validate caller-confirmed target binding against LIVE git state (both before and after archive hooks).
-    const verifyTargetBinding = async () => {
-      const firstPath = w.repos[0]?.path;
+    const bindingRepo =
+      (targetRepo
+        ? w.repos.find(
+            r =>
+              r.repoRoot === targetRepo.repoRoot && r.path === targetRepo.path,
+          )
+        : undefined) ?? w.repos[0];
+
+    // Validate caller-confirmed target binding against LIVE git state AFTER lookup and again AFTER archive hooks.
+    const verifyCheckoutState = async () => {
+      const checkoutPath = bindingRepo?.path;
 
       if (input.expectedBranch) {
-        const liveBranch = firstPath
-          ? await m.g.currentBranch(firstPath).catch(() => null)
+        const liveBranch = checkoutPath
+          ? await m.g.currentBranch(checkoutPath).catch(() => null)
           : null;
 
         if (!liveBranch || liveBranch !== input.expectedBranch) {
@@ -808,40 +962,23 @@ export function worktreeService(ctx: AppContext) {
         }
       }
 
-      if (input.expectedHead) {
-        const liveHead = firstPath
-          ? await m.g.headCommit(firstPath).catch(() => '')
+      if (input.expectedHead || verifiedPrHeadSha) {
+        const liveHead = checkoutPath
+          ? await m.g.headCommit(checkoutPath).catch(() => '')
           : '';
 
-        if (!liveHead || liveHead !== input.expectedHead) {
+        if (
+          input.expectedHead &&
+          (!liveHead || liveHead !== input.expectedHead)
+        ) {
           throw new Error(
             'New commits landed in this worktree since you confirmed removal. Refresh and confirm again.',
           );
         }
-      }
-
-      if (input.expectedPrNumber !== undefined) {
-        const firstRoot = w.repos[0]?.repoRoot;
-        const liveBranch = firstPath
-          ? await m.g.currentBranch(firstPath).catch(() => null)
-          : null;
-
-        const liveHead = firstPath
-          ? await m.g.headInfo(firstPath).catch(() => null)
-          : null;
-
-        const livePr =
-          firstRoot && liveBranch
-            ? await lookUpBranchPr(firstRoot, liveBranch).catch(() => undefined)
-            : undefined;
 
         if (
-          !livePr ||
-          livePr.number !== input.expectedPrNumber ||
-          livePr.state !== 'merged' ||
-          !livePr.headSha ||
-          !liveHead?.sha ||
-          livePr.headSha !== liveHead.sha
+          verifiedPrHeadSha &&
+          (!liveHead || liveHead !== verifiedPrHeadSha)
         ) {
           throw new Error(
             `This worktree no longer matches merged PR #${input.expectedPrNumber}. Refresh and confirm again.`,
@@ -850,7 +987,7 @@ export function worktreeService(ctx: AppContext) {
       }
     };
 
-    await verifyTargetBinding();
+    await verifyCheckoutState();
 
     const guards = guardsFor(ctx);
     const key = guardKey(workspaceId, worktreeId);
@@ -884,10 +1021,15 @@ export function worktreeService(ctx: AppContext) {
         );
       }
 
-      // Re-verify idle, target bindings, and live thread membership immediately before destructive removal.
-      assertIdle(workspaceId, [worktreeId]);
-      await verifyTargetBinding();
+      // Re-verify unused status, idle, target bindings, and live thread membership immediately before destructive removal.
       const threads = threadsIn(workspaceId, worktreeId);
+
+      if (internalOpts?.ifUnused && threads.length > 0) {
+        return {warnings: [], conflicts: []};
+      }
+
+      assertIdle(workspaceId, [worktreeId]);
+      await verifyCheckoutState();
 
       // Only clean up a PR ref when this worktree explicitly fetched it and NO other worktree across ANY workspace
       // shares the same repository + PR ref.
@@ -915,7 +1057,7 @@ export function worktreeService(ctx: AppContext) {
             {
               deleteBranch: !input.keepBranch,
               force: input.force,
-              ...(input.prBaseBranch && {prBaseBranch: input.prBaseBranch}),
+              ...(verifiedPrBaseBranch && {prBaseBranch: verifiedPrBaseBranch}),
               ...(ownedPrRefs && {prRefs: ownedPrRefs}),
             },
             m.g,
@@ -2328,6 +2470,24 @@ export function worktreeService(ctx: AppContext) {
     );
   };
 
+  const removeIfUnused = (workspaceId: string, worktreeId: string) => {
+    const w = worktree(project(workspaceId), worktreeId);
+    const placement = placementOf(w);
+
+    return exclusive(
+      workspaceId,
+      placement,
+      () =>
+        closeWorktree(
+          workspaceId,
+          worktreeId,
+          {threads: 'local', force: false},
+          {ifUnused: true},
+        ),
+      true,
+    );
+  };
+
   const resolveConflict: Handlers['resolveConflict'] = (place, input) =>
     onConflicts(place, (checkouts, g) =>
       conflicts.resolveConflict(checkouts, input, g),
@@ -2453,6 +2613,7 @@ export function worktreeService(ctx: AppContext) {
     finishConflicts,
     abortConflicts,
     remove,
+    removeIfUnused,
   };
 }
 

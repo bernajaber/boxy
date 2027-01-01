@@ -142,8 +142,8 @@ export class Git {
     }
   }
 
-  private ok(cwd: string, args: string[]) {
-    return this.git(cwd, args).then(
+  private ok(cwd: string, args: string[], options?: {timeoutMs?: number}) {
+    return this.git(cwd, args, undefined, options).then(
       () => true,
       () => false,
     );
@@ -190,13 +190,12 @@ export class Git {
     }
   }
 
-  branchExists(cwd: string, branch: string) {
-    return this.ok(cwd, [
-      'show-ref',
-      '--verify',
-      '--quiet',
-      `refs/heads/${branch}`,
-    ]);
+  branchExists(cwd: string, branch: string, options?: {timeoutMs?: number}) {
+    return this.ok(
+      cwd,
+      ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`],
+      options,
+    );
   }
 
   /** A remote branch git knows about, as `origin/x`, from the last fetch. */
@@ -259,26 +258,53 @@ export class Git {
   }
 
   /** `main` or whatever the remote calls its default, else `main` or `master` if there is one, else null. */
-  async defaultBranch(cwd: string): Promise<string | null> {
+  async defaultBranch(
+    cwd: string,
+    options?: {timeoutMs?: number},
+  ): Promise<string | null> {
+    const deadlineAt =
+      options?.timeoutMs !== undefined &&
+      Number.isFinite(options.timeoutMs) &&
+      options.timeoutMs > 0
+        ? Date.now() + options.timeoutMs
+        : undefined;
+
+    const remainingOpt = () => {
+      if (deadlineAt === undefined) return undefined;
+      const left = deadlineAt - Date.now();
+
+      return left > 0 ? {timeoutMs: left} : null;
+    };
+
+    const opt = remainingOpt();
+    if (opt === null) return null;
+
     // Asked all at once: each is a git process, and this is on the path of every status the UI shows.
     const [remote, hasMain, hasMaster] = await Promise.all([
-      this.git(cwd, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])
+      this.git(
+        cwd,
+        ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
+        undefined,
+        opt,
+      )
         .then(ref => ref.trim().replace(/^origin\//, ''))
         // No remote default; the usual names then.
         .catch(() => ''),
-      this.branchExists(cwd, 'main'),
-      this.branchExists(cwd, 'master'),
+      this.branchExists(cwd, 'main', opt),
+      this.branchExists(cwd, 'master', opt),
     ]);
 
     if (remote) {
-      if (
-        remote === 'main'
-          ? hasMain
-          : remote === 'master'
-            ? hasMaster
-            : await this.branchExists(cwd, remote)
-      )
-        return remote;
+      if (remote === 'main') {
+        if (hasMain) return remote;
+      } else if (remote === 'master') {
+        if (hasMaster) return remote;
+      } else {
+        const nextOpt = remainingOpt();
+
+        if (nextOpt !== null && (await this.branchExists(cwd, remote, nextOpt)))
+          return remote;
+      }
     }
 
     return hasMain ? 'main' : hasMaster ? 'master' : null;

@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  rmSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -14,7 +15,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
 
-import {localGit} from '../src/git/git-host.ts';
+import {type GitHost, localGit} from '../src/git/git-host.ts';
 import {
   cachesUntracked,
   currentBranch,
@@ -1703,4 +1704,155 @@ test('fetchDefaultBranches enforces timeoutMs on git fetch without overlapping r
     for (const r of releases) r();
     await Promise.all(holders);
   }
+
+  // Real stalled disposable `git fetch` (via a local bare remote with a stalling uploadpack script) with
+  // `origin/HEAD` absent so it also exercises the `defaultBranch` fallback budget.
+  const runGit = (cwd: string, ...args: string[]) =>
+    execFileSync('git', args, {cwd, encoding: 'utf8'}).trim();
+
+  const stallDir = mkdtempSync(path.join(tmpdir(), 'werk-stalled-fetch-'));
+
+  try {
+    const bareRemote = path.join(stallDir, 'origin.git');
+    const cloneRoot = path.join(stallDir, 'clone');
+    const startedLog = path.join(stallDir, 'started.log');
+    const ticksLog = path.join(stallDir, 'ticks.log');
+    const stallScript = path.join(stallDir, 'stall-upload-pack.mjs');
+
+    writeFileSync(
+      stallScript,
+      [
+        "import {appendFileSync} from 'node:fs';",
+        `appendFileSync(${JSON.stringify(startedLog)}, 'start\\n');`,
+        `setInterval(() => appendFileSync(${JSON.stringify(ticksLog)}, 't'), 25);`,
+        'setTimeout(() => process.exit(0), 10_000);',
+      ].join('\n'),
+    );
+
+    runGit(stallDir, 'init', '--bare', bareRemote);
+    runGit(stallDir, 'clone', bareRemote, cloneRoot);
+    runGit(cloneRoot, 'config', 'user.email', 't@t');
+    runGit(cloneRoot, 'config', 'user.name', 't');
+    runGit(cloneRoot, 'checkout', '-b', 'main');
+    writeFileSync(path.join(cloneRoot, 'a.txt'), 'a\n');
+    runGit(cloneRoot, 'add', '.');
+    runGit(cloneRoot, 'commit', '-m', 'init');
+    runGit(cloneRoot, 'push', '-u', 'origin', 'main');
+    // Remove refs/remotes/origin/HEAD so fetchDefaultBranches exercises the defaultBranch fallback path.
+    runGit(cloneRoot, 'update-ref', '-d', 'refs/remotes/origin/HEAD');
+    runGit(
+      cloneRoot,
+      'config',
+      'remote.origin.uploadpack',
+      `"${process.execPath}" "${stallScript}"`,
+    );
+
+    const stallStart = Date.now();
+    // Run a primary caller and a shorter concurrent waiter against the same real repo.
+    const primary = fetchDefaultBranches([cloneRoot], localRepos, {
+      timeoutMs: 350,
+    });
+
+    const waitStarted = Date.now() + 2_000;
+
+    while (!existsSync(startedLog) && Date.now() < waitStarted) {
+      await new Promise(r => setTimeout(r, 15));
+    }
+
+    assert.equal(
+      existsSync(startedLog),
+      true,
+      'real git fetch process must have started',
+    );
+
+    const joinStart = Date.now();
+    await fetchDefaultBranches([cloneRoot], localRepos, {timeoutMs: 100});
+    assert.ok(
+      Date.now() - joinStart < 450,
+      'shorter waiter joining real stalled fetch must return within its own budget',
+    );
+
+    await primary;
+    const stallElapsed = Date.now() - stallStart;
+    assert.ok(
+      stallElapsed < 2_500,
+      `real stalled git fetch must terminate near its deadline, took ${stallElapsed}ms`,
+    );
+
+    assert.equal(
+      readFileSync(startedLog, 'utf8').trim().split('\n').length,
+      1,
+      'concurrent waiter must share the in-flight fetch without starting an overlapping git fetch',
+    );
+
+    // Wait briefly and verify the timed-out git fetch child stopped writing.
+    await new Promise(r => setTimeout(r, 80));
+    const ticksAfterTimeout = existsSync(ticksLog)
+      ? readFileSync(ticksLog, 'utf8').length
+      : 0;
+
+    await new Promise(r => setTimeout(r, 120));
+    const ticksLater = existsSync(ticksLog)
+      ? readFileSync(ticksLog, 'utf8').length
+      : 0;
+
+    assert.equal(
+      ticksLater,
+      ticksAfterTimeout,
+      'stalled git fetch process must be terminated and stop writing after timeout',
+    );
+  } finally {
+    rmSync(stallDir, {recursive: true, force: true});
+  }
+});
+
+test('removeWorktrees fails closed and keeps branch when git metadata read returns non-ENOENT error', async () => {
+  const runGit = (cwd: string, ...args: string[]) =>
+    execFileSync('git', args, {cwd, encoding: 'utf8'}).trim();
+
+  const {root, dir} = repo();
+  const wtDir = dir('wt-meta-err');
+  runGit(root, 'worktree', 'add', '-b', 'feat/meta-err', wtDir, 'main');
+  writeFileSync(path.join(wtDir, 'm.txt'), 'm\n');
+  runGit(wtDir, 'add', '.');
+  runGit(wtDir, 'commit', '-m', 'feat');
+  // Merge into main so isBranchSquashMerged returns true; only isBranchInUse should protect it.
+  runGit(root, 'merge', '--ff-only', 'feat/meta-err');
+
+  const failingMetaHost: GitHost = {
+    ...localRepos.host,
+    async readFile(abs: string) {
+      if (abs.endsWith('BISECT_START')) {
+        const err = new Error('permission denied') as NodeJS.ErrnoException;
+        err.code = 'EACCES';
+        throw err;
+      }
+
+      return localRepos.host.readFile(abs);
+    },
+  };
+
+  const report = await removeWorktrees(
+    [
+      {
+        repoRoot: root,
+        path: wtDir,
+        branch: 'feat/meta-err',
+        baseBranch: 'main',
+      },
+    ],
+    {deleteBranch: true, force: false},
+    new Git(failingMetaHost),
+  );
+
+  assert.equal(
+    runGit(root, 'branch', '--list', 'feat/meta-err'),
+    'feat/meta-err',
+    'branch must be kept when git metadata read fails with a non-ENOENT error',
+  );
+
+  assert.ok(
+    report.warnings.some(w => /kept/i.test(w)),
+    'warning must report kept branch on unreadable git metadata',
+  );
 });
