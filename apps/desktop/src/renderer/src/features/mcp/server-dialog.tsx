@@ -28,6 +28,7 @@ import {ipcErrorMessage} from '@/lib/ipc-error';
 
 import {CatalogPicker} from './catalog-picker';
 import {COMMUNITY_TRUST_NOTE, CommunityBadge} from './community-section';
+import {CloudClientUnavailableNotice} from './n8n-only';
 import {SecretFields} from './secret-fields';
 import {saveSecrets} from './secrets';
 import {ServerTile} from './server-row';
@@ -436,15 +437,17 @@ export function ServerDialog({
               )}
               {fromEntry.client &&
                 signInFile &&
-                signInFile.canConfigureLocalClients !== false &&
                 needsFile &&
-                !hasLocalClient(fromEntry.client, signInFile.localClients) && (
+                !hasLocalClient(fromEntry.client, signInFile.localClients) &&
+                (signInFile.canConfigureLocalClients !== false ? (
                   <SignInFileField
                     client={fromEntry.client}
                     file={signInFile}
                     disabled={busy}
                   />
-                )}
+                ) : (
+                  <CloudClientUnavailableNotice />
+                ))}
               {!needsFile &&
                 (fromEntry.auth === 'oauth' || fromEntry.config.command) && (
                   <p className="type-caption text-muted-ink">

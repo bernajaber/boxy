@@ -27,7 +27,11 @@ import {
   resolveMcpServerDialog,
   usePendingMcpInstall,
 } from './mcp-install-store';
-import {N8nOnlyBadge, N8nOnlyNotice} from './n8n-only';
+import {
+  CloudClientUnavailableNotice,
+  N8nOnlyBadge,
+  N8nOnlyNotice,
+} from './n8n-only';
 import {OAuthClientsSection} from './oauth-clients-section';
 import {saveSecrets} from './secrets';
 import {ServerDialog, type ServerEntry} from './server-dialog';
@@ -277,11 +281,9 @@ export function McpPanel() {
           </Button>
         </div>
 
-        {isExpanded &&
-          missingClient &&
-          entry.client &&
-          view.canConfigureLocalClients && (
-            <div className="ml-11">
+        {isExpanded && missingClient && entry.client && (
+          <div className="ml-11">
+            {view.canConfigureLocalClients ? (
               <SignInFileField
                 client={entry.client}
                 file={{
@@ -293,8 +295,11 @@ export function McpPanel() {
                 }}
                 disabled={Boolean(pendingId)}
               />
-            </div>
-          )}
+            ) : (
+              <CloudClientUnavailableNotice />
+            )}
+          </div>
+        )}
 
         {isExpanded &&
           !missingClient &&

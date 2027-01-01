@@ -24,7 +24,11 @@ import {cn} from '@/lib/utils';
 import {CatalogAuth} from './catalog-auth';
 import {COMMUNITY_TRUST_NOTE, CommunityBadge} from './community-section';
 import {FollowCard} from './follow-card';
-import {N8nOnlyBadge, N8nOnlyNotice} from './n8n-only';
+import {
+  CloudClientUnavailableNotice,
+  N8nOnlyBadge,
+  N8nOnlyNotice,
+} from './n8n-only';
 import {OpenMcpSettingsContext} from './open-mcp-settings';
 import {SecretFields} from './secret-fields';
 import {type SecretAsk, saveSecrets} from './secrets';
@@ -428,13 +432,16 @@ function PendingSave({
             Runs on this computer as you, outside the sandbox.
           </p>
         )}
-        {client && view.canConfigureLocalClients && (
-          <SignInFileField
-            client={client}
-            file={signInFileOf(view, send)}
-            disabled={busy}
-          />
-        )}
+        {client &&
+          (view.canConfigureLocalClients ? (
+            <SignInFileField
+              client={client}
+              file={signInFileOf(view, send)}
+              disabled={busy}
+            />
+          ) : (
+            needsFile && <CloudClientUnavailableNotice />
+          ))}
         {client &&
           !needsFile &&
           (isN8nOnlyClient(client, view.localClients) ? (
@@ -809,13 +816,17 @@ function PendingSignIn({
             {server.error}
           </pre>
         )}
-        {client && needsFile && view.canConfigureLocalClients && (
-          <SignInFileField
-            client={client}
-            file={signInFileOf(view, send)}
-            disabled={busy || starting}
-          />
-        )}
+        {client &&
+          needsFile &&
+          (view.canConfigureLocalClients ? (
+            <SignInFileField
+              client={client}
+              file={signInFileOf(view, send)}
+              disabled={busy || starting}
+            />
+          ) : (
+            <CloudClientUnavailableNotice />
+          ))}
         {isN8nOnlyClient(client, view.localClients) &&
           !needsFile &&
           !connected && (

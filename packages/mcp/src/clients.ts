@@ -144,36 +144,31 @@ function replaceLocalClient(
   return changed;
 }
 
+const LEGACY_MIGRATED_KEY = 'oauth:legacy-clients-migrated';
+
 /**
  * One-time idempotent migration for legacy desktop setups that stored imported `client:<provider>`
- * credentials (and their `signin:<provider>` grants) inside `auth.json` before `local-mcp-auth.json` existed.
- * Preserves local ownership when unambiguous and drops ambiguous legacy grants so they never cross into the broker.
+ * credentials inside `auth.json` before `local-mcp-auth.json` existed.
+ * Copies only client definitions into `localStore` without moving or deleting `signin:<provider>`
+ * in `syncedStore`, so ambiguous legacy grants require a fresh sign-in and synced broker grants stay intact.
  */
 export function migrateLegacyLocalClients(
   syncedStore: AuthStore,
   localStore: AuthStore,
 ): void {
   if (syncedStore === localStore) return;
+  if (localStore.get(LEGACY_MIGRATED_KEY) === '1') return;
 
   for (const name of ALL_CLIENTS) {
     const legacyClient = importedClient(syncedStore, name);
     if (!legacyClient) continue;
 
-    const existingLocal = importedClient(localStore, name);
-    const legacyGrant = syncedStore.get(clientAuthKey(name));
-
-    if (!existingLocal) {
+    if (!importedClient(localStore, name)) {
       localStore.set(clientKey(name), JSON.stringify(legacyClient));
-
-      if (legacyGrant && !localStore.get(localClientAuthKey(name))) {
-        localStore.set(localClientAuthKey(name), legacyGrant);
-      }
     }
-
-    // Clear the legacy client and grant from synced auth so it can never be rebound to the shared broker.
-    syncedStore.set(clientKey(name), null);
-    if (legacyGrant) syncedStore.set(clientAuthKey(name), null);
   }
+
+  localStore.set(LEGACY_MIGRATED_KEY, '1');
 }
 
 /**
@@ -281,10 +276,10 @@ function validateHttpsUrl(raw: string): string {
 }
 
 export function savedClientMetadataUrl(store: AuthStore): string | null {
-  const raw = store.get(CLIENT_METADATA_URL_KEY)?.trim();
-  if (!raw) return null;
-
   try {
+    const raw = store.get(CLIENT_METADATA_URL_KEY)?.trim();
+    if (!raw) return null;
+
     return validateHttpsUrl(raw);
   } catch {
     return null;

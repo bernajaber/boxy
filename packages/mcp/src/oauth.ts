@@ -56,6 +56,8 @@ export class FileAuthStore implements AuthStore {
 
 interface Saved {
   client?: OAuthClientInformationMixed;
+  /** The preset client_id that minted `tokens`, making grants intrinsically bound to their client identity. */
+  presetClientId?: string;
   /** The redirect the client was registered with; another one needs a new registration. */
   redirectUrl?: string;
   tokens?: OAuthTokens;
@@ -74,8 +76,20 @@ const loadSaved = (store: AuthStore, key: string): Saved => {
 };
 
 /** Older sign-ins have no grant id. Pin those to their original credentials until the next login. */
-export function grantId(store: AuthStore, key: string): string | undefined {
+export function grantId(
+  store: AuthStore,
+  key: string,
+  expectedClientId?: string,
+): string | undefined {
   const saved = loadSaved(store, key);
+
+  if (
+    expectedClientId &&
+    saved.presetClientId &&
+    saved.presetClientId !== expectedClientId
+  ) {
+    return undefined;
+  }
 
   return saved.tokens && (saved.grant ?? hash(saved.tokens));
 }
@@ -250,8 +264,17 @@ export class OAuthProvider implements OAuthClientProvider {
 
   tokens(): OAuthTokens | undefined {
     if (this.isStaleProvider) return undefined;
+    const saved = this.load();
 
-    return this.load().tokens;
+    if (
+      this.preset &&
+      saved.presetClientId &&
+      saved.presetClientId !== this.preset.client.client_id
+    ) {
+      return undefined;
+    }
+
+    return saved.tokens;
   }
 
   saveTokens(tokens: OAuthTokens): void {
@@ -262,10 +285,16 @@ export class OAuthProvider implements OAuthClientProvider {
       ...this.load(),
       grant: this.exchangingCode
         ? this.stateValue
-        : (grantId(this.store, this.key) ?? this.stateValue),
+        : (grantId(this.store, this.key, this.preset?.client.client_id) ??
+          this.stateValue),
       tokens,
-      // A preset client registers nothing, so the tokens mark where its sign-ins land.
-      ...(this.preset ? {redirectUrl: this.redirect} : {}),
+      // A preset client registers nothing, so the tokens mark where its sign-ins land and which client_id minted them.
+      ...(this.preset
+        ? {
+            redirectUrl: this.redirect,
+            presetClientId: this.preset.client.client_id,
+          }
+        : {}),
     });
 
     this.exchangingCode = false;
@@ -347,11 +376,23 @@ export function savedRedirect(
   }
 }
 
-export const isSignedIn = (store: AuthStore, key: string) => {
+export const isSignedIn = (
+  store: AuthStore,
+  key: string,
+  expectedClientId?: string,
+) => {
   try {
-    return Boolean(
-      (JSON.parse(store.get(key) ?? '{}') as Saved).tokens?.access_token,
-    );
+    const saved = JSON.parse(store.get(key) ?? '{}') as Saved;
+
+    if (
+      expectedClientId &&
+      saved.presetClientId &&
+      saved.presetClientId !== expectedClientId
+    ) {
+      return false;
+    }
+
+    return Boolean(saved.tokens?.access_token);
   } catch {
     return false;
   }
@@ -522,8 +563,8 @@ function slotFor(store: AuthStore, key: string): RefreshSlot {
 }
 
 export function clearRefreshCache(store: AuthStore, key: string): void {
-  const slot = refreshSlots.get(store)?.get(key);
-  if (slot) slot.last = undefined;
+  // Delete the entire slot (including any retired in-flight promise) so a new generation gets a fresh slot.
+  refreshSlots.get(store)?.delete(key);
 }
 
 function cloneSnapshot(snapshot: ResponseSnapshot): Response {
@@ -758,6 +799,7 @@ export function singleFlightRefreshFetch(
 
     if (latestToken && latestToken !== sentToken) {
       await res.body?.cancel().catch(() => {});
+      if (provider.isStaleProvider) return res;
       const [retryInput, retryInit] = withBearerToken(input, init, latestToken);
 
       return baseFetch(retryInput, retryInit);

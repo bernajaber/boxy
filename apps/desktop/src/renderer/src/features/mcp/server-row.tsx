@@ -31,7 +31,11 @@ import {
 import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
 import {cn} from '@/lib/utils';
 
-import {N8nOnlyBadge, N8nOnlyNotice} from './n8n-only';
+import {
+  CloudClientUnavailableNotice,
+  N8nOnlyBadge,
+  N8nOnlyNotice,
+} from './n8n-only';
 import {SecretFields} from './secret-fields';
 import {saveSecrets} from './secrets';
 import {
@@ -168,10 +172,7 @@ export function ServerRow({
   const resolvedLocalClients = localClients ?? signInFile?.localClients;
   const canImportLocal = signInFile?.canConfigureLocalClients !== false;
   const missingClient = Boolean(
-    s.client &&
-    signInFile &&
-    canImportLocal &&
-    !signInFile.imported.includes(s.client),
+    s.client && signInFile && !signInFile.imported.includes(s.client),
   );
 
   const submitSecrets = async () => {
@@ -439,17 +440,21 @@ export function ServerRow({
         signInFile &&
         !readOnly && (
           <div className="ml-11">
-            <SignInFileField
-              client={s.client}
-              file={{
-                ...signInFile,
-                import: async content => {
-                  await signInFile.import(content);
-                  setOpen(null);
-                  actions.signIn();
-                },
-              }}
-            />
+            {canImportLocal ? (
+              <SignInFileField
+                client={s.client}
+                file={{
+                  ...signInFile,
+                  import: async content => {
+                    await signInFile.import(content);
+                    setOpen(null);
+                    actions.signIn();
+                  },
+                }}
+              />
+            ) : (
+              <CloudClientUnavailableNotice />
+            )}
           </div>
         )}
 

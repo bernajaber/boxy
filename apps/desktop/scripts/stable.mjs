@@ -3,10 +3,13 @@
 // Leaves the shared node_modules Electron bundle untouched; for a full macOS Boxy.app bundle, use `pnpm desktop:package:mac`.
 import {spawn, spawnSync} from 'node:child_process';
 import {
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
   rmSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import {createRequire} from 'node:module';
@@ -51,25 +54,71 @@ export function stableSpawnOptions({cwd, env, foreground}) {
   };
 }
 
-export function runningStablePid(
-  stableDir,
-  isAlive = pid => {
+function defaultIsAlive(pid) {
+  try {
+    process.kill(pid, 0);
+
+    return true;
+  } catch (err) {
+    return Boolean(err && typeof err === 'object' && err.code === 'EPERM');
+  }
+}
+
+function readLockPid(lockPath) {
+  try {
+    const pid = Number(readFileSync(lockPath, 'utf8').trim());
+
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Atomically acquires `.stable.lock` beside `stableDir` (with `O_EXCL`) so concurrent launches and
+ * `--no-build` retries cannot race or delete an active snapshot out from under a running process.
+ */
+function acquireStableLock(stableDir, isAlive = defaultIsAlive) {
+  const lockPath = `${stableDir}.lock`;
+  mkdirSync(dirname(lockPath), {recursive: true});
+
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      process.kill(pid, 0);
+      const fd = openSync(lockPath, 'wx', 0o600);
 
-      return true;
+      try {
+        writeFileSync(fd, `${process.pid}\n`);
+      } finally {
+        closeSync(fd);
+      }
+
+      return lockPath;
     } catch (err) {
-      return err && typeof err === 'object' && err.code === 'EPERM';
+      if (!(err && typeof err === 'object' && err.code === 'EEXIST')) throw err;
+      const existingPid = readLockPid(lockPath);
+
+      if (existingPid !== null && isAlive(existingPid)) {
+        throw new Error(
+          `Boxy stable snapshot is already running (pid ${existingPid}). Quit it first.`,
+        );
+      }
+
+      // Stale lock from an exited process; clear once and retry acquisition.
+      try {
+        unlinkSync(lockPath);
+      } catch {}
     }
-  },
-) {
-  const pidFile = join(stableDir, 'pid');
-  if (!existsSync(pidFile)) return null;
+  }
 
-  const pid = Number(readFileSync(pidFile, 'utf8').trim());
-  if (!Number.isInteger(pid) || pid <= 0) return null;
+  throw new Error('Could not acquire Boxy stable snapshot lock.');
+}
 
-  return isAlive(pid) ? pid : null;
+function releaseLockIfOwner(lockPath, ownerPid) {
+  if (readLockPid(lockPath) === ownerPid) {
+    try {
+      unlinkSync(lockPath);
+    } catch {}
+  }
 }
 
 export function runStable({
@@ -92,45 +141,51 @@ export function runStable({
     if (build.status !== 0) process.exit(build.status ?? 1);
   },
   spawnFn = spawn,
-  isAlive,
+  isAlive = defaultIsAlive,
   onForegroundExit = code => process.exit(code ?? 0),
 } = {}) {
   const {noBuild, foreground} = parseStableArgs(argv);
   const stablePkg = stablePackageJson(pkg);
+  const lockPath = acquireStableLock(stableDir, isAlive);
 
-  if (!noBuild) {
-    const activePid = runningStablePid(stableDir, isAlive);
+  let child;
 
-    if (activePid !== null) {
+  try {
+    if (!noBuild) {
+      rmSync(stableDir, {recursive: true, force: true});
+      mkdirSync(stableDir, {recursive: true});
+      buildFn(join(stableDir, 'out'));
+      writeFileSync(join(stableDir, 'package.json'), JSON.stringify(stablePkg));
+    } else if (!existsSync(join(stableDir, 'package.json'))) {
       throw new Error(
-        `Boxy stable snapshot is already running (pid ${activePid}). Quit it first or pass --no-build.`,
+        `No existing snapshot at ${stableDir}; run without --no-build first.`,
       );
     }
 
-    rmSync(stableDir, {recursive: true, force: true});
-    mkdirSync(stableDir, {recursive: true});
-    buildFn(join(stableDir, 'out'));
-    writeFileSync(join(stableDir, 'package.json'), JSON.stringify(stablePkg));
+    const electron =
+      electronBinary ?? createRequire(import.meta.url)('electron');
+
+    child = spawnFn(
+      electron,
+      [stableDir],
+      stableSpawnOptions({cwd: rootDir, env, foreground}),
+    );
+
+    if (child.pid) {
+      writeFileSync(lockPath, `${child.pid}\n`);
+    } else {
+      releaseLockIfOwner(lockPath, process.pid);
+    }
+  } catch (err) {
+    releaseLockIfOwner(lockPath, process.pid);
+    throw err;
   }
 
-  const electron = electronBinary ?? createRequire(import.meta.url)('electron');
-  const child = spawnFn(
-    electron,
-    [stableDir],
-    stableSpawnOptions({cwd: rootDir, env, foreground}),
-  );
-
-  if (child.pid) {
-    mkdirSync(stableDir, {recursive: true});
-    writeFileSync(join(stableDir, 'pid'), `${child.pid}\n`);
-  }
+  const ownerPid = child.pid;
 
   if (foreground) {
     child.on('exit', code => {
-      try {
-        rmSync(join(stableDir, 'pid'), {force: true});
-      } catch {}
-
+      if (ownerPid) releaseLockIfOwner(lockPath, ownerPid);
       onForegroundExit(code ?? 0);
     });
   } else {

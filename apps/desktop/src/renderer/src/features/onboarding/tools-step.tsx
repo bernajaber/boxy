@@ -23,7 +23,11 @@ import {
 } from '@/components/ui/dropdown-menu';
 import {CatalogAuth} from '@/features/mcp/catalog-auth';
 import {CommunitySectionHeader} from '@/features/mcp/community-section';
-import {N8nOnlyBadge, N8nOnlyNotice} from '@/features/mcp/n8n-only';
+import {
+  CloudClientUnavailableNotice,
+  N8nOnlyBadge,
+  N8nOnlyNotice,
+} from '@/features/mcp/n8n-only';
 import {saveSecrets} from '@/features/mcp/secrets';
 import {ServerTile} from '@/features/mcp/server-row';
 import {
@@ -628,18 +632,19 @@ export function ToolsStep({
           </p>
         )}
 
-        {isExpanded &&
-          missingClient &&
-          entry.client &&
-          view?.canConfigureLocalClients !== false && (
-            <div className="mt-2.5 rounded-lg border border-hairline-soft bg-surface-card/60 p-3 sm:ml-10">
+        {isExpanded && missingClient && entry.client && (
+          <div className="mt-2.5 rounded-lg border border-hairline-soft bg-surface-card/60 p-3 sm:ml-10">
+            {view?.canConfigureLocalClients !== false ? (
               <SignInFileField
                 client={entry.client}
                 file={makeSignInFile(entry)}
                 disabled={Boolean(pendingId)}
               />
-            </div>
-          )}
+            ) : (
+              <CloudClientUnavailableNotice />
+            )}
+          </div>
+        )}
 
         {isExpanded &&
           !missingClient &&

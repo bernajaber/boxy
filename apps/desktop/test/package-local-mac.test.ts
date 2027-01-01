@@ -18,8 +18,7 @@ import {
   localMacEnv,
   markLocalMacBundle,
   parseLocalMacArgs,
-  recordLocalInputProvenance,
-  verifyLocalInputProvenance,
+  verifyLocalBuildInputs,
   verifyLocalMacBundle,
   // @ts-expect-error -- Node ESM script without declaration file
 } from '../scripts/package-local-mac.mjs';
@@ -233,28 +232,25 @@ test('installLocalMacApp rejects same source and destination, stages before swap
   );
 });
 
-test('verifyLocalInputProvenance rejects missing provenance and release-modified inputs on --no-build', () => {
-  const root = mkdtempSync(join(tmpdir(), 'boxy-prov-'));
+test('verifyLocalBuildInputs requires dedicated out-local and cli/dist-local artifacts on --no-build', () => {
+  const root = mkdtempSync(join(tmpdir(), 'boxy-local-inputs-'));
   const desktopRoot = join(root, 'apps', 'desktop');
-  const cliDist = join(root, 'apps', 'cli', 'dist');
-  mkdirSync(join(desktopRoot, 'out', 'main'), {recursive: true});
+  const cliDist = join(root, 'apps', 'cli', 'dist-local');
+  mkdirSync(join(desktopRoot, 'out-local', 'main'), {recursive: true});
+  mkdirSync(join(desktopRoot, 'out-local', 'preload'), {recursive: true});
+  mkdirSync(join(desktopRoot, 'out-local', 'renderer'), {recursive: true});
   mkdirSync(cliDist, {recursive: true});
 
-  writeFileSync(join(desktopRoot, 'out', 'main', 'index.js'), 'local-main');
-  writeFileSync(join(cliDist, 'werk.mjs'), 'local-cli');
-
   assert.throws(
-    () => verifyLocalInputProvenance(desktopRoot),
-    /requires local build provenance/,
+    () => verifyLocalBuildInputs(desktopRoot),
+    /requires existing local build input/,
   );
 
-  recordLocalInputProvenance(desktopRoot);
-  verifyLocalInputProvenance(desktopRoot);
+  writeFileSync(join(desktopRoot, 'out-local', 'main', 'index.js'), 'm');
+  writeFileSync(join(desktopRoot, 'out-local', 'preload', 'index.mjs'), 'p');
+  writeFileSync(join(desktopRoot, 'out-local', 'renderer', 'index.html'), 'r');
+  writeFileSync(join(cliDist, 'werk.mjs'), 'w');
+  writeFileSync(join(cliDist, 'app-modules.mjs'), 'a');
 
-  // Overwriting an input (e.g. from a release build) invalidates `--no-build`.
-  writeFileSync(join(desktopRoot, 'out', 'main', 'index.js'), 'release-main');
-  assert.throws(
-    () => verifyLocalInputProvenance(desktopRoot),
-    /Build inputs changed since the last local macOS build/,
-  );
+  verifyLocalBuildInputs(desktopRoot);
 });

@@ -246,6 +246,7 @@ export class McpService {
   /** Non-preview workspace checkouts that have been opened, so global removal preserves their secrets. */
   private readonly openWorkspaces = new Map<string, McpWorkspace>();
   private readonly connectBudgetMs: number;
+  private readonly startupProblems: {file: string; error: string}[] = [];
 
   constructor(opts: McpServiceOptions = {}) {
     this.connectBudgetMs = opts.connectBudgetMs ?? CONNECT_BUDGET_MS;
@@ -272,7 +273,14 @@ export class McpService {
     this.allowLocal = opts.allowLocal ?? true;
 
     if (this.allowLocal && this.localAuth !== this.auth) {
-      migrateLegacyLocalClients(this.auth, this.localAuth);
+      try {
+        migrateLegacyLocalClients(this.auth, this.localAuth);
+      } catch (err) {
+        this.startupProblems.push({
+          file: 'local-mcp-auth.json',
+          error: `Could not migrate legacy OAuth clients: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
     }
 
     this.manager = new McpManager(this.onChange, opts.events);
@@ -378,9 +386,12 @@ export class McpService {
       })),
       servers,
       secrets: this.secrets.names(),
-      problems: [files.global, ...files.workspace].flatMap(f =>
-        f.error ? [{file: f.file, error: f.error}] : [],
-      ),
+      problems: [
+        ...this.startupProblems,
+        ...[files.global, ...files.workspace].flatMap(f =>
+          f.error ? [{file: f.file, error: f.error}] : [],
+        ),
+      ],
       globalFile: this.globalFile,
       canSaveSecrets: Boolean(this.secrets.set),
       clients: availableClients(
@@ -405,18 +416,27 @@ export class McpService {
     store: AuthStore;
     key: string;
     client?: McpSignInClient;
+    expectedClientId?: string;
   } {
     const client = signInClientFor(url);
+    const preset = client ? this.presetFor(client) : undefined;
+    const expectedClientId = preset?.client.client_id;
 
     if (client && this.allowLocal && hasLocalClient(this.localAuth, client)) {
       return {
         store: this.localAuth,
         key: localClientAuthKey(client),
         client,
+        expectedClientId,
       };
     }
 
-    return {store: this.auth, key: signInKey(url), client};
+    return {
+      store: this.auth,
+      key: signInKey(url),
+      client,
+      expectedClientId,
+    };
   }
 
   private epochFor(client: McpSignInClient): number {
@@ -690,6 +710,13 @@ export class McpService {
           ? savedTokens(target.store, target.key)
           : undefined;
 
+        // Capture the revocation route with the grant before any await so concurrent local-client removal
+        // can never route a local GitHub token to the shared broker.
+        const githubProxy =
+          url && tokens && signInClientFor(url) === 'github'
+            ? this.presetFor('github')?.tokenProxy
+            : undefined;
+
         if (url && target) {
           target.store.set(target.key, null);
           await this.closeSharing(url);
@@ -709,12 +736,11 @@ export class McpService {
           );
         }
 
-        const proxy =
-          url && tokens && signInClientFor(url) === 'github'
-            ? this.presetFor('github')?.tokenProxy
-            : undefined;
-
-        if (proxy && tokens && !(await revokeGithubSignIn(proxy, tokens))) {
+        if (
+          githubProxy &&
+          tokens &&
+          !(await revokeGithubSignIn(githubProxy, tokens))
+        ) {
           await this.sync(workspace, this.autoStart);
           throw new Error(
             "Signed out here, but GitHub access couldn't be revoked. Remove Boxy at https://github.com/settings/apps/authorizations.",
@@ -820,7 +846,7 @@ export class McpService {
     const target = this.authTargetFor(url);
     const grant = hasAuthHeader(plan.launch.config)
       ? undefined
-      : grantId(target.store, target.key);
+      : grantId(target.store, target.key, target.expectedClientId);
 
     if (!grant && wantsSignIn(target.store, plan, target.key)) return;
 
@@ -1502,7 +1528,8 @@ export class McpService {
 
     if (client && !preset) return undefined;
 
-    return redirect && isSignedIn(target.store, target.key)
+    return redirect &&
+      isSignedIn(target.store, target.key, target.expectedClientId)
       ? new OAuthProvider(
           target.store,
           target.key,
@@ -1581,7 +1608,7 @@ export class McpService {
 
     return Boolean(
       (signInClientFor(url) || plan.server.config.url === N8N_MCP_URL) &&
-      !isSignedIn(target.store, target.key) &&
+      !isSignedIn(target.store, target.key, target.expectedClientId) &&
       wantsSignIn(target.store, plan, target.key),
     );
   }
@@ -1794,7 +1821,7 @@ export class McpService {
     const target = url ? this.authTargetFor(url) : undefined;
     base.signedIn =
       url && target && !hasAuthHeader(p.launch.config)
-        ? isSignedIn(target.store, target.key)
+        ? isSignedIn(target.store, target.key, target.expectedClientId)
         : false;
 
     const signIn = this.signIns.get(p.key);

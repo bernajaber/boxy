@@ -13,7 +13,8 @@ import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const outfile = resolve(root, 'dist/werk.mjs');
+const outDir = resolve(root, process.env.BOXY_CLI_OUT_DIR || 'dist');
+const outfile = resolve(outDir, 'werk.mjs');
 
 /** The release's version, which the desktop app carries (scripts/release.mjs): `boxy --version` prints it. */
 export const {version} = JSON.parse(
@@ -91,7 +92,7 @@ chmodSync(outfile, 0o755);
  */
 await build({
   entryPoints: [resolve(dirname(hostPackage), 'dir-watch-thread.ts')],
-  outfile: resolve(root, 'dist/dir-watch-thread.mjs'),
+  outfile: resolve(outDir, 'dir-watch-thread.mjs'),
   bundle: true,
   platform: 'node',
   target: 'node24',
@@ -103,7 +104,7 @@ await build({
  * The canvas kit's files (packages/host/src/canvas/canvas-assets.ts), which the bundle can't find from where it is:
  * copied beside it, as the app's build does, for checking pages the agent shows.
  */
-const kitDir = resolve(root, 'dist/kit');
+const kitDir = resolve(outDir, 'kit');
 mkdirSync(kitDir, {recursive: true});
 
 for (const file of [
@@ -116,13 +117,9 @@ for (const file of [
 }
 
 /** The skills shipped with the host (src/host/connect.ts), beside the bundle as the app ships them. */
-cpSync(
-  resolve(dirname(hostPackage), '../skills'),
-  resolve(root, 'dist/skills'),
-  {
-    recursive: true,
-  },
-);
+cpSync(resolve(dirname(hostPackage), '../skills'), resolve(outDir, 'skills'), {
+  recursive: true,
+});
 
 /**
  * The desktop app ships this build in `Resources/cli` and runs it with its own binary (apps/desktop/resources/bin/boxy),
@@ -131,7 +128,7 @@ cpSync(
  * (scripts/package.mjs).
  */
 writeFileSync(
-  resolve(root, 'dist/app-modules.mjs'),
+  resolve(outDir, 'app-modules.mjs'),
   `// Written by apps/cli/scripts/build.mjs.
 import {registerHooks} from 'node:module';
 

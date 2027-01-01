@@ -106,3 +106,27 @@ export function N8nOnlyNotice({
     </div>
   );
 }
+
+/** Shown on cloud-only hosts when a server needs an OAuth client that isn't available through the broker. */
+export function CloudClientUnavailableNotice() {
+  return (
+    <div
+      role="note"
+      className="flex items-start gap-2.5 rounded-[12px] border border-warning-ink/15 bg-warning-soft px-3.5 py-2.5"
+    >
+      <TriangleAlertIcon
+        size={14}
+        className="mt-0.5 shrink-0 text-warning-ink"
+      />
+      <div className="min-w-0 flex-1 space-y-0.5">
+        <p className="type-small font-medium text-ink">
+          Desktop app required for own OAuth clients
+        </p>
+        <p className="type-caption text-pretty text-muted-ink">
+          This service needs an OAuth client that isn’t enabled on this cloud
+          host. Configure your own OAuth client in the Boxy desktop app.
+        </p>
+      </div>
+    </div>
+  );
+}

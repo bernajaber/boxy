@@ -123,7 +123,7 @@ test('runStable detaches by default, refuses rebuilding an active snapshot, and 
 
   assert.equal(spawnCount, 1);
   assert.equal(unrefCalled, true);
-  assert.equal(readFileSync(join(stableDir, 'pid'), 'utf8').trim(), '424242');
+  assert.equal(readFileSync(`${stableDir}.lock`, 'utf8').trim(), '424242');
   assert.deepEqual(
     JSON.parse(readFileSync(join(stableDir, 'package.json'), 'utf8')),
     {
@@ -134,26 +134,29 @@ test('runStable detaches by default, refuses rebuilding an active snapshot, and 
     },
   );
 
-  // Relaunching while the snapshot PID is alive refuses to delete `.stable/`.
-  assert.throws(
-    () =>
-      runStable({
-        argv: [],
-        rootDir,
-        stableDir,
-        pkg,
-        electronBinary: process.execPath,
-        buildFn: () => {
-          throw new Error('should not rebuild');
-        },
-        isAlive: (pid: number) => pid === 424242,
-      }),
-    /already running \(pid 424242\)/,
-  );
+  // Relaunching (with or without --no-build) while the snapshot PID is alive refuses to alter `.stable/` or overwrite the lock.
+  for (const argv of [[], ['--no-build']]) {
+    assert.throws(
+      () =>
+        runStable({
+          argv,
+          rootDir,
+          stableDir,
+          pkg,
+          electronBinary: process.execPath,
+          buildFn: () => {
+            throw new Error('should not rebuild');
+          },
+          isAlive: (pid: number) => pid === 424242,
+        }),
+      /already running \(pid 424242\)/,
+    );
+  }
 
   assert.ok(existsSync(join(stableDir, 'out', 'main', 'index.js')));
+  assert.equal(readFileSync(`${stableDir}.lock`, 'utf8').trim(), '424242');
 
-  // Foreground mode runs a real child, cleans up the pid file, and reports its exit code.
+  // Foreground mode runs a real child once the prior owner has exited, cleans up the lock, and reports exit code.
   const fgCode = await new Promise<number>(resolve => {
     runStable({
       argv: ['--no-build', '--foreground'],
@@ -161,6 +164,7 @@ test('runStable detaches by default, refuses rebuilding an active snapshot, and 
       stableDir,
       pkg,
       electronBinary: process.execPath,
+      isAlive: () => false,
       spawnFn: (_bin: string, _args: string[], opts: Record<string, unknown>) =>
         spawn(process.execPath, ['-e', 'process.exit(0)'], {
           ...opts,
@@ -171,5 +175,5 @@ test('runStable detaches by default, refuses rebuilding an active snapshot, and 
   });
 
   assert.equal(fgCode, 0);
-  assert.equal(existsSync(join(stableDir, 'pid')), false);
+  assert.equal(existsSync(`${stableDir}.lock`), false);
 });

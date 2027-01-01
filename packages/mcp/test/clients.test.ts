@@ -21,6 +21,7 @@ import {
 import {McpService} from '../src/index.ts';
 import {describeRefusal} from '../src/manager.ts';
 import {
+  clearRefreshCache,
   FileAuthStore,
   OAuthProvider,
   singleFlightRefreshFetch,
@@ -928,7 +929,7 @@ test('mcp.setClientMetadataUrl rejects root URLs, tracks metadata source, and pr
   );
 });
 
-test('legacy imported client and grant in synced auth migrate cleanly to localAuth without rebinding to broker', () => {
+test('legacy imported client migrates to localAuth without moving or deleting ambiguous synced grants, and failing localAuth does not block startup', () => {
   const base = mkdtempSync(path.join(tmpdir(), 'loop-legacy-migrate-'));
   const globalFile = path.join(base, 'home', 'mcp.json');
   mkdirSync(path.dirname(globalFile), {recursive: true});
@@ -944,7 +945,7 @@ test('legacy imported client and grant in synced auth migrate cleanly to localAu
   const syncedAuth = new FileAuthStore(path.join(base, 'synced.json'));
   const localAuth = new FileAuthStore(path.join(base, 'local.json'));
 
-  // Simulate pre-upgrade auth.json with imported Google client + grant.
+  // Simulate pre-upgrade auth.json with both a legacy imported client and an ambiguous signin grant.
   syncedAuth.set(
     'client:google',
     JSON.stringify({client_id: 'legacy-own-id', client_secret: 'legacy-sec'}),
@@ -953,7 +954,7 @@ test('legacy imported client and grant in synced auth migrate cleanly to localAu
   syncedAuth.set(
     clientAuthKey('google'),
     JSON.stringify({
-      tokens: {access_token: 'legacy-tok', token_type: 'Bearer'},
+      tokens: {access_token: 'ambiguous-tok', token_type: 'Bearer'},
       redirectUrl: 'http://127.0.0.1:33418/oauth/callback',
     }),
   );
@@ -967,64 +968,112 @@ test('legacy imported client and grant in synced auth migrate cleanly to localAu
 
   services.push(service);
 
-  assert.equal(syncedAuth.get('client:google'), undefined);
-  assert.equal(syncedAuth.get(clientAuthKey('google')), undefined);
+  // Local client is migrated; ambiguous synced grant is neither moved nor deleted, so desktop requires fresh sign-in.
+  assert.ok(syncedAuth.get(clientAuthKey('google')));
   assert.deepEqual(service.view().localClients, [
     {client: 'google', clientId: 'legacy-own-id', hasSecret: true},
   ]);
 
-  assert.equal(service.server('gmail')?.signedIn, true);
+  assert.equal(service.server('gmail')?.signedIn, false);
+
+  // An unreadable/unwritable localAuth during startup migration surfaces a problem without crashing host startup.
+  const brokenLocal = {
+    get: () => {
+      throw new Error('EACCES: permission denied');
+    },
+    set: () => {
+      throw new Error('EACCES: permission denied');
+    },
+  };
+
+  const resilient = new McpService({
+    globalFile,
+    auth: syncedAuth,
+    localAuth: brokenLocal,
+    oauthBrokerUrl: 'https://broker.example/oauth/mcp',
+  });
+
+  services.push(resilient);
+  assert.ok(
+    resilient
+      .view()
+      .problems.some(p =>
+        /Could not migrate legacy OAuth clients/.test(p.error),
+      ),
+  );
 });
 
-test('stale OAuthProvider retires reads, writes, refreshes, and 401 retries while live providers coalesce refreshes', async () => {
+test('preset grants are intrinsically bound to client_id, refresh slots retire whole across generations, and stale 401 retries are blocked', async () => {
   const {auth} = setup();
   let stale = false;
   const key = localClientAuthKey('google');
-  auth.set(
-    key,
-    JSON.stringify({
-      tokens: {
-        access_token: 'tok-1',
-        refresh_token: 'ref-1',
-        token_type: 'Bearer',
-      },
-      redirectUrl: 'http://127.0.0.1:33418/oauth/callback',
-    }),
-  );
 
   const p1 = new OAuthProvider(
     auth,
     key,
     'http://127.0.0.1:33418/oauth/callback',
     undefined,
-    {client: {client_id: 'own-id', client_secret: 'own-sec'}},
+    {client: {client_id: 'own-id-1', client_secret: 'own-sec-1'}},
     undefined,
     null,
     () => stale,
   );
+
+  p1.saveTokens({
+    access_token: 'tok-1',
+    refresh_token: 'ref-1',
+    token_type: 'Bearer',
+  });
+
+  // A provider configured with a different client_id cannot read a grant minted by own-id-1 even if the key wasn't deleted.
+  const otherClientProvider = new OAuthProvider(
+    auth,
+    key,
+    'http://127.0.0.1:33418/oauth/callback',
+    undefined,
+    {client: {client_id: 'own-id-2', client_secret: 'own-sec-2'}},
+    undefined,
+    null,
+  );
+
+  assert.equal(otherClientProvider.tokens(), undefined);
 
   const p2 = new OAuthProvider(
     auth,
     key,
     'http://127.0.0.1:33418/oauth/callback',
     undefined,
-    {client: {client_id: 'own-id', client_secret: 'own-sec'}},
+    {client: {client_id: 'own-id-1', client_secret: 'own-sec-1'}},
     undefined,
     null,
     () => stale,
   );
 
   let refreshCalls = 0;
+  let releaseRefresh!: () => void;
+  const gate = new Promise<void>(r => {
+    releaseRefresh = r;
+  });
 
-  const baseFetch: typeof fetch = async () => {
-    refreshCalls += 1;
-    await new Promise(r => setTimeout(r, 15));
+  const baseFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
 
-    return Response.json({
-      access_token: 'tok-2',
-      refresh_token: 'ref-2',
-      token_type: 'Bearer',
-    });
+    if (url.includes('/token')) {
+      refreshCalls += 1;
+      const callNum = refreshCalls;
+      if (callNum === 1) await gate;
+
+      return Response.json({
+        access_token: `tok-${callNum + 1}`,
+        refresh_token: `ref-${callNum + 1}`,
+        token_type: 'Bearer',
+      });
+    }
+
+    const authHeader = new Headers(init?.headers).get('authorization');
+    if (authHeader === 'Bearer tok-1') return new Response(null, {status: 401});
+
+    return Response.json({ok: true, auth: authHeader});
   };
 
   const f1 = singleFlightRefreshFetch(p1, baseFetch);
@@ -1034,16 +1083,42 @@ test('stale OAuthProvider retires reads, writes, refreshes, and 401 retries whil
     refresh_token: 'ref-1',
   });
 
-  const [r1, r2] = await Promise.all([
-    f1('https://oauth2.googleapis.com/token', {method: 'POST', body}),
-    f2('https://oauth2.googleapis.com/token', {method: 'POST', body}),
-  ]);
+  const pending1 = f1('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    body,
+  });
 
+  const pending2 = f2('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    body,
+  });
+
+  // Retiring the slot deletes the entire slot so a new generation's provider cannot inherit pending1.
+  clearRefreshCache(auth, key);
+  const newGenRes = await singleFlightRefreshFetch(
+    otherClientProvider,
+    baseFetch,
+  )('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    body: new URLSearchParams({
+      grant_type: 'refresh_token',
+      refresh_token: 'ref-new',
+    }),
+  });
+
+  assert.equal(
+    ((await newGenRes.json()) as {access_token?: string}).access_token,
+    'tok-3',
+  );
+
+  releaseRefresh();
+
+  const [r1, r2] = await Promise.all([pending1, pending2]);
   assert.equal(r1.status, 200);
   assert.equal(r2.status, 200);
-  assert.equal(refreshCalls, 1, 'two preset providers must coalesce refreshes');
+  assert.equal(refreshCalls, 2);
 
-  // Once marked stale, reads return undefined, writes are ignored, and refreshes reject.
+  // Once marked stale, reads return undefined, writes are ignored, refreshes reject, and 401 does NOT retry.
   stale = true;
   assert.equal(p1.tokens(), undefined);
   p1.saveTokens({access_token: 'stale-write', token_type: 'Bearer'});
@@ -1053,4 +1128,10 @@ test('stale OAuthProvider retires reads, writes, refreshes, and 401 retries whil
     f1('https://oauth2.googleapis.com/token', {method: 'POST', body}),
     /OAuth client configuration changed/,
   );
+
+  const stale401 = await f1('https://gmailmcp.googleapis.com/mcp/v1', {
+    headers: {Authorization: 'Bearer tok-1'},
+  });
+
+  assert.equal(stale401.status, 401);
 });
