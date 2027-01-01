@@ -5,6 +5,7 @@ extends: ./electron-builder.yml
 directories:
   output: dist-local
 files:
+  - '!out/**'
   - from: out-local/main
     to: out/main
   - from: out-local/preload

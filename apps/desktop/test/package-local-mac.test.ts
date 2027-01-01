@@ -247,7 +247,7 @@ test('verifyLocalBuildInputs requires dedicated out-local and cli/dist-local art
   );
 
   writeFileSync(join(desktopRoot, 'out-local', 'main', 'index.js'), 'm');
-  writeFileSync(join(desktopRoot, 'out-local', 'preload', 'index.mjs'), 'p');
+  writeFileSync(join(desktopRoot, 'out-local', 'preload', 'index.js'), 'p');
   writeFileSync(join(desktopRoot, 'out-local', 'renderer', 'index.html'), 'r');
   writeFileSync(join(cliDist, 'werk.mjs'), 'w');
   writeFileSync(join(cliDist, 'app-modules.mjs'), 'a');

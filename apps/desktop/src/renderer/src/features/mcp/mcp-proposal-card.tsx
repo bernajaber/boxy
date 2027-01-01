@@ -683,7 +683,9 @@ function PendingSignIn({
     : connected
       ? 'The agent is using its tools now.'
       : needsFile
-        ? 'Choose the n8n sign-in file to sign in.'
+        ? view.canConfigureLocalClients
+          ? 'Choose the n8n sign-in file to sign in.'
+          : 'This service needs a local OAuth client configured in the Boxy desktop app.'
         : authorizing
           ? 'Finish signing in in your browser…'
           : needsSecrets

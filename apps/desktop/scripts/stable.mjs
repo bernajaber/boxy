@@ -3,11 +3,11 @@
 // Leaves the shared node_modules Electron bundle untouched; for a full macOS Boxy.app bundle, use `pnpm desktop:package:mac`.
 import {spawn, spawnSync} from 'node:child_process';
 import {
-  closeSync,
   existsSync,
+  linkSync,
   mkdirSync,
-  openSync,
   readFileSync,
+  renameSync,
   rmSync,
   unlinkSync,
   writeFileSync,
@@ -74,27 +74,41 @@ function readLockPid(lockPath) {
   }
 }
 
+function atomicWriteLock(lockPath, pid) {
+  const tmp = `${lockPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  writeFileSync(tmp, `${pid}\n`, {mode: 0o600});
+
+  try {
+    renameSync(tmp, lockPath);
+  } catch (err) {
+    try {
+      unlinkSync(tmp);
+    } catch {}
+
+    throw err;
+  }
+}
+
 /**
- * Atomically acquires `.stable.lock` beside `stableDir` (with `O_EXCL`) so concurrent launches and
- * `--no-build` retries cannot race or delete an active snapshot out from under a running process.
+ * Atomically acquires `.stable.lock` via temp-file + `linkSync` so the lock file already holds
+ * a complete PID before becoming visible (no empty-file window). Stale recovery renames the lock
+ * aside first so a newer owner's file is never unlinked.
  */
 function acquireStableLock(stableDir, isAlive = defaultIsAlive) {
   const lockPath = `${stableDir}.lock`;
   mkdirSync(dirname(lockPath), {recursive: true});
 
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const fd = openSync(lockPath, 'wx', 0o600);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const tmp = `${lockPath}.claim-${process.pid}-${Date.now()}-${attempt}`;
+    writeFileSync(tmp, `${process.pid}\n`, {mode: 0o600});
 
-      try {
-        writeFileSync(fd, `${process.pid}\n`);
-      } finally {
-        closeSync(fd);
-      }
+    try {
+      linkSync(tmp, lockPath);
 
       return lockPath;
     } catch (err) {
       if (!(err && typeof err === 'object' && err.code === 'EEXIST')) throw err;
+
       const existingPid = readLockPid(lockPath);
 
       if (existingPid !== null && isAlive(existingPid)) {
@@ -103,9 +117,38 @@ function acquireStableLock(stableDir, isAlive = defaultIsAlive) {
         );
       }
 
-      // Stale lock from an exited process; clear once and retry acquisition.
+      // Claim stale lock via rename so only one contender recovers it, then recheck PID.
+      const stale = `${lockPath}.stale-${process.pid}-${Date.now()}-${attempt}`;
+
       try {
-        unlinkSync(lockPath);
+        renameSync(lockPath, stale);
+      } catch {
+        continue;
+      }
+
+      const claimedPid = readLockPid(stale);
+
+      if (claimedPid !== null && isAlive(claimedPid)) {
+        // Another launcher took over before our rename; restore and fail cleanly.
+        try {
+          linkSync(stale, lockPath);
+        } catch {}
+
+        try {
+          unlinkSync(stale);
+        } catch {}
+
+        throw new Error(
+          `Boxy stable snapshot is already running (pid ${claimedPid}). Quit it first.`,
+        );
+      }
+
+      try {
+        unlinkSync(stale);
+      } catch {}
+    } finally {
+      try {
+        unlinkSync(tmp);
       } catch {}
     }
   }
@@ -172,7 +215,7 @@ export function runStable({
     );
 
     if (child.pid) {
-      writeFileSync(lockPath, `${child.pid}\n`);
+      atomicWriteLock(lockPath, child.pid);
     } else {
       releaseLockIfOwner(lockPath, process.pid);
     }

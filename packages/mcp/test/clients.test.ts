@@ -976,6 +976,18 @@ test('legacy imported client migrates to localAuth without moving or deleting am
 
   assert.equal(service.server('gmail')?.signedIn, false);
 
+  // Even on cloud (allowLocal=false) or after removing the local client, the untagged ambiguous legacy grant is NOT accepted as a broker grant.
+  const cloudWithAmbiguousLegacy = new McpService({
+    globalFile,
+    auth: syncedAuth,
+    localAuth,
+    allowLocal: false,
+    oauthBrokerUrl: 'https://broker.example/oauth/mcp',
+  });
+
+  services.push(cloudWithAmbiguousLegacy);
+  assert.equal(cloudWithAmbiguousLegacy.server('gmail')?.signedIn, false);
+
   // An unreadable/unwritable localAuth during startup migration surfaces a problem without crashing host startup.
   const brokenLocal = {
     get: () => {

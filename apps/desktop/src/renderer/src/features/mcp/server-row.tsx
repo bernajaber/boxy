@@ -216,7 +216,12 @@ export function ServerRow({
     s.state === 'needs-auth'
       ? missingClient
         ? {
-            label: open === 'sign-in-file' ? 'Cancel' : 'Sign in',
+            label:
+              open === 'sign-in-file'
+                ? 'Cancel'
+                : canImportLocal
+                  ? 'Sign in'
+                  : 'Desktop only',
             run: () => toggleOpen('sign-in-file'),
           }
         : isN8nOnlyClient(s.client, resolvedLocalClients)

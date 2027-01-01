@@ -80,15 +80,14 @@ export function grantId(
   store: AuthStore,
   key: string,
   expectedClientId?: string,
+  requireTaggedClient = false,
 ): string | undefined {
   const saved = loadSaved(store, key);
 
-  if (
-    expectedClientId &&
-    saved.presetClientId &&
-    saved.presetClientId !== expectedClientId
-  ) {
-    return undefined;
+  if (expectedClientId) {
+    if (requireTaggedClient && !saved.presetClientId) return undefined;
+    if (saved.presetClientId && saved.presetClientId !== expectedClientId)
+      return undefined;
   }
 
   return saved.tokens && (saved.grant ?? hash(saved.tokens));
@@ -162,6 +161,7 @@ export class OAuthProvider implements OAuthClientProvider {
     private readonly signal?: AbortSignal,
     private readonly configuredClientMetadataUrl?: string | null,
     private readonly isStale?: () => boolean,
+    private readonly requireTaggedClient = false,
   ) {
     if (preset?.anyResource) this.validateResourceURL = async () => undefined;
   }
@@ -266,12 +266,15 @@ export class OAuthProvider implements OAuthClientProvider {
     if (this.isStaleProvider) return undefined;
     const saved = this.load();
 
-    if (
-      this.preset &&
-      saved.presetClientId &&
-      saved.presetClientId !== this.preset.client.client_id
-    ) {
-      return undefined;
+    if (this.preset) {
+      if (this.requireTaggedClient && !saved.presetClientId) return undefined;
+
+      if (
+        saved.presetClientId &&
+        saved.presetClientId !== this.preset.client.client_id
+      ) {
+        return undefined;
+      }
     }
 
     return saved.tokens;
@@ -380,16 +383,15 @@ export const isSignedIn = (
   store: AuthStore,
   key: string,
   expectedClientId?: string,
+  requireTaggedClient = false,
 ) => {
   try {
     const saved = JSON.parse(store.get(key) ?? '{}') as Saved;
 
-    if (
-      expectedClientId &&
-      saved.presetClientId &&
-      saved.presetClientId !== expectedClientId
-    ) {
-      return false;
+    if (expectedClientId) {
+      if (requireTaggedClient && !saved.presetClientId) return false;
+      if (saved.presetClientId && saved.presetClientId !== expectedClientId)
+        return false;
     }
 
     return Boolean(saved.tokens?.access_token);
@@ -401,7 +403,19 @@ export const isSignedIn = (
 export const savedTokens = (
   store: AuthStore,
   key: string,
-): OAuthTokens | undefined => loadSaved(store, key).tokens;
+  expectedClientId?: string,
+  requireTaggedClient = false,
+): OAuthTokens | undefined => {
+  const saved = loadSaved(store, key);
+
+  if (expectedClientId) {
+    if (requireTaggedClient && !saved.presetClientId) return undefined;
+    if (saved.presetClientId && saved.presetClientId !== expectedClientId)
+      return undefined;
+  }
+
+  return saved.tokens;
+};
 
 const REVOKE_TIMEOUT_MS = 15_000;
 
@@ -694,6 +708,10 @@ export function singleFlightRefreshFetch(
     const slot = slotFor(provider.store, provider.key);
 
     while (true) {
+      if (provider.isStaleProvider) {
+        throw new Error('OAuth client configuration changed.');
+      }
+
       if (
         slot.last &&
         slot.last.refreshToken === refreshToken &&
@@ -708,11 +726,20 @@ export function singleFlightRefreshFetch(
         if (pending.refreshToken === refreshToken) {
           const snapshot = await raceAbort(pending.promise, init?.signal);
 
+          if (provider.isStaleProvider) {
+            throw new Error('OAuth client configuration changed.');
+          }
+
           return cloneSnapshot(snapshot);
         }
 
         // Another refresh for this key is in flight; wait for it before deciding.
         await raceAbort(pending.promise, init?.signal).catch(() => {});
+
+        if (provider.isStaleProvider) {
+          throw new Error('OAuth client configuration changed.');
+        }
+
         continue;
       }
 

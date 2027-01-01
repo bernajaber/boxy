@@ -250,6 +250,8 @@ export function McpPanel() {
     let buttonLabel = 'Connect';
     if (isPending) buttonLabel = 'Connecting…';
     else if (isExpanded) buttonLabel = 'Cancel';
+    else if (missingClient && !view.canConfigureLocalClients)
+      buttonLabel = 'Desktop only';
 
     return (
       <div

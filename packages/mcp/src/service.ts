@@ -417,6 +417,7 @@ export class McpService {
     key: string;
     client?: McpSignInClient;
     expectedClientId?: string;
+    requireTaggedClient: boolean;
   } {
     const client = signInClientFor(url);
     const preset = client ? this.presetFor(client) : undefined;
@@ -428,14 +429,22 @@ export class McpService {
         key: localClientAuthKey(client),
         client,
         expectedClientId,
+        requireTaggedClient: false,
       };
     }
+
+    // If synced auth still holds a legacy `client:<provider>` definition, an untagged `signin:<provider>`
+    // grant has ambiguous ownership and must not be reused as a broker grant.
+    const requireTaggedClient = Boolean(
+      client && hasLocalClient(this.auth, client),
+    );
 
     return {
       store: this.auth,
       key: signInKey(url),
       client,
       expectedClientId,
+      requireTaggedClient,
     };
   }
 
@@ -707,7 +716,12 @@ export class McpService {
         const url = plan.launch?.config.url;
         const target = url ? this.authTargetFor(url) : undefined;
         const tokens = target
-          ? savedTokens(target.store, target.key)
+          ? savedTokens(
+              target.store,
+              target.key,
+              target.expectedClientId,
+              target.requireTaggedClient,
+            )
           : undefined;
 
         // Capture the revocation route with the grant before any await so concurrent local-client removal
@@ -755,14 +769,24 @@ export class McpService {
           throw new Error(
             'Local OAuth client configuration is only available on desktop hosts.',
           );
-        const imported = importSignInFile(
-          this.localAuth,
-          req.file,
-          this.auth,
-          this.brokerUrl,
-        );
+        let imported: McpSignInClient[] = [];
 
-        await this.invalidateProviderAuth(imported);
+        try {
+          imported = importSignInFile(
+            this.localAuth,
+            req.file,
+            this.auth,
+            this.brokerUrl,
+          );
+        } finally {
+          // Even if a multi-provider import fails midway, retire affected providers so no stale connection persists.
+          await this.invalidateProviderAuth(
+            imported.length > 0
+              ? imported
+              : (['google', 'slack', 'github', 'hubspot', 'asana'] as const),
+          );
+        }
+
         break;
       }
 
@@ -771,16 +795,20 @@ export class McpService {
           throw new Error(
             'Local OAuth client configuration is only available on desktop hosts.',
           );
-        setLocalClient(
-          this.localAuth,
-          req.client,
-          req.clientId,
-          req.clientSecret,
-          this.auth,
-          this.brokerUrl,
-        );
 
-        await this.invalidateProviderAuth([req.client]);
+        try {
+          setLocalClient(
+            this.localAuth,
+            req.client,
+            req.clientId,
+            req.clientSecret,
+            this.auth,
+            this.brokerUrl,
+          );
+        } finally {
+          await this.invalidateProviderAuth([req.client]);
+        }
+
         break;
       }
 
@@ -846,7 +874,12 @@ export class McpService {
     const target = this.authTargetFor(url);
     const grant = hasAuthHeader(plan.launch.config)
       ? undefined
-      : grantId(target.store, target.key, target.expectedClientId);
+      : grantId(
+          target.store,
+          target.key,
+          target.expectedClientId,
+          target.requireTaggedClient,
+        );
 
     if (!grant && wantsSignIn(target.store, plan, target.key)) return;
 
@@ -1342,6 +1375,7 @@ export class McpService {
         signal,
         this.effectiveClientMetadataUrl(),
         this.staleCheckFor(client),
+        target.requireTaggedClient,
       );
 
       const fetchFn = abortableFetch(
@@ -1529,7 +1563,12 @@ export class McpService {
     if (client && !preset) return undefined;
 
     return redirect &&
-      isSignedIn(target.store, target.key, target.expectedClientId)
+      isSignedIn(
+        target.store,
+        target.key,
+        target.expectedClientId,
+        target.requireTaggedClient,
+      )
       ? new OAuthProvider(
           target.store,
           target.key,
@@ -1539,6 +1578,7 @@ export class McpService {
           undefined,
           this.effectiveClientMetadataUrl(),
           this.staleCheckFor(client),
+          target.requireTaggedClient,
         )
       : undefined;
   }
@@ -1608,7 +1648,12 @@ export class McpService {
 
     return Boolean(
       (signInClientFor(url) || plan.server.config.url === N8N_MCP_URL) &&
-      !isSignedIn(target.store, target.key, target.expectedClientId) &&
+      !isSignedIn(
+        target.store,
+        target.key,
+        target.expectedClientId,
+        target.requireTaggedClient,
+      ) &&
       wantsSignIn(target.store, plan, target.key),
     );
   }
@@ -1821,7 +1866,12 @@ export class McpService {
     const target = url ? this.authTargetFor(url) : undefined;
     base.signedIn =
       url && target && !hasAuthHeader(p.launch.config)
-        ? isSignedIn(target.store, target.key, target.expectedClientId)
+        ? isSignedIn(
+            target.store,
+            target.key,
+            target.expectedClientId,
+            target.requireTaggedClient,
+          )
         : false;
 
     const signIn = this.signIns.get(p.key);

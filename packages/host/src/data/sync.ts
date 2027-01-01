@@ -276,6 +276,8 @@ export function mergeAuthJson(
     }
 
     for (const k of allKeys) {
+      // Never sync legacy own-client credentials (`client:*`) across cloud accounts.
+      if (field === 'mcpAuth' && k.startsWith('client:')) continue;
       const unitKey = `${field}.${k}`;
 
       if (isTombstoned(unitKey, sync)) {

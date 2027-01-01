@@ -107,7 +107,7 @@ export function localMacAppPath(desktopRoot, arch) {
 export function verifyLocalBuildInputs(desktopRoot) {
   const required = [
     join(desktopRoot, 'out-local', 'main', 'index.js'),
-    join(desktopRoot, 'out-local', 'preload', 'index.mjs'),
+    join(desktopRoot, 'out-local', 'preload', 'index.js'),
     join(desktopRoot, 'out-local', 'renderer', 'index.html'),
     join(desktopRoot, '..', 'cli', 'dist-local', 'werk.mjs'),
     join(desktopRoot, '..', 'cli', 'dist-local', 'app-modules.mjs'),
