@@ -50,15 +50,19 @@ jobs:
       - name: Typecheck and build workspaces
         env:
           NODE_OPTIONS: --max-old-space-size=5120
-        run: pnpm turbo run typecheck build
+        run: pnpm turbo run typecheck build --summarize
       - name: Prune stale Turborepo cache entries
         run: |
           node -e '
-            const {execFileSync} = require("node:child_process");
-            const {existsSync, readdirSync, rmSync} = require("node:fs");
+            const {existsSync, readdirSync, readFileSync, rmSync, statSync} = require("node:fs");
             const {join} = require("node:path");
-            if (!existsSync(".turbo/cache")) process.exit(0);
-            const summary = JSON.parse(execFileSync("pnpm", ["turbo", "run", "typecheck", "build", "--dry=json"], {encoding: "utf8"}));
+            if (!existsSync(".turbo/cache") || !existsSync(".turbo/runs")) process.exit(0);
+            const runs = readdirSync(".turbo/runs")
+              .filter(f => f.endsWith(".json"))
+              .map(f => ({f, mtime: statSync(join(".turbo/runs", f)).mtimeMs}))
+              .sort((a, b) => b.mtime - a.mtime);
+            if (runs.length === 0) process.exit(0);
+            const summary = JSON.parse(readFileSync(join(".turbo/runs", runs[0].f), "utf8"));
             const keep = new Set((summary.tasks ?? []).map(t => t.hash).filter(Boolean));
             if (keep.size === 0) process.exit(0);
             for (const name of readdirSync(".turbo/cache")) {
@@ -152,8 +156,6 @@ jobs:
     steps:
       - *checkout
       - uses: ./.github/actions/setup
-        env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         with:
           workspace: '@n8n-werk/desktop'
       - name: Run macOS Seatbelt sandbox tests
@@ -172,8 +174,6 @@ jobs:
     steps:
       - *checkout
       - uses: ./.github/actions/setup
-        env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         with:
           workspace: '@n8n-werk/desktop'
       - uses: ./.github/actions/appimage
@@ -192,11 +192,11 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/bwrap
-          key: bwrap-${{ runner.os }}-${{ runner.arch }}-ubuntu24.04
+          key: bwrap-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageVersion || 'ubuntu24.04' }}
       - name: Install Bubblewrap
         run: |
-          if [ -x ~/.cache/bwrap/bwrap ]; then
-            sudo install -m 0755 ~/.cache/bwrap/bwrap /usr/bin/bwrap
+          if [ -x ~/.cache/bwrap/bwrap ] && sudo install -m 0755 ~/.cache/bwrap/bwrap /usr/bin/bwrap && /usr/bin/bwrap --version >/dev/null 2>&1; then
+            echo "Reused cached Bubblewrap binary"
           else
             sudo apt-get update && sudo apt-get install -y bubblewrap
             mkdir -p ~/.cache/bwrap
