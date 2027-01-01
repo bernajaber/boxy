@@ -51,6 +51,7 @@ import {
   migrateLegacyLocalClients,
   oauthBrokerUrl,
   oauthClientMetadataUrlWithSource,
+  parseSignInFile,
   presetClient,
   savedClientMetadataUrl,
   setLocalClient,
@@ -769,22 +770,14 @@ export class McpService {
           throw new Error(
             'Local OAuth client configuration is only available on desktop hosts.',
           );
-        let imported: McpSignInClient[] = [];
+        // Validate JSON before touching any store or retiring active connections.
+        const parsed = parseSignInFile(req.file);
+        const affected = Object.keys(parsed) as McpSignInClient[];
 
         try {
-          imported = importSignInFile(
-            this.localAuth,
-            req.file,
-            this.auth,
-            this.brokerUrl,
-          );
+          importSignInFile(this.localAuth, req.file, this.auth, this.brokerUrl);
         } finally {
-          // Even if a multi-provider import fails midway, retire affected providers so no stale connection persists.
-          await this.invalidateProviderAuth(
-            imported.length > 0
-              ? imported
-              : (['google', 'slack', 'github', 'hubspot', 'asana'] as const),
-          );
+          await this.invalidateProviderAuth(affected);
         }
 
         break;

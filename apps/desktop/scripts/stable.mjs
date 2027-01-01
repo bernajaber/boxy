@@ -4,11 +4,12 @@
 import {spawn, spawnSync} from 'node:child_process';
 import {
   existsSync,
-  linkSync,
   mkdirSync,
   readFileSync,
   renameSync,
+  rmdirSync,
   rmSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -18,6 +19,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const stable = join(root, '.stable');
+const MUTEX_STALE_MS = 15_000;
 
 export function parseStableArgs(argv = process.argv.slice(2)) {
   const noBuild = argv.includes('--no-build');
@@ -90,78 +92,81 @@ function atomicWriteLock(lockPath, pid) {
 }
 
 /**
- * Atomically acquires `.stable.lock` via temp-file + `linkSync` so the lock file already holds
- * a complete PID before becoming visible (no empty-file window). Stale recovery renames the lock
- * aside first so a newer owner's file is never unlinked.
+ * Serializes all lock checks, stale-lock recovery, PID handoffs, and owner cleanup under a single
+ * atomic POSIX `mkdirSync` mutex so two simultaneous launches can never race or displace a live owner.
  */
-function acquireStableLock(stableDir, isAlive = defaultIsAlive) {
-  const lockPath = `${stableDir}.lock`;
-  mkdirSync(dirname(lockPath), {recursive: true});
+function withLockMutex(mutexDir, fn) {
+  mkdirSync(dirname(mutexDir), {recursive: true});
 
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const tmp = `${lockPath}.claim-${process.pid}-${Date.now()}-${attempt}`;
-    writeFileSync(tmp, `${process.pid}\n`, {mode: 0o600});
-
+  for (let attempt = 0; attempt < 5; attempt++) {
     try {
-      linkSync(tmp, lockPath);
+      mkdirSync(mutexDir, {mode: 0o700});
 
-      return lockPath;
+      try {
+        return fn();
+      } finally {
+        try {
+          rmdirSync(mutexDir);
+        } catch {}
+      }
     } catch (err) {
       if (!(err && typeof err === 'object' && err.code === 'EEXIST')) throw err;
 
-      const existingPid = readLockPid(lockPath);
-
-      if (existingPid !== null && isAlive(existingPid)) {
-        throw new Error(
-          `Boxy stable snapshot is already running (pid ${existingPid}). Quit it first.`,
-        );
-      }
-
-      // Claim stale lock via rename so only one contender recovers it, then recheck PID.
-      const stale = `${lockPath}.stale-${process.pid}-${Date.now()}-${attempt}`;
-
       try {
-        renameSync(lockPath, stale);
+        const ageMs = Date.now() - statSync(mutexDir).mtimeMs;
+
+        if (ageMs > MUTEX_STALE_MS) {
+          rmdirSync(mutexDir);
+          continue;
+        }
       } catch {
         continue;
       }
 
-      const claimedPid = readLockPid(stale);
-
-      if (claimedPid !== null && isAlive(claimedPid)) {
-        // Another launcher took over before our rename; restore and fail cleanly.
-        try {
-          linkSync(stale, lockPath);
-        } catch {}
-
-        try {
-          unlinkSync(stale);
-        } catch {}
-
-        throw new Error(
-          `Boxy stable snapshot is already running (pid ${claimedPid}). Quit it first.`,
-        );
-      }
-
-      try {
-        unlinkSync(stale);
-      } catch {}
-    } finally {
-      try {
-        unlinkSync(tmp);
-      } catch {}
+      throw new Error(
+        'Another Boxy stable launch is already in progress. Try again in a moment.',
+      );
     }
   }
 
-  throw new Error('Could not acquire Boxy stable snapshot lock.');
+  throw new Error('Could not acquire Boxy stable snapshot mutex.');
 }
 
-function releaseLockIfOwner(lockPath, ownerPid) {
-  if (readLockPid(lockPath) === ownerPid) {
-    try {
-      unlinkSync(lockPath);
-    } catch {}
-  }
+function acquireStableLock(stableDir, isAlive = defaultIsAlive) {
+  const lockPath = `${stableDir}.lock`;
+  const mutexDir = `${stableDir}.mutex`;
+
+  withLockMutex(mutexDir, () => {
+    const existingPid = readLockPid(lockPath);
+
+    if (existingPid !== null && isAlive(existingPid)) {
+      throw new Error(
+        `Boxy stable snapshot is already running (pid ${existingPid}). Quit it first.`,
+      );
+    }
+
+    atomicWriteLock(lockPath, process.pid);
+  });
+
+  return {lockPath, mutexDir};
+}
+
+function handoffLock(lockPath, mutexDir, fromPid, toPid) {
+  withLockMutex(mutexDir, () => {
+    if (readLockPid(lockPath) === fromPid) {
+      atomicWriteLock(lockPath, toPid);
+    }
+  });
+}
+
+function releaseLockIfOwner(lockPath, mutexDir, ownerPid) {
+  withLockMutex(mutexDir, () => {
+    if (readLockPid(lockPath) === ownerPid) {
+      try {
+        unlinkSync(lockPath);
+      } catch {}
+    }
+  });
 }
 
 export function runStable({
@@ -189,7 +194,7 @@ export function runStable({
 } = {}) {
   const {noBuild, foreground} = parseStableArgs(argv);
   const stablePkg = stablePackageJson(pkg);
-  const lockPath = acquireStableLock(stableDir, isAlive);
+  const {lockPath, mutexDir} = acquireStableLock(stableDir, isAlive);
 
   let child;
 
@@ -215,12 +220,12 @@ export function runStable({
     );
 
     if (child.pid) {
-      atomicWriteLock(lockPath, child.pid);
+      handoffLock(lockPath, mutexDir, process.pid, child.pid);
     } else {
-      releaseLockIfOwner(lockPath, process.pid);
+      releaseLockIfOwner(lockPath, mutexDir, process.pid);
     }
   } catch (err) {
-    releaseLockIfOwner(lockPath, process.pid);
+    releaseLockIfOwner(lockPath, mutexDir, process.pid);
     throw err;
   }
 
@@ -228,7 +233,7 @@ export function runStable({
 
   if (foreground) {
     child.on('exit', code => {
-      if (ownerPid) releaseLockIfOwner(lockPath, ownerPid);
+      if (ownerPid) releaseLockIfOwner(lockPath, mutexDir, ownerPid);
       onForegroundExit(code ?? 0);
     });
   } else {

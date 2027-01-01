@@ -1169,6 +1169,42 @@ export function transformAuthJson(
       return out;
     };
 
+    const mapMcpAuth = (rec?: Record<string, string>) => {
+      if (!rec) return rec;
+      const legacyProviders = new Set(
+        Object.keys(rec)
+          .filter(k => k.startsWith('client:'))
+          .map(k => k.slice('client:'.length)),
+      );
+
+      const out: Record<string, string> = {};
+
+      for (const [k, v] of Object.entries(rec)) {
+        // Never export legacy own-client credentials (`client:*`) into cloud sync payloads.
+        if (k.startsWith('client:')) continue;
+
+        // When a legacy `client:<provider>` sits beside an untagged `signin:<provider>`, omit the
+        // ambiguous grant from sync export so it cannot be rebound to the shared broker on another host.
+        if (k.startsWith('signin:')) {
+          const provider = k.slice('signin:'.length);
+
+          if (legacyProviders.has(provider)) {
+            try {
+              const decoded = JSON.parse(v) as {presetClientId?: unknown};
+              if (!decoded?.presetClientId) continue;
+            } catch {
+              // Encrypted or non-JSON value beside a legacy client has unverifiable ownership; omit.
+              continue;
+            }
+          }
+        }
+
+        out[k] = transform(v);
+      }
+
+      return out;
+    };
+
     const next = {
       ...parsed,
       ...(parsed.credentials && {credentials: mapRecord(parsed.credentials)}),
@@ -1184,7 +1220,7 @@ export function transformAuthJson(
         },
       }),
       ...(parsed.mcpSecrets && {mcpSecrets: mapRecord(parsed.mcpSecrets)}),
-      ...(parsed.mcpAuth && {mcpAuth: mapRecord(parsed.mcpAuth)}),
+      ...(parsed.mcpAuth && {mcpAuth: mapMcpAuth(parsed.mcpAuth)}),
     };
 
     return JSON.stringify(next, null, 2) + '\n';

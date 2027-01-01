@@ -172,8 +172,8 @@ export function migrateLegacyLocalClients(
 }
 
 /**
- * Saves the clients of a sign-in file, replacing earlier ones. A replaced client's sign-in (whether from an earlier
- * local client or the shared broker) is dropped: its tokens belong to the old client and can't be refreshed with the new one.
+ * Saves the clients of a sign-in file into `localStore`, replacing earlier ones. Mismatched local grants
+ * are cleared without modifying independently owned synced broker grants.
  */
 export function importSignInFile(
   localStore: AuthStore,

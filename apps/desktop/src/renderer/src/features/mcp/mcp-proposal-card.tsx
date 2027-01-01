@@ -685,7 +685,7 @@ function PendingSignIn({
       : needsFile
         ? view.canConfigureLocalClients
           ? 'Choose the n8n sign-in file to sign in.'
-          : 'This service needs a local OAuth client configured in the Boxy desktop app.'
+          : 'Sign-in isn’t available on this cloud host.'
         : authorizing
           ? 'Finish signing in in your browser…'
           : needsSecrets

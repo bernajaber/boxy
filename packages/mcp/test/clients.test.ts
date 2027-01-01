@@ -929,7 +929,7 @@ test('mcp.setClientMetadataUrl rejects root URLs, tracks metadata source, and pr
   );
 });
 
-test('legacy imported client migrates to localAuth without moving or deleting ambiguous synced grants, and failing localAuth does not block startup', () => {
+test('legacy imported client migrates to localAuth without moving or deleting ambiguous synced grants, and failing localAuth does not block startup', async () => {
   const base = mkdtempSync(path.join(tmpdir(), 'loop-legacy-migrate-'));
   const globalFile = path.join(base, 'home', 'mcp.json');
   mkdirSync(path.dirname(globalFile), {recursive: true});
@@ -987,6 +987,31 @@ test('legacy imported client migrates to localAuth without moving or deleting am
 
   services.push(cloudWithAmbiguousLegacy);
   assert.equal(cloudWithAmbiguousLegacy.server('gmail')?.signedIn, false);
+
+  // Removing the local client on desktop still refuses the untagged ambiguous legacy grant in syncedAuth.
+  await service.handle({
+    type: 'mcp.setClient',
+    client: 'google',
+    clientId: null,
+  });
+
+  assert.equal(service.server('gmail')?.signedIn, false);
+
+  // Malformed JSON import throws before touching existing local clients or retiring unrelated providers.
+  await service.handle({
+    type: 'mcp.setClient',
+    client: 'slack',
+    clientId: 'slack-own-id',
+  });
+
+  await assert.rejects(
+    service.handle({type: 'mcp.importClients', file: '{not valid json'}),
+    /isn't JSON/,
+  );
+
+  assert.deepEqual(service.view().localClients, [
+    {client: 'slack', clientId: 'slack-own-id', hasSecret: false},
+  ]);
 
   // An unreadable/unwritable localAuth during startup migration surfaces a problem without crashing host startup.
   const brokenLocal = {

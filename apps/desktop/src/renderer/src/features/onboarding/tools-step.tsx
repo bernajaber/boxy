@@ -162,6 +162,7 @@ function EntryTrailing({
   busy,
   hasPending,
   canRestart,
+  desktopOnly,
   onConnect,
   onSignIn,
   onCancel,
@@ -177,6 +178,7 @@ function EntryTrailing({
   busy: boolean;
   hasPending: boolean;
   canRestart: boolean;
+  desktopOnly?: boolean;
   onConnect: () => void;
   onSignIn: () => void;
   onCancel: () => void;
@@ -251,7 +253,7 @@ function EntryTrailing({
           {label}
         </span>
         <ActionButton
-          label="Sign in"
+          label={desktopOnly ? 'Desktop only' : 'Sign in'}
           isExpanded={isExpanded}
           disabled={busy || hasPending}
           onClick={isExpanded ? onCancel : onSignIn}
@@ -302,7 +304,7 @@ function EntryTrailing({
 
   return (
     <ActionButton
-      label="Connect"
+      label={desktopOnly ? 'Desktop only' : 'Connect'}
       isExpanded={isExpanded}
       disabled={busy || hasPending}
       onClick={isExpanded ? onCancel : onConnect}
@@ -615,6 +617,9 @@ export function ToolsStep({
                 status?.missingSecrets?.includes(s.name),
               ) &&
               !missingClient
+            }
+            desktopOnly={
+              missingClient && view?.canConfigureLocalClients === false
             }
             onConnect={() => void connectEntry(entry)}
             onSignIn={() => void signInEntry(entry)}
