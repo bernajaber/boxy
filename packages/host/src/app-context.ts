@@ -1694,7 +1694,11 @@ export class AppContext {
     if (item.stops && !this.threads.running(threadId))
       await this.threads.flush(threadId);
     if (!(await this.threads.runs.put(threadId, item))) return;
-    if (this.threads.running(threadId)) await this.threads.receive(threadId);
+    if (
+      this.threads.running(threadId) ||
+      this.threads.runs.owner(threadId) !== undefined
+    )
+      await this.threads.receive(threadId);
     else this.goOn(threadId);
   }
 

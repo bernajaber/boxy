@@ -91,7 +91,7 @@ create index thread_inbox_waiting_idx
 
 - `folded_seq`: the entries before it are in the older tables too, so opening a thread reads only what is new.
 - `held`: a message the user keeps for later; it isn't work until it is sent.
-- `stops`: an answer or a stop, which only means something to a turn that is open.
+- `stops`: an answer or a stop, which only means something to an open turn or a live background script approval whose host holds the run lease.
 - `json`, not `jsonb`: a message is kept exactly as it was sent.
 
 All three tables enable and force the standard `tenant_isolation` RLS policy (`account_id = current_setting('app.account_id', true)`). `thread_runs` and `thread_inbox` also have a read-only `find_work` policy, which the server turns on for one query: the search for cut-off runs across accounts.
@@ -149,6 +149,7 @@ until the reply asks for no tools and append(end, finish) succeeds
 
 - Because `append(..., finish)` and `append(..., wait)` release the thread **in the same transaction** (and return `INBOX_NOT_EMPTY` if `thread_inbox` gained an item), a message can never slip in unseen and a crash can never leave an orphan lock after `end`.
 - Everything a person can do to a run — new message, steering, approval/answer, stop — goes through `thread_inbox`, so every action works from any device. The owner is woken immediately via push notification (SSE/NOTIFY) and also checks on each 10s `renew`.
+- When a background `run_script` requests approval after its turn ended (or across turn completion), the originating host holds the thread's run lease (`state = running`) until all live background approvals resolve, so `stops: true` answers from any device enter `thread_inbox` and commit under that owner before the command runs; if that host crashes, restart reconciliation closes lost jobs and their unresolved approvals and returns the run to `idle`.
 - `stop` applies only to work before its inbox position; any message put after it still runs.
 
 ## Picking up after a cut-off

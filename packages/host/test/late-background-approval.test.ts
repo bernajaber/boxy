@@ -619,21 +619,59 @@ test('an answer queued after an unread user message does not overtake that messa
   await waitFor(() => ctx.threads.status(threadId) === 'idle', 'status idle');
 });
 
-test('an approval sent from another host sharing the store reaches the owning host and commits before execution', async t => {
+test('an approval sent from another worker at the same place reaches the owning host automatically and commits before execution', async t => {
   const shared = memoryStorage();
   const dirA = mkdtempSync(join(tmpdir(), 'boxy-shared-a-'));
   const dirB = mkdtempSync(join(tmpdir(), 'boxy-shared-b-'));
   const folder = join(dirA, 'project');
   mkdirSync(folder);
 
+  // Intercept runs.append so we can hold the approval.resolved commit and prove
+  // the approved command does NOT execute until the durable append commits.
+  let holdResolvedAppend = false;
+  let releaseResolvedAppend: (() => void) | undefined;
+  let resolvedAppendBlocked!: () => void;
+  const resolvedBlocked = new Promise<void>(resolve => {
+    resolvedAppendBlocked = resolve;
+  });
+
+  const baseRuns = shared.threadLog.runs;
+  const origAppend = baseRuns.append.bind(baseRuns);
+
+  baseRuns.append = async (id, owner, seq, step) => {
+    const hasResolved = step.entries.some(e =>
+      e.events?.some(ev => ev.type === 'approval.resolved'),
+    );
+
+    if (holdResolvedAppend && hasResolved) {
+      holdResolvedAppend = false;
+      resolvedAppendBlocked();
+      await new Promise<void>(resolve => {
+        releaseResolvedAppend = resolve;
+      });
+    }
+
+    return origAppend(id, owner, seq, step);
+  };
+
   const hostA = await createHost({
-    env: {...testEnv(join(dirA, 'data')), mcp: 'disabled', globalSkills: false},
+    env: {
+      ...testEnv(join(dirA, 'data')),
+      mcp: 'disabled',
+      globalSkills: false,
+      runTiming: {renewMs: 30, patienceMs: 300},
+    },
     storage: shared,
     loadCatalog: false,
   });
 
   const hostB = await createHost({
-    env: {...testEnv(join(dirB, 'data')), mcp: 'disabled', globalSkills: false},
+    env: {
+      ...testEnv(join(dirB, 'data')),
+      mcp: 'disabled',
+      globalSkills: false,
+      runTiming: {renewMs: 30, patienceMs: 300},
+    },
     storage: shared,
     loadCatalog: false,
   });
@@ -802,7 +840,11 @@ test('an approval sent from another host sharing the store reaches the owning ho
 
   assert.ok(req);
 
-  // Host B (different host sharing the store) refreshes workspace state and sends the approval answer.
+  // Hold the approval.resolved append before Host B sends the answer.
+  holdResolvedAppend = true;
+
+  // Host B (another worker sharing the store) refreshes workspace state and sends the approval answer.
+  // No manual savedElsewhere wakeup: Host A's own RunKeeper lease renewal must detect and deliver it.
   await hostB.context.store.refreshAsync();
   await hostB.handlers.sendToThread(thread.id, {
     type: 'approval.respond',
@@ -810,8 +852,14 @@ test('an approval sent from another host sharing the store reaches the owning ho
     decision: 'approve',
   });
 
-  // Notify Host A that the shared store changed (as remote sync / SSE does).
-  hostA.context.threads.savedElsewhere(thread.id);
+  // Wait until Host A has received the answer and is blocked committing approval.resolved.
+  await resolvedBlocked;
+  // While the durable append is uncommitted, the approved command must NOT have executed yet.
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(existsSync(join(folder, 'shared.txt')), false);
+
+  // Release the append commit; now the command must execute and persist.
+  releaseResolvedAppend?.();
 
   await waitFor(
     () =>
@@ -844,6 +892,307 @@ test('an approval sent from another host sharing the store reaches the owning ho
         e.requestId === req.requestId &&
         e.approved === true,
     ),
+  );
+});
+
+test('settings invalidation BEFORE a background script requests approval still routes the answer and restores idle', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'ask'});
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Invalidate before ask',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+
+  const unsub = s.ctx.events.subscribe((name, payload) => {
+    if (name === 'event') {
+      const event = payload as CoreEvent;
+      if (event.sessionId === thread.id) events.push(event);
+    }
+  });
+
+  t.after(unsub);
+
+  const target = 'late-invalidate-before.txt';
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Delayed background script',
+      background: true,
+      code:
+        'let ready = false;\n' +
+        'for (let i = 0; i < 200; i++) {\n' +
+        '  try { await fs.read(".go"); ready = true; break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        'if (!ready) throw new Error("marker .go never appeared");\n' +
+        `await sh("echo before-inv-ok > ${target}"); return "done";`,
+    },
+  };
+
+  await s.client.invoke('messageThread', thread.id, {
+    text: 'Run script then invalidate',
+    attachments: [],
+  });
+
+  await waitFor(
+    () =>
+      events.some(e => e.type === 'turn.finished' && e.status === 'completed'),
+    'main turn finished',
+  );
+
+  await waitFor(() => !s.ctx.threads.running(thread.id), 'session not running');
+  await s.ctx.threads.flush(thread.id);
+
+  // Invalidate and retire the thread's session BEFORE the background script emits approval.request.
+  s.ctx.threads.invalidate(thread.id);
+  assert.equal(s.ctx.threads.liveSession(thread.id), null);
+
+  writeFileSync(join(s.folder, '.go'), '1');
+
+  await waitFor(
+    () => events.some(e => e.type === 'approval.request'),
+    'approval.request after retirement',
+  );
+
+  await waitFor(
+    () => s.ctx.threads.status(thread.id) === 'waiting',
+    'status waiting',
+  );
+
+  const req = events.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request',
+  );
+
+  assert.ok(req);
+
+  await s.client.invoke('sendToThread', thread.id, {
+    type: 'approval.respond',
+    requestId: req.requestId,
+    decision: 'approve',
+  });
+
+  await waitFor(
+    () =>
+      events.some(
+        e =>
+          e.type === 'approval.resolved' &&
+          e.requestId === req.requestId &&
+          e.approved === true,
+      ),
+    'approval.resolved after pre-request invalidation',
+  );
+
+  await waitForFileContent(
+    join(s.folder, target),
+    'before-inv-ok',
+    'pre-invalidation approved file',
+  );
+
+  await waitFor(
+    () => s.ctx.threads.status(thread.id) === 'idle',
+    'status idle',
+  );
+});
+
+test('restart after a late background approval closes the lost card and returns the durable run to idle without running the command', async t => {
+  const shared = memoryStorage();
+  const dir = mkdtempSync(join(tmpdir(), 'boxy-restart-late-'));
+  const folder = join(dir, 'project');
+  mkdirSync(folder);
+
+  const host1 = await createHost({
+    env: {...testEnv(join(dir, 'data')), mcp: 'disabled', globalSkills: false},
+    storage: shared,
+    loadCatalog: false,
+  });
+
+  const usage = {
+    inputTokens: {total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0},
+    outputTokens: {total: 5, text: 5, reasoning: 0},
+  };
+
+  let callOnce: {toolName: string; input: object} | undefined = {
+    toolName: 'run_script',
+    input: {
+      title: 'Crash-test background script',
+      background: true,
+      code:
+        'let ready = false;\n' +
+        'for (let i = 0; i < 200; i++) {\n' +
+        '  try { await fs.read(".go"); ready = true; break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        'if (!ready) throw new Error("marker .go never appeared");\n' +
+        'await sh("echo never-run > crash.txt"); return "done";',
+    },
+  };
+
+  const fakeModel = {
+    specificationVersion: 'v4',
+    provider: 'fake',
+    modelId: 'fake',
+    supportedUrls: {},
+    async doGenerate() {
+      throw new Error('unused');
+    },
+    async doStream() {
+      const call = callOnce;
+      callOnce = undefined;
+
+      return {
+        stream: new ReadableStream({
+          start(c) {
+            c.enqueue({type: 'text-start', id: 't'});
+            c.enqueue({type: 'text-delta', id: 't', delta: 'ok'});
+            c.enqueue({type: 'text-end', id: 't'});
+            if (call)
+              c.enqueue({
+                type: 'tool-call',
+                toolCallId: 'call',
+                toolName: call.toolName,
+                input: JSON.stringify(call.input),
+              });
+
+            const reason = call ? 'tool-calls' : 'stop';
+            c.enqueue({
+              type: 'finish',
+              usage,
+              finishReason: {unified: reason, raw: reason},
+            });
+
+            c.close();
+          },
+        }),
+      };
+    },
+  };
+
+  const rt1 = host1.context.runtime.bind(host1.context);
+  host1.context.runtime = ((...args: Parameters<typeof rt1>) => ({
+    ...rt1(...args),
+    model: fakeModel,
+    memoryModel: undefined,
+  })) as unknown as typeof host1.context.runtime;
+
+  const catalog = snapshotCatalog();
+  const credentialId = host1.context.settings.addCredential(
+    {
+      name: 'Local',
+      providerId: 'custom',
+      adapter: 'openai-compatible',
+      baseURL: 'http://127.0.0.1:9/v1',
+      apiKey: 'x',
+    },
+    listProviders(catalog),
+  );
+
+  const [modelId] = host1.context.settings.addModels(
+    [
+      {
+        kind: 'custom',
+        name: 'Local model',
+        modelId: 'local',
+        credentialId,
+        contextWindow: 100_000,
+        reasoning: [],
+      },
+    ],
+    catalog,
+  );
+
+  assert.ok(modelId);
+  applySettings(host1.context, {type: 'settings.setPolicy', policy: 'ask'});
+
+  const project = host1.context.store.createWorkspace({
+    name: 'demo',
+    sources: [{kind: 'folder', path: folder}],
+  });
+
+  const thread = host1.context.store.createThread(project.id, 'Crash', modelId);
+  const events1: CoreEvent[] = [];
+
+  host1.events.subscribe((name, payload) => {
+    if (name === 'event') {
+      const event = payload as CoreEvent;
+      if (event.sessionId === thread.id) events1.push(event);
+    }
+  });
+
+  await host1.handlers.messageThread(thread.id, {
+    text: 'Run script before restart',
+    attachments: [],
+  });
+
+  await waitFor(
+    () =>
+      events1.some(e => e.type === 'turn.finished' && e.status === 'completed'),
+    'host1 turn finished',
+  );
+
+  await waitFor(
+    () => !host1.context.threads.running(thread.id),
+    'host1 not running',
+  );
+
+  await host1.context.threads.flush(thread.id);
+  writeFileSync(join(folder, '.go'), '1');
+
+  await waitFor(
+    () => events1.some(e => e.type === 'approval.request'),
+    'host1 late approval.request',
+  );
+
+  await host1.context.threads.flush(thread.id);
+  const req = events1.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request',
+  );
+
+  assert.ok(req);
+
+  // Shut down host1 (simulating restart while the background card is unresolved).
+  await host1.dispose(1000);
+
+  const host2 = await createHost({
+    env: {...testEnv(join(dir, 'data')), mcp: 'disabled', globalSkills: false},
+    storage: shared,
+    loadCatalog: false,
+  });
+
+  t.after(async () => {
+    await host2.dispose(1000);
+    rmSync(dir, {recursive: true, force: true});
+  });
+
+  await host2.context.pickUp();
+  await host2.context.threads.flush(thread.id);
+
+  assert.equal(host2.context.threads.status(thread.id), 'idle');
+  assert.equal(existsSync(join(folder, 'crash.txt')), false);
+
+  const runAfter = await host2.context.store.runs.run(thread.id);
+  assert.equal(runAfter?.state, 'idle');
+
+  const stored = await host2.context.store.loadThread(thread.id);
+  assert.ok(
+    stored.events.some(
+      e =>
+        e.type === 'approval.resolved' &&
+        e.requestId === req.requestId &&
+        e.approved === false,
+    ),
+    'restart reconciliation must close unresolved post-turn approval cards',
   );
 });
 

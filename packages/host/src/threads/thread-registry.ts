@@ -129,6 +129,8 @@ interface LiveThread {
   asking: Set<string>;
   /** Subset of `asking` belonging to the turn itself (paused questions), cleared when that turn finishes. */
   turnQuestions: Set<string>;
+  /** Originating session for each open approval, so answers still reach it if the thread's session is rebuilt. */
+  approvalSessions: Map<string, Session>;
   /** Raw callIds for artifact tools (show_page, show_code_guide) whose previewKey depends on the original ID. */
   artifactCallIds?: Set<string>;
   /** Rebuild the session after the current turn, because its sources or settings changed. */
@@ -386,11 +388,19 @@ export class ThreadRegistry {
     const t = this.live.get(threadId);
     if (!t || !this.runs.owner(threadId)) return;
     const open = openTurn(t);
-    const waiting = open !== undefined || t.asking.size > 0;
+
+    // Keep the owner lease while a live background script waits on an approval so no other worker steals it.
+    if (!open && t.asking.size > 0) {
+      const took = t.took.splice(0);
+      if (took.length > 0) await this.runs.append(threadId, {entries: took});
+
+      return;
+    }
+
     const took = t.took.splice(0);
     const seq = await this.runs.append(threadId, {
-      entries: [...took, {kind: waiting ? 'question' : 'end'}],
-      release: waiting ? 'wait' : 'finish',
+      entries: [...took, {kind: open ? 'question' : 'end'}],
+      release: open ? 'wait' : 'finish',
     });
 
     if (seq === null) {
@@ -502,17 +512,20 @@ export class ThreadRegistry {
     const t = this.live.get(threadId);
 
     if (!t?.session?.running) {
-      if (
-        waiting &&
-        t?.session &&
-        this.runs.owner(threadId) &&
-        t.asking.size > 0
-      ) {
+      if (t && this.runs.owner(threadId) && t.asking.size > 0) {
+        const items = waiting ?? (await this.deps.store.runs.inbox(threadId));
         let answered = false;
 
-        for (const item of waiting) {
-          if (this.live.get(threadId) !== t || t.session.running) break;
+        for (const item of items) {
+          if (this.live.get(threadId) !== t || t.session?.running) break;
           if (item.held || t.seen.has(item.messageId)) continue;
+
+          // Preserve strict FIFO: never drain answers placed behind an unread user message.
+          if (messageOf(item)) {
+            if (!waiting) this.deps.onWaiting?.(threadId);
+            break;
+          }
+
           const control = controlOf(item);
           const expired = expiredOf(item);
           const requestId =
@@ -520,10 +533,20 @@ export class ThreadRegistry {
               ? control.requestId
               : expired?.requestId;
 
-          if (requestId === undefined || !t.asking.has(requestId)) continue;
+          const targetSession =
+            requestId !== undefined
+              ? (t.approvalSessions.get(requestId) ?? t.session)
+              : null;
+
+          if (
+            requestId === undefined ||
+            !t.asking.has(requestId) ||
+            !targetSession
+          )
+            continue;
 
           try {
-            this.hand(t, t.session, item);
+            this.hand(t, targetSession, item);
             answered = true;
           } catch (err) {
             console.error(
@@ -587,13 +610,22 @@ export class ThreadRegistry {
     if (!until) return this.take(t, item);
     t.seen.add(item.messageId);
     t.handed.push({item, until});
+
     if (message)
       session.steer(message.text, message.attachments, message.intent);
-    else if (expired) session.expire(expired.requestId, expired.afterMs);
-    else if (control)
-      void session.handle(control).catch(err => {
+    else if (expired) {
+      const target = t.approvalSessions.get(expired.requestId) ?? session;
+      target.expire(expired.requestId, expired.afterMs);
+    } else if (control) {
+      const target =
+        control.type === 'approval.respond'
+          ? (t.approvalSessions.get(control.requestId) ?? session)
+          : session;
+
+      void target.handle(control).catch(err => {
         console.error(`Couldn't pass an answer to a turn:`, err);
       });
+    }
   }
 
   /** The item is dealt with: it leaves the inbox with the next step saved. */
@@ -775,6 +807,7 @@ export class ThreadRegistry {
     t.open = t.openOptions = t.shownEnd = undefined;
     t.asking.clear();
     t.turnQuestions.clear();
+    t.approvalSessions.clear();
     t.history = closed.history;
     t.events = closed.events;
     t.saved = Math.min(t.saved, events.length);
@@ -994,6 +1027,7 @@ export class ThreadRegistry {
               status: 'idle',
               asking: new Set(),
               turnQuestions: new Set(),
+              approvalSessions: new Map(),
               stale: false,
               version: tail.version,
               saved: tail.events.length,
@@ -1326,6 +1360,7 @@ export class ThreadRegistry {
     t.open = t.openOptions = t.shownEnd = undefined;
     t.asking.clear();
     t.turnQuestions.clear();
+    t.approvalSessions.clear();
     t.minNextSeq = Math.max(t.minNextSeq ?? -1, prevMaxSeq);
     t.events = cut.events;
     t.history = cut.history;
@@ -1522,7 +1557,7 @@ export class ThreadRegistry {
       harness.modelId,
     );
 
-    t.session = new Session({
+    const created = new Session({
       ...harness,
       ...(this.deps.ephemeral && {ephemeral: true}),
       ...(this.deps.reviewProfile && {reviewProfile: REVIEW_PROFILE}),
@@ -1591,7 +1626,7 @@ export class ThreadRegistry {
           ),
           this.live.get(threadId)?.events ?? [],
         ),
-      onEvent: event => this.onSessionEvent(threadId, t, event),
+      onEvent: event => this.onSessionEvent(threadId, t, event, created),
       onCheckpoint: checkpoint =>
         this.append(threadId, t, kindOf(checkpoint), {checkpoint}),
       saved: () => this.saved(threadId, t),
@@ -1638,6 +1673,7 @@ export class ThreadRegistry {
       ...(meta.reviewOf && reviewerSession),
     });
 
+    t.session = created;
     t.open = undefined;
 
     return t.session;
@@ -1883,6 +1919,40 @@ export class ThreadRegistry {
       changed = true;
     }
 
+    // Close any unresolved post-turn approval cards whose background script cannot survive a restart.
+    const liveAsking = this.live.get(threadId)?.asking;
+    const resolved = new Set(
+      events.flatMap(e =>
+        e.type === 'approval.resolved' ? [e.requestId] : [],
+      ),
+    );
+
+    const lastStart = events.findLastIndex(e => e.type === 'turn.started');
+    const lastFinish = events.findLastIndex(e => e.type === 'turn.finished');
+    const turnOpen = lastStart !== -1 && lastFinish < lastStart;
+
+    if (!turnOpen) {
+      for (const e of events) {
+        if (
+          e.type !== 'approval.request' ||
+          resolved.has(e.requestId) ||
+          liveAsking?.has(e.requestId)
+        )
+          continue;
+
+        resolved.add(e.requestId);
+        events.push({
+          type: 'approval.resolved',
+          sessionId: threadId,
+          seq: nextSeq(),
+          requestId: e.requestId,
+          approved: false,
+        });
+
+        changed = true;
+      }
+    }
+
     return changed;
   }
 
@@ -1896,6 +1966,7 @@ export class ThreadRegistry {
       status: 'idle',
       asking: new Set(),
       turnQuestions: new Set(),
+      approvalSessions: new Map(),
       stale: false,
       version: 0,
       saved: 0,
@@ -1925,6 +1996,7 @@ export class ThreadRegistry {
       status: 'idle',
       asking: new Set(),
       turnQuestions: new Set(),
+      approvalSessions: new Map(),
       stale: false,
       version: 0,
       saved: 0,
@@ -2103,6 +2175,7 @@ export class ThreadRegistry {
         turnQuestions: new Set(
           open?.asked.flatMap(a => (a.resolved ? [] : [a.requestId])),
         ),
+        approvalSessions: new Map(),
         ...(open && {open}),
         ...(options && {openOptions: options}),
         ...(left && {shownEnd: shown.at(-1)!}),
@@ -2167,6 +2240,7 @@ export class ThreadRegistry {
     threadId: string,
     t: LiveThread,
     rawEvent: CoreEvent,
+    session: Session | null = t.session,
   ): void {
     if (this.quitting || this.live.get(threadId) !== t) return;
 
@@ -2202,13 +2276,18 @@ export class ThreadRegistry {
 
     if (event.type === 'approval.request') {
       t.asking.add(event.requestId);
-      if (t.session?.asks(event.requestId))
-        t.turnQuestions.add(event.requestId);
+      if (session) t.approvalSessions.set(event.requestId, session);
+      if (session?.asks(event.requestId)) t.turnQuestions.add(event.requestId);
     } else if (event.type === 'approval.resolved') {
       t.asking.delete(event.requestId);
       t.turnQuestions.delete(event.requestId);
+      t.approvalSessions.delete(event.requestId);
     } else if (event.type === 'turn.finished') {
-      for (const id of t.turnQuestions) t.asking.delete(id);
+      for (const id of t.turnQuestions) {
+        t.asking.delete(id);
+        t.approvalSessions.delete(id);
+      }
+
       t.turnQuestions.clear();
     }
 
@@ -2332,31 +2411,48 @@ export class ThreadRegistry {
 
       try {
         if (!this.runs.owner(threadId)) {
-          let idleRelease: 'finish' | 'wait' | undefined;
+          if (!t.session?.running && !openTurn(t) && t.asking.size > 0) {
+            await this.takeOpen(threadId, t, entries);
 
-          if (!t.session?.running && !openTurn(t)) {
-            if (t.asking.size > 0) idleRelease = 'wait';
-            else if (kind === 'answer') idleRelease = 'finish';
+            return;
           }
 
+          const finishIdle =
+            !t.session?.running && !openTurn(t) && kind === 'answer';
+
           for (const e of entries) {
-            if (idleRelease) await this.changeOpen(threadId, t, e, idleRelease);
+            if (finishIdle) await this.changeOpen(threadId, t, e, 'finish');
             else await this.changeIdle(threadId, t, e);
           }
 
           return;
         }
 
+        const effectiveRelease =
+          release ??
+          (!t.session?.running &&
+          !openTurn(t) &&
+          t.asking.size === 0 &&
+          kind === 'answer'
+            ? 'finish'
+            : undefined);
+
         const step = {entries: [...t.deferred, ...entries]};
         const seq = await this.runs.append(threadId, {
           ...step,
-          ...(release && {release}),
+          ...(effectiveRelease && {release: effectiveRelease}),
         });
 
         // Something came in as the turn ended: the thread stays here to go on with that.
-        if (seq === null) await this.runs.append(threadId, step);
+        if (seq === null) {
+          await this.runs.append(threadId, step);
+          if (effectiveRelease && !t.session?.running)
+            this.deps.onWaiting?.(threadId);
+        }
+
         t.deferred = [];
-        if (seq !== null && release) await this.released(threadId, t, seq);
+        if (seq !== null && effectiveRelease)
+          await this.released(threadId, t, seq);
       } catch (err) {
         t.unsaved = err;
         throw err;
@@ -2395,7 +2491,7 @@ export class ThreadRegistry {
       t,
       'end',
       event.withdrawn ? {toSeq: t.events.at(-1)?.seq ?? -1} : {},
-      t.asking.size > 0 ? 'wait' : 'finish',
+      t.asking.size > 0 ? undefined : 'finish',
     );
   }
 
@@ -2429,6 +2525,25 @@ export class ThreadRegistry {
       this.outdated(threadId, t);
       throw new ThreadMovedError(threadId);
     }
+  }
+
+  /** Takes and holds the thread's run lease so a live background approval stays owned by this host. */
+  private async takeOpen(
+    threadId: string,
+    t: LiveThread,
+    entries: readonly LogEntry[],
+  ): Promise<void> {
+    const messageId = randomUUID();
+    await this.runs.put(threadId, {messageId, body: null});
+
+    if (!(await this.runs.take(threadId))) {
+      await this.deps.store.runs.withdraw(threadId, messageId).catch(() => {});
+      throw new ThreadMovedError(threadId);
+    }
+
+    await this.runs.append(threadId, {
+      entries: [{kind: 'message' as const, messageId}, ...entries],
+    });
   }
 
   /** Changes a thread by taking it for a moment, whatever it was in the middle of. */

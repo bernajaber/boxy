@@ -1418,7 +1418,8 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
         outputTokens: state.usage.outputTokens + e.usage.outputTokens,
       };
 
-      // Anything still pending can no longer be answered, and nothing still running will report back.
+      // Foreground pending items can no longer be answered, and foreground running tools will not report back;
+      // approvals for a still-running background script stay pending until their own resolution arrives.
       const idx = indexFor(state.items);
       const items = own(state.items);
 
