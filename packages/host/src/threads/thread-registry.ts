@@ -1669,6 +1669,11 @@ export class ThreadRegistry {
     const meta = this.deps.store.thread(threadId);
     if (!meta) throw new Error('Thread not found.');
     const files = this.outputFiles.get(threadId) ?? new Set<string>();
+    const constructedNetwork =
+      this.deps.store.thread(threadId)?.network ??
+      this.deps.settings.network ??
+      'full';
+
     this.outputFiles.set(threadId, files);
     const {
       model,
@@ -1714,6 +1719,18 @@ export class ThreadRegistry {
     });
 
     const history = [...(await this.ensureHistory(threadId, t))];
+    const latestNetwork =
+      this.deps.store.thread(threadId)?.network ??
+      this.deps.settings.network ??
+      'full';
+
+    if (
+      placement !== 'cloud' &&
+      networkNarrowed(constructedNetwork, latestNetwork)
+    ) {
+      return this.session(threadId);
+    }
+
     const initialContextTokens = lastMeasuredContextTokens(
       t.events,
       history,
@@ -1838,11 +1855,11 @@ export class ThreadRegistry {
       ...(meta.reviewOf && reviewerSession),
     });
 
-    const effectiveNetwork =
-      meta.network ?? this.deps.settings.network ?? 'full';
-
-    this.sessionNetwork.set(created, effectiveNetwork);
-    this.sandboxNetwork.set(sandbox, effectiveNetwork);
+    // Only local sandboxes enforce the local network mode; cloud sandboxes do not apply it.
+    if (placement !== 'cloud') {
+      this.sessionNetwork.set(created, constructedNetwork);
+      this.sandboxNetwork.set(sandbox, constructedNetwork);
+    }
 
     t.session = created;
     t.open = undefined;

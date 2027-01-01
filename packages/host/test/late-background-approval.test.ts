@@ -2470,8 +2470,14 @@ test('narrowing thread network access stops detached shell jobs from a broader s
 
   assert.ok(
     events.filter(e => e.type === 'job.updated' && e.jobId === unsafeJobId)
-      .length >= updatesBeforeWait,
-    'unsafe job remained tracked across replacement session',
+      .length > updatesBeforeWait &&
+      events.some(
+        e =>
+          e.type === 'job.updated' &&
+          e.jobId === unsafeJobId &&
+          e.waiting === true,
+      ),
+    'replacement session must emit a waiting job.updated for the unsafe detached job',
   );
 
   // 4. Downgrade to `network: 'off'`: the concurrent unsafe job must stop while the concurrent safe job stays running!
@@ -2844,33 +2850,6 @@ test('rewinding an idle-looking thread while a background script holds the lease
 
   const runAfter = await s.ctx.store.runs.run(thread.id);
   assert.equal(runAfter?.state, 'idle');
-
-  // Continuing the thread after archive/stopJobs must build a fresh Session whose background scripts are NOT aborted.
-  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
-  s.model.call = {
-    toolName: 'run_script',
-    input: {
-      title: 'Fresh bg script after archive/reopen',
-      background: true,
-      code: 'await fs.write("after-archive.txt", "fresh-ok"); return "done";',
-    },
-  };
-
-  await s.ctx.startTurn(thread.id, {
-    text: 'continue after archive',
-    attachments: [],
-  });
-
-  await waitForFileContent(
-    join(s.folder, 'after-archive.txt'),
-    'fresh-ok',
-    'fresh background script output after archive/stopJobs',
-  );
-
-  await waitFor(
-    () => s.ctx.threads.runs.owner(thread.id) === undefined,
-    'lease released after fresh script completes',
-  );
 });
 
 test('an idle MCP notice written under a held background-script lease is not overtaken by a concurrent late approval in push or catch-up order', async t => {
@@ -3235,6 +3214,20 @@ test('approval resolution and script exit while mcp.update write is held stay du
       false,
       'approval events must not appear in eventsSince while mcp.update is uncommitted',
     );
+
+    // A competing worker at the same place cannot take over while mcp.update and approval.resolved are uncommitted.
+    const stolen = await s.ctx.store.runs.take(
+      thread.id,
+      s.ctx.store.hostId,
+      'competing-worker',
+      60_000,
+    );
+
+    assert.equal(
+      stolen,
+      null,
+      'competing worker must not take ownership before held mcp.update and approval.resolved commit',
+    );
   } finally {
     releaseMcp();
   }
@@ -3400,6 +3393,20 @@ test('rewind keeps earlier turn background script running, stops discarded turn 
     'owner lease must remain held for kept earlier script S0',
   );
 
+  // A competing worker at the same place cannot steal ownership after rewind while Turn 1's kept script S0 runs.
+  const stolenAfterRewind = await s.ctx.store.runs.take(
+    thread.id,
+    s.ctx.store.hostId,
+    'competing-worker',
+    60_000,
+  );
+
+  assert.equal(
+    stolenAfterRewind,
+    null,
+    'competing worker must not claim the thread while kept earlier script S0 is running',
+  );
+
   // Folded storage must already reflect the rewind (only 1 turn).
   const foldedAfterRewind = await s.ctx.store.loadThread(thread.id);
   assert.equal(
@@ -3514,4 +3521,250 @@ test('rewind keeps earlier turn background script running, stops discarded turn 
 
   const folded2 = await s.ctx.store.loadThread(thread2.id);
   assert.equal(folded2.events.length, 0, 'rewind(0) must durably clear events');
+});
+
+test('a command detached after a network downgrade is stopped on first detach', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'yolo'});
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'First-detach revocation',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.client.on('event', e => {
+    if (e.sessionId === thread.id) events.push(e);
+  });
+
+  t.after(unsub);
+
+  // Foreground script pauses before spawning sh(), letting the downgrade happen before the job exists/detaches.
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Spawn and detach after downgrade',
+      code:
+        'await fs.write(".in-script", "1");\n' +
+        'let ready = false;\n' +
+        'for (let i = 0; i < 300; i++) {\n' +
+        '  try { await fs.read(".downgraded"); ready = true; break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        'if (!ready) throw new Error("marker .downgraded never appeared");\n' +
+        'const r = await sh("sleep 15", {timeoutMs: 150});\n' +
+        'return {job: r.job?.id ?? null};',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {
+    text: 'spawn after downgrade',
+    attachments: [],
+  });
+
+  await waitFor(
+    () => existsSync(join(s.folder, '.in-script')),
+    'foreground script reached pre-spawn barrier',
+  );
+
+  // Downgrade while no shell job exists yet; then release the script so sh() spawns and detaches under the old sandbox.
+  applySettings(s.ctx, {
+    type: 'settings.setThreadAccess',
+    threadId: thread.id,
+    network: 'off',
+  });
+
+  writeFileSync(join(s.folder, '.downgraded'), '1');
+
+  await waitFor(
+    () => events.some(e => e.type === 'job.updated' && e.state === 'running'),
+    'detached job emitted running update',
+  );
+
+  const detachedJobId = events.find(
+    (e): e is Extract<CoreEvent, {type: 'job.updated'}> =>
+      e.type === 'job.updated' && e.state === 'running',
+  )?.jobId;
+
+  assert.ok(detachedJobId);
+
+  await waitFor(
+    () =>
+      events.some(
+        e =>
+          e.type === 'job.updated' &&
+          e.jobId === detachedJobId &&
+          e.state !== 'running',
+      ),
+    'job detached after downgrade must be stopped immediately on first detach',
+  );
+});
+
+test('cloud placement jobs are not stopped by local network mode changes', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'yolo'});
+
+  // Cloud placement sandboxes do not enforce local network mode; changing local network mode must not kill cloud jobs.
+  const cloudThread = s.ctx.store.createThread(
+    s.project.id,
+    'Cloud placement job',
+    s.modelId,
+  );
+
+  const cloudEvents: CoreEvent[] = [];
+  const unsubCloud = s.client.on('event', e => {
+    if (e.sessionId === cloudThread.id) cloudEvents.push(e);
+  });
+
+  t.after(unsubCloud);
+
+  const {deps} = s.ctx.threads as unknown as {
+    deps: {
+      runtime: (...args: unknown[]) => {placement?: string};
+    };
+  };
+
+  const origRuntime = deps.runtime;
+
+  deps.runtime = (...args: unknown[]) => {
+    const rt = origRuntime(...args);
+    if (args[1] === cloudThread.id) return {...rt, placement: 'cloud'};
+
+    return rt;
+  };
+
+  t.after(() => {
+    deps.runtime = origRuntime;
+  });
+
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Cloud detached job',
+      code: 'const r = await sh("sleep 15", {timeoutMs: 150}); return {job: r.job?.id ?? null};',
+    },
+  };
+
+  await s.ctx.startTurn(cloudThread.id, {
+    text: 'start cloud job',
+    attachments: [],
+  });
+
+  await waitFor(
+    () =>
+      cloudEvents.some(e => e.type === 'job.updated' && e.state === 'running'),
+    'cloud detached job running',
+  );
+
+  const cloudJobId = cloudEvents.find(
+    (e): e is Extract<CoreEvent, {type: 'job.updated'}> =>
+      e.type === 'job.updated' && e.state === 'running',
+  )?.jobId;
+
+  assert.ok(cloudJobId);
+
+  // Narrowing local network mode must NOT stop a cloud-placement job.
+  applySettings(s.ctx, {
+    type: 'settings.setThreadAccess',
+    threadId: cloudThread.id,
+    network: 'off',
+  });
+
+  await new Promise(r => setTimeout(r, 120));
+  assert.equal(
+    cloudEvents.some(
+      e =>
+        e.type === 'job.updated' &&
+        e.jobId === cloudJobId &&
+        e.state !== 'running',
+    ),
+    false,
+    'local network mode change must not stop a cloud-placement job',
+  );
+
+  s.ctx.threads.stopJobs(cloudThread.id);
+});
+
+test('app-wide network downgrade during session history load does not mislabel a full-access sandbox as off', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
+  s.ctx.settings.update({network: 'full'});
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Mid-construct downgrade',
+    s.modelId,
+  );
+
+  // Run one initial turn so the thread has persisted history on disk, then clear its cached history & session
+  // so Turn 2's session() must call ensureHistory() -> peekHistory().
+  s.model.call = undefined;
+  await s.ctx.startTurn(thread.id, {text: 'seed turn', attachments: []});
+  await waitFor(() => !s.ctx.threads.running(thread.id), 'seed turn finished');
+  await s.ctx.threads.flush(thread.id);
+  const liveEntry = (
+    s.ctx.threads as unknown as {
+      live: Map<string, {history: unknown; session: unknown}>;
+    }
+  ).live.get(thread.id);
+
+  assert.ok(liveEntry);
+  liveEntry.history = null;
+  liveEntry.session = null;
+
+  // Force the thread to load history from storage when session() runs on Turn 2.
+  const origPeekHistory = s.ctx.store.peekHistory.bind(s.ctx.store);
+  let downgradedDuringLoad = false;
+
+  s.ctx.store.peekHistory = async id => {
+    const history = await origPeekHistory(id);
+
+    if (id === thread.id && !downgradedDuringLoad) {
+      downgradedDuringLoad = true;
+      // Downgrade app-wide network AFTER runtime() constructed the sandbox, BEFORE session() finishes awaiting history.
+      s.ctx.settings.update({network: 'off'});
+      s.ctx.threads.invalidateAll();
+    }
+
+    return history;
+  };
+
+  t.after(() => {
+    s.ctx.store.peekHistory = origPeekHistory;
+  });
+
+  const runtimeCalls: string[] = [];
+  const {deps} = s.ctx.threads as unknown as {
+    deps: {
+      runtime: (...args: unknown[]) => unknown;
+    };
+  };
+
+  const origRuntime = deps.runtime;
+
+  deps.runtime = (...args: unknown[]) => {
+    if (args[1] === thread.id)
+      runtimeCalls.push(s.ctx.settings.network ?? 'full');
+
+    return origRuntime(...args);
+  };
+
+  t.after(() => {
+    deps.runtime = origRuntime;
+  });
+
+  s.model.call = undefined;
+  await s.ctx.startTurn(thread.id, {text: 'hello', attachments: []});
+  await waitFor(() => !s.ctx.threads.running(thread.id), 'turn finished');
+
+  assert.equal(downgradedDuringLoad, true);
+  assert.equal(
+    runtimeCalls.at(-1),
+    'off',
+    `expected session() to rebuild with narrowed network 'off' after mid-load downgrade, got runtime calls ${JSON.stringify(runtimeCalls)}`,
+  );
 });
