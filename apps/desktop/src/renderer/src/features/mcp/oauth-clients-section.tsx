@@ -173,13 +173,7 @@ export function OAuthClientsSection({
           OAuth clients <SettingsCount>{localCount}</SettingsCount>
         </>
       }
-      hint={
-        <>
-          Use your own OAuth client ID and secret locally for Google, Slack,
-          GitHub, HubSpot or Asana. Redirect URI:{' '}
-          <span className="font-mono">{DESKTOP_OAUTH_REDIRECT_URI}</span>
-        </>
-      }
+      hint="Use your own OAuth client ID and secret locally for Google, Slack, GitHub, HubSpot or Asana."
       actions={
         <>
           <input
@@ -210,6 +204,14 @@ export function OAuthClientsSection({
       )}
 
       <SettingsCard>
+        <SettingsRow
+          title="Redirect URI"
+          description={
+            <span className="select-all break-all font-mono">
+              {DESKTOP_OAUTH_REDIRECT_URI}
+            </span>
+          }
+        />
         {PROVIDERS.map(provider => {
           const saved = localByProvider.get(provider.id);
           const isOpen = editing === provider.id;

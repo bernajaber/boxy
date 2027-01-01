@@ -202,12 +202,19 @@ export function UpdatesTab({
 
   return (
     <>
-      <SettingsHeader title="Updates" description={blurb} />
+      <SettingsHeader
+        title="Updates"
+        description={
+          isLocalBuild
+            ? 'This local ad-hoc build is updated manually by rebuilding from source.'
+            : blurb
+        }
+      />
       <SettingsSection
         title="This version"
         hint={
           isLocalBuild
-            ? 'Local ad-hoc builds are updated manually by rebuilding from source.'
+            ? 'Rebuild from source to update this local ad-hoc bundle.'
             : 'Updates download on their own and install when you restart.'
         }
       >
