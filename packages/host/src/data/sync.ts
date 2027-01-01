@@ -29,11 +29,7 @@ import {
   shouldTakeIncomingField,
   withDocSyncLock,
 } from './doc-sync-meta';
-import {
-  dedupeWorkspaceSources,
-  mergeWorkspaceRecord,
-  preserveWorkspacePaths,
-} from './host-bindings';
+import {mergeWorkspaceRecord, preserveWorkspacePaths} from './host-bindings';
 import {ThreadMovedError, type ThreadWriter} from './runs/thread-runs';
 import type {Storage} from './storage';
 
@@ -1743,6 +1739,7 @@ export async function importSyncMeta(
               preserveWorkspacePaths(
                 r as never,
                 existingById.get(r.id) as never,
+                {filterDismissed: true},
               ),
             )
           : incoming;
@@ -1797,7 +1794,9 @@ export async function importSyncMeta(
 
           toPut.push(
             (kind as string) === 'workspaces' || (kind as string) === 'projects'
-              ? dedupeWorkspaceSources(rec as never).workspace
+              ? preserveWorkspacePaths(rec as never, undefined, {
+                  filterDismissed: !options?.ownPaths,
+                })
               : rec,
           );
 

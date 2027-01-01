@@ -25,6 +25,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react';
 
 import {ComposeIcon, MoreIcon, TerminalIcon} from '@/components/icons';
@@ -72,9 +73,11 @@ import {pageSlice} from '@/lib/page-slice';
 import {newThreadKey, parseNewThreadKey, type Place} from '@/lib/places';
 import {useRelativeTimeTick} from '@/lib/relative-time';
 import {shortcutHint} from '@/lib/shortcuts';
+import {telemetry} from '@/lib/telemetry';
 import {
   effectiveThreadGroupBy,
   setThreadGroupBy,
+  telemetryThreadGroupBy,
   type ThreadGroupBy,
   useThreadGroupBy,
 } from '@/lib/thread-group-by';
@@ -83,7 +86,12 @@ import {cn} from '@/lib/utils';
 
 import {DraftItem} from './draft-item';
 import {useHiddenWorktrees} from './hidden-worktrees';
-import {useMachineSide, useSwitchable} from './machine-side';
+import {
+  getMachineSide,
+  getSwitchable,
+  useMachineSide,
+  useSwitchable,
+} from './machine-side';
 import {MachineSwitch} from './machine-switch';
 import {MoreFewer} from './more-fewer';
 import {NeedMark} from './need-mark';
@@ -109,6 +117,11 @@ import {
 } from './project-places';
 import {MenuShortcut, ProjectMenu} from './project-section';
 import {ProjectThreads} from './project-threads';
+import {
+  consumeWorkspaceRailClick,
+  getPendingWorkspaceRailClick,
+  subscribeWorkspaceRailClick,
+} from './rail-click';
 import {
   SidebarAction,
   SidebarCaption,
@@ -189,23 +202,24 @@ function GroupByAction({
   submenu,
 }: {
   value: ThreadGroupBy;
-  onChange: (value: ThreadGroupBy) => void;
+  onChange: (value: ThreadGroupBy, source: 'header' | 'menu') => void;
   isGit: boolean;
   issuesConnected: boolean;
   submenu?: boolean;
 }): ReactNode {
   const effective = effectiveThreadGroupBy(value, {isGit, issuesConnected});
+  const source = submenu ? 'menu' : 'header';
 
   const items = (
     <>
-      <DropdownMenuItem onClick={() => onChange('place')}>
+      <DropdownMenuItem onClick={() => onChange('place', source)}>
         <span className="flex-1">{isGit ? 'Worktree' : 'Threads'}</span>
         {effective === 'place' && (
           <CheckIcon size={12} className="text-muted-soft" />
         )}
       </DropdownMenuItem>
       {issuesConnected && (
-        <DropdownMenuItem onClick={() => onChange('status')}>
+        <DropdownMenuItem onClick={() => onChange('status', source)}>
           <span className="flex-1">Issue status</span>
           {effective === 'status' && (
             <CheckIcon size={12} className="text-muted-soft" />
@@ -213,7 +227,7 @@ function GroupByAction({
         </DropdownMenuItem>
       )}
       {isGit && (
-        <DropdownMenuItem onClick={() => onChange('pr')}>
+        <DropdownMenuItem onClick={() => onChange('pr', source)}>
           <span className="flex-1">PR status</span>
           {effective === 'pr' && (
             <CheckIcon size={12} className="text-muted-soft" />
@@ -560,16 +574,76 @@ export const ProjectColumn = memo(function ProjectColumn({
   );
 
   const groupBy = useThreadGroupBy(project.id);
-  const setGroupBy = useCallback(
-    (next: ThreadGroupBy) => setThreadGroupBy(project.id, next),
-    [project.id],
-  );
-
   const issuesConnected = issues?.connected === true;
   const effectiveGroupBy = effectiveThreadGroupBy(groupBy, {
     isGit,
     issuesConnected,
   });
+
+  const pendingRailClick = useSyncExternalStore(
+    subscribeWorkspaceRailClick,
+    getPendingWorkspaceRailClick,
+  );
+
+  useEffect(() => {
+    if (!pendingRailClick || pendingRailClick.workspaceId !== project.id) {
+      return;
+    }
+
+    // Wait for navigation to activate this workspace so ProjectThreads restores its active thread's machine side.
+    if (workspace.activeWorkspaceId !== project.id) return;
+
+    // ProjectThreads' child effects run before this effect and may have just updated side or switchable.
+    // If so, wait for the re-render so placement, isGit, and effectiveGroupBy match what the sidebar displays.
+    if (
+      getMachineSide(project.id) !== side ||
+      getSwitchable(project.id) !== switchable
+    ) {
+      return;
+    }
+
+    const click = consumeWorkspaceRailClick(project.id, pendingRailClick.seq);
+    if (!click) return;
+
+    telemetry.track('rail_item_clicked', {
+      item: 'workspace',
+      already_active: click.alreadyActive,
+      placement: activePlacement,
+      group_by: telemetryThreadGroupBy(effectiveGroupBy, isGit),
+      bots_expanded: click.botsExpanded,
+    });
+  }, [
+    pendingRailClick,
+    project.id,
+    workspace.activeWorkspaceId,
+    side,
+    switchable,
+    activePlacement,
+    effectiveGroupBy,
+    isGit,
+  ]);
+
+  const setGroupBy = useCallback(
+    (next: ThreadGroupBy, source: 'header' | 'menu') => {
+      const nextEffective = effectiveThreadGroupBy(next, {
+        isGit,
+        issuesConnected,
+      });
+
+      setThreadGroupBy(project.id, next);
+
+      if (nextEffective !== effectiveGroupBy) {
+        telemetry.track('sidebar_group_by_changed', {
+          group_by: telemetryThreadGroupBy(nextEffective, isGit),
+          previous_group_by: telemetryThreadGroupBy(effectiveGroupBy, isGit),
+          placement: activePlacement,
+          is_git: isGit,
+          source,
+        });
+      }
+    },
+    [project.id, isGit, issuesConnected, effectiveGroupBy, activePlacement],
+  );
 
   // Offered on git workspaces (Worktree / PR status / Issue status) and on non-git workspaces when an issue tracker is connected (Threads / Issue status).
   const showGroupBy = isGit || issuesConnected;

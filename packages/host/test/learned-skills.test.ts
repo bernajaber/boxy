@@ -110,7 +110,7 @@ test('learned skills are listed between global and project ones, and a repo skil
 
 test('the agent creates, changes, notes on and restores a learned skill, and loading it shows notes and state folder', async () => {
   const {store, project} = setup();
-  const {tools} = await skillsForSession(
+  const {tools, subagent} = await skillsForSession(
     [project],
     join(project, 'no-home'),
     undefined,
@@ -120,6 +120,7 @@ test('the agent creates, changes, notes on and restores a learned skill, and loa
     },
   );
 
+  assert.deepEqual(Object.keys(subagent?.tools ?? {}), [LOAD_SKILL]);
   const skill = tools[WRITE_SKILL]!;
   const load = tools[LOAD_SKILL]!;
 

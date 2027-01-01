@@ -43,7 +43,6 @@ import {
 import {
   availableClients,
   clientAuthKey,
-  importSignInFile,
   oauthBrokerUrl,
   presetClient,
   signInClientFor,
@@ -59,7 +58,7 @@ import {
   readMcpFile,
   type ResolvedServer,
 } from './config.ts';
-import {IconFinder} from './icons.ts';
+import {IconFinder, isPublicHttpsUrl} from './icons.ts';
 import {
   type BeforeCall,
   callToolRaw,
@@ -349,7 +348,7 @@ export class McpService {
       ),
       globalFile: this.globalFile,
       canSaveSecrets: Boolean(this.secrets.set),
-      clients: availableClients(this.auth, this.brokerUrl),
+      clients: availableClients(this.brokerUrl),
     };
   }
 
@@ -564,7 +563,7 @@ export class McpService {
 
         const proxy =
           url && tokens && signInClientFor(url) === 'github'
-            ? presetClient(this.auth, 'github', this.brokerUrl)?.tokenProxy
+            ? presetClient('github', this.brokerUrl)?.tokenProxy
             : undefined;
 
         if (proxy && tokens && !(await revokeGithubSignIn(proxy, tokens))) {
@@ -574,15 +573,6 @@ export class McpService {
           );
         }
 
-        break;
-      }
-
-      case 'mcp.importClients': {
-        importSignInFile(this.auth, req.file);
-        // Servers that failed for want of the client, or signed in with an old one, start over.
-        for (const p of this.plan(workspace, this.files(workspace)))
-          if (p.launch?.config.url && signInClientFor(p.launch.config.url))
-            await this.manager.close(p.key);
         break;
       }
 
@@ -1110,13 +1100,11 @@ export class McpService {
 
     try {
       const client = signInClientFor(url);
-      const preset = client
-        ? presetClient(this.auth, client, this.brokerUrl)
-        : undefined;
+      const preset = client ? presetClient(client, this.brokerUrl) : undefined;
 
       if (client && !preset)
         throw new Error(
-          `Import the n8n sign-in file first: ${name} signs in with n8n's own ${CLIENT_LABELS[client]} app.`,
+          `OAuth sign-in for ${name} is unavailable because the OAuth broker is disabled (${CLIENT_LABELS[client]} signs in with n8n's built-in OAuth app).`,
         );
       reservation = await this.callback.reserve();
       signal.throwIfAborted();
@@ -1146,6 +1134,7 @@ export class McpService {
 
       if (authResult === 'REDIRECT') {
         const serviceIcon =
+          curatedIcon(plan.server.config) ??
           (plan.launch ? curatedIcon(plan.launch.config) : undefined) ??
           this.icons?.get(url);
 
@@ -1153,7 +1142,9 @@ export class McpService {
           provider.stateValue,
           SIGN_IN_TIMEOUT_MS,
           signal,
-          (plan.launch ? curatedName(plan.launch.config) : undefined) ?? name,
+          curatedName(plan.server.config) ??
+            (plan.launch ? curatedName(plan.launch.config) : undefined) ??
+            name,
           serviceIcon,
         );
 
@@ -1309,9 +1300,7 @@ export class McpService {
     const key = signInKey(url);
     const redirect = savedRedirect(this.auth, key);
     const client = signInClientFor(url);
-    const preset = client
-      ? presetClient(this.auth, client, this.brokerUrl)
-      : undefined;
+    const preset = client ? presetClient(client, this.brokerUrl) : undefined;
 
     if (client && !preset) return undefined;
 
@@ -1373,7 +1362,7 @@ export class McpService {
   }
 
   /**
-   * Wait for OAuth on the n8n template and servers using the sign-in file. Google's servers list
+   * Wait for OAuth on the n8n template and servers using a built-in OAuth client. Google's servers list
    * their tools to anyone and only refuse the calls, so connecting first would look like it worked.
    */
   private waitsForSignIn(plan: Plan): boolean {
@@ -1572,11 +1561,7 @@ export class McpService {
       file: server.file,
       config: server.config,
       // Looking up an icon contacts the site, so an untrusted repository config must not do it.
-      icon:
-        curatedIcon(server.config) ??
-        (p.launch && server.config.url
-          ? this.icons?.get(server.config.url)
-          : undefined),
+      icon: this.resolveIcon(p),
       signedIn: false,
       eventAccount: this.accountFor(p),
       tools: [] as McpServerStatus['tools'],
@@ -1634,6 +1619,32 @@ export class McpService {
     };
   }
 
+  private resolveIcon(p: Plan): string | undefined {
+    const curated =
+      curatedIcon(p.server.config) ??
+      (p.launch ? curatedIcon(p.launch.config) : undefined);
+
+    if (curated) return curated;
+    if (!p.launch) return undefined;
+
+    const conn = this.manager.get(p.key);
+    const activeConn = conn && conn.hash === p.launchHash ? conn : undefined;
+
+    if (activeConn?.iconUrls?.length) {
+      const declared = this.icons?.getImages(activeConn.iconUrls);
+      if (declared) return declared;
+    }
+
+    if (activeConn?.websiteUrl && isPublicHttpsUrl(activeConn.websiteUrl)) {
+      const fromWebsite = this.icons?.get(activeConn.websiteUrl);
+      if (fromWebsite) return fromWebsite;
+    }
+
+    const url = p.launch.config.url ?? p.server.config.url;
+
+    return url ? this.icons?.get(url) : undefined;
+  }
+
   private key(
     scope: McpScope,
     name: string,
@@ -1661,8 +1672,8 @@ export class McpService {
 }
 
 /**
- * Where a server's sign-in is kept: by its URL, or shared by every server signing in with the same client from the n8n
- * sign-in file, so signing in to Gmail signs in to Drive and Calendar too.
+ * Where a server's sign-in is kept: by its URL, or shared by every server signing in with the same built-in OAuth
+ * client, so signing in to Gmail signs in to Drive and Calendar too.
  */
 function signInKey(url: string): string {
   const client = signInClientFor(url);

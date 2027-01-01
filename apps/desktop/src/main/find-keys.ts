@@ -26,7 +26,7 @@ export function fromElectronInput(input: KeyInput): KeyPress {
   };
 }
 
-/** Cmd+F, Cmd+G and Cmd+Shift+G on macOS (Ctrl elsewhere), and Esc; null for any other key. */
+/** Cmd+F, Cmd+G and Cmd+Shift+G on macOS (Ctrl and F3/Shift+F3 elsewhere), and Esc; null for any other key. */
 export function findKey(input: KeyInput, platform: string): FindKey | null {
   if (input.type !== 'keyDown') return null;
   if (input.key === 'Escape' && !input.meta && !input.control && !input.alt)

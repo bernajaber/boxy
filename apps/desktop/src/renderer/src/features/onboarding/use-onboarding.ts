@@ -272,13 +272,6 @@ export function useOnboarding({
     [mcp],
   );
 
-  const importSignInFile = useCallback(
-    async (file: string) => {
-      await mcp.send({type: 'mcp.importClients', file});
-    },
-    [mcp],
-  );
-
   const goBack = useCallback(() => {
     if (busy) return;
 
@@ -321,7 +314,6 @@ export function useOnboarding({
     restartMcpServer,
     signOutMcpServer,
     removeMcpServer,
-    importSignInFile,
 
     // Import
     scan,

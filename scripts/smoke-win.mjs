@@ -25,6 +25,7 @@ import {
 } from '../.agents/skills/verify-werk/lib/cdp.mjs';
 import {call, seedFake} from '../.agents/skills/verify-werk/lib/seed.mjs';
 import {freePort} from '../.agents/skills/verify-werk/lib/state.mjs';
+import {checkSignatures, codeFiles} from './win-signatures.mjs';
 
 assert.equal(process.platform, 'win32');
 assert.equal(process.argv.length, 3);
@@ -65,6 +66,12 @@ execFileSync(
 
 const exe = join(installDir, 'Boxy.exe');
 assert.ok(existsSync(exe), `Expected installed executable at ${exe}`);
+const uninstaller = join(installDir, 'Uninstall Boxy.exe');
+
+checkSignatures([installer, ...codeFiles(installDir)], {
+  signed: process.env.WERK_SIGNED === '1',
+  ours: [installer, exe, uninstaller],
+});
 
 async function launch(restart) {
   const debug = await freePort(9370);
@@ -266,7 +273,6 @@ try {
   await launch(true);
 } finally {
   fake.close();
-  const uninstaller = join(installDir, 'Uninstall Boxy.exe');
 
   if (existsSync(uninstaller)) {
     try {

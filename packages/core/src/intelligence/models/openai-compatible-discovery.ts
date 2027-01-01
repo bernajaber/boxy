@@ -7,6 +7,7 @@ import {
   type CatalogModel,
   defaultEffort,
 } from './catalog.ts';
+import {mergeHeaders} from './custom-headers.ts';
 import {
   discoverLMStudioModels,
   discoverOllamaModels,
@@ -177,7 +178,12 @@ export async function discoverOpenAICompatibleModels(
   apiKey: string | undefined,
   providerId: string,
   catalog: Catalog,
-  opts: {fetch?: typeof fetch; timeoutMs?: number; providerName?: string} = {},
+  opts: {
+    fetch?: typeof fetch;
+    timeoutMs?: number;
+    providerName?: string;
+    headers?: Record<string, string>;
+  } = {},
 ): Promise<CatalogModel[] | null> {
   const root = normalizeLocalBaseURL(providerId, baseURL);
   const problem = baseURLProblem(root);
@@ -196,11 +202,13 @@ export async function discoverOpenAICompatibleModels(
   const doFetch = opts.fetch ?? fetch;
   const timeoutMs = opts.timeoutMs ?? 8_000;
   const url = `${root}/models`;
-  const headers: Record<string, string> = {Accept: 'application/json'};
+  const baseHeaders: Record<string, string> = {Accept: 'application/json'};
 
   if (apiKey?.trim()) {
-    headers.Authorization = `Bearer ${apiKey.trim()}`;
+    baseHeaders.Authorization = `Bearer ${apiKey.trim()}`;
   }
+
+  const headers = mergeHeaders(baseHeaders, opts.headers);
 
   let res: Response;
   // Asked alongside `/models`, so a server that isn't LiteLLM costs no extra wait.

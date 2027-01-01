@@ -1,0 +1,7 @@
+{
+  "turns": [
+    {
+      "say": "Here is the flow:\n\n```mermaid\nflowchart LR\n  A[Status change] --> B[Event log]\n  B --> C[Feed]\n```\n\nThat is all."
+    }
+  ]
+}

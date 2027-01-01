@@ -34,7 +34,7 @@ export function windowKeyPush(
   );
 }
 
-/** Tab and workspace switching (shared/shortcuts.ts `tabSwitch`), taken from any frame of the window. */
+/** Tab and workspace switching, and back and forward (shared/shortcuts.ts `tabSwitch`), taken from any frame of the window. */
 export function windowTabKey(
   input: KeyInput,
   platform: string,

@@ -132,7 +132,7 @@ export const SOURCE_META: Record<
       id: 'plain',
       enabled: true,
       mcpServer: 'plain',
-      scope: 'assigned-to-me',
+      scope: 'all',
       commentMode: 'manual',
     },
   },

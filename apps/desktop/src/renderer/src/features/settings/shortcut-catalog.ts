@@ -88,14 +88,16 @@ export const SHORTCUT_CATEGORIES: readonly {
  */
 function bindingKeyLabel(
   chord: KeyChord,
+  isMac: boolean,
   layout: KeyboardLayoutMap | null,
 ): string {
   if (chord.label) return chord.label;
   const typed = chord.chars?.find(char => layoutTypes(char, layout));
-  if (typed !== undefined) return chordKeyLabel({...chord, chars: [typed]});
+  if (typed !== undefined)
+    return chordKeyLabel({...chord, chars: [typed]}, isMac);
   const code = chord.codes?.[0];
 
-  return (code && keyLabelAt(code, layout)) || chordKeyLabel(chord);
+  return (code && keyLabelAt(code, layout)) || chordKeyLabel(chord, isMac);
 }
 
 /**
@@ -139,7 +141,7 @@ function toBinding(
   return {
     modifiers,
     keyIds: [...keyIds],
-    keyLabel: bindingKeyLabel(chord, layout),
+    keyLabel: bindingKeyLabel(chord, isMac, layout),
     chord,
   };
 }

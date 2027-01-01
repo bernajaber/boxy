@@ -401,3 +401,20 @@ h3 {
   background: var(--color-hairline) !important;
   background-clip: padding-box !important;
 }
+
+@keyframes settings-search-highlight {
+  0% {
+    background-color: var(--color-selection);
+  }
+  70% {
+    background-color: var(--color-selection);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+[data-settings-highlight='true'] {
+  border-radius: var(--radius-control);
+  animation: settings-search-highlight 2.2s ease-out forwards;
+}

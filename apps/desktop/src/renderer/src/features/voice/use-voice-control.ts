@@ -1022,7 +1022,7 @@ export function useVoiceControl(
     };
   }, [pushToTalk]);
 
-  // In-app shortcuts: Cmd+Shift+V toggles voice; Esc closes when active (unless a modal is open);
+  // In-app shortcuts: Cmd+Shift+M toggles voice; Esc closes when active (unless a modal is open);
   // Space holds PTT when in PTT mode; window blur releases PTT so Space never gets stuck.
   useEffect(() => {
     if (!enabled) return;

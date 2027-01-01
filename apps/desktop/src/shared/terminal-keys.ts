@@ -573,11 +573,13 @@ function primaryMod(mac: boolean): TerminalKeyModifier {
 
 /**
  * Check whether a binding collides with an Electron main-process window shortcut
- * (`Cmd/Ctrl+W/N/T/,`, `Ctrl+Tab`, `Cmd/Ctrl+1..9`). These are always skipped at runtime.
+ * (`Cmd/Ctrl+W/N/T/,`, `Ctrl+Tab`, `Cmd/Ctrl+1..9`, `Cmd+[ / ]` on macOS, `Alt+Left / Right` elsewhere). These are
+ * always skipped at runtime.
  */
 export function findWindowReservation(
   combo: {key: string; mods: readonly TerminalKeyModifier[]},
   mac: boolean,
+  local = true,
 ): string | null {
   const mods = normalizeMods(combo.mods);
   const mod = primaryMod(mac);
@@ -589,6 +591,8 @@ export function findWindowReservation(
     if (lower === 't') return 'New tab';
     if (lower === ',') return 'Settings';
     if (/^[1-9]$/.test(lower)) return `Switch workspace ${lower}`;
+    if (local && mac && lower === '[') return 'Back';
+    if (local && mac && lower === ']') return 'Forward';
   }
 
   if (
@@ -609,6 +613,11 @@ export function findWindowReservation(
     return lower === '[' || lower === '{' ? 'Previous tab' : 'Next tab';
   }
 
+  if (local && !mac && mods.length === 1 && mods[0] === 'alt') {
+    if (lower === 'arrowleft') return 'Back';
+    if (lower === 'arrowright') return 'Forward';
+  }
+
   return null;
 }
 
@@ -617,8 +626,9 @@ export function findTerminalKeyConflict(
   existing: readonly TerminalKeyBinding[],
   editingId: string | null,
   mac: boolean,
+  local = true,
 ): KeyConflict | null {
-  const reserved = findWindowReservation(combo, mac);
+  const reserved = findWindowReservation(combo, mac, local);
   if (reserved) return {label: reserved, scope: 'window'};
 
   const mods = normalizeMods(combo.mods);
@@ -736,6 +746,7 @@ export function matchTerminalKeyBinding(
   bindings: readonly TerminalKeyBinding[],
   event: KeyEventLike,
   mac: boolean,
+  local = true,
 ): TerminalKeyBinding | null {
   if (bindings.length === 0) return null;
 
@@ -763,7 +774,7 @@ export function matchTerminalKeyBinding(
         codeKey === target);
 
     if (!keyMatch) continue;
-    if (findWindowReservation(binding, mac)) return null;
+    if (findWindowReservation(binding, mac, local)) return null;
 
     return binding;
   }

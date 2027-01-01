@@ -98,14 +98,31 @@ export const paneContentOf = (el: Element | null): HTMLElement | null =>
  */
 export function focusComposerIn(box: Element | null | undefined): boolean {
   const composer = box?.querySelector<HTMLElement>(COMPOSER_INPUT);
-  if (!composer) return false;
+  if (!composer || composer.closest('[inert], [hidden]')) return false;
 
   composer.focus({preventScroll: true});
-  const selection = window.getSelection();
+  if (typeof document !== 'undefined' && document.activeElement !== composer)
+    return false;
+
+  const selection =
+    typeof window !== 'undefined' ? window.getSelection() : null;
+
   selection?.selectAllChildren(composer);
   selection?.collapseToEnd();
 
   return true;
+}
+
+/**
+ * Moves focus to the chat pane's composer if it is visible and no modal dialog is open.
+ * Returns true when the composer took focus.
+ */
+export function focusChatComposer(): boolean {
+  if (typeof document === 'undefined' || hasOpenModal()) return false;
+  const box = document.querySelector('[data-pane-content="chat"]');
+  if (!box || box.closest('[inert], [hidden]')) return false;
+
+  return focusComposerIn(box);
 }
 
 /**

@@ -191,7 +191,7 @@ function ThemePicker() {
   ];
 
   return (
-    <div className="flex flex-col gap-3 py-4">
+    <div data-settings-row="Theme" className="flex flex-col gap-3 py-4">
       <div className="flex flex-col gap-0.5">
         <div className="type-small font-medium text-ink">Theme</div>
         <div className="type-small text-muted-ink">
@@ -311,7 +311,10 @@ function FileIconThemePicker() {
   ];
 
   return (
-    <div className="flex flex-col gap-3 py-4">
+    <div
+      data-settings-row="File icon theme"
+      className="flex flex-col gap-3 py-4"
+    >
       <div className="flex flex-col gap-0.5">
         <div className="type-small font-medium text-ink">File icon theme</div>
         <div className="type-small text-muted-ink">
@@ -450,7 +453,10 @@ function RailPicker() {
   const mode: ColorMode = dark ? 'dark' : 'light';
 
   return (
-    <div className="flex flex-col gap-3 py-4">
+    <div
+      data-settings-row="Workspace rail"
+      className="flex flex-col gap-3 py-4"
+    >
       <div className="flex flex-col gap-0.5">
         <div className="type-small font-medium text-ink">Workspace rail</div>
         <div className="type-small text-muted-ink">

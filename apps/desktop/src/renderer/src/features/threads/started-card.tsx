@@ -45,6 +45,7 @@ export function RunCard({
   label,
   progress,
   chip,
+  className,
   children,
 }: {
   icon: ReactNode;
@@ -52,10 +53,16 @@ export function RunCard({
   progress?: string;
   /** A quiet pill at the end of the header, e.g. the project. */
   chip?: string;
+  className?: string;
   children: ReactNode;
 }) {
   return (
-    <div className="overflow-hidden rounded-[16px] border border-hairline bg-surface-card">
+    <div
+      className={cn(
+        'overflow-hidden rounded-[16px] border border-hairline bg-surface-card',
+        className,
+      )}
+    >
       <div className="flex items-center gap-2 px-4 pt-2.5 pb-2 type-small font-medium text-ink">
         <span className="flex text-muted-ink">{icon}</span>
         {label}

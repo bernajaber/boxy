@@ -1,0 +1,4 @@
+# Boxy does not use n8n GmbH's Azure Artifact Signing; keep signtoolOptions out so Windows builds stay unsigned until Boxy configures its own signing.
+extends: ./electron-builder.yml
+npmRebuild: false
+forceCodeSigning: false

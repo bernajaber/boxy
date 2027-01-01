@@ -200,7 +200,12 @@ jobs:
       !cancelled() && needs.plan.result == 'success' &&
       (needs.plan.outputs.operation == 'build' || needs.plan.outputs.operation == 'rehearse')
     runs-on: windows-2025
+    environment: release-signing
     timeout-minutes: 60
+    # Azure trusts this job's GitHub identity to sign, so there is no signing secret.
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - *checkout
       - uses: ./.github/actions/setup
@@ -211,6 +216,7 @@ jobs:
         with:
           retention-days: 7
           run-tests: 'false'
+          sign: 'true'
 
   cli:
     needs: plan

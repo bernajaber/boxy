@@ -11,6 +11,7 @@ import {
   claudeCliAuthSchema,
   ClaudeCliError,
   claudeCliRefresh,
+  claudeCliVersionInfo,
   claudeSignIn,
   discoverBifrostModels,
   discoverChatGptSubscriptionModels,
@@ -24,6 +25,7 @@ import {
   minimalReasoning,
   resolveModel,
   testModelConnection,
+  updateClaudeCli,
 } from '@n8n-werk/core';
 import type {SettingsRequest, SubscriptionProvider} from '@n8n-werk/protocol';
 
@@ -54,6 +56,8 @@ type SettingsHandlers = Pick<
   | 'removeCredential'
   | 'testCredential'
   | 'subscriptionCliStatus'
+  | 'claudeCliVersion'
+  | 'updateClaudeCli'
   | 'signInSubscription'
   | 'cancelSubscriptionSignIn'
   | 'startChatGptSignIn'
@@ -84,6 +88,7 @@ export function settingsHandlers(
 ): SettingsHandlers {
   const {settings, store} = ctx;
   const activeSignIns = new Map<SubscriptionProvider, AbortController>();
+  let inFlightClaudeCliUpdate: ReturnType<typeof updateClaudeCli> | undefined;
   const pendingManualChatGpt = new Map<
     string,
     {
@@ -383,6 +388,95 @@ export function settingsHandlers(
 
       return inspectClaudeCliSession();
     },
+    async claudeCliVersion() {
+      if (!onOwnMachine(ctx.env)) return null;
+
+      return claudeCliVersionInfo();
+    },
+    async updateClaudeCli(credentialId) {
+      if (!onOwnMachine(ctx.env)) {
+        throw new Error(
+          'Updating Claude Code CLI is only available on the local desktop app.',
+        );
+      }
+
+      const status = await (inFlightClaudeCliUpdate ??=
+        updateClaudeCli().finally(() => {
+          inFlightClaudeCliUpdate = undefined;
+        }));
+
+      if (!credentialId) return status;
+
+      let modelsRefreshed = false;
+      let refreshError: string | undefined;
+
+      try {
+        settings.refresh();
+        const target = settings.credentialDiscoveryTarget(credentialId);
+
+        if (target?.authKind === 'claude-subscription' && target.usable) {
+          const stored = claudeCliAuthSchema.safeParse(
+            settings.subscriptionSecret(credentialId),
+          ).data;
+
+          if (stored) {
+            const refreshed = await claudeCliRefresh(stored);
+            const fingerprint = settings.refreshSubscriptionMetadata(
+              credentialId,
+              {
+                accountEmail: refreshed.email,
+                accountPlan: refreshed.plan,
+                secretJson: JSON.stringify(refreshed),
+              },
+              target.fingerprint,
+            );
+
+            await ctx.refreshCatalog();
+            const discovered = await discoverClaudeSubscriptionModels(
+              refreshed.configDir,
+              ctx.catalog,
+            );
+
+            if (fingerprint && discovered && discovered.length > 0) {
+              settings.setSubscriptionModels(
+                credentialId,
+                discovered,
+                fingerprint,
+              );
+
+              modelsRefreshed = true;
+            } else {
+              refreshError = 'Could not discover Claude models after updating.';
+            }
+
+            ctx.broadcastSession(false);
+            ctx.broadcastSettings();
+          } else {
+            refreshError =
+              'Claude subscription credentials are not available on this device.';
+          }
+        } else {
+          refreshError =
+            'Claude subscription credentials are not available on this device.';
+        }
+      } catch (err: unknown) {
+        refreshError =
+          err instanceof Error
+            ? err.message
+            : 'Could not refresh Claude models.';
+
+        logger('settings').warn(
+          'Claude CLI updated, but model re-discovery failed',
+          {err, credentialId},
+        );
+      }
+
+      return {
+        ...status,
+        modelsRefreshed,
+        ...(refreshError ? {refreshError} : {}),
+      };
+    },
     async signInSubscription(provider, credentialId) {
       // A subscription is one person's: it signs in only on a machine of their own, never on an accounts server.
       if (!onOwnMachine(ctx.env)) {
@@ -646,9 +740,11 @@ export function settingsHandlers(
         ctx.broadcastSettings();
 
         const catalogModels = ctx.catalog.anthropic?.models ?? [];
+        const savedModels = settings.subscriptionDiscoveredModels(credentialId);
         const savedIds = settings.subscriptionModelIds(credentialId);
         const models =
           discovered ??
+          savedModels ??
           (savedIds
             ? catalogModels.filter(m => savedIds.includes(m.id))
             : catalogModels);
@@ -764,7 +860,7 @@ export function settingsHandlers(
               target.apiKey,
               target.providerId,
               ctx.catalog,
-              {providerName: target.name},
+              {providerName: target.name, headers: target.headers},
             )
           : null;
 
@@ -810,6 +906,7 @@ export function settingsHandlers(
         target.baseURL,
         target.apiKey,
         ctx.catalog,
+        {headers: target.headers},
       );
 
       settings.setCredentialCheck(credentialId, {
@@ -853,7 +950,16 @@ export function settingsHandlers(
       }
 
       await testModelConnection(
-        resolveModel(minimalReasoning(config), {model: apiKey}, {}),
+        resolveModel(
+          minimalReasoning(config),
+          {
+            model: apiKey,
+            ...(connection.keys.headers
+              ? {headers: connection.keys.headers}
+              : {}),
+          },
+          {},
+        ),
       );
 
       // Don't overwrite a connection changed in Settings (or another window) while the test was running.

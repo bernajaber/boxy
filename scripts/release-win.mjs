@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {createReadStream, existsSync, readFileSync, statSync} from 'node:fs';
+import {createRequire} from 'node:module';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
@@ -37,7 +38,25 @@ assert.equal(file.sha512, hash.digest('base64'));
 assert.equal(info.sha512, file.sha512);
 
 const unpacked = join(desktop, 'dist/win-unpacked');
-await verifyPackagedFeed(join(unpacked, 'resources/app-update.yml'));
+const feed = join(unpacked, 'resources/app-update.yml');
+await verifyPackagedFeed(feed);
+
+// An app that names its publisher refuses unsigned updates, so only a signed build may name one.
+const {publisherName} = parse(readFileSync(feed, 'utf8'));
+const signed = process.env.WERK_SIGNED === '1';
+assert.equal(publisherName !== undefined, signed);
+
+if (signed) {
+  const {verifySignature} = createRequire(join(desktop, 'package.json'))(
+    'electron-updater/out/windowsExecutableCodeSignatureVerifier.js',
+  );
+
+  assert.equal(
+    await verifySignature(publisherName, installer, console),
+    null,
+    'Installed apps would refuse this update.',
+  );
+}
 
 const modules = join(unpacked, 'resources/app.asar.unpacked/node_modules');
 const pg = join(modules, '@embedded-postgres/windows-x64');

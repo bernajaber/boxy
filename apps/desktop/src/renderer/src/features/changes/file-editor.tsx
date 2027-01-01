@@ -8,34 +8,13 @@ import {
 } from '@/features/voice/active-selection';
 import {describeQuote} from '@/lib/comments-message';
 import {hasFocusProtectedOverlay} from '@/lib/focus';
-import {IS_MAC} from '@/lib/platform';
+import {isShortcut} from '@/lib/shortcuts';
 
-import {type ShortcutId, shortcutChords} from '../../../../shared/shortcuts';
 import {codeEditorOptions} from './code-theme';
 import {EDITOR_OPTIONS} from './editor-options';
 import {languageFor, monaco} from './monaco';
 
 /** The read-only viewers' setup with editing on, and what an editor filling a tab needs: a cursor line, scrolling. */
-/**
- * A shortcut from the table as a Monaco keybinding: the platform's Cmd (Ctrl elsewhere) is Monaco's CtrlCmd. Monaco
- * matches the key by its position, so the chord must name its key by `codes`.
- */
-function monacoKeys(id: ShortcutId): number {
-  const chord = shortcutChords(id, {mac: IS_MAC})[0];
-  const code = chord?.codes?.[0] as keyof typeof monaco.KeyCode | undefined;
-  if (!chord || !code) throw new Error(`No Monaco keys for shortcut ${id}`);
-  const mods: Record<string, number> = {
-    [IS_MAC ? 'meta' : 'ctrl']: monaco.KeyMod.CtrlCmd,
-    [IS_MAC ? 'ctrl' : 'meta']: monaco.KeyMod.WinCtrl,
-    shift: monaco.KeyMod.Shift,
-    alt: monaco.KeyMod.Alt,
-  };
-
-  return chord.mods.reduce(
-    (keys, mod) => keys | (mods[mod] ?? 0),
-    monaco.KeyCode[code],
-  );
-}
 
 const EDITING: monaco.editor.IEditorOptions = {
   ...EDITOR_OPTIONS,
@@ -103,7 +82,12 @@ export function FileEditor({
 
     editor.current = e;
     if (focusFirst.current && !hasFocusProtectedOverlay()) e.focus();
-    e.addCommand(monacoKeys('save-file'), () => on.current.onSave());
+    const saveKey = e.onKeyDown(ev => {
+      if (!isShortcut('save-file', ev.browserEvent)) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      on.current.onSave();
+    });
 
     const sub = model.onDidChangeContent(() =>
       on.current.onChange(model.getValue()),
@@ -182,6 +166,7 @@ export function FileEditor({
 
     return () => {
       document.removeEventListener('mouseup', onUp);
+      saveKey.dispose();
       picked.dispose();
       sub.dispose();
 
@@ -300,15 +285,19 @@ export function CompareEditor({
 
     const diffViewModel = diff.createViewModel({original, modified});
     diff.setModel(diffViewModel);
-    diff
-      .getModifiedEditor()
-      .addCommand(monacoKeys('save-file'), () => on.current.onSave());
+    const saveKey = diff.getModifiedEditor().onKeyDown(ev => {
+      if (!isShortcut('save-file', ev.browserEvent)) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      on.current.onSave();
+    });
 
     const sub = modified.onDidChangeContent(() =>
       on.current.onChange(modified.getValue()),
     );
 
     return () => {
+      saveKey.dispose();
       sub.dispose();
       // Monaco 0.52 leaks the RefCounted wrapper created inside setModel(), so disposing the editor alone
       // never disposes the DiffEditorViewModel (or cancels its in-flight worker diff). Dispose it directly

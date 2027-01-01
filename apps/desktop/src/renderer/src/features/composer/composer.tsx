@@ -457,9 +457,8 @@ export function Composer({
   const {add} = attachments;
   useEffect(() => {
     if (!restored) return;
-    const keys = add(restored.files.map(a => a.file))
-      .filter(isImage)
-      .map(a => a.key);
+    const addedImages = add(restored.files.map(a => a.file)).filter(isImage);
+    const keys = addedImages.map(a => a.key);
 
     for (const key of keys) placedImages.add(key);
     const current = input.current?.get() ?? keptDrafts.get(draftKey) ?? [];
@@ -469,7 +468,7 @@ export function Composer({
       : message;
 
     if (input.current) {
-      input.current.set(next);
+      input.current.set(next, addedImages);
     } else {
       keptDrafts.set(draftKey, next);
       setDraft({key: draftKey, segments: next});

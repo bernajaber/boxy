@@ -79,7 +79,8 @@ boxy --ephemeral --skills-dir "$HARNESS/skills" \
 
 - `--skills-dir` resolves from the invoking directory. Omitted or blank `--skills` selects all staged skills; `[]` selects none. Without the directory flag, normal local skill discovery is unchanged.
 - With a directory, n8n Werk ignores home skills, keeps built-ins and project skills, and gives selected staged names precedence even after refresh. For repeated names the last entry wins, as in cat-bot. Names must be lowercase letters/digits separated by single hyphens (max 64), matching the folder and any frontmatter name. A description is required. Invalid selections, symlinked skill folders or entry files, and missing selected skills fail before inference (exit 2, `invalid-config`).
-- `required: true` instructs the model to call `load_skill` before work, as in cat-bot; it does not guarantee compliance. Other selected skills load on demand. No remote MCP skills or Git downloads. The runner owns pinning, staging and cleanup. Keep files immutable during the run. Selection controls discovery and `load_skill`, not filesystem access by other tools. Loaded content may appear in exports.
+- `required: true` instructs the main agent to call `load_skill` before work. It does not guarantee compliance. Subagents see the same skill list and can use `load_skill` to read instructions and supporting files on demand. They cannot edit skills with the `skill` tool.
+- No remote MCP skills or Git downloads. The runner owns pinning, staging and cleanup. Keep files immutable during the run. Selection controls discovery and `load_skill`, not filesystem access by other tools. Loaded content may appear in exports.
 
 ## Offline benchmarks
 

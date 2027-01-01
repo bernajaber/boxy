@@ -376,17 +376,29 @@ function writeView(view: View) {
   else localStorage.setItem(KEY, JSON.stringify({page, covers: view.covers}));
 }
 
+type Then = () => void;
+
+/**
+ * Moves the view, then runs `then`. Answers whether it went ahead: false when it would close a page that keeps the user
+ * there for now, as one with unsaved changes does. Once the user agrees to leave, it moves and runs `then` after all.
+ */
+type Navigate = (action: ViewAction, then?: Then) => boolean | undefined;
+
 /** The app's view and how it moves, remembered across a refresh. */
-export function useView(): [View, (action: ViewAction) => void] {
+export function useView(): [View, Navigate] {
   const [view, dispatch] = useReducer(viewReducer, undefined, readView);
   useEffect(() => writeView(view), [view]);
 
   // The one leave guard: anything that would close the project page waits for it to agree.
-  const navigate = useStableCallback((action: ViewAction) => {
+  const navigate = useStableCallback((action: ViewAction, then?: Then) => {
     // The thread already switched underneath, so confirming only closes the page: replaying it would
     // reset whatever page opened under it meanwhile (artefacts, terminal) back to the conversation.
     const shown = action.type === 'thread-shown';
-    const proceed = () => dispatch(shown ? {type: 'leave'} : action);
+
+    const proceed = () => {
+      dispatch(shown ? {type: 'leave'} : action);
+      then?.();
+    };
 
     if (
       leavesProject(view, viewReducer(view, action)) &&
@@ -395,10 +407,13 @@ export function useView(): [View, (action: ViewAction) => void] {
       // The page stays in front until the user decides.
       if (shown) dispatch({...action, keepCovers: true});
 
-      return;
+      return false;
     }
 
     dispatch(action);
+    then?.();
+
+    return true;
   });
 
   return [view, navigate];

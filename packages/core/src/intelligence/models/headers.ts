@@ -48,3 +48,5 @@ export function providerHeadersFor(
     sessionId: sessionIdForTags(opts.tags),
   });
 }
+
+export {mergeHeaders, validateCustomHeaders} from './custom-headers.ts';

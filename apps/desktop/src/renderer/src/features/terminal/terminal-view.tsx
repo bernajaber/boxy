@@ -18,7 +18,7 @@ import {
 import {useArtifacts} from '@/features/artifacts/context';
 import {subscribeAccessibility} from '@/lib/accessibility';
 import {hasFocusProtectedOverlay} from '@/lib/focus';
-import {host, terminals} from '@/lib/host';
+import {host, local, terminals} from '@/lib/host';
 import {
   getTerminalSettings,
   subscribeTerminalSettings,
@@ -230,6 +230,7 @@ export function TerminalView({
           getTerminalSettings().keyBindings,
           e,
           mac,
+          Boolean(local()),
         );
 
         if (customBinding) {

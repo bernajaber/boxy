@@ -26,34 +26,44 @@ function TooltipTrigger({ ...props }: TooltipPrimitive.Trigger.Props) {
 
 function TooltipContent({
   className,
+  positionerClassName,
   side = "top",
   sideOffset = 6,
   align = "center",
   alignOffset = 0,
   collisionPadding = 10,
+  anchor,
   interactive = false,
   children,
   ...props
 }: TooltipPrimitive.Popup.Props &
   Pick<
     TooltipPrimitive.Positioner.Props,
-    "align" | "alignOffset" | "collisionPadding" | "side" | "sideOffset"
+    | "align"
+    | "alignOffset"
+    | "anchor"
+    | "collisionPadding"
+    | "side"
+    | "sideOffset"
   > & {
     /** Allow moving the pointer into the tooltip to read or select its text. */
     interactive?: boolean
+    positionerClassName?: string
   }) {
   return (
     <TooltipPrimitive.Portal>
       <TooltipPrimitive.Positioner
         align={align}
         alignOffset={alignOffset}
+        anchor={anchor}
         collisionPadding={collisionPadding}
         side={side}
         sideOffset={sideOffset}
         // Non-interactive tooltips let clicks pass through so a quick click on a small trigger still lands.
         className={cn(
           interactive ? "pointer-events-auto" : "pointer-events-none",
-          "isolate z-50"
+          "isolate z-50",
+          positionerClassName
         )}
       >
         <TooltipPrimitive.Popup

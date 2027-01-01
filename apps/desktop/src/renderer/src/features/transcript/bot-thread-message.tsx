@@ -67,7 +67,8 @@ export function BotThreadMessage({
 
   return (
     <div
-      className="my-2 overflow-hidden rounded-[16px] border border-hairline bg-surface-card"
+      // On the sender's side, like the user's own messages, and only as wide as its text needs.
+      className="my-2 w-fit max-w-[80%] self-end overflow-hidden rounded-[16px] border border-hairline bg-surface-card max-md:max-w-[92%]"
       data-quote="bot"
       data-quote-from={fromName}
       data-quote-item={itemId}

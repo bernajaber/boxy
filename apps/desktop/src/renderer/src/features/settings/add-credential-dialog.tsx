@@ -44,6 +44,12 @@ import {cn} from '@/lib/utils';
 
 import {ChatGptManualSignInFields} from './chatgpt-manual-sign-in';
 import {isLocalProviderId} from './credential-state';
+import {CustomHeadersField} from './custom-headers-editor';
+import {
+  emptyHeaderRow,
+  type HeaderRow,
+  parseHeaderRows,
+} from './custom-headers-state';
 import {ProviderAvatar} from './provider-avatar';
 import {useChatGptManualSignIn} from './use-chatgpt-manual-sign-in';
 
@@ -99,6 +105,10 @@ export function AddCredentialDialog({
   const [name, setName] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [baseURL, setBaseURL] = useState('');
+  const [headerRows, setHeaderRows] = useState<HeaderRow[]>(() => [
+    emptyHeaderRow(),
+  ]);
+
   const [vertexAuth, setVertexAuth] = useState<'adc' | 'api-key'>('adc');
   const [subscriptionAuth, setSubscriptionAuth] = useState<
     'subscription' | 'api-key'
@@ -226,6 +236,7 @@ export function AddCredentialDialog({
     if (!id || signingIn) return;
     setProviderId(id);
     setBaseURL('');
+    setHeaderRows([emptyHeaderRow()]);
     setError(null);
   };
 
@@ -328,12 +339,26 @@ export function AddCredentialDialog({
       return;
     }
 
+    const parsedHeaders = parseHeaderRows(headerRows);
+
+    if (!parsedHeaders.ok) {
+      setError(parsedHeaders.error);
+
+      return;
+    }
+
+    const customHeaders =
+      Object.keys(parsedHeaders.headers).length > 0
+        ? parsedHeaders.headers
+        : undefined;
+
     try {
       await onAdd({
         name,
         providerId,
         adapter: custom ? adapter : undefined,
         baseURL: effectiveBaseURL || undefined,
+        ...(customHeaders ? {headers: customHeaders} : {}),
         ...(useAdc
           ? {project: project.trim(), location: location.trim()}
           : optionalKey
@@ -831,10 +856,10 @@ export function AddCredentialDialog({
                   )}
                 />
                 {isBifrost
-                  ? 'Custom name'
+                  ? 'Custom name and headers'
                   : isLocal
-                    ? 'Custom name and API key'
-                    : 'Name and endpoint'}
+                    ? 'Custom name, API key, and headers'
+                    : 'Name, endpoint, and headers'}
               </button>
             )}
             {showMore && (
@@ -877,6 +902,15 @@ export function AddCredentialDialog({
                   />
                 </Field>
               )}
+            {showMore && (
+              <CustomHeadersField
+                rows={headerRows}
+                onChange={next => {
+                  setHeaderRows(next);
+                  if (error) setError(null);
+                }}
+              />
+            )}
             {(error || (useManualChatGpt && manual.error)) && (
               <Alert variant="destructive">
                 <CircleAlertIcon />

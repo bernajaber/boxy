@@ -19,6 +19,11 @@ import {
   useState,
 } from 'react';
 
+import {
+  refreshClaudeCliStatus,
+  runClaudeCliUpdate,
+  useClaudeCliUpdateState,
+} from '@/app/claude-cli-update-store';
 import {PencilIcon, PlusIcon, XIcon} from '@/components/icons';
 import {ModelCapabilityBadges} from '@/components/model-capability-badges';
 import {
@@ -40,6 +45,7 @@ import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
 import {host, local, subscriptionSignIn} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {capitalize, formatTokens, matchesModelSearch} from '@/lib/model-format';
+import {dismissNotice} from '@/lib/notify';
 
 import {AddModelDialog} from './add-model-dialog';
 import {ChatGptManualReconnectPanel} from './chatgpt-manual-sign-in';
@@ -53,6 +59,7 @@ import {
   subscriptionProviderFor,
 } from './credential-state';
 import {CredentialStatusDot} from './credential-status';
+import {CustomHeadersRow} from './custom-headers-editor';
 import {EditModelDialog} from './edit-model-dialog';
 import {ModelControls} from './model-controls';
 import type {CredentialActions, ModelActions, Run} from './models-tab';
@@ -123,9 +130,15 @@ export function ProviderPage({
 
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const {status: cliStatus, updating: updatingCli} = useClaudeCliUpdateState();
+  const [cliUpdateError, setCliUpdateError] = useState<string | null>(null);
+  const isLocalClaudeSubscription =
+    c.authKind === 'claude-subscription' && canSignInHere;
+
   const [query, setQuery] = useState('');
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<ModelSummary | null>(null);
+  const headersKey = JSON.stringify(c.headers ?? null);
 
   useEffect(() => {
     let cancelled = false;
@@ -179,10 +192,39 @@ export function ProviderPage({
     c.providerId,
     c.baseURL,
     c.hasKey,
+    headersKey,
     isBifrost,
     canDiscoverSubscription,
     canDiscoverOpenAICompatible,
   ]);
+
+  useEffect(() => {
+    if (!isLocalClaudeSubscription) return;
+    void refreshClaudeCliStatus();
+  }, [c.id, isLocalClaudeSubscription]);
+
+  const updateCli = () => {
+    if (updatingCli) return;
+    setCliUpdateError(null);
+
+    void (async () => {
+      try {
+        const next = await runClaudeCliUpdate(c.id);
+
+        if (!next.updateAvailable && next.installedVersion) {
+          dismissNotice('claude-cli-update');
+        }
+
+        if (canDiscoverSubscription) {
+          setDiscoveryError(null);
+          const models = await host.discoverCredentialModels(c.id);
+          setCatalog(models);
+        }
+      } catch (err) {
+        setCliUpdateError(ipcErrorMessage(err));
+      }
+    })();
+  };
 
   const refresh = () => {
     if (refreshing || discovering) return;
@@ -394,6 +436,36 @@ export function ProviderPage({
                   </Button>
                 ) : null}
               </SettingsRow>
+              {isLocalClaudeSubscription && cliStatus?.installedVersion && (
+                <SettingsRow
+                  title="Claude CLI"
+                  description={
+                    cliUpdateError ? (
+                      <span className="text-destructive">{cliUpdateError}</span>
+                    ) : cliStatus.updateAvailable && cliStatus.latestVersion ? (
+                      `v${cliStatus.installedVersion} · Update to v${cliStatus.latestVersion} for the latest models`
+                    ) : cliStatus.latestVersion ? (
+                      `v${cliStatus.installedVersion} · Up to date`
+                    ) : (
+                      `v${cliStatus.installedVersion}`
+                    )
+                  }
+                >
+                  {cliStatus.updateAvailable && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={updatingCli}
+                      onClick={updateCli}
+                    >
+                      {updatingCli && (
+                        <Loader2Icon className="size-3.5 animate-spin" />
+                      )}
+                      {updatingCli ? 'Updating…' : 'Update'}
+                    </Button>
+                  )}
+                </SettingsRow>
+              )}
               {signIn === 'callback-url' && manualReconnecting && (
                 <ChatGptManualReconnectPanel
                   credentialId={c.id}
@@ -532,6 +604,12 @@ export function ProviderPage({
               onSave={baseURL =>
                 run(() => onCredentials.update(c.id, {baseURL}))
               }
+            />
+          )}
+          {!isSubscriptionCredential(c) && (
+            <CustomHeadersRow
+              headers={c.headers}
+              onSave={headers => onCredentials.update(c.id, {headers})}
             />
           )}
           {/* A name only matters to tell several keys for one provider apart, or to label a custom endpoint. */}

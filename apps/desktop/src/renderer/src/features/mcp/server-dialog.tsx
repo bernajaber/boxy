@@ -27,11 +27,11 @@ import {local} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 
 import {CatalogPicker} from './catalog-picker';
+import {COMMUNITY_TRUST_NOTE, CommunityBadge} from './community-section';
 import {SecretFields} from './secret-fields';
 import {saveSecrets} from './secrets';
 import {ServerTile} from './server-row';
-import {type SignInFile, signInNote} from './sign-in-clients';
-import {SignInFileField} from './sign-in-file';
+import {signInNote} from './sign-in-clients';
 import {useN8nDiscovery} from './use-n8n-discovery';
 
 export interface ServerEntry {
@@ -55,7 +55,6 @@ export function ServerDialog({
   onClose,
   onSave,
   secrets,
-  signInFile,
   taken = [],
 }: {
   server?: ServerEntry;
@@ -69,8 +68,6 @@ export function ServerDialog({
   onSave: (entries: ServerEntry[]) => Promise<void>;
   /** The secrets the host has, and whether it can save more, for servers added from the catalog. */
   secrets?: {saved: string[]; canSave: boolean};
-  /** The n8n sign-in file, for catalog servers that sign in with a client from it. */
-  signInFile?: SignInFile;
   /** Names of the servers already where new ones are added. */
   taken?: string[];
 }) {
@@ -109,15 +106,11 @@ export function ServerDialog({
       : [];
 
   const unsaved = fromEntry && !canSaveSecrets ? fromEntry.secrets : [];
-  const needsFile =
-    !!fromEntry?.client &&
-    !!signInFile &&
-    !signInFile.imported.includes(fromEntry.client);
 
-  // Servers from the sign-in file keep their usual name unless it's taken, so the name waits in the configuration.
+  // Built-in OAuth servers keep their usual name unless it's taken, so the name waits in the configuration.
   const nameUpFront = !fromEntry?.client || taken.includes(fromEntry.server);
 
-  const ready = !needsFile && asks.every(s => secretValues[s.name]?.trim());
+  const ready = asks.every(s => secretValues[s.name]?.trim());
 
   const entries = (): ServerEntry[] => {
     if (mode === 'json') {
@@ -372,14 +365,17 @@ export function ServerDialog({
         >
           <DialogHeader>
             <DialogTitle
-              className={fromEntry ? 'flex items-center gap-3' : undefined}
+              className={fromEntry ? 'flex items-center gap-2.5' : undefined}
             >
               {fromEntry && <ServerTile server={fromEntry} />}
-              {server
-                ? `Edit ${server.name}`
-                : fromEntry
-                  ? `Add ${fromEntry.name}`
-                  : 'Add an MCP server'}
+              <span className="min-w-0 truncate">
+                {server
+                  ? `Edit ${server.name}`
+                  : fromEntry
+                    ? `Add ${fromEntry.name}`
+                    : 'Add an MCP server'}
+              </span>
+              {fromEntry?.source === 'registry' && <CommunityBadge />}
             </DialogTitle>
             <DialogDescription>
               {fromEntry ? (
@@ -426,29 +422,18 @@ export function ServerDialog({
               {fromEntry.source === 'registry' && (
                 <Alert>
                   <CircleAlertIcon />
-                  <AlertDescription>
-                    This comes from the public MCP registry and Boxy hasn't
-                    checked it. Add it only if you trust who published it.
-                  </AlertDescription>
+                  <AlertDescription>{COMMUNITY_TRUST_NOTE}</AlertDescription>
                 </Alert>
               )}
-              {fromEntry.client && signInFile && (
-                <SignInFileField
-                  client={fromEntry.client}
-                  file={signInFile}
-                  disabled={busy}
-                />
+              {(fromEntry.auth === 'oauth' || fromEntry.config.command) && (
+                <p className="type-caption text-muted-ink">
+                  {fromEntry.client
+                    ? signInNote(fromEntry.client, fromEntry.name)
+                    : fromEntry.auth === 'oauth'
+                      ? `Once it's added, sign in to ${fromEntry.name} in your browser with the Sign in button.`
+                      : `It runs on this computer as you, outside the sandbox, ${where}.`}
+                </p>
               )}
-              {!needsFile &&
-                (fromEntry.auth === 'oauth' || fromEntry.config.command) && (
-                  <p className="type-caption text-muted-ink">
-                    {fromEntry.client
-                      ? signInNote(fromEntry.client, fromEntry.name)
-                      : fromEntry.auth === 'oauth'
-                        ? `Once it's added, sign in to ${fromEntry.name} in your browser with the Sign in button.`
-                        : `It runs on this computer as you, outside the sandbox, ${where}.`}
-                  </p>
-                )}
               <SecretFields
                 asks={asks}
                 values={secretValues}

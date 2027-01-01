@@ -180,7 +180,7 @@ export const McpServerConfig = z
   .refine(c => c.command || c.url, 'A server needs a command or a url.');
 export type McpServerConfig = z.infer<typeof McpServerConfig>;
 
-/** The contents of an `mcp.json` file. Unknown top-level keys are kept when Boxy rewrites it. */
+/** The contents of an `mcp.json` file. Unknown top-level keys are kept when n8n Werk rewrites it. */
 export const McpConfigFile = z.looseObject({
   mcpServers: z.record(z.string(), z.unknown()).default({}),
 });
@@ -203,8 +203,8 @@ export const McpServerState = z.enum([
 export type McpServerState = z.infer<typeof McpServerState>;
 
 /**
- * A service whose servers sign in with an OAuth client n8n made for its colleagues, rather than registering Boxy
- * with the server. The client comes from the n8n sign-in file the user imports once.
+ * A service whose servers sign in with a built-in OAuth client backed by n8n's OAuth broker, rather than registering
+ * n8n Werk dynamically with the server.
  */
 export const McpSignInClient = z.enum([
   'google',
@@ -236,7 +236,7 @@ export const McpServerStatus = z.object({
   error: z.string().optional(),
   /** `${NAME}` values the config needs that no saved secret or environment variable provides. */
   missingSecrets: z.array(z.string()).optional(),
-  /** Signs in with this client from the n8n sign-in file; see `McpView.clients` for whether it was imported. */
+  /** Signs in with this built-in OAuth client; see `McpView.clients` for whether the OAuth broker is available. */
   client: McpSignInClient.optional(),
   tools: z.array(
     z.object({name: z.string(), description: z.string().optional()}),
@@ -278,7 +278,7 @@ export const McpView = z.object({
   globalFile: z.string(),
   /** Whether secrets can be saved on this host; otherwise they come from environment variables. */
   canSaveSecrets: z.boolean(),
-  /** The clients imported from the n8n sign-in file; their secrets stay on the host. */
+  /** Built-in OAuth clients available for sign-in through the OAuth broker. */
   clients: z.array(McpSignInClient).default([]),
 });
 export type McpView = z.infer<typeof McpView>;
@@ -354,12 +354,6 @@ export const McpRequest = z.discriminatedUnion('type', [
     name: McpSecretName,
     value: z.string().max(10_000).nullable(),
   }),
-  /** Imports the n8n sign-in file: its contents, as the user chose it. */
-  z.object({
-    type: z.literal('mcp.importClients'),
-    ...checkout,
-    file: z.string().max(100_000),
-  }),
 ]);
 export type McpRequest = z.infer<typeof McpRequest>;
 export type McpTrustRequest = Extract<McpRequest, {type: 'mcp.trust'}>;
@@ -379,7 +373,7 @@ export type McpProposalRequest = z.infer<typeof McpProposalRequest>;
 /** A request about one configured server. */
 export type McpServerRequest = Exclude<
   McpRequest,
-  {type: 'mcp.list' | 'mcp.trust' | 'mcp.setSecret' | 'mcp.importClients'}
+  {type: 'mcp.list' | 'mcp.trust' | 'mcp.setSecret'}
 >;
 
 export function isMcpServerRequest(
@@ -390,8 +384,7 @@ export function isMcpServerRequest(
     r.type !== 'mcp.unfollow' &&
     r.type !== 'mcp.list' &&
     r.type !== 'mcp.trust' &&
-    r.type !== 'mcp.setSecret' &&
-    r.type !== 'mcp.importClients'
+    r.type !== 'mcp.setSecret'
   );
 }
 
@@ -425,11 +418,11 @@ export const McpCatalogInfo = z.object({
   description: z.string().max(300),
   /** The vendor's docs for the server. */
   homepage: z.url().optional(),
-  /** `curated`: checked by Boxy against the vendor's docs. `registry`: as published to the MCP registry, unverified. */
+  /** `curated`: checked by n8n Werk against the vendor's docs. `registry`: as published to the MCP registry, unverified. */
   source: z.enum(['curated', 'registry']),
   auth: McpCatalogAuth,
   secrets: z.array(McpCatalogSecret),
-  /** Signs in with this client from the n8n sign-in file instead of registering Boxy with the server. */
+  /** Signs in with this built-in OAuth client instead of registering n8n Werk with the server. */
   client: McpSignInClient.optional(),
 });
 export type McpCatalogInfo = z.infer<typeof McpCatalogInfo>;
@@ -515,7 +508,7 @@ export function mcpSecretRefs(config: McpServerConfig): string[] {
 }
 
 /**
- * The tools through which the agent reaches deferred tools (every MCP server's, and some of Boxy's own): one looks
+ * The tools through which the agent reaches deferred tools (every MCP server's, and some of n8n Werk's own): one looks
  * tools up (descriptions and input schemas), the other calls one. Deferred tools aren't offered to the model one by
  * one, so they cost a line of the tool catalog rather than their full schemas, and the tool list never changes.
  */

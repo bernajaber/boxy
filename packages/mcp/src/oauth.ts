@@ -278,7 +278,7 @@ export class OAuthProvider implements OAuthClientProvider {
       clearRefreshCache(this.store, this.key);
     }
 
-    // A preset client can't be registered again: a rejected one needs a new sign-in file, not a new registration.
+    // A preset client can't be registered again: a rejected one can't be fixed with a new registration.
     if (scope === 'client' && !this.preset)
       this.save({tokens: saved.tokens, grant: saved.grant});
 

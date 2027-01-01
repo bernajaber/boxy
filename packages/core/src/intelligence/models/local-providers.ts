@@ -2,6 +2,7 @@ import type {AdapterId, ModelCapabilities} from '@n8n-werk/protocol';
 
 import {bifrostModelLookup, isBifrostChatModel} from './bifrost.ts';
 import type {Catalog, CatalogModel, ReasoningControl} from './catalog.ts';
+import {mergeHeaders} from './custom-headers.ts';
 
 export const OLLAMA_PROVIDER_ID = 'ollama';
 export const LMSTUDIO_PROVIDER_ID = 'lmstudio';
@@ -139,11 +140,14 @@ export function nativeApiRoot(baseURL: string): string {
   return trimmed.replace(/\/v1$/i, '');
 }
 
-function authHeaders(apiKey?: string): Record<string, string> {
+function authHeaders(
+  apiKey?: string,
+  extra?: Record<string, string>,
+): Record<string, string> {
   const headers: Record<string, string> = {Accept: 'application/json'};
   if (apiKey?.trim()) headers.Authorization = `Bearer ${apiKey.trim()}`;
 
-  return headers;
+  return mergeHeaders(headers, extra);
 }
 
 function friendlyLocalName(id: string): string {
@@ -251,12 +255,16 @@ export async function discoverOllamaModels(
   baseURL: string,
   apiKey: string | undefined,
   catalog: Catalog,
-  opts: {fetch?: typeof fetch; timeoutMs?: number} = {},
+  opts: {
+    fetch?: typeof fetch;
+    timeoutMs?: number;
+    headers?: Record<string, string>;
+  } = {},
 ): Promise<CatalogModel[] | null> {
   const doFetch = opts.fetch ?? fetch;
   const timeoutMs = opts.timeoutMs ?? 8_000;
   const root = nativeApiRoot(baseURL);
-  const headers = authHeaders(apiKey);
+  const headers = authHeaders(apiKey, opts.headers);
 
   let tagsRes: Response;
 
@@ -464,12 +472,16 @@ export async function discoverLMStudioModels(
   baseURL: string,
   apiKey: string | undefined,
   catalog: Catalog,
-  opts: {fetch?: typeof fetch; timeoutMs?: number} = {},
+  opts: {
+    fetch?: typeof fetch;
+    timeoutMs?: number;
+    headers?: Record<string, string>;
+  } = {},
 ): Promise<CatalogModel[] | null> {
   const doFetch = opts.fetch ?? fetch;
   const timeoutMs = opts.timeoutMs ?? 8_000;
   const root = nativeApiRoot(baseURL);
-  const headers = authHeaders(apiKey);
+  const headers = authHeaders(apiKey, opts.headers);
 
   let res: Response;
 

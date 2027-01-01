@@ -41,9 +41,24 @@ Set the repository Actions secret `GEMINI_API_KEY` to enable LLM-generated relea
 
 For unattended nightlies, `release-signing` and `release-draft` also need to run without a manual reviewer. Review changes to workflows, packaging and release scripts carefully. Draft and publish jobs use the short-lived `GITHUB_TOKEN`. No `RELEASES_REPO_TOKEN` is needed. Signing and build jobs have read-only repository access. Only the cloud job can obtain a Google identity.
 
+### Sign Windows builds
+
+Azure Artifact Signing signs Windows releases as **n8n GmbH**. Microsoft keeps the key, and GitHub stores no secret for it: the Windows job signs in to Azure with its own short-lived GitHub identity. Pull request builds can't sign and stay unsigned.
+
+| Azure resource      | Name                                                              |
+| ------------------- | ----------------------------------------------------------------- |
+| Subscription        | n8n Labs                                                          |
+| Signing account     | `n8n-signing`, West Europe, Basic plan (5,000 signatures a month) |
+| Certificate profile | `n8n-windows`, Public Trust                                       |
+| App registration    | `werk-release-signing`, which can sign with that profile only     |
+
+[`sign-win.mjs`](../apps/desktop/scripts/sign-win.mjs) signs the files that have no signature yet. Postgres and Microsoft files keep their own. The job then installs the app and fails if Windows rejects any signature.
+
+Installed apps accept updates only from the `publisherName` in [`electron-builder.signed.yml`](../apps/desktop/electron-builder.signed.yml). Never ship an unsigned Windows release after a signed one, and keep that publisher if the certificate changes. Otherwise those apps stop updating until people reinstall.
+
 ## Rehearse and launch
 
-Keep `WERK_NIGHTLY_RELEASES` unset. The default manual operation signs and notarizes a real Mac build at the source version, builds Linux and tests the staged CLI. It skips source map uploads, drafts, tags, cloud and publication. Actions keeps build artifacts for seven days.
+Keep `WERK_NIGHTLY_RELEASES` unset. The default manual operation signs and notarizes a real Mac build and signs a real Windows build at the source version, builds Linux and tests the staged CLI. It skips source map uploads, drafts, tags, cloud and publication. Actions keeps build artifacts for seven days.
 
 ```sh
 gh workflow run release.yml --repo bernajaber/boxy --ref main -f operation=rehearse

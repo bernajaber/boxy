@@ -33,6 +33,7 @@ import {DevDataMenu} from './dev-data-menu';
 export function Titlebar({
   settingsTab,
   settingsPage,
+  settingsSearching = false,
   onSettingsTab,
   projectTab,
   projectSettings,
@@ -73,6 +74,8 @@ export function Titlebar({
   settingsTab: SettingsTabId | null;
   /** A page under the settings tab, such as a provider; the tab's crumb then leads back to it. */
   settingsPage?: string;
+  /** Settings search is open; the breadcrumb shows Settings / Search instead of the underlying tab. */
+  settingsSearching?: boolean;
   onSettingsTab?: (tab: SettingsTabId) => void;
   /** The project section being shown, or null outside project editing. */
   projectTab: ProjectTabId | null;
@@ -283,7 +286,9 @@ export function Titlebar({
             <BreadcrumbText>Settings</BreadcrumbText>
           </span>
           <BreadcrumbSeparator />
-          {settingsPage ? (
+          {settingsSearching ? (
+            <BreadcrumbCurrent>Search</BreadcrumbCurrent>
+          ) : settingsPage ? (
             <>
               <button
                 type="button"

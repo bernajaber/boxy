@@ -76,12 +76,7 @@ import {Switch} from '@/components/ui/switch';
 import {Tabs, TabsContent, TabsList, TabsTrigger} from '@/components/ui/tabs';
 import {Textarea} from '@/components/ui/textarea';
 import {useFeatureFlag} from '@/features/feature-flags';
-import {
-  ServerRow,
-  serverRowActions,
-  signInFileOf,
-  useMcpView,
-} from '@/features/mcp';
+import {ServerRow, serverRowActions, useMcpView} from '@/features/mcp';
 import {useMods} from '@/features/mods/use-mods';
 import {POLICIES} from '@/features/settings/policies';
 import {useSettings} from '@/features/settings/use-settings';
@@ -1219,7 +1214,7 @@ export function BotEditPage({
     setD(prev => ({...prev, ...patch}));
   };
 
-  const {view: mcp, send, run} = useMcpView();
+  const {view: mcp, run} = useMcpView();
   const modsState = useMods(true);
   const mods = modsState.view?.mods ?? [];
 
@@ -1787,7 +1782,6 @@ export function BotEditPage({
                     server={s}
                     actions={serverRowActions(s, run, () => {})}
                     canSaveSecrets={mcp?.canSaveSecrets}
-                    signInFile={mcp ? signInFileOf(mcp, send) : undefined}
                     idleHint="Connects when the bot needs it"
                     trailing={
                       <AccessPicker

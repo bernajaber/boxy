@@ -21,7 +21,11 @@ const key = (
 const inTerminal = {closest: (s: string) => (s === '.xterm' ? {} : null)};
 
 test('the right panel takes its shortcuts on macOS', () => {
-  assert.equal(panelShortcut(key('l', {metaKey: true}), true), 'toggle');
+  assert.equal(
+    panelShortcut(key('∫', {code: 'KeyB', metaKey: true, altKey: true}), true),
+    'toggle',
+  );
+
   assert.equal(
     panelShortcut(key('E', {metaKey: true, shiftKey: true}), true),
     'files',
@@ -38,12 +42,39 @@ test('the right panel takes its shortcuts on macOS', () => {
   );
 
   assert.equal(
-    panelShortcut(key('I', {metaKey: true, shiftKey: true}), true),
+    panelShortcut(key('O', {metaKey: true, shiftKey: true}), true),
     'ports',
   );
 });
 
-test('the right panel leaves find, dev tools and the shell their keys', () => {
+test('the right panel takes its shortcuts on Windows and Linux', () => {
+  assert.equal(
+    panelShortcut(key('b', {ctrlKey: true, altKey: true}), false),
+    'toggle',
+  );
+
+  assert.equal(
+    panelShortcut(key('E', {ctrlKey: true, shiftKey: true}), false),
+    'files',
+  );
+
+  assert.equal(
+    panelShortcut(key('F', {ctrlKey: true, shiftKey: true}), false),
+    'search',
+  );
+
+  assert.equal(
+    panelShortcut(key('g', {ctrlKey: true, altKey: true}), false),
+    'changes',
+  );
+
+  assert.equal(
+    panelShortcut(key('O', {ctrlKey: true, shiftKey: true}), false),
+    'ports',
+  );
+});
+
+test('the right panel leaves find, dev tools, browser address bar and the shell their keys', () => {
   // Cmd+Shift+G is find's previous match.
   assert.equal(
     panelShortcut(key('G', {metaKey: true, shiftKey: true}), true),
@@ -61,17 +92,13 @@ test('the right panel leaves find, dev tools and the shell their keys', () => {
     null,
   );
 
-  // Ctrl+L clears a terminal.
+  // Cmd+L / Ctrl+L stay free for browser address bar and terminal clear.
+  assert.equal(panelShortcut(key('l', {metaKey: true}), true), null);
+  assert.equal(panelShortcut(key('l', {ctrlKey: true}), false), null);
+
+  // Terminals keep their own keys.
   assert.equal(
-    panelShortcut(key('l', {ctrlKey: true}, inTerminal), false),
+    panelShortcut(key('b', {ctrlKey: true, altKey: true}, inTerminal), false),
     null,
   );
-
-  assert.equal(panelShortcut(key('l', {ctrlKey: true}), false), 'toggle');
-  assert.equal(
-    panelShortcut(key('l', {metaKey: true, altKey: true}), true),
-    null,
-  );
-
-  assert.equal(panelShortcut(key('l', {ctrlKey: true}), true), null);
 });

@@ -1,0 +1,343 @@
+/* Markdown styling for the composer editor and rendered user message bubbles.
+ * Uses only semantic tokens from styles/tokens.css & themes. */
+
+.werk-md-composer .ProseMirror {
+  outline: none;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  color: var(--color-ink);
+  unicode-bidi: plaintext;
+}
+
+.werk-md-composer .ProseMirror > * {
+  margin: 0;
+}
+
+.werk-md-composer .ProseMirror > * + * {
+  margin-top: 0.35em;
+}
+
+.werk-md-composer .ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+  color: var(--color-muted-soft);
+}
+
+.werk-md-composer .ProseMirror h1,
+.werk-md-composer .ProseMirror h2,
+.werk-md-composer .ProseMirror h3 {
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+
+.werk-md-composer .ProseMirror h1 {
+  font-size: 1.25em;
+}
+
+.werk-md-composer .ProseMirror h2 {
+  font-size: 1.125em;
+}
+
+.werk-md-composer .ProseMirror h3 {
+  font-size: 1.02em;
+}
+
+.werk-md-composer .ProseMirror strong {
+  font-weight: 600;
+}
+
+.werk-md-composer .ProseMirror em {
+  font-style: italic;
+}
+
+.werk-md-composer .ProseMirror s {
+  text-decoration: line-through;
+  color: var(--color-muted);
+}
+
+.werk-md-composer .ProseMirror code {
+  font-family: var(--font-mono);
+  font-size: 0.875em;
+  background: color-mix(in srgb, var(--color-ink) 7%, transparent);
+  border-radius: 4px;
+  padding: 0.08em 0.32em;
+}
+
+.werk-md-composer .ProseMirror pre {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  line-height: 1.5;
+  background: color-mix(in srgb, var(--color-ink) 6%, transparent);
+  border: 1px solid var(--color-hairline-soft);
+  border-radius: 8px;
+  padding: 0.55em 0.75em;
+  overflow-x: auto;
+  margin: 0.35em 0;
+}
+
+.werk-md-composer .ProseMirror pre code {
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  font-size: inherit;
+}
+
+.werk-md-composer .ProseMirror blockquote {
+  border-left: 2.5px solid var(--color-hairline);
+  padding-left: 0.75em;
+  color: var(--color-muted);
+  margin: 0.3em 0;
+}
+
+.werk-md-composer .ProseMirror ul:not([data-type='taskList']) {
+  list-style: disc;
+  padding-left: 1.35em;
+}
+
+.werk-md-composer
+  .ProseMirror
+  ul:not([data-type='taskList'])
+  ul:not([data-type='taskList']) {
+  list-style: circle;
+  margin: 0.1em 0 0;
+}
+
+.werk-md-composer
+  .ProseMirror
+  ul:not([data-type='taskList'])
+  ul:not([data-type='taskList'])
+  ul:not([data-type='taskList']) {
+  list-style: square;
+}
+
+.werk-md-composer .ProseMirror ol {
+  list-style: decimal;
+  padding-left: 1.45em;
+}
+
+.werk-md-composer .ProseMirror li > ol,
+.werk-md-composer .ProseMirror li > ul {
+  margin: 0.1em 0 0;
+}
+
+.werk-md-composer .ProseMirror li {
+  margin: 0.1em 0;
+}
+
+.werk-md-composer .ProseMirror li > p {
+  margin: 0;
+}
+
+.werk-md-composer .ProseMirror ul[data-type='taskList'] {
+  list-style: none;
+  padding-left: 0;
+}
+
+.werk-md-composer .ProseMirror ul[data-type='taskList'] li {
+  position: relative;
+  padding-left: 1.45em;
+}
+
+.werk-md-composer .ProseMirror ul[data-type='taskList'] li > label {
+  position: absolute;
+  left: 0;
+  top: 0.22em;
+  user-select: none;
+}
+
+.werk-md-composer
+  .ProseMirror
+  ul[data-type='taskList']
+  li
+  > label
+  input[type='checkbox'] {
+  accent-color: var(--color-accent);
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+}
+
+.werk-md-composer .ProseMirror ul[data-type='taskList'] li > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.werk-md-composer .ProseMirror hr {
+  border: none;
+  border-top: 1px solid var(--color-hairline-soft);
+  margin: 0.6em 0;
+}
+
+/* Rendered user message bubble */
+.werk-md-user-message {
+  font-size: inherit;
+  line-height: 1.5;
+  color: var(--color-ink);
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.werk-md-user-message > *:first-child {
+  margin-top: 0;
+}
+
+.werk-md-user-message > *:last-child {
+  margin-bottom: 0;
+}
+
+.werk-md-user-message p {
+  margin: 0.4em 0;
+  white-space: pre-wrap;
+}
+
+.werk-md-user-message h1,
+.werk-md-user-message h2,
+.werk-md-user-message h3,
+.werk-md-user-message h4 {
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  margin: 0.6em 0 0.25em;
+}
+
+.werk-md-user-message h1 {
+  font-size: 1.25em;
+}
+
+.werk-md-user-message h2 {
+  font-size: 1.125em;
+}
+
+.werk-md-user-message h3 {
+  font-size: 1.02em;
+}
+
+.werk-md-user-message strong {
+  font-weight: 600;
+}
+
+.werk-md-user-message em {
+  font-style: italic;
+}
+
+.werk-md-user-message del {
+  text-decoration: line-through;
+  color: var(--color-muted);
+}
+
+.werk-md-user-message code {
+  font-family: var(--font-mono);
+  font-size: 0.875em;
+  background: color-mix(in srgb, var(--color-ink) 8%, transparent);
+  border-radius: 4px;
+  padding: 0.08em 0.32em;
+}
+
+.werk-md-user-message pre {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  line-height: 1.5;
+  background: color-mix(in srgb, var(--color-ink) 6%, transparent);
+  border: 1px solid var(--color-hairline-soft);
+  border-radius: 8px;
+  padding: 0.55em 0.75em;
+  overflow-x: auto;
+  margin: 0.45em 0;
+}
+
+.werk-md-user-message pre code {
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  font-size: inherit;
+}
+
+.werk-md-user-message blockquote {
+  border-left: 2.5px solid var(--color-hairline);
+  padding-left: 0.75em;
+  color: var(--color-muted);
+  margin: 0.4em 0;
+}
+
+.werk-md-user-message ul {
+  list-style: disc;
+  padding-left: 1.35em;
+  margin: 0.35em 0;
+}
+
+.werk-md-user-message ul ul {
+  list-style: circle;
+  margin: 0.1em 0 0;
+}
+
+.werk-md-user-message ul ul ul {
+  list-style: square;
+}
+
+.werk-md-user-message ol {
+  list-style: decimal;
+  padding-left: 1.45em;
+  margin: 0.35em 0;
+}
+
+.werk-md-user-message li > ul,
+.werk-md-user-message li > ol {
+  margin: 0.1em 0 0;
+}
+
+.werk-md-user-message li {
+  margin: 0.12em 0;
+}
+
+.werk-md-user-message li > p {
+  margin: 0;
+}
+
+.werk-md-user-message ul.contains-task-list {
+  list-style: none;
+  padding-left: 0;
+}
+
+.werk-md-user-message li.task-list-item {
+  position: relative;
+  padding-left: 1.45em;
+}
+
+.werk-md-user-message li.task-list-item input[type='checkbox'] {
+  position: absolute;
+  left: 0;
+  top: 0.28em;
+  accent-color: var(--color-accent);
+  width: 14px;
+  height: 14px;
+  pointer-events: none;
+}
+
+.werk-md-user-message hr {
+  border: none;
+  border-top: 1px solid var(--color-hairline-soft);
+  margin: 0.65em 0;
+}
+
+.werk-md-user-message table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.45em 0;
+  font-size: 0.92em;
+}
+
+.werk-md-user-message th,
+.werk-md-user-message td {
+  border: 1px solid var(--color-hairline-soft);
+  padding: 0.3em 0.55em;
+  text-align: left;
+}
+
+.werk-md-user-message th {
+  font-weight: 600;
+  background: color-mix(in srgb, var(--color-ink) 5%, transparent);
+}

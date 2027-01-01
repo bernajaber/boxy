@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import * as childProcess from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import {
@@ -68,6 +69,18 @@ mock.module('electron', {
       getAllWindows: () => [],
     },
   },
+});
+
+/** The detached shell that starts the replaced AppImage once this process exits. */
+const spawn = mock.fn<(...args: unknown[]) => object>(() => ({
+  on() {
+    return this;
+  },
+  unref() {},
+}));
+
+mock.module('node:child_process', {
+  namedExports: {...childProcess, spawn},
 });
 
 mock.module('electron-updater', {
@@ -362,6 +375,7 @@ async function appImageFixture(t: TestContext) {
     if (originalImage === undefined) delete process.env.APPIMAGE;
     else process.env.APPIMAGE = originalImage;
     relaunch.mock.resetCalls();
+    spawn.mock.resetCalls();
     quit.mock.resetCalls();
     await rm(dir, {recursive: true, force: true});
   });
@@ -391,9 +405,22 @@ test(
     assert.equal(await readFile(image, 'utf8'), 'update');
     assert.ok((await stat(image)).mode & 0o100);
     assert.equal((await readdir(dir)).length, 2);
-    assert.deepEqual(relaunch.mock.calls[0]?.arguments, [
-      {execPath: image, args: []},
-    ]);
+    // Started by a detached shell outside Electron's relauncher (which sets PR_SET_NO_NEW_PRIVS on Linux).
+    assert.equal(relaunch.mock.callCount(), 0);
+    assert.equal(spawn.mock.callCount(), 1);
+    const [command, args, options] = (spawn.mock.calls[0]?.arguments ??
+      []) as unknown as [
+      string,
+      string[],
+      {detached: boolean; stdio: string; env: NodeJS.ProcessEnv},
+    ];
+
+    assert.match(command, /^\/bin\/(ba)?sh$/);
+    assert.equal(args.at(-1), image);
+    assert.equal(args.at(-3), String(process.pid));
+    assert.equal(options.detached, true);
+    assert.equal(options.stdio, 'ignore');
+    assert.equal(options.env.APPIMAGE, undefined);
 
     assert.equal(shutdown.mock.callCount(), 1);
     assert.equal(quit.mock.callCount(), 1);
@@ -413,7 +440,7 @@ test(
       assert.equal((await handlers.updateState()).status, 'error');
       assert.equal(await readFile(image, 'utf8'), 'original');
       assert.equal(shutdown.mock.callCount(), 0);
-      assert.equal(relaunch.mock.callCount(), 0);
+      assert.equal(spawn.mock.callCount(), 0);
       assert.equal(quit.mock.callCount(), 0);
     } finally {
       await chmod(dir, 0o755);
@@ -435,7 +462,7 @@ for (const failure of [
     if (failure === 'checksum mismatch')
       await writeFile(downloadedFile, 'changed');
     if (failure === 'relaunch failed')
-      relaunch.mock.mockImplementationOnce(() => {
+      spawn.mock.mockImplementationOnce(() => {
         throw new Error(failure);
       });
     await handlers.updateInstall();

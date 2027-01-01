@@ -114,7 +114,7 @@ export type VimKeymap = Readonly<Record<VimCommand, VimBinding>> & {
 export type VimPlatform = 'darwin' | 'linux' | 'win32';
 
 /**
- * Off macOS the app's own shortcuts are Ctrl chords (Ctrl+K the palette, Ctrl+L the side panel, Ctrl+D a split, Ctrl+F
+ * Off macOS the app's own shortcuts are Ctrl chords (Ctrl+K the palette, Ctrl+D a split, Ctrl+F
  * find), which Vim-style navigation never takes. Panes move with Alt+h/j/k/l instead, as in Zellij and the usual tmux
  * and Neovim setups, and the transcript scrolls with d/u and f/b, as in less and Vimium. Alt is the left one alone:
  * Ctrl+Alt is AltGr on Windows, which types.

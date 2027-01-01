@@ -81,7 +81,7 @@ export function VoiceSettingsSection({
   const isDesktop = Boolean(local());
   const shortcutHintText = isDesktop
     ? `Press ${isMac ? 'Cmd+Shift+Space' : 'Ctrl+Shift+Space'} anywhere to start talking.`
-    : `Press ${isMac ? 'Cmd+Shift+V' : 'Ctrl+Shift+V'} to start talking.`;
+    : `Press ${isMac ? 'Cmd+Shift+M' : 'Ctrl+Shift+M'} to start talking.`;
 
   const hasChatGptSubscription =
     activeModel.providerId === 'openai' &&

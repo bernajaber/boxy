@@ -14,6 +14,8 @@ export const invokeChannels = {
   removeCredential: 'credential:remove',
   testCredential: 'credential:test',
   subscriptionCliStatus: 'credential:subscription-cli-status',
+  claudeCliVersion: 'credential:claude-cli-version',
+  updateClaudeCli: 'credential:update-claude-cli',
   signInSubscription: 'credential:sign-in-subscription',
   cancelSubscriptionSignIn: 'credential:cancel-subscription-sign-in',
   startChatGptSignIn: 'credential:start-chatgpt-sign-in',

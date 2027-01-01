@@ -13,6 +13,7 @@ import {useCallback, useEffect, useRef, useState, useLayoutEffect} from 'react';
 import {createPortal} from 'react-dom';
 
 import {Button} from '@/components/ui/button';
+import {focusChatComposer} from '@/lib/focus';
 import {keyHint} from '@/lib/shortcut-labels';
 import {isShortcut} from '@/lib/shortcuts';
 import {cn} from '@/lib/utils';
@@ -296,6 +297,7 @@ export function QuoteCapture() {
     add(s, '');
     s.clear();
     setState(null);
+    focusChatComposer();
   }, [add]);
 
   // Copies exactly what was selected; the selection stays, the pill says so, then steps aside.
@@ -349,6 +351,7 @@ export function QuoteCapture() {
           picked.clear();
           lastContextPickedRef.current = null;
           setState(null);
+          focusChatComposer();
         },
         comment: () => {
           if (picked.range) setDraftRange(picked.range);
@@ -558,6 +561,7 @@ export function QuoteCapture() {
             onSave={text => {
               add(active, text);
               close();
+              focusChatComposer();
             }}
           />
         );

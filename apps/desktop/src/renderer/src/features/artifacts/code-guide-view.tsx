@@ -12,9 +12,9 @@ import {Markdown} from '@/components/markdown';
 import {CodeViewer} from '@/features/changes/lazy-viewers';
 import {MobileSheet} from '@/features/mobile/mobile-sheet';
 import {
+  SidebarBackFooter,
   SidebarFrame,
   SidebarLabel,
-  SidebarNav,
   SidebarRow,
   SidebarRowMain,
   SidebarScroll,
@@ -291,14 +291,6 @@ function CodeGuideContent({
 
   const navigator = (
     <>
-      {!isMobile && (
-        <div className="shrink-0 px-2 pb-2">
-          <SidebarNav onClick={onBack}>
-            <ChevronLeftIcon size={14} />
-            Back to chat
-          </SidebarNav>
-        </div>
-      )}
       <SidebarScroll>
         <SidebarSection>Walkthrough</SidebarSection>
         {/* Rows like the thread list's: step number, title (up to two lines). */}
@@ -335,6 +327,7 @@ function CodeGuideContent({
           })}
         </nav>
       </SidebarScroll>
+      {!isMobile && <SidebarBackFooter label="Back to chat" onClick={onBack} />}
     </>
   );
 

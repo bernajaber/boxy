@@ -1,6 +1,4 @@
 import {
-  DESKTOP_HEIGHT,
-  DESKTOP_WIDTH,
   isPreviewMessageSource,
   pageFrameUrl,
   type PreviewMessage,
@@ -21,6 +19,7 @@ import {
   MinusIcon,
   MonitorIcon,
   PlusIcon,
+  RotateCwSquareIcon,
   SmartphoneIcon,
   SparklesIcon,
   SplitIcon,
@@ -53,6 +52,7 @@ import {
 } from '@/components/ui/select';
 import {MobileSheet} from '@/features/mobile/mobile-sheet';
 import {
+  SidebarBackFooter,
   SidebarFrame,
   SidebarNav,
   SidebarScroll,
@@ -93,6 +93,24 @@ import {
 import {useColorMode, usePageMessages} from './page-frame';
 import {ArtifactIcon, IconButton, KindTag, Thumb} from './parts';
 import {usePageComments} from './use-page-comments';
+import {
+  clampViewport,
+  isRotatableViewport,
+  isViewportSizing,
+  MAX_ZOOM,
+  MIN_VIEWPORT_HEIGHT,
+  MIN_VIEWPORT_WIDTH,
+  MIN_ZOOM,
+  nextZoom,
+  type PresetId,
+  resolveViewport,
+  rotateViewport,
+  setViewportOrientation,
+  VIEWPORT_PRESET_SPECS,
+  viewportLabel,
+  viewportOrientation,
+  type ViewportSizing,
+} from './viewport';
 
 let errorNotices = 0;
 
@@ -220,42 +238,8 @@ function ErrorNotice({
   return null;
 }
 
-const ZOOM_STEPS = [0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 2] as const;
-const MIN_ZOOM = 0.5;
-const MAX_ZOOM = 2;
-const MIN_VIEWPORT_WIDTH = 320;
-const MIN_VIEWPORT_HEIGHT = 240;
-
-type ViewportSizing =
-  | {kind: 'auto'}
-  | {kind: 'fill'}
-  | {kind: 'preset'; id: PresetId; width: number; height: number}
-  | {kind: 'custom'; width: number; height: number};
-
-type PresetId = 'desktop' | 'tablet' | 'mobile';
-
 const VIEWPORT_STORAGE_KEY = 'rokura.artifactViewport';
 const MAX_STORED_THREADS = 100;
-
-function isViewportSizing(v: unknown): v is ViewportSizing {
-  if (typeof v !== 'object' || v === null) return false;
-  const x = v as Record<string, unknown>;
-  if (x.kind === 'auto' || x.kind === 'fill') return true;
-
-  if (x.kind === 'preset') {
-    return (
-      (x.id === 'desktop' || x.id === 'tablet' || x.id === 'mobile') &&
-      typeof x.width === 'number' &&
-      typeof x.height === 'number'
-    );
-  }
-
-  if (x.kind === 'custom') {
-    return typeof x.width === 'number' && typeof x.height === 'number';
-  }
-
-  return false;
-}
 
 function readViewportMap(): Map<string, ViewportSizing> {
   try {
@@ -301,102 +285,11 @@ function writeThreadViewport(threadId: string | null, next: ViewportSizing) {
   }
 }
 
-const VIEWPORT_PRESETS: {
-  id: PresetId;
-  label: string;
-  width: number;
-  height: number;
-  icon: ReactNode;
-}[] = [
-  {
-    id: 'desktop',
-    label: 'Desktop',
-    width: DESKTOP_WIDTH,
-    height: DESKTOP_HEIGHT,
-    icon: <MonitorIcon size={13} />,
-  },
-  {
-    id: 'tablet',
-    label: 'Tablet',
-    width: 768,
-    height: 1024,
-    icon: <TabletIcon size={13} />,
-  },
-  {
-    id: 'mobile',
-    label: 'Mobile',
-    width: 390,
-    height: 844,
-    icon: <SmartphoneIcon size={13} />,
-  },
-];
-
-function nextZoom(current: number, dir: 1 | -1): number {
-  const eps = 0.005;
-
-  if (dir > 0) return ZOOM_STEPS.find(z => z > current + eps) ?? MAX_ZOOM;
-
-  for (let i = ZOOM_STEPS.length - 1; i >= 0; i--) {
-    const z = ZOOM_STEPS[i];
-    if (z !== undefined && z < current - eps) return z;
-  }
-
-  return MIN_ZOOM;
-}
-
-const DEFAULT_FILL_RATIO = 0.88;
-
-function resolveViewport(
-  viewport: ViewportSizing,
-  page: PreviewPage,
-  box: {w: number; h: number},
-): {width: number; height: number; fills: boolean} {
-  if (viewport.kind === 'fill') {
-    return {
-      width: Math.max(MIN_VIEWPORT_WIDTH, box.w),
-      height: Math.max(MIN_VIEWPORT_HEIGHT, box.h),
-      fills: true,
-    };
-  }
-
-  if (viewport.kind === 'preset' || viewport.kind === 'custom') {
-    return {width: viewport.width, height: viewport.height, fills: false};
-  }
-
-  // Pages with an explicit width (e.g. a sidebar prototype) keep that width; others open slightly inset so there's
-  // breathing room around the frame and space to drag larger or smaller.
-  if (page.width) {
-    return {
-      width: page.width,
-      height: Math.max(
-        MIN_VIEWPORT_HEIGHT,
-        Math.round(box.h * DEFAULT_FILL_RATIO),
-      ),
-      fills: false,
-    };
-  }
-
-  return {
-    width: Math.max(MIN_VIEWPORT_WIDTH, Math.round(box.w * DEFAULT_FILL_RATIO)),
-    height: Math.max(
-      MIN_VIEWPORT_HEIGHT,
-      Math.round(box.h * DEFAULT_FILL_RATIO),
-    ),
-    fills: false,
-  };
-}
-
-function clampViewport(
-  w: number,
-  h: number,
-  maxW: number,
-  maxH: number,
-): {width: number; height: number} {
-  return {
-    width: Math.round(Math.max(MIN_VIEWPORT_WIDTH, Math.min(maxW, w))),
-    height: Math.round(Math.max(MIN_VIEWPORT_HEIGHT, Math.min(maxH, h))),
-  };
-}
+const PRESET_ICONS: Record<PresetId, ReactNode> = {
+  desktop: <MonitorIcon size={13} />,
+  tablet: <TabletIcon size={13} />,
+  mobile: <SmartphoneIcon size={13} />,
+};
 
 const RESIZE_EDGES: {
   dx: -1 | 0 | 1;
@@ -807,6 +700,7 @@ function VersionsPanel({
   onPick,
   onDraft,
   onBack,
+  showBack = true,
 }: {
   threadId: string;
   artifact: Artifact;
@@ -819,6 +713,7 @@ function VersionsPanel({
   onPick: (n: number, page: number) => void;
   onDraft?: (text: string) => void;
   onBack: () => void;
+  showBack?: boolean;
 }) {
   const page = v.pages[index]!;
   const several = v.pages.length > 1;
@@ -827,12 +722,6 @@ function VersionsPanel({
 
   return (
     <>
-      <div className="shrink-0 px-2 pb-2">
-        <SidebarNav onClick={onBack}>
-          <ChevronLeftIcon size={14} />
-          Back to chat
-        </SidebarNav>
-      </div>
       <SidebarScroll>
         {several && (
           <>
@@ -986,6 +875,7 @@ function VersionsPanel({
           </button>
         </div>
       )}
+      {showBack && <SidebarBackFooter label="Back to chat" onClick={onBack} />}
     </>
   );
 }
@@ -1020,18 +910,6 @@ export function ArtifactView(props: ArtifactViewProps) {
   );
 }
 
-function viewportLabel(viewport: ViewportSizing, page: PreviewPage): string {
-  if (viewport.kind === 'fill') return 'Fill';
-
-  if (viewport.kind === 'preset') {
-    return VIEWPORT_PRESETS.find(p => p.id === viewport.id)?.label ?? 'Custom';
-  }
-
-  if (viewport.kind === 'custom') return `${viewport.width}×${viewport.height}`;
-
-  return page.width ? `${page.width}px` : 'Fit';
-}
-
 function ViewportMenu({
   viewport,
   page,
@@ -1055,6 +933,8 @@ function ViewportMenu({
   const canZoomIn = effectiveZoom < MAX_ZOOM - 0.005;
   const isAuto = viewport.kind === 'auto';
   const isFill = viewport.kind === 'fill';
+  const canRotate = isRotatableViewport(viewport);
+  const orientation = viewportOrientation(viewport);
 
   const label = viewportLabel(viewport, page);
   const showZoom = zoom !== null || Math.abs(effectiveZoom - 1) > 0.005;
@@ -1066,132 +946,216 @@ function ViewportMenu({
     setOpen(false);
   };
 
+  const rotate = () => {
+    if (!canRotate) return;
+    onViewport(rotateViewport(viewport));
+    onZoom(null);
+  };
+
+  const setOrientation = (next: 'portrait' | 'landscape') => {
+    if (!canRotate) return;
+    const updated = setViewportOrientation(viewport, next);
+    if (updated === viewport) return;
+    onViewport(updated);
+    onZoom(null);
+  };
+
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        aria-label={`Preview size and zoom ${label}${showZoom ? ' · ' + zoomPercent + '%' : ''}`}
-        className="flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-hairline-soft bg-surface px-2.5 type-caption text-ink tabular-nums transition-colors hover:bg-floor-hover"
-      >
-        <span>{label}</span>
-        {showZoom && (
-          <>
-            <span className="text-muted-soft">·</span>
-            <span className="text-muted-ink">{zoomPercent}%</span>
-          </>
-        )}
-        <ChevronDownIcon size={12} className="text-muted-ink" />
-      </PopoverTrigger>
-      <PopoverContent
-        aria-label="Preview size and zoom"
-        align="end"
-        className="w-56 gap-1 p-1.5"
-      >
-        <div className="flex flex-col">
-          <button
-            type="button"
-            onClick={() => choose({kind: 'auto'})}
-            className="flex h-7 cursor-pointer items-center gap-2 rounded-(--radius-sm) px-2 type-small text-ink transition-colors hover:bg-floor-hover"
-          >
-            <FrameIcon size={13} className="shrink-0 text-muted-ink" />
-            <span className="flex-1 text-left">Fit</span>
-            {page.width && (
-              <span className="type-caption text-muted-soft tabular-nums">
-                {page.width}px
-              </span>
+    <div className="flex items-center gap-1">
+      {canRotate && (
+        <IconButton
+          label={
+            orientation === 'landscape'
+              ? 'Rotate to portrait'
+              : 'Rotate to landscape'
+          }
+          onClick={rotate}
+          className="size-7 border border-hairline-soft bg-surface hover:bg-floor-hover"
+        >
+          <RotateCwSquareIcon
+            size={14}
+            className={cn(
+              'transition-transform duration-150',
+              orientation === 'landscape' && 'rotate-90',
             )}
-            {isAuto && <CheckIcon size={13} className="shrink-0 text-ink" />}
-          </button>
-          <button
-            type="button"
-            onClick={() => choose({kind: 'fill'})}
-            className="flex h-7 cursor-pointer items-center gap-2 rounded-(--radius-sm) px-2 type-small text-ink transition-colors hover:bg-floor-hover"
-          >
-            <Maximize2Icon size={13} className="shrink-0 text-muted-ink" />
-            <span className="flex-1 text-left">Fill window</span>
-            {isFill && <CheckIcon size={13} className="shrink-0 text-ink" />}
-          </button>
-          {VIEWPORT_PRESETS.map(preset => {
-            const active =
-              viewport.kind === 'preset' && viewport.id === preset.id;
-
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() =>
-                  choose({
-                    kind: 'preset',
-                    id: preset.id,
-                    width: preset.width,
-                    height: preset.height,
-                  })
-                }
-                className="flex h-7 cursor-pointer items-center gap-2 rounded-(--radius-sm) px-2 type-small text-ink transition-colors hover:bg-floor-hover"
-              >
-                <span className="shrink-0 text-muted-ink">{preset.icon}</span>
-                <span className="flex-1 text-left">{preset.label}</span>
-                <span className="type-caption text-muted-soft tabular-nums">
-                  {preset.width}×{preset.height}
-                </span>
-                {active && (
-                  <CheckIcon size={13} className="shrink-0 text-ink" />
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="my-0.5 h-px bg-hairline-soft" />
-
-        <div className="flex items-center justify-between px-2 py-0.5">
-          <span className="type-caption text-muted-ink">Zoom</span>
-          <div className="flex items-center gap-0.5">
-            <IconButton
-              label="Zoom out"
-              disabled={!canZoomOut}
-              onClick={() => onZoomStep(-1)}
-              className="size-6"
-            >
-              <MinusIcon size={13} />
-            </IconButton>
-            <button
-              type="button"
-              aria-label={
-                zoom === null ? 'Actual size (100%)' : 'Reset zoom to fit'
-              }
-              onClick={() => onZoom(zoom === null ? 1 : null)}
-              className="w-11 cursor-pointer rounded-(--radius-sm) py-0.5 text-center type-caption text-ink tabular-nums transition-colors hover:bg-floor-hover"
-            >
-              {zoomPercent}%
-            </button>
-            <IconButton
-              label="Zoom in"
-              disabled={!canZoomIn}
-              onClick={() => onZoomStep(1)}
-              className="size-6"
-            >
-              <PlusIcon size={13} />
-            </IconButton>
-          </div>
-        </div>
-
-        {hasCustom && (
-          <>
-            <div className="my-0.5 h-px bg-hairline-soft" />
+          />
+        </IconButton>
+      )}
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger
+          aria-label={`Preview size and zoom ${label}${showZoom ? ' · ' + zoomPercent + '%' : ''}`}
+          className="flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-hairline-soft bg-surface px-2.5 type-caption text-ink tabular-nums transition-colors hover:bg-floor-hover"
+        >
+          <span>{label}</span>
+          {showZoom && (
+            <>
+              <span className="text-muted-soft">·</span>
+              <span className="text-muted-ink">{zoomPercent}%</span>
+            </>
+          )}
+          <ChevronDownIcon size={12} className="text-muted-ink" />
+        </PopoverTrigger>
+        <PopoverContent
+          aria-label="Preview size and zoom"
+          align="end"
+          className="w-56 gap-1 p-1.5"
+        >
+          <div className="flex flex-col">
             <button
               type="button"
               onClick={() => choose({kind: 'auto'})}
-              className="flex h-7 cursor-pointer items-center justify-between rounded-(--radius-sm) px-2 type-small text-muted-ink transition-colors hover:bg-floor-hover hover:text-ink"
+              className="flex h-7 cursor-pointer items-center gap-2 rounded-(--radius-sm) px-2 type-small text-ink transition-colors hover:bg-floor-hover"
             >
-              <span>Reset</span>
-              <span className="type-caption text-muted-soft">
-                {shortcutHint('zoom-reset')}
-              </span>
+              <FrameIcon size={13} className="shrink-0 text-muted-ink" />
+              <span className="flex-1 text-left">Fit</span>
+              {page.width && (
+                <span className="type-caption text-muted-soft tabular-nums">
+                  {page.width}px
+                </span>
+              )}
+              {isAuto && <CheckIcon size={13} className="shrink-0 text-ink" />}
             </button>
-          </>
-        )}
-      </PopoverContent>
-    </Popover>
+            <button
+              type="button"
+              onClick={() => choose({kind: 'fill'})}
+              className="flex h-7 cursor-pointer items-center gap-2 rounded-(--radius-sm) px-2 type-small text-ink transition-colors hover:bg-floor-hover"
+            >
+              <Maximize2Icon size={13} className="shrink-0 text-muted-ink" />
+              <span className="flex-1 text-left">Fill window</span>
+              {isFill && <CheckIcon size={13} className="shrink-0 text-ink" />}
+            </button>
+            {VIEWPORT_PRESET_SPECS.map(preset => {
+              const active =
+                viewport.kind === 'preset' && viewport.id === preset.id;
+
+              const shownWidth = active ? viewport.width : preset.width;
+              const shownHeight = active ? viewport.height : preset.height;
+              const rotated =
+                active && preset.rotatable && orientation === 'landscape';
+
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() =>
+                    choose({
+                      kind: 'preset',
+                      id: preset.id,
+                      width: shownWidth,
+                      height: shownHeight,
+                    })
+                  }
+                  className="flex h-7 cursor-pointer items-center gap-2 rounded-(--radius-sm) px-2 type-small text-ink transition-colors hover:bg-floor-hover"
+                >
+                  <span
+                    className={cn(
+                      'shrink-0 text-muted-ink transition-transform duration-150',
+                      rotated && 'rotate-90',
+                    )}
+                  >
+                    {PRESET_ICONS[preset.id]}
+                  </span>
+                  <span className="flex-1 text-left">{preset.label}</span>
+                  <span className="type-caption text-muted-soft tabular-nums">
+                    {shownWidth}×{shownHeight}
+                  </span>
+                  {active && (
+                    <CheckIcon size={13} className="shrink-0 text-ink" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {canRotate && (
+            <>
+              <div className="my-0.5 h-px bg-hairline-soft" />
+              <div className="flex items-center justify-between px-2 py-0.5">
+                <span className="type-caption text-muted-ink">Orientation</span>
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    aria-pressed={orientation === 'portrait'}
+                    onClick={() => setOrientation('portrait')}
+                    className={cn(
+                      'cursor-pointer rounded-(--radius-sm) px-2 py-0.5 type-caption transition-colors',
+                      orientation === 'portrait'
+                        ? 'bg-floor-hover font-medium text-ink'
+                        : 'text-muted-ink hover:bg-floor-hover hover:text-ink',
+                    )}
+                  >
+                    Portrait
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={orientation === 'landscape'}
+                    onClick={() => setOrientation('landscape')}
+                    className={cn(
+                      'cursor-pointer rounded-(--radius-sm) px-2 py-0.5 type-caption transition-colors',
+                      orientation === 'landscape'
+                        ? 'bg-floor-hover font-medium text-ink'
+                        : 'text-muted-ink hover:bg-floor-hover hover:text-ink',
+                    )}
+                  >
+                    Landscape
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+
+          <div className="my-0.5 h-px bg-hairline-soft" />
+
+          <div className="flex items-center justify-between px-2 py-0.5">
+            <span className="type-caption text-muted-ink">Zoom</span>
+            <div className="flex items-center gap-0.5">
+              <IconButton
+                label="Zoom out"
+                disabled={!canZoomOut}
+                onClick={() => onZoomStep(-1)}
+                className="size-6"
+              >
+                <MinusIcon size={13} />
+              </IconButton>
+              <button
+                type="button"
+                aria-label={
+                  zoom === null ? 'Actual size (100%)' : 'Reset zoom to fit'
+                }
+                onClick={() => onZoom(zoom === null ? 1 : null)}
+                className="w-11 cursor-pointer rounded-(--radius-sm) py-0.5 text-center type-caption text-ink tabular-nums transition-colors hover:bg-floor-hover"
+              >
+                {zoomPercent}%
+              </button>
+              <IconButton
+                label="Zoom in"
+                disabled={!canZoomIn}
+                onClick={() => onZoomStep(1)}
+                className="size-6"
+              >
+                <PlusIcon size={13} />
+              </IconButton>
+            </div>
+          </div>
+
+          {hasCustom && (
+            <>
+              <div className="my-0.5 h-px bg-hairline-soft" />
+              <button
+                type="button"
+                onClick={() => choose({kind: 'auto'})}
+                className="flex h-7 cursor-pointer items-center justify-between rounded-(--radius-sm) px-2 type-small text-muted-ink transition-colors hover:bg-floor-hover hover:text-ink"
+              >
+                <span>Reset</span>
+                <span className="type-caption text-muted-soft">
+                  {shortcutHint('zoom-reset')}
+                </span>
+              </button>
+            </>
+          )}
+        </PopoverContent>
+      </Popover>
+    </div>
   );
 }
 
@@ -1482,6 +1446,7 @@ function PageArtifactView({
         if (isMobile) setVersionsOpen(false);
         onBack();
       }}
+      showBack={!isMobile}
     />
   );
 

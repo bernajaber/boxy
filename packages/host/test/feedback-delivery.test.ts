@@ -2,11 +2,15 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {describe, it} from 'node:test';
 
-import {InterviewRequestInput} from '@n8n-werk/protocol/host-api/feedback';
+import {
+  FeedbackSubmitInput,
+  InterviewRequestInput,
+} from '@n8n-werk/protocol/host-api/feedback';
 
 import type {AppContext} from '../src/app-context';
 import {
   buildFeedbackEnvelope,
+  computeFeedbackRequestTimeoutMs,
   createFeedbackDelivery,
   createInterviewDelivery,
   isInterviewDeliveryEnabled,
@@ -555,5 +559,91 @@ describe('feedbackHandlers', () => {
     assert.equal(receipt.submissionId, SAMPLE_ID);
     assert.equal(receipt.status, 'rejected');
     assert.equal(receipt.reason, 'report_expired');
+  });
+
+  it('encodes attachments with sha256, sanitizes names, and includes optional contactEmail in payloadHash', () => {
+    const pngBytes = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+    ]);
+
+    const env = makeEnvelope({
+      attachments: [
+        {
+          name: 'dir/subscreen.png',
+          mimeType: 'image/png',
+          data: pngBytes.toString('base64'),
+        },
+      ],
+      contactEmail: '  alex@example.com  ',
+    });
+
+    assert.equal(env.attachments.length, 1);
+    assert.equal(env.attachments[0]?.name, 'dirsubscreen.png');
+    assert.equal(env.attachments[0]?.mimeType, 'image/png');
+    assert.equal(
+      env.attachments[0]?.sha256,
+      createHash('sha256').update(pngBytes).digest('hex'),
+    );
+
+    assert.equal(env.contactEmail, 'alex@example.com');
+
+    // Omitting contactEmail omits the key so payloadHash stays backwards-compatible.
+    const withoutEmail = makeEnvelope({contactEmail: '   '});
+    assert.equal('contactEmail' in withoutEmail, false);
+
+    // Rejects > 3 attachments and oversized non-zip files.
+    assert.throws(() =>
+      makeEnvelope({
+        attachments: [1, 2, 3, 4].map(n => ({
+          name: `file-${n}.txt`,
+          mimeType: 'text/plain' as const,
+          data: Buffer.from('hello').toString('base64'),
+        })),
+      }),
+    );
+
+    assert.throws(() =>
+      makeEnvelope({
+        attachments: [
+          {
+            name: 'huge.png',
+            mimeType: 'image/png',
+            data: Buffer.alloc(2 * 1024 * 1024 + 1, 1).toString('base64'),
+          },
+        ],
+      }),
+    );
+  });
+
+  it('validates FeedbackSubmitInput with attachments and optional contactEmail', () => {
+    const ok = FeedbackSubmitInput.safeParse({
+      category: 'bug',
+      feedback: 'Screenshot attached',
+      attachments: [
+        {
+          name: 'shot.png',
+          mimeType: 'image/png',
+          data: Buffer.from('abc').toString('base64'),
+        },
+      ],
+      contactEmail: 'user@example.com',
+    });
+
+    assert.equal(ok.success, true);
+
+    const badEmail = FeedbackSubmitInput.safeParse({
+      category: 'bug',
+      feedback: 'Bad email',
+      contactEmail: 'not-an-email',
+    });
+
+    assert.equal(badEmail.success, false);
+  });
+
+  it('scales request timeout for larger attachment payloads', () => {
+    assert.equal(computeFeedbackRequestTimeoutMs(4_096), 30_000);
+    const zipBase64Bytes = Math.ceil((10 * 1024 * 1024 * 4) / 3);
+    const zipTimeout = computeFeedbackRequestTimeoutMs(zipBase64Bytes);
+    assert.ok(zipTimeout >= 90_000 && zipTimeout <= 120_000);
   });
 });

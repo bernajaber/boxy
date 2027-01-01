@@ -39,6 +39,17 @@ export interface SubscriptionCliStatus {
   plan?: string;
 }
 
+/** Installed vs latest available version of the local Claude Code CLI. */
+export interface ClaudeCliUpdateStatus {
+  installedVersion: string | null;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  /** Set on update responses when a credential's models were refreshed after updating. */
+  modelsRefreshed?: boolean;
+  /** Error message when model refresh failed after updating the CLI. */
+  refreshError?: string;
+}
+
 /** Result of starting a two-step ChatGPT subscription sign-in for remote/web hosts. */
 export interface ChatGptSignInStart {
   sessionId: string;

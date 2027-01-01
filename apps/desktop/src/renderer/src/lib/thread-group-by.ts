@@ -5,6 +5,23 @@ import {viewState} from './view-state';
 /** How a project's Threads list is grouped: by worktree/place (or flat threads on non-git), by issue status, or by PR status. */
 export type ThreadGroupBy = 'place' | 'status' | 'pr';
 
+export type TelemetryThreadGroupBy =
+  | 'worktree'
+  | 'threads'
+  | 'issue_status'
+  | 'pr_status';
+
+/** Maps an effective `ThreadGroupBy` mode to its readable telemetry label. */
+export function telemetryThreadGroupBy(
+  effective: ThreadGroupBy,
+  isGit: boolean,
+): TelemetryThreadGroupBy {
+  if (effective === 'status') return 'issue_status';
+  if (effective === 'pr') return 'pr_status';
+
+  return isGit ? 'worktree' : 'threads';
+}
+
 /**
  * The grouping mode actually used for a workspace/placement:
  * - Non-git workspaces only offer Threads ('place', default) and Issue status ('status', when connected);

@@ -20,6 +20,8 @@ import {Pager} from '@/components/pager';
 import {Button} from '@/components/ui/button';
 import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
 import {usePage} from '@/components/use-page';
+import {ownerStatus} from '@/features/bots/bot-owner';
+import {useThreadOwner} from '@/features/bots/bot-owner-context';
 import {PixelDither} from '@/features/home/home';
 import {isPlainProject} from '@/features/sidebar/project-places';
 import {hasMark} from '@/features/sidebar/thread-needs';
@@ -115,6 +117,8 @@ function ThreadListRow({
   const mark = !archived && hasMark(thread);
   const needsYou = mark && thread.status !== 'running';
   const status = threadStatus(thread, archived);
+  const owner = useThreadOwner(thread);
+  const markLabel = (owner && ownerStatus(owner, thread)) ?? status.label;
 
   const place = threadPlace(thread, project, localBranch, cloudBranch);
   const importedFrom = importedSourceLabel(thread.imported);
@@ -200,15 +204,16 @@ function ThreadListRow({
                 <TooltipTrigger
                   render={
                     <span
+                      role="img"
                       className="flex size-4 items-center justify-center"
-                      aria-label={status.label}
+                      aria-label={markLabel}
                     />
                   }
                 >
                   <ThreadStatusMark thread={thread} titled={false} />
                 </TooltipTrigger>
                 <TooltipContent side="left">
-                  <span className={status.tone}>{status.label}</span>
+                  <span className={status.tone}>{markLabel}</span>
                 </TooltipContent>
               </Tooltip>
             )}

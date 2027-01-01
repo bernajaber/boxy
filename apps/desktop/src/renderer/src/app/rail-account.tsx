@@ -23,6 +23,7 @@ import {
   useAccountStatus,
 } from '@/lib/account';
 import {local} from '@/lib/host';
+import {telemetry} from '@/lib/telemetry';
 import {cn} from '@/lib/utils';
 
 /**
@@ -138,6 +139,7 @@ export function RailAccountButton({
     <Popover
       open={open}
       onOpenChange={next => {
+        if (next) telemetry.track('rail_item_clicked', {item: 'account'});
         setOpen(next);
         if (!next) setError(null);
       }}

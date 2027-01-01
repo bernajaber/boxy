@@ -5,6 +5,7 @@ import {
   type CatalogModel,
   defaultEffort,
 } from './catalog.ts';
+import {mergeHeaders} from './custom-headers.ts';
 import type {ModelConfig} from './model-config.ts';
 
 export const BIFROST_PROVIDER_ID = 'bifrost';
@@ -251,7 +252,11 @@ export async function discoverBifrostModels(
   gatewayURL: string,
   apiKey: string,
   catalog: Catalog,
-  opts: {fetch?: typeof fetch; timeoutMs?: number} = {},
+  opts: {
+    fetch?: typeof fetch;
+    timeoutMs?: number;
+    headers?: Record<string, string>;
+  } = {},
 ): Promise<CatalogModel[]> {
   const root = normalizeBifrostGatewayURL(gatewayURL);
   const problem = baseURLProblem(root);
@@ -266,11 +271,14 @@ export async function discoverBifrostModels(
   try {
     res = await doFetch(url, {
       method: 'GET',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'x-bf-vk': apiKey,
-        Accept: 'application/json',
-      },
+      headers: mergeHeaders(
+        {
+          Authorization: `Bearer ${apiKey}`,
+          'x-bf-vk': apiKey,
+          Accept: 'application/json',
+        },
+        opts.headers,
+      ),
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {

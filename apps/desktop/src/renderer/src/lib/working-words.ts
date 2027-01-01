@@ -9,28 +9,30 @@ const HINT_KEY = 'rokura:working-words-hint-seen';
 const DEFAULT_WORDS: WorkingWords = 'playful';
 const PHRASES_KEY = 'rokura:working-words-list';
 
-/** What the built-in rotating mode says. */
+/** What the built-in rotating mode says. Keep phrases playful and free of words that imply credentials, errors, or unintended external calls. */
 export const BUILT_IN_PHRASES: readonly string[] = [
   'Pinning data…',
   'Herding nodes…',
   'Bribing the IF…',
   'Flipping Switches…',
-  'Poking the Webhook…',
   'Nudging the Trigger…',
   'Looping items…',
   'Splitting Out…',
   'Mowing Fields…',
   'Whispering $json…',
   'Code node cooking…',
-  'Knocking on APIs…',
   'Wait-ing…',
-  'Calling backup…',
-  'Jiggling creds…',
   'Sticky-noting…',
   'Hyping the Agent…',
-  'Webhook-ing back…',
-  'Dodging errors…',
   'Tickling the Cron…',
+  'Untangling noodles…',
+  'Tidying the canvas…',
+  'Connecting the dots…',
+  'Polishing nodes…',
+  'Folding JSON…',
+  'Shuffling items…',
+  'Tuning expressions…',
+  'Counting items…',
 ];
 
 /** The phrases the custom mode starts with, until the user edits the list. */

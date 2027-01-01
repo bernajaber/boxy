@@ -20,6 +20,8 @@ import {IS_MAC} from '@/lib/platform';
 import {shortcutLabel} from '@/lib/shortcut-labels';
 import {cn} from '@/lib/utils';
 
+import {matchesShortcut} from '../../../../shared/shortcuts';
+
 /**
  * Chrome's find bar: the query, "2/7", previous, next and close. It drives Chromium's own find in main
  * (main/find.ts), which highlights the matches in the page and scrolls to the current one.
@@ -63,7 +65,7 @@ export function FindBar() {
   const close = () => void local()?.findClose();
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    const mod = IS_MAC ? e.metaKey : e.ctrlKey;
+    const env = {mac: IS_MAC, local: true};
 
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -71,10 +73,13 @@ export function FindBar() {
     } else if (e.key === 'Escape') {
       e.preventDefault();
       close();
-    } else if (mod && e.key.toLowerCase() === 'g') {
+    } else if (matchesShortcut('find-next', e, env)) {
       e.preventDefault();
-      step(!e.shiftKey);
-    } else if (mod && !e.shiftKey && e.key.toLowerCase() === 'f') {
+      step(true);
+    } else if (matchesShortcut('find-prev', e, env)) {
+      e.preventDefault();
+      step(false);
+    } else if (matchesShortcut('find', e, env)) {
       e.preventDefault();
       input.current?.select();
     }

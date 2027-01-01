@@ -1136,13 +1136,19 @@ const plainAdapter: TodoAdapter = {
     const args: Record<string, unknown> = {first: 30, limit: 30};
     let currentUserId: string | undefined;
     let currentUserName: string | undefined;
-    const scope = config.scope ?? 'assigned-to-me';
+    let fallbackWarning: string | undefined;
+    const scope = config.scope ?? 'all';
+    let filterToCurrentUser = false;
 
     if (scope === 'assigned-to-me') {
       const meTool = findPlainTool(mcp, server, [
         'get_current_user',
         'getCurrentUser',
         'current_user',
+        'get_my_user',
+        'getMyUser',
+        'my_user',
+        'myUser',
         'me',
         'whoami',
       ]);
@@ -1152,42 +1158,59 @@ const plainAdapter: TodoAdapter = {
 
         if (meRes.ok) {
           const meParsed = parseJsonLoose(meRes.text, meRes.structuredContent);
+          const meData = asRecord(asRecord(meParsed)?.data);
           const meObj =
             asRecord(asRecord(meParsed)?.user) ??
-            asRecord(asRecord(asRecord(meParsed)?.data)?.myUser) ??
+            asRecord(meData?.myUser) ??
+            asRecord(meData?.user) ??
+            asRecord(meData?.me) ??
             asRecord(asRecord(meParsed)?.myUser) ??
+            asRecord(asRecord(meParsed)?.me) ??
             asRecord(meParsed);
 
           currentUserId = asString(meObj?.id);
           currentUserName =
             asString(meObj?.fullName) ??
             asString(meObj?.publicName) ??
+            asString(meObj?.name) ??
             asString(meObj?.email);
         }
       }
 
-      if (!currentUserId && !currentUserName) {
-        return {
-          items: [],
-          connectionState: 'error',
-          error:
-            'Could not identify your Plain user for "Assigned to me". Switch Plain scope to "All" or reconnect Plain.',
-        };
-      }
+      if (currentUserId || currentUserName) {
+        filterToCurrentUser = true;
 
-      if (currentUserId) {
-        args.assignedToUser = [currentUserId];
-        args.assignedToUserId = currentUserId;
-        args.filters = {assignedToUser: [currentUserId]};
+        if (currentUserId) {
+          args.assignedToUser = [currentUserId];
+          args.assignedToUserId = currentUserId;
+          args.filters = {assignedToUser: [currentUserId]};
+        } else {
+          args.assignedToMe = true;
+          args.assignee = 'me';
+        }
       } else {
-        args.assignedToMe = true;
-        args.assignee = 'me';
+        fallbackWarning =
+          'Could not identify your Plain user for "Assigned to me", so Plain is showing all threads. Switch scope to "All threads" to hide this notice.';
       }
     } else if (scope !== 'all') {
       args.query = scope;
     }
 
-    const res = await mcp.callToolRaw(server, tool, args);
+    let res = await mcp.callToolRaw(server, tool, args);
+
+    // Retry once without paging/filter alias arguments if a strict MCP server rejects unknown parameter aliases.
+    if (
+      !res.ok &&
+      !res.needsAuth &&
+      /unrecognized|unknown|additional|invalid.*(?:param|arg)|schema/i.test(
+        res.error ?? '',
+      )
+    ) {
+      const retryArgs: Record<string, unknown> =
+        scope !== 'all' && scope !== 'assigned-to-me' ? {query: scope} : {};
+
+      res = await mcp.callToolRaw(server, tool, retryArgs);
+    }
 
     if (!res.ok) {
       return {
@@ -1206,7 +1229,7 @@ const plainAdapter: TodoAdapter = {
       const rec = parsePlainThreadRecord(node);
       if (!rec) continue;
 
-      if (scope === 'assigned-to-me') {
+      if (filterToCurrentUser) {
         const nodeRec = asRecord(node);
         const assigneeField =
           nodeRec?.assignedTo ?? nodeRec?.assignedToUser ?? nodeRec?.assignee;
@@ -1227,7 +1250,11 @@ const plainAdapter: TodoAdapter = {
       items.push(rec);
     }
 
-    return {items, connectionState: 'connected'};
+    return {
+      items,
+      connectionState: 'connected',
+      ...(fallbackWarning ? {error: fallbackWarning} : {}),
+    };
   },
   async fetchById(mcp, config, id) {
     const server = config.mcpServer ?? 'plain';

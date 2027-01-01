@@ -104,6 +104,10 @@ export class TodoService {
   private data: TodosDoc = defaultDoc();
   private readonly runtime = new Map<TodoSourceId, SourceRuntimeState>();
   private syncing = false;
+  private syncPromise: Promise<TodosSnapshot> | null = null;
+  private syncTargets: Set<TodoSourceId> | null = null;
+  private syncTargetRevisions = new Map<TodoSourceId, number>();
+  private readonly sourceRevisions = new Map<TodoSourceId, number>();
   private syncTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(private readonly ctx: AppContext) {
@@ -785,10 +789,59 @@ export class TodoService {
     await this.sync();
   }
 
-  async sync(onlySource?: TodoSourceId): Promise<TodosSnapshot> {
-    if (this.syncing) return this.snapshot();
-    this.syncing = true;
-    this.emitChanged();
+  private sourceRevision(id: TodoSourceId): number {
+    return this.sourceRevisions.get(id) ?? 0;
+  }
+
+  private bumpSourceRevision(id: TodoSourceId): number {
+    const next = this.sourceRevision(id) + 1;
+    this.sourceRevisions.set(id, next);
+
+    return next;
+  }
+
+  async sync(
+    onlySource?: TodoSourceId,
+    options?: {auto?: boolean},
+  ): Promise<TodosSnapshot> {
+    const requestedRevision = onlySource
+      ? this.sourceRevision(onlySource)
+      : undefined;
+
+    while (this.syncPromise) {
+      if (
+        onlySource &&
+        options?.auto &&
+        (!this.sourceConfig(onlySource).enabled ||
+          this.sourceRevision(onlySource) !== requestedRevision)
+      ) {
+        return this.snapshot();
+      }
+
+      const coversRequest = onlySource
+        ? (this.syncTargets === null || this.syncTargets.has(onlySource)) &&
+          this.syncTargetRevisions.get(onlySource) ===
+            this.sourceRevision(onlySource)
+        : !this.syncTargets &&
+          ALL_SOURCE_IDS.every(
+            id =>
+              id === 'local' ||
+              !this.sourceConfig(id).enabled ||
+              this.syncTargetRevisions.get(id) === this.sourceRevision(id),
+          );
+
+      if (coversRequest) return this.syncPromise;
+      await this.syncPromise;
+    }
+
+    if (
+      onlySource &&
+      options?.auto &&
+      (!this.sourceConfig(onlySource).enabled ||
+        this.sourceRevision(onlySource) !== requestedRevision)
+    ) {
+      return this.snapshot();
+    }
 
     const targets = onlySource
       ? [onlySource]
@@ -796,57 +849,93 @@ export class TodoService {
           id => id !== 'local' && this.sourceConfig(id).enabled,
         );
 
-    try {
-      await Promise.all(
-        targets.map(async id => {
-          if (id === 'local') return;
-          const config = this.sourceConfig(id);
-          const adapter = TODO_ADAPTERS[id];
-          const liveState = this.ctx.mcpService
-            ? adapter.connectionState(this.ctx.mcpService, config)
-            : 'disconnected';
+    const startRevisions = new Map<TodoSourceId, number>(
+      targets.map(id => [id, this.sourceRevision(id)]),
+    );
 
-          if (liveState !== 'connected') {
-            this.runtime.set(id, {
-              connectionState: liveState,
-              lastSyncedAt: this.runtime.get(id)?.lastSyncedAt,
-            });
+    this.syncing = true;
+    this.syncTargets = onlySource ? new Set(targets) : null;
+    this.syncTargetRevisions = startRevisions;
+    this.emitChanged();
 
-            return;
-          }
+    const run = (async (): Promise<TodosSnapshot> => {
+      try {
+        await Promise.all(
+          targets.map(async id => {
+            if (id === 'local') return;
+            const startRevision = startRevisions.get(id) ?? 0;
+            const config = this.sourceConfig(id);
 
-          const res = await adapter.sync(this.requireMcp(), config);
-          const now = Date.now();
-          this.runtime.set(id, {
-            connectionState: res.connectionState,
-            lastSyncedAt:
-              res.connectionState === 'connected'
-                ? now
-                : this.runtime.get(id)?.lastSyncedAt,
-            error: res.error,
-          });
-
-          if (res.connectionState === 'connected') {
-            if (id === 'github') {
-              this.migrateGithubOverlays(
-                this.data.remoteCache.github ?? [],
-                res.items,
-              );
+            if (
+              this.sourceRevision(id) !== startRevision ||
+              (options?.auto && !config.enabled)
+            ) {
+              return;
             }
 
-            this.data.remoteCache[id] = res.items;
-            this.data.lastSyncedAt = now;
-          }
-        }),
-      );
+            const adapter = TODO_ADAPTERS[id];
+            const liveState = this.ctx.mcpService
+              ? adapter.connectionState(this.ctx.mcpService, config)
+              : 'disconnected';
 
-      await this.save();
-    } finally {
-      this.syncing = false;
-      this.emitChanged();
-    }
+            if (liveState !== 'connected') {
+              this.runtime.set(id, {
+                connectionState: liveState,
+                lastSyncedAt: this.runtime.get(id)?.lastSyncedAt,
+              });
 
-    return this.snapshot();
+              return;
+            }
+
+            const res = await adapter.sync(this.requireMcp(), config);
+
+            // Discard stale results if settings changed or the source was disabled mid-sync.
+            if (
+              this.sourceRevision(id) !== startRevision ||
+              !this.sourceConfig(id).enabled
+            ) {
+              return;
+            }
+
+            const now = Date.now();
+            this.runtime.set(id, {
+              connectionState: res.connectionState,
+              lastSyncedAt:
+                res.connectionState === 'connected'
+                  ? now
+                  : this.runtime.get(id)?.lastSyncedAt,
+              error: res.error,
+            });
+
+            if (res.connectionState === 'connected') {
+              if (id === 'github') {
+                this.migrateGithubOverlays(
+                  this.data.remoteCache.github ?? [],
+                  res.items,
+                );
+              }
+
+              this.data.remoteCache[id] = res.items;
+              this.data.lastSyncedAt = now;
+            }
+          }),
+        );
+
+        await this.save();
+      } finally {
+        this.syncing = false;
+        this.syncPromise = null;
+        this.syncTargets = null;
+        this.syncTargetRevisions = new Map();
+        this.emitChanged();
+      }
+
+      return this.snapshot();
+    })();
+
+    this.syncPromise = run;
+
+    return run;
   }
 
   async create(input: TodoCreateInput): Promise<TodoItem> {
@@ -1405,11 +1494,43 @@ export class TodoService {
     };
 
     this.data.sources[input.id] = next;
+    const scopeChanged =
+      input.scope !== undefined && input.scope !== current.scope;
+
+    const defaultListChanged =
+      input.defaultList !== undefined &&
+      input.defaultList !== current.defaultList;
+
+    const enabledChanged =
+      input.enabled !== undefined && input.enabled !== current.enabled;
+
+    const shouldResync =
+      next.enabled &&
+      input.id !== 'local' &&
+      (input.enabled === true || scopeChanged || defaultListChanged);
+
+    if (enabledChanged || scopeChanged || defaultListChanged) {
+      this.bumpSourceRevision(input.id);
+    }
+
+    if (input.enabled === false || shouldResync) {
+      const rt = this.runtime.get(input.id);
+
+      if (rt) {
+        this.runtime.set(input.id, {
+          ...rt,
+          error: undefined,
+          connectionState:
+            rt.connectionState === 'error' ? undefined : rt.connectionState,
+        });
+      }
+    }
+
     await this.save();
     this.emitChanged();
 
-    if (input.enabled && input.id !== 'local') {
-      void this.sync(input.id);
+    if (shouldResync) {
+      void this.sync(input.id, {auto: true});
     }
 
     return this.buildSourceStatuses().find(s => s.id === input.id)!;

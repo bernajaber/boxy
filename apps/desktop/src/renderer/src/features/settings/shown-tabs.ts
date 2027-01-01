@@ -1,5 +1,46 @@
 import type {FeatureFlagId} from '@n8n-werk/protocol';
 
+export type SettingsTabId =
+  | 'editor'
+  | 'accessibility'
+  | 'terminal'
+  | 'shortcuts'
+  | 'models'
+  | 'agent'
+  | 'mcp'
+  | 'skills'
+  | 'mods'
+  | 'cloud'
+  | 'updates'
+  | 'flags'
+  | 'advanced';
+
+export interface SettingsTabRule {
+  id: SettingsTabId;
+  localOnly?: true;
+  flag?: FeatureFlagId;
+}
+
+/**
+ * Single source of truth for Settings tab visibility rules (desktop-only and
+ * feature-flagged tabs), shared by the renderer and unit tests.
+ */
+export const SETTINGS_TAB_RULES: readonly SettingsTabRule[] = [
+  {id: 'editor'},
+  {id: 'accessibility'},
+  {id: 'terminal'},
+  {id: 'shortcuts'},
+  {id: 'models'},
+  {id: 'agent'},
+  {id: 'mcp'},
+  {id: 'skills'},
+  {id: 'mods', flag: 'mods'},
+  {id: 'cloud'},
+  {id: 'updates', localOnly: true},
+  {id: 'flags'},
+  {id: 'advanced', localOnly: true},
+] as const;
+
 /**
  * The Settings tabs to offer, in the sidebar, the palette and the page itself: one behind a feature flag (or any of
  * `flags`) shows only while a matching flag is on, and a `localOnly` tab shows only on the desktop app.

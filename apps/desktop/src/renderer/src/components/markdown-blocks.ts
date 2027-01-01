@@ -159,16 +159,52 @@ export function isBoldLead(children: HastNode[] | undefined): boolean {
   );
 }
 
-/** Whether a block ends inside a code fence that hasn't been closed yet, as one being streamed does. */
-export function endsInOpenFence(block: string): boolean {
-  let fence: string | null = null;
+/** A fence opening a code block, after the quote and list markers it's nested in. */
+const NESTED_FENCE =
+  /^((?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])[ \t]))*)[ \t]*(`{3,}(?=[^`]*$)|~{3,})/;
 
-  for (const line of block.split('\n')) {
-    const marker = FENCE.exec(line)?.[1];
-    if (!marker) continue;
-    if (!fence) fence = marker;
-    else if (marker[0] === fence[0] && marker.length >= fence.length)
+/** What's left of a line inside `depth` quotes, or null when it's outside them. */
+function insideQuotes(line: string, depth: number): string | null {
+  for (let i = 0; i < depth; i++) {
+    const marker = /^[ \t]*>/.exec(line);
+    if (!marker) return null;
+    line = line.slice(marker[0].length);
+  }
+
+  return line;
+}
+
+/**
+ * Whether a block ends inside a code fence that hasn't been closed yet, as one being streamed does. The fence may be in
+ * a quote or a list item.
+ */
+export function endsInOpenFence(block: string): boolean {
+  let fence: {marker: string; quotes: number} | null = null;
+
+  const lines = block.split('\n');
+
+  for (const [i, line] of lines.entries()) {
+    if (fence) {
+      const inside = insideQuotes(line, fence.quotes);
+
+      if (inside !== null) {
+        const closing = /^[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(inside)?.[1];
+        if (closing?.startsWith(fence.marker)) fence = null;
+        continue;
+      }
+
+      // The last line may not have all its quote markers yet.
+      if (i === lines.length - 1 && /^[ \t>]*$/.test(line)) continue;
+      // The quote ended, and the fence with it.
       fence = null;
+    }
+
+    const opening = NESTED_FENCE.exec(line);
+    if (opening)
+      fence = {
+        marker: opening[2]!,
+        quotes: opening[1]!.split('>').length - 1,
+      };
   }
 
   return fence !== null;

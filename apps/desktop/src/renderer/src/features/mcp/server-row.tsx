@@ -36,12 +36,7 @@ import {
   type ServerRowActions,
   type Tone,
 } from './server-status';
-import {
-  GITHUB_INSTALL_URL,
-  isN8nOnlyClient,
-  type SignInFile,
-} from './sign-in-clients';
-import {SignInFileField} from './sign-in-file';
+import {GITHUB_INSTALL_URL, isN8nOnlyClient} from './sign-in-clients';
 import {ToolList} from './tool-list';
 
 /** Whether the "More" menu would show anything; an empty one opens as a blank sliver. */
@@ -121,7 +116,6 @@ export function ServerRow({
   description,
   actions,
   canSaveSecrets = false,
-  signInFile,
   readOnly = false,
   trailing,
   idleHint,
@@ -135,8 +129,6 @@ export function ServerRow({
   actions: ServerRowActions;
   /** Ask for missing `${NAME}` values right in the row. */
   canSaveSecrets?: boolean;
-  /** The n8n sign-in file, so servers needing it can prompt inline instead of failing. */
-  signInFile?: SignInFile;
   /** Show the state only, with no buttons: another card is the place to act. */
   readOnly?: boolean;
   /** Replaces the on/off switch and the More menu, for a page that uses the server rather than manages it. */
@@ -145,9 +137,9 @@ export function ServerRow({
   idleHint?: string;
   className?: string;
 }) {
-  const [open, setOpen] = useState<
-    'tools' | 'details' | 'sign-in-file' | 'n8n-only' | null
-  >(null);
+  const [open, setOpen] = useState<'tools' | 'details' | 'n8n-only' | null>(
+    null,
+  );
 
   const [secretValues, setSecretValues] = useState<Record<string, string>>({});
   const [savingSecrets, setSavingSecrets] = useState(false);
@@ -157,9 +149,6 @@ export function ServerRow({
       : [];
 
   const needsSecrets = asks.length > 0;
-  const missingClient = Boolean(
-    s.client && signInFile && !signInFile.imported.includes(s.client),
-  );
 
   const submitSecrets = async () => {
     setSavingSecrets(true);
@@ -173,9 +162,8 @@ export function ServerRow({
     }
   };
 
-  const toggleOpen = (
-    what: 'tools' | 'details' | 'sign-in-file' | 'n8n-only',
-  ) => setOpen(o => (o === what ? null : what));
+  const toggleOpen = (what: 'tools' | 'details' | 'n8n-only') =>
+    setOpen(o => (o === what ? null : what));
 
   const described = describe(s);
   // A missing token is something for the user to do, not a failure.
@@ -200,17 +188,12 @@ export function ServerRow({
 
   const primary =
     s.state === 'needs-auth'
-      ? missingClient
+      ? isN8nOnlyClient(s.client)
         ? {
-            label: open === 'sign-in-file' ? 'Cancel' : 'Sign in',
-            run: () => toggleOpen('sign-in-file'),
+            label: open === 'n8n-only' ? 'Cancel' : 'Sign in',
+            run: () => toggleOpen('n8n-only'),
           }
-        : isN8nOnlyClient(s.client)
-          ? {
-              label: open === 'n8n-only' ? 'Cancel' : 'Sign in',
-              run: () => toggleOpen('n8n-only'),
-            }
-          : {label: 'Sign in', run: actions.signIn}
+        : {label: 'Sign in', run: actions.signIn}
       : s.state === 'error' && !needsSecrets
         ? {label: 'Try again', run: actions.restart}
         : null;
@@ -412,41 +395,18 @@ export function ServerRow({
         </form>
       )}
 
-      {open === 'sign-in-file' &&
-        missingClient &&
-        s.client &&
-        signInFile &&
-        !readOnly && (
-          <div className="ml-11">
-            <SignInFileField
-              client={s.client}
-              file={{
-                ...signInFile,
-                import: async content => {
-                  await signInFile.import(content);
-                  setOpen(null);
-                  actions.signIn();
-                },
-              }}
-            />
-          </div>
-        )}
-
-      {open === 'n8n-only' &&
-        !missingClient &&
-        isN8nOnlyClient(s.client) &&
-        !readOnly && (
-          <div className="ml-11">
-            <N8nOnlyNotice
-              client={s.client}
-              actionLabel="Continue to sign in"
-              onAction={() => {
-                setOpen(null);
-                actions.signIn();
-              }}
-            />
-          </div>
-        )}
+      {open === 'n8n-only' && isN8nOnlyClient(s.client) && !readOnly && (
+        <div className="ml-11">
+          <N8nOnlyNotice
+            client={s.client}
+            actionLabel="Continue to sign in"
+            onAction={() => {
+              setOpen(null);
+              actions.signIn();
+            }}
+          />
+        </div>
+      )}
 
       {open === 'details' && s.error && (
         <pre className="ml-11 max-h-40 overflow-auto rounded-(--radius-control) bg-surface-card px-3 py-2 whitespace-pre-wrap font-mono text-[11px] text-error-ink">

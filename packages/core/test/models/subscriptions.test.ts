@@ -25,6 +25,7 @@ import {
   startChatGptManualSignIn,
   claudeChildEnv,
   claudeCliRefresh,
+  claudeCliVersionInfo,
   claudePickerModels,
   claudeSignIn,
   createChatGptFetch,
@@ -36,6 +37,7 @@ import {
   resolveModel,
   setUsageMeter,
   type UsageMeter,
+  updateClaudeCli,
 } from '../../src/index.ts';
 import type {Catalog} from '../../src/intelligence/models/catalog.ts';
 import type {ModelConfig} from '../../src/intelligence/models/model-config.ts';
@@ -1579,8 +1581,10 @@ process.stdin.on('data', chunk => {
 
     assert.deepEqual(
       discovered?.map(m => m.id),
-      ['claude-sonnet-4-6'],
+      ['claude-sonnet-4-6', 'claude-haiku-4-5'],
     );
+
+    assert.equal(discovered?.[1]?.name, 'Claude Haiku 4.5');
 
     const aliceAccountId = createHash('sha256')
       .update('alice@example.com')
@@ -2325,6 +2329,151 @@ rl.on('line', line => {
       ['claude-opus-4-6', 'claude-haiku-4-5'],
     );
   } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('discoverClaudeSubscriptionModels synthesizes future models absent from catalog and deduplicates aliases', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'loop-claude-future-'));
+  const scriptPath = join(dir, 'claude-future');
+
+  writeFileSync(
+    scriptPath,
+    `#!/usr/bin/env node
+const readline = require('node:readline');
+const rl = readline.createInterface({input: process.stdin});
+rl.on('line', line => {
+  const row = JSON.parse(line);
+  if (row.type === 'control_request') {
+    process.stdout.write(JSON.stringify({
+      type: 'control_response',
+      response: {
+        subtype: 'success',
+        request_id: row.request_id,
+        response: {
+          models: [
+            {value: 'default', resolvedModel: 'claude-opus-6-0', displayName: 'Default (recommended)', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'max']},
+            {value: 'opus', resolvedModel: 'claude-opus-6-0[1m]', displayName: 'Opus 6.0', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max']},
+            {value: 'sonnet', resolvedModel: 'claude-sonnet-6-0', displayName: 'Sonnet 6.0', supportsAdaptiveThinking: true},
+          ],
+        },
+      },
+    }) + '\\n');
+    process.exit(0);
+  }
+});
+`,
+    {mode: 0o755},
+  );
+
+  try {
+    const discovered = await discoverClaudeSubscriptionModels(
+      undefined,
+      {},
+      {command: scriptPath},
+    );
+
+    assert.deepEqual(
+      discovered?.map(m => m.id),
+      ['claude-opus-6-0', 'claude-sonnet-6-0'],
+    );
+
+    assert.equal(discovered?.[0]?.name, 'Claude Opus 6.0');
+    assert.equal(discovered?.[0]?.contextWindow, 1_000_000);
+    assert.equal(discovered?.[0]?.cliModelId, 'claude-opus-6-0[1m]');
+    assert.equal(discovered?.[1]?.cliModelId, undefined);
+    assert.deepEqual(discovered?.[0]?.reasoning, {
+      via: 'effort',
+      levels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    });
+
+    assert.equal(discovered?.[1]?.name, 'Claude Sonnet 6.0');
+    assert.equal(discovered?.[1]?.contextWindow, 200_000);
+    assert.deepEqual(discovered?.[1]?.reasoning, {
+      via: 'effort',
+      levels: ['low', 'medium', 'high', 'max'],
+    });
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('claudeCliVersionInfo compares installed vs registry version and updateClaudeCli runs claude update', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'loop-claude-update-'));
+  const versionFile = join(dir, 'version.txt');
+  const scriptPath = join(dir, 'fake-claude');
+  writeFileSync(versionFile, '2.1.350', 'utf8');
+
+  writeFileSync(
+    scriptPath,
+    `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const versionFile = ${JSON.stringify(versionFile)};
+if (args[0] === '--version') {
+  console.log(fs.readFileSync(versionFile, 'utf8').trim() + ' (Claude Code)');
+  process.exit(0);
+}
+if (args[0] === 'update') {
+  if (process.env.DISABLE_AUTOUPDATER === '1') {
+    console.error('autoupdater disabled');
+    process.exit(1);
+  }
+  if (process.env.FAKE_UPDATE_FAIL === '1') {
+    console.error('Run brew upgrade claude-code instead');
+    process.exit(1);
+  }
+  fs.writeFileSync(versionFile, '2.1.400', 'utf8');
+  console.log('Updated to 2.1.400');
+  process.exit(0);
+}
+process.exit(1);
+`,
+    {mode: 0o755},
+  );
+
+  const server = createServer((_req, res) => {
+    res.writeHead(200, {'content-type': 'application/json'});
+    res.end(JSON.stringify({version: '2.1.400'}));
+  });
+
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const registryUrl = `http://127.0.0.1:${address.port}/latest`;
+
+  try {
+    const before = await claudeCliVersionInfo({
+      command: scriptPath,
+      forceRefresh: true,
+      registryUrl,
+    });
+
+    assert.deepEqual(before, {
+      installedVersion: '2.1.350',
+      latestVersion: '2.1.400',
+      updateAvailable: true,
+    });
+
+    const after = await updateClaudeCli({
+      command: scriptPath,
+      registryUrl,
+    });
+
+    assert.deepEqual(after, {
+      installedVersion: '2.1.400',
+      latestVersion: '2.1.400',
+      updateAvailable: false,
+    });
+
+    process.env.FAKE_UPDATE_FAIL = '1';
+    await assert.rejects(
+      () => updateClaudeCli({command: scriptPath, registryUrl}),
+      /brew upgrade claude-code/,
+    );
+  } finally {
+    delete process.env.FAKE_UPDATE_FAIL;
+    await new Promise<void>(resolve => server.close(() => resolve()));
     rmSync(dir, {recursive: true, force: true});
   }
 });

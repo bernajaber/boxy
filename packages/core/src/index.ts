@@ -97,6 +97,7 @@ export {
 export {modelHarnessFor} from './intelligence/models/harness/registry.ts';
 export {
   configFromCatalog,
+  configFromCatalogModel,
   configFromCustom,
   DEFAULT_MODELS,
   DEFAULT_SMALL_MODELS,
@@ -132,10 +133,12 @@ export {
   type ClaudeCliAuth,
   ClaudeCliError,
   type ClaudeCliSessionInfo,
+  type ClaudeCliVersionInfo,
   type ClaudePickerModel,
   claudeChildEnv,
   claudeCliAuthSchema,
   claudeCliRefresh,
+  claudeCliVersionInfo,
   claudeInstallHint,
   claudeInvocation,
   claudePickerModels,
@@ -145,8 +148,18 @@ export {
   inspectClaudeCliSession,
   parseClaudeCliAuth,
   resolveClaudeCli,
+  updateClaudeCli,
 } from './intelligence/models/subscriptions/claude-cli.ts';
 export {resolveModel} from './intelligence/models/resolve-model.ts';
+export {
+  mergeHeaders,
+  validateCustomHeaders,
+} from './intelligence/models/headers.ts';
+export {
+  clearUnsupportedTemperatureCache,
+  isUnsupportedTemperatureError,
+  temperatureFallbackMiddleware,
+} from './intelligence/models/adapters/temperature-fallback.ts';
 export {
   cleanCommitMessage,
   generateCommitMessage,
