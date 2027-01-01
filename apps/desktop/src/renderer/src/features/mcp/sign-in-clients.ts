@@ -1,4 +1,22 @@
-import type {McpSignInClient} from '@n8n-werk/protocol';
+import type {McpRequest, McpSignInClient, McpView} from '@n8n-werk/protocol';
+
+/** The clients from the n8n sign-in file the host has, and how to import the file. */
+export interface SignInFile {
+  imported: McpSignInClient[];
+  /** Sends the file's contents to the host; throws when it isn't a sign-in file. */
+  import: (file: string) => Promise<void>;
+}
+
+/** The sign-in file as the view has it, importing through `send` so the view updates. */
+export function signInFileOf(
+  view: McpView,
+  send: (req: McpRequest) => Promise<void>,
+): SignInFile {
+  return {
+    imported: view.clients,
+    import: file => send({type: 'mcp.importClients', file}),
+  };
+}
 
 export type N8nOnlyClient = 'google' | 'slack';
 
@@ -16,7 +34,7 @@ export function isN8nOnlyClient(
 export const GITHUB_INSTALL_URL =
   'https://github.com/apps/n8n-werk/installations/new';
 
-/** What signing in looks like for a server with a built-in OAuth client. */
+/** What signing in looks like for a server with a client from the file. */
 export function signInNote(client: McpSignInClient, name: string): string {
   switch (client) {
     case 'google':

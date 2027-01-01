@@ -26,6 +26,7 @@ import {ipcErrorMessage} from '@/lib/ipc-error';
 import {ServerDialog} from './server-dialog';
 import {ServerRow, ServerTile} from './server-row';
 import {serverRowActions, type ServerRowActions} from './server-status';
+import {signInFileOf} from './sign-in-clients';
 import {useMcpView} from './use-mcp-view';
 
 const commandLine = (s: McpServerStatus) =>
@@ -47,6 +48,8 @@ export function WorkspaceMcpSection({
   const [approvalError, setApprovalError] = useState<string | null>(null);
 
   if (!view) return null;
+
+  const signInFile = signInFileOf(view, send);
 
   const entriesFor = (file: (typeof view.untrustedFiles)[number]) =>
     file.servers ??
@@ -142,6 +145,7 @@ export function WorkspaceMcpSection({
               description={`${s.scope === 'workspace' ? 'Repository' : 'Global'} · ${commandLine(s)}`}
               actions={actions(s)}
               canSaveSecrets={view.canSaveSecrets}
+              signInFile={signInFile}
               readOnly={Boolean(workspaceDirs)}
             />
           ))

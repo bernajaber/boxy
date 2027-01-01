@@ -172,21 +172,6 @@ export const SETTINGS_INDEX: readonly SettingsIndexEntry[] = [
       'silent',
     ],
   },
-  {
-    id: 'editor-telemetry',
-    tab: 'editor',
-    section: 'Privacy',
-    title: 'Share anonymous usage & crash reports',
-    description: 'Send anonymous telemetry and crash diagnostics to n8n.',
-    keywords: [
-      'telemetry',
-      'analytics',
-      'crash reports',
-      'opt out',
-      'tracking',
-      'diagnostics',
-    ],
-  },
 
   // ── Accessibility ─────────────────────────────────────────────────────────
   {
@@ -381,10 +366,10 @@ export const SETTINGS_INDEX: readonly SettingsIndexEntry[] = [
     id: 'term-cli',
     tab: 'terminal',
     section: 'Shell',
-    title: 'Werk CLI',
+    title: 'Boxy CLI',
     availability: {desktopOnly: true},
-    description: 'Install or manage the werk command-line tool in your PATH.',
-    keywords: ['cli', 'path', 'command line', 'shell command'],
+    description: 'Install or manage the boxy command-line tool in your PATH.',
+    keywords: ['cli', 'boxy', 'path', 'command line', 'shell command'],
   },
   {
     id: 'term-option-meta',

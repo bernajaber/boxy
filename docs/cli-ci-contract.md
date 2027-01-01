@@ -78,7 +78,7 @@ boxy --ephemeral --skills-dir "$HARNESS/skills" \
 ```
 
 - `--skills-dir` resolves from the invoking directory. Omitted or blank `--skills` selects all staged skills; `[]` selects none. Without the directory flag, normal local skill discovery is unchanged.
-- With a directory, n8n Werk ignores home skills, keeps built-ins and project skills, and gives selected staged names precedence even after refresh. For repeated names the last entry wins, as in cat-bot. Names must be lowercase letters/digits separated by single hyphens (max 64), matching the folder and any frontmatter name. A description is required. Invalid selections, symlinked skill folders or entry files, and missing selected skills fail before inference (exit 2, `invalid-config`).
+- With a directory, Boxy ignores home skills, keeps built-ins and project skills, and gives selected staged names precedence even after refresh. For repeated names the last entry wins, as in cat-bot. Names must be lowercase letters/digits separated by single hyphens (max 64), matching the folder and any frontmatter name. A description is required. Invalid selections, symlinked skill folders or entry files, and missing selected skills fail before inference (exit 2, `invalid-config`).
 - `required: true` instructs the main agent to call `load_skill` before work. It does not guarantee compliance. Subagents see the same skill list and can use `load_skill` to read instructions and supporting files on demand. They cannot edit skills with the `skill` tool.
 - No remote MCP skills or Git downloads. The runner owns pinning, staging and cleanup. Keep files immutable during the run. Selection controls discovery and `load_skill`, not filesystem access by other tools. Loaded content may appear in exports.
 
@@ -87,7 +87,7 @@ boxy --ephemeral --skills-dir "$HARNESS/skills" \
 ```sh
 pnpm bench:cli           # build and run both suites, seven launches per case
 pnpm bench:cli 30 micro  # isolated fixtures
-pnpm bench:cli 30 cold   # real n8n Werk checkout, read-only
+pnpm bench:cli 30 cold   # real Boxy checkout, read-only
 ```
 
 Every trial launches a fresh Node process with a new home and a scripted localhost SSE model. **Cold means process and host state, not cold filesystem caches, runner provisioning, checkout or real inference.** The Linux `cli-package` CI job runs the installed tarball on PRs and main. It checks the scripted calls, tool success, final answer and requested session and usage files. Timing is reported in the job summary, not gated.

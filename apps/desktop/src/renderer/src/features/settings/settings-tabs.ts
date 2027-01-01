@@ -17,7 +17,7 @@ import {type FeatureFlagId, useFeatureFlags} from '@/features/feature-flags';
 import {useAccountStatus} from '@/lib/account';
 import {local} from '@/lib/host';
 
-import {shownTabs} from './shown-tabs';
+import {shownSettingsTabs} from './shown-tabs';
 
 /**
  * Each tab of Settings; `keywords` are the words someone might type in the palette (Cmd+K) to find it. A tab with a
@@ -148,9 +148,8 @@ export function useSettingsTabs(): (typeof SETTINGS_TABS)[number][] {
   const account = useAccountStatus();
   const signedIn = Boolean(account?.signedIn);
 
-  return shownTabs(
-    SETTINGS_TABS,
-    id => flags.enabled(id) || (id === 'cloud' && signedIn),
-    Boolean(local()),
-  );
+  return shownSettingsTabs(SETTINGS_TABS, id => flags.enabled(id), {
+    isLocal: Boolean(local()),
+    signedIn,
+  });
 }

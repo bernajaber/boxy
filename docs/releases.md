@@ -41,24 +41,15 @@ Set the repository Actions secret `GEMINI_API_KEY` to enable LLM-generated relea
 
 For unattended nightlies, `release-signing` and `release-draft` also need to run without a manual reviewer. Review changes to workflows, packaging and release scripts carefully. Draft and publish jobs use the short-lived `GITHUB_TOKEN`. No `RELEASES_REPO_TOKEN` is needed. Signing and build jobs have read-only repository access. Only the cloud job can obtain a Google identity.
 
-### Sign Windows builds
+### Windows builds (unsigned on Boxy)
 
-Azure Artifact Signing signs Windows releases as **n8n GmbH**. Microsoft keeps the key, and GitHub stores no secret for it: the Windows job signs in to Azure with its own short-lived GitHub identity. Pull request builds can't sign and stay unsigned.
+Boxy does not use n8n GmbH's Azure Artifact Signing, so Windows release and rehearsal builds run with `sign: 'false'` and produce unsigned NSIS installers while still verifying third-party signatures (`node_modules`, Postgres, and Microsoft runtime binaries) via [`release-win.mjs`](../scripts/release-win.mjs) and [`smoke-win.mjs`](../scripts/smoke-win.mjs).
 
-| Azure resource      | Name                                                              |
-| ------------------- | ----------------------------------------------------------------- |
-| Subscription        | n8n Labs                                                          |
-| Signing account     | `n8n-signing`, West Europe, Basic plan (5,000 signatures a month) |
-| Certificate profile | `n8n-windows`, Public Trust                                       |
-| App registration    | `werk-release-signing`, which can sign with that profile only     |
-
-[`sign-win.mjs`](../apps/desktop/scripts/sign-win.mjs) signs the files that have no signature yet. Postgres and Microsoft files keep their own. The job then installs the app and fails if Windows rejects any signature.
-
-Installed apps accept updates only from the `publisherName` in [`electron-builder.signed.yml`](../apps/desktop/electron-builder.signed.yml). Never ship an unsigned Windows release after a signed one, and keep that publisher if the certificate changes. Otherwise those apps stop updating until people reinstall.
+Never add `signtoolOptions` or `publisherName` unless Boxy configures its own signing identity: installed apps accept updates only from the `publisherName` in [`electron-builder.signed.yml`](../apps/desktop/electron-builder.signed.yml), and an unsigned build after a signed one would stop updating until reinstalled.
 
 ## Rehearse and launch
 
-Keep `WERK_NIGHTLY_RELEASES` unset. The default manual operation signs and notarizes a real Mac build and signs a real Windows build at the source version, builds Linux and tests the staged CLI. It skips source map uploads, drafts, tags, cloud and publication. Actions keeps build artifacts for seven days.
+Keep `WERK_NIGHTLY_RELEASES` unset. The default manual operation signs and notarizes a real Mac build, builds unsigned Windows and Linux packages at the source version, and tests the staged CLI. It skips source map uploads, drafts, tags, cloud and publication. Actions keeps build artifacts for seven days.
 
 ```sh
 gh workflow run release.yml --repo bernajaber/boxy --ref main -f operation=rehearse

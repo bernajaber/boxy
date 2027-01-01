@@ -11,6 +11,7 @@ export const invokeChannels = {
   detectLocalProviders: 'provider:detect-local',
   addCredential: 'credential:add',
   updateCredential: 'credential:update',
+  getCredentialHeaders: 'credential:get-headers',
   removeCredential: 'credential:remove',
   testCredential: 'credential:test',
   subscriptionCliStatus: 'credential:subscription-cli-status',

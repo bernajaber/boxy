@@ -10,7 +10,9 @@ import {CURATED} from '../src/catalog.ts';
 import {
   BUILTIN_CLIENTS,
   clientAuthKey,
+  importSignInFile,
   oauthBrokerUrl,
+  parseSignInFile,
   presetClient,
   signInClientFor,
 } from '../src/clients.ts';
@@ -18,6 +20,17 @@ import {McpService} from '../src/index.ts';
 import {describeRefusal} from '../src/manager.ts';
 import {FileAuthStore, OAuthProvider, tokenProxyFetch} from '../src/oauth.ts';
 import {startOAuthServer} from './oauth-server.ts';
+
+const SIGN_IN_FILE = JSON.stringify({
+  google: {
+    client_id: 'g-id.apps.googleusercontent.com',
+    client_secret: 'g-secret',
+  },
+  slack: {client_id: 's-id', client_secret: 's-secret'},
+  github: {client_id: 'gh-id', client_secret: 'gh-secret'},
+  hubspot: {client_id: 'hs-id', client_secret: 'hs-secret'},
+  asana: {client_id: 'as-id', client_secret: 'as-secret'},
+});
 
 const services: McpService[] = [];
 after(() => Promise.all(services.map(s => s.close())));
@@ -54,7 +67,39 @@ function setup(opts: {oauthBrokerUrl?: string | null} = {}) {
 const signedIn = (service: McpService) =>
   Object.fromEntries(service.view().servers.map(s => [s.name, s.signedIn]));
 
-test('only servers n8n made a built-in client for map to one', () => {
+test('the sign-in file holds every n8n client; a Google client download works as the Google part', () => {
+  assert.deepEqual(parseSignInFile(SIGN_IN_FILE), {
+    google: {
+      client_id: 'g-id.apps.googleusercontent.com',
+      client_secret: 'g-secret',
+    },
+    slack: {client_id: 's-id', client_secret: 's-secret'},
+    github: {client_id: 'gh-id', client_secret: 'gh-secret'},
+    hubspot: {client_id: 'hs-id', client_secret: 'hs-secret'},
+    asana: {client_id: 'as-id', client_secret: 'as-secret'},
+  });
+
+  assert.deepEqual(
+    parseSignInFile(
+      JSON.stringify({
+        installed: {
+          client_id: 'd-id',
+          client_secret: 'd-secret',
+          project_id: 'p',
+        },
+      }),
+    ),
+    {google: {client_id: 'd-id', client_secret: 'd-secret'}},
+  );
+
+  assert.throws(() => parseSignInFile('not json'), /isn't JSON/);
+  assert.throws(
+    () => parseSignInFile(JSON.stringify({vercel: {client_id: 'x'}})),
+    /no Google, Slack, GitHub, HubSpot or Asana client/,
+  );
+});
+
+test('only servers n8n made a client for sign in with one from the file', () => {
   assert.equal(
     signInClientFor('https://gmailmcp.googleapis.com/mcp/v1'),
     'google',
@@ -79,7 +124,7 @@ test('only servers n8n made a built-in client for map to one', () => {
   assert.equal(signInClientFor('${N8N_INSTANCE_URL}/mcp'), undefined);
 });
 
-test('Google, Slack and GitHub servers fail clearly when the OAuth broker is disabled', async () => {
+test("Google, Slack and GitHub servers want the sign-in file before they'll sign in when the broker is disabled", async () => {
   const {service} = setup({oauthBrokerUrl: null});
   const gmail = service.server('gmail');
   assert.equal(gmail?.client, 'google');
@@ -89,12 +134,27 @@ test('Google, Slack and GitHub servers fail clearly when the OAuth broker is dis
   assert.equal(service.server('github')?.state, 'needs-auth');
   assert.deepEqual(service.view().clients, []);
 
-  await assert.rejects(service.signIn('gmail'), /OAuth broker is disabled/);
-  await assert.rejects(service.signIn('github'), /OAuth broker is disabled/);
+  await assert.rejects(service.signIn('gmail'), /Import the n8n sign-in file/);
+  await assert.rejects(service.signIn('github'), /n8n's own GitHub app/);
+
+  await service.handle({type: 'mcp.importClients', file: SIGN_IN_FILE});
+  assert.deepEqual(service.view().clients, [
+    'google',
+    'slack',
+    'github',
+    'hubspot',
+    'asana',
+  ]);
+
+  await assert.rejects(
+    service.handle({type: 'mcp.importClients', file: '{}'}),
+    /no Google, Slack, GitHub, HubSpot or Asana client/,
+  );
 });
 
 test("Google, Slack and GitHub servers don't connect before the sign-in, since Google lists its tools to anyone", async () => {
   const {service} = setup();
+  await service.handle({type: 'mcp.importClients', file: SIGN_IN_FILE});
   await service.start();
 
   assert.deepEqual(await service.connections(['gmail', 'slack', 'github']), []);
@@ -103,7 +163,7 @@ test("Google, Slack and GitHub servers don't connect before the sign-in, since G
   assert.equal(service.server('github')?.state, 'needs-auth');
 });
 
-test('a GitHub server with an explicit Authorization header keeps using its token instead of a built-in OAuth client', () => {
+test('a GitHub server with an explicit Authorization header keeps using its token instead of requiring the sign-in file', () => {
   const base = mkdtempSync(path.join(tmpdir(), 'loop-clients-pat-'));
   const globalFile = path.join(base, 'home', 'mcp.json');
   mkdirSync(path.dirname(globalFile), {recursive: true});
@@ -130,6 +190,7 @@ test('a GitHub server with an explicit Authorization header keeps using its toke
 
 test('one Google sign-in covers Gmail, Drive and Calendar, and signing out of one signs out of all', async () => {
   const {auth, service} = setup();
+  importSignInFile(auth, SIGN_IN_FILE);
   auth.set(
     clientAuthKey('google'),
     JSON.stringify({
@@ -154,6 +215,32 @@ test('one Google sign-in covers Gmail, Drive and Calendar, and signing out of on
     slack: false,
     github: false,
   });
+});
+
+test('a sign-in file with a new client drops the sign-in made with the old one', () => {
+  const {auth} = setup();
+  importSignInFile(auth, SIGN_IN_FILE);
+  auth.set(
+    clientAuthKey('google'),
+    JSON.stringify({tokens: {access_token: 't'}}),
+  );
+
+  auth.set(
+    clientAuthKey('slack'),
+    JSON.stringify({tokens: {access_token: 's'}}),
+  );
+
+  // The same Slack client again keeps its sign-in.
+  importSignInFile(
+    auth,
+    JSON.stringify({
+      google: {client_id: 'new-id', client_secret: 'x'},
+      slack: {client_id: 's-id', client_secret: 's-secret'},
+    }),
+  );
+
+  assert.equal(auth.get(clientAuthKey('google')), undefined);
+  assert.ok(auth.get(clientAuthKey('slack')));
 });
 
 test('CIMD covers the cloud callback and changes of loopback port, not arbitrary redirects', () => {
@@ -188,10 +275,10 @@ test('the SDK keeps saved and preset clients when the server advertises CIMD', a
   assert.equal(saved.clientInformation()?.client_id, 'registered');
 });
 
-test("a preset client isn't registered, and the Google sign-in asks for every service and a refresh token", () => {
+test("an imported client isn't registered, and the Google sign-in asks for every service and a refresh token", () => {
   const {auth} = setup();
-  const broker = 'https://broker.example/oauth/mcp';
-  const preset = presetClient('google', broker);
+  importSignInFile(auth, SIGN_IN_FILE);
+  const preset = presetClient(auth, 'google');
   assert.ok(preset);
   let opened: URL | undefined;
   const provider = new OAuthProvider(
@@ -206,13 +293,13 @@ test("a preset client isn't registered, and the Google sign-in asks for every se
 
   assert.equal(
     provider.clientInformation()?.client_id,
-    BUILTIN_CLIENTS.google.client_id,
+    'g-id.apps.googleusercontent.com',
   );
 
   provider.saveClientInformation({client_id: 'registered'});
   assert.equal(
     provider.clientInformation()?.client_id,
-    BUILTIN_CLIENTS.google.client_id,
+    'g-id.apps.googleusercontent.com',
   );
 
   provider.redirectToAuthorization(
@@ -239,23 +326,42 @@ test("a preset client isn't registered, and the Google sign-in asks for every se
   assert.equal(provider.tokens()?.access_token, 't');
 
   // Slack's servers ask for their own scopes.
-  assert.deepEqual(presetClient('slack', broker), {
-    client: {client_id: BUILTIN_CLIENTS.slack.client_id},
-    tokenProxy: {
-      targetUrl: BUILTIN_CLIENTS.slack.tokenUrl,
-      proxyUrl: `${broker}/slack/token`,
-    },
+  assert.deepEqual(presetClient(auth, 'slack'), {
+    client: {client_id: 's-id', client_secret: 's-secret'},
+  });
+
+  // GitHub's token endpoint expects credentials in the POST body.
+  const ghPreset = presetClient(auth, 'github');
+  assert.deepEqual(ghPreset, {
+    client: {client_id: 'gh-id', client_secret: 'gh-secret'},
+    tokenEndpointAuthMethod: 'client_secret_post',
+  });
+
+  const ghProvider = new OAuthProvider(
+    auth,
+    clientAuthKey('github'),
+    'http://127.0.0.1:33418/oauth/callback',
+    undefined,
+    ghPreset,
+  );
+
+  assert.deepEqual(ghProvider.clientInformation(), {
+    client_id: 'gh-id',
+    client_secret: 'gh-secret',
+    redirect_uris: ['http://127.0.0.1:33418/oauth/callback'],
+    token_endpoint_auth_method: 'client_secret_post',
   });
 });
 
 test('Google tokens are asked for without a resource, so they work for every Google server', async () => {
   const {auth} = setup();
+  importSignInFile(auth, SIGN_IN_FILE);
   const google = new OAuthProvider(
     auth,
     'k',
     'r',
     undefined,
-    presetClient('google', 'https://broker.example/oauth/mcp'),
+    presetClient(auth, 'google'),
   );
 
   const plain = new OAuthProvider(auth, 'k2', 'r');
@@ -310,8 +416,8 @@ test('a refusal is told by its status and reason, not by the tool list Google se
   );
 });
 
-test('built-in clients work via the OAuth broker and return undefined when disabled', () => {
-  const {service} = setup({
+test('built-in clients work via the OAuth broker without a sign-in file, and a local sign-in file overrides them', () => {
+  const {auth, service} = setup({
     oauthBrokerUrl: 'https://broker.example/oauth/mcp',
   });
 
@@ -323,7 +429,7 @@ test('built-in clients work via the OAuth broker and return undefined when disab
     'asana',
   ]);
 
-  const gh = presetClient('github', 'https://broker.example/oauth/mcp');
+  const gh = presetClient(auth, 'github', 'https://broker.example/oauth/mcp');
   assert.equal(gh?.client.client_id, BUILTIN_CLIENTS.github.client_id);
   assert.equal('client_secret' in (gh?.client ?? {}), false);
   assert.deepEqual(gh?.tokenProxy, {
@@ -331,7 +437,17 @@ test('built-in clients work via the OAuth broker and return undefined when disab
     proxyUrl: 'https://broker.example/oauth/mcp/github/token',
   });
 
-  assert.equal(presetClient('github', null), undefined);
+  // Importing a local sign-in file overrides the broker for that client.
+  importSignInFile(auth, SIGN_IN_FILE);
+  const ghLocal = presetClient(
+    auth,
+    'github',
+    'https://broker.example/oauth/mcp',
+  );
+
+  assert.equal(ghLocal?.client.client_id, 'gh-id');
+  assert.equal(ghLocal?.tokenProxy, undefined);
+  assert.equal(ghLocal?.tokenEndpointAuthMethod, 'client_secret_post');
 
   // Disabling the broker via env returns undefined.
   assert.equal(oauthBrokerUrl({N8N_LOOP_OAUTH_BROKER_URL: 'off'}), undefined);
@@ -343,6 +459,7 @@ test('built-in clients work via the OAuth broker and return undefined when disab
 });
 
 test('HubSpot and Asana sign in with n8n clients through the broker, and their catalog entries say so', () => {
+  const {auth} = setup();
   const broker = 'https://broker.example/oauth/mcp';
 
   for (const id of ['hubspot', 'asana'] as const) {
@@ -350,7 +467,7 @@ test('HubSpot and Asana sign in with n8n clients through the broker, and their c
     assert.equal(entry?.client, id);
     assert.equal(signInClientFor(entry?.config.url ?? ''), id);
 
-    assert.deepEqual(presetClient(id, broker), {
+    assert.deepEqual(presetClient(auth, id, broker), {
       client: {client_id: BUILTIN_CLIENTS[id].client_id},
       tokenProxy: {
         targetUrl: BUILTIN_CLIENTS[id].tokenUrl,

@@ -29,7 +29,9 @@ import {ServerTile} from '@/features/mcp/server-row';
 import {
   GITHUB_INSTALL_URL,
   isN8nOnlyClient,
+  type SignInFile,
 } from '@/features/mcp/sign-in-clients';
+import {SignInFileField} from '@/features/mcp/sign-in-file';
 import {useMcpCatalog} from '@/features/mcp/use-mcp-catalog';
 import {useN8nDiscovery} from '@/features/mcp/use-n8n-discovery';
 import {local} from '@/lib/host';
@@ -312,6 +314,7 @@ export function ToolsStep({
   onRestartServer,
   onSignOutServer,
   onRemoveServer,
+  onImportSignInFile,
   isLastStep,
   busy,
   onContinue,
@@ -324,6 +327,7 @@ export function ToolsStep({
   onRestartServer?: (name: string) => Promise<void>;
   onSignOutServer?: (name: string) => Promise<void>;
   onRemoveServer?: (name: string) => Promise<void>;
+  onImportSignInFile: (file: string) => Promise<void>;
   isLastStep: boolean;
   busy: boolean;
   onContinue: () => void;
@@ -335,6 +339,11 @@ export function ToolsStep({
 
   const discovery = useN8nDiscovery();
   const [expandedId, expand] = useState<string | null>(null);
+
+  const importedClients = useMemo(
+    () => new Set(view?.clients ?? []),
+    [view?.clients],
+  );
 
   const savedSecrets = useMemo(
     () => new Set(view?.secrets ?? []),
@@ -427,15 +436,23 @@ export function ToolsStep({
 
   const connectEntry = async (
     entry: McpCatalogEntry,
-    {acknowledgedNotice = false}: {acknowledgedNotice?: boolean} = {},
+    {
+      skipClientCheck = false,
+      acknowledgedNotice = false,
+    }: {skipClientCheck?: boolean; acknowledgedNotice?: boolean} = {},
   ) => {
     setError(null);
+    const missingClient =
+      !skipClientCheck &&
+      Boolean(entry.client && !importedClients.has(entry.client));
+
     const missingSecrets = missingSecretsFor(entry);
     const needsNotice = !acknowledgedNotice && isN8nOnlyClient(entry.client);
 
     if (
-      (needsNotice || missingSecrets.length > 0 || entry.tokenAuth) &&
-      expandedId !== entry.id
+      missingClient ||
+      ((needsNotice || missingSecrets.length > 0 || entry.tokenAuth) &&
+        expandedId !== entry.id)
     ) {
       expand(entry.id);
       setSecretValues({});
@@ -468,14 +485,21 @@ export function ToolsStep({
 
   const signInEntry = async (
     entry: McpCatalogEntry,
-    {acknowledgedNotice = false}: {acknowledgedNotice?: boolean} = {},
+    {
+      skipClientCheck = false,
+      acknowledgedNotice = false,
+    }: {skipClientCheck?: boolean; acknowledgedNotice?: boolean} = {},
   ) => {
     setError(null);
+    const missingClient =
+      !skipClientCheck &&
+      Boolean(entry.client && !importedClients.has(entry.client));
 
     if (
-      !acknowledgedNotice &&
-      isN8nOnlyClient(entry.client) &&
-      expandedId !== entry.id
+      missingClient ||
+      (!acknowledgedNotice &&
+        isN8nOnlyClient(entry.client) &&
+        expandedId !== entry.id)
     ) {
       expand(entry.id);
 
@@ -494,6 +518,26 @@ export function ToolsStep({
     }
   };
 
+  const makeSignInFile = (entry: McpCatalogEntry): SignInFile => ({
+    imported: view?.clients ?? [],
+    import: async (raw: string) => {
+      await onImportSignInFile(raw);
+
+      if (serverByName.get(entry.server)?.state === 'needs-auth') {
+        void signInEntry(entry, {skipClientCheck: true});
+
+        return;
+      }
+
+      // Once imported, if no extra secrets are needed, proceed directly to sign-in.
+      const missingSecrets = missingSecretsFor(entry);
+
+      if (missingSecrets.length === 0) {
+        void connectEntry(entry, {skipClientCheck: true});
+      }
+    },
+  });
+
   const renderEntry = (entry: McpCatalogEntry) => {
     const status = serverByName.get(entry.server);
     const isPending =
@@ -503,6 +547,10 @@ export function ToolsStep({
 
     const isConnected = status?.state === 'connected';
     const isExpanded = expandedId === entry.id;
+    const missingClient = Boolean(
+      entry.client && !importedClients.has(entry.client),
+    );
+
     const missingSecrets = missingSecretsFor(entry);
     const needsForm = missingSecrets.length > 0 || Boolean(entry.tokenAuth);
 
@@ -553,7 +601,8 @@ export function ToolsStep({
               missingSecrets.length === 0 &&
               !entry.tokenAuth?.secrets.some(s =>
                 status?.missingSecrets?.includes(s.name),
-              )
+              ) &&
+              !missingClient
             }
             onConnect={() => void connectEntry(entry)}
             onSignIn={() => void signInEntry(entry)}
@@ -571,7 +620,17 @@ export function ToolsStep({
           </p>
         )}
 
-        {isExpanded && isN8nOnlyClient(entry.client) && (
+        {isExpanded && missingClient && entry.client && (
+          <div className="mt-2.5 rounded-lg border border-hairline-soft bg-surface-card/60 p-3 sm:ml-10">
+            <SignInFileField
+              client={entry.client}
+              file={makeSignInFile(entry)}
+              disabled={Boolean(pendingId)}
+            />
+          </div>
+        )}
+
+        {isExpanded && !missingClient && isN8nOnlyClient(entry.client) && (
           <div className="mt-2.5 sm:ml-10">
             <N8nOnlyNotice
               client={entry.client}
@@ -588,7 +647,7 @@ export function ToolsStep({
           </div>
         )}
 
-        {isExpanded && needsForm && (
+        {isExpanded && !missingClient && needsForm && (
           <div className="mt-2.5 space-y-2.5 rounded-lg border border-hairline-soft bg-surface-card/60 p-3 sm:ml-10">
             <CatalogAuth
               entry={entry}

@@ -3,7 +3,7 @@
 ## Architecture
 
 1. **One native Windows x64 Electron app (default for all users)**:
-   - Packaged as a per-user NSIS installer (`perMachine: false`, installs to `%LOCALAPPDATA%\Programs\n8n Werk`, no UAC prompts on update), signed as n8n GmbH with [Azure Artifact Signing](releases.md#sign-windows-builds), auto-updated via `electron-updater` (`latest.yml` + `.blockmap`).
+   - Packaged as a per-user NSIS installer (`perMachine: false`, installs to `%LOCALAPPDATA%\Programs\Boxy`, no UAC prompts on update; currently unsigned on Boxy—see [releases.md](releases.md#windows-builds-unsigned-on-boxy)), auto-updated via `electron-updater` (`latest.yml` + `.blockmap`).
    - Windows ARM64 runs via x64 emulation until `embedded-postgres` ships a `windows-arm64` binary.
 2. **One native Windows host for all app state**:
    - Postgres, threads, bots, memory, MCP servers, credentials (`safeStorage`/DPAPI), and settings live in one host—never split between Windows and WSL.

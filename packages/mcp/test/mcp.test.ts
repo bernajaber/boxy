@@ -85,7 +85,7 @@ test('invalid entries are reported without hiding the valid ones', () => {
   assert.match(file.error ?? '', /bad name/);
 });
 
-test('config and auth files are replaced whole, never rewritten in place', () => {
+test('config and sign-in files are replaced whole, never rewritten in place', () => {
   const {base, globalFile} = setup();
   writeJson(globalFile, {other: 1, mcpServers: {}});
   const authFile = path.join(base, 'home', 'auth.json');
@@ -710,12 +710,12 @@ test('sign-in errors are surfaced in view() even before a server has connected',
 
   await assert.rejects(
     () => service.signIn('slack'),
-    /OAuth broker is disabled/,
+    /Import the n8n sign-in file first/,
   );
 
   const slack = service.view().servers.find(s => s.name === 'slack');
   assert.equal(slack?.state, 'needs-auth');
-  assert.match(slack?.error ?? '', /OAuth broker is disabled/);
+  assert.match(slack?.error ?? '', /Import the n8n sign-in file first/);
 });
 
 test('MCP image content blocks are passed through on ToolResult.images', async () => {

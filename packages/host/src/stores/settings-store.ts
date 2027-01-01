@@ -2115,7 +2115,7 @@ export class SettingsStore {
     this.auth.credentials = keys;
   }
 
-  private credentialHeaders(id: string): Record<string, string> | undefined {
+  credentialHeaders(id: string): Record<string, string> | undefined {
     const raw = this.decrypt(this.auth.credentialHeaders?.[id]);
     if (!raw) return undefined;
 
@@ -2524,7 +2524,7 @@ export class SettingsStore {
         baseURL: c.baseURL,
         ...(c.project ? {project: c.project} : {}),
         ...(c.location ? {location: c.location} : {}),
-        ...(headers ? {headers} : {}),
+        ...(headers ? {headerNames: Object.keys(headers)} : {}),
         ...(c.authKind ? {authKind: c.authKind} : {}),
         ...(c.accountEmail ? {accountEmail: c.accountEmail} : {}),
         ...(c.accountPlan ? {accountPlan: c.accountPlan} : {}),

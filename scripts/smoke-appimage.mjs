@@ -251,7 +251,7 @@ async function launch(restart) {
         );
       }
 
-      const defaultLock = join(home, '.config', 'n8n Werk', 'host.lock');
+      const defaultLock = join(home, '.config', 'Boxy', 'host.lock');
       relaunchedPid = await waitFor('updated AppImage relaunch', () => {
         const pid = readLockPid(defaultLock);
 

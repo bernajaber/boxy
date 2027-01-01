@@ -53,6 +53,7 @@ type SettingsHandlers = Pick<
   | 'detectLocalProviders'
   | 'addCredential'
   | 'updateCredential'
+  | 'getCredentialHeaders'
   | 'removeCredential'
   | 'testCredential'
   | 'subscriptionCliStatus'
@@ -373,6 +374,13 @@ export function settingsHandlers(
       apply({type: 'settings.addCredential', credential}),
     updateCredential: (credentialId, update) =>
       apply({type: 'settings.updateCredential', credentialId, update}),
+    getCredentialHeaders(credentialId) {
+      settings.refresh();
+      if (!settings.credentials.some(c => c.id === credentialId))
+        throw new Error('Credential not found.');
+
+      return settings.credentialHeaders(credentialId) ?? {};
+    },
     removeCredential: credentialId =>
       apply({type: 'settings.removeCredential', credentialId}),
     testCredential(credentialId) {

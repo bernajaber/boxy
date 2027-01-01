@@ -7,6 +7,8 @@ import {afterEach, test} from 'node:test';
 import {listProviders, snapshotCatalog} from '@n8n-werk/core';
 import {carriesApiKey} from '@n8n-werk/protocol';
 
+import type {AppContext} from '../src/app-context.ts';
+import {settingsHandlers} from '../src/handlers/settings-handlers.ts';
 import {SettingsStore} from '../src/stores/settings-store.ts';
 import {testEnv} from './host-env.ts';
 
@@ -57,14 +59,23 @@ test('custom headers are encrypted in auth.json, never in settings.json, and wir
 
   const pub = store.toPublic(catalog);
   const summary = pub.credentials.find(c => c.id === id);
-  assert.deepEqual(summary?.headers, {
+  assert.deepEqual(summary?.headerNames, [
+    'CF-Access-Client-Id',
+    'CF-Access-Client-Secret',
+    'X-Env',
+  ]);
+
+  assert.equal('headers' in (summary ?? {}), false);
+  assert.equal(JSON.stringify(pub).includes('cf-super-secret-token'), false);
+
+  const expectedHeaders = {
     'CF-Access-Client-Id': 'cf-client-id-1234',
     'CF-Access-Client-Secret': 'cf-super-secret-token',
     'X-Env': 'prod',
-  });
+  };
 
   const target = store.credentialDiscoveryTarget(id);
-  assert.deepEqual(target?.headers, summary?.headers);
+  assert.deepEqual(target?.headers, expectedHeaders);
 
   // Add a custom model bound to this credential and verify connection() & credentialProbe() carry headers.
   store.addModels(
@@ -83,10 +94,10 @@ test('custom headers are encrypted in auth.json, never in settings.json, and wir
 
   const modelId = store.models.find(m => m.credentialId === id)!.id;
   const conn = store.connection(modelId);
-  assert.deepEqual(conn?.keys.headers, summary?.headers);
+  assert.deepEqual(conn?.keys.headers, expectedHeaders);
 
   const probe = store.credentialProbe(id, catalog);
-  assert.deepEqual(probe?.keys.headers, summary?.headers);
+  assert.deepEqual(probe?.keys.headers, expectedHeaders);
 
   // secretValues() includes long header values (>= 8 chars) and skips short flags like "prod".
   const secrets = [...store.secretValues()];
@@ -106,7 +117,7 @@ test('custom headers are encrypted in auth.json, never in settings.json, and wir
   store.updateCredential(id, {headers: {}});
   assert.equal(store.credentialDiscoveryTarget(id)?.headers, undefined);
   assert.equal(
-    store.toPublic(catalog).credentials.find(c => c.id === id)?.headers,
+    store.toPublic(catalog).credentials.find(c => c.id === id)?.headerNames,
     undefined,
   );
 
@@ -227,5 +238,57 @@ test('carriesApiKey rejects custom headers in agent proposals', () => {
       update: {headers: {}},
     }),
     false,
+  );
+});
+
+test('getSettings and settingsChanged omit header values while getCredentialHeaders reads only the requested credential', async () => {
+  const store = await openStore();
+  store.setCatalog(catalog);
+
+  const broadcasts: unknown[] = [];
+  const handler = settingsHandlers({
+    settings: store,
+    catalog,
+    threads: {invalidateAll() {}},
+    async syncFromDisk() {},
+    broadcastSettings: (s: unknown) => broadcasts.push(s),
+    broadcastSession() {},
+    telemetry: {track() {}},
+  } as unknown as AppContext);
+
+  const afterAdd = await handler.addCredential({
+    name: 'Scoped Header Proxy',
+    providerId: 'custom',
+    adapter: 'openai-compatible',
+    baseURL: 'https://proxy.example.com/v1',
+    headers: {'X-Secret-Header': 'super-secret-header-value'},
+  });
+
+  const cred = afterAdd.credentials.find(c => c.name === 'Scoped Header Proxy');
+  assert.ok(cred);
+  assert.deepEqual(cred.headerNames, ['X-Secret-Header']);
+  assert.equal(
+    JSON.stringify(afterAdd).includes('super-secret-header-value'),
+    false,
+  );
+
+  const fetched = await handler.getSettings();
+  assert.equal(
+    JSON.stringify(fetched).includes('super-secret-header-value'),
+    false,
+  );
+
+  assert.equal(
+    JSON.stringify(broadcasts).includes('super-secret-header-value'),
+    false,
+  );
+
+  assert.deepEqual(await handler.getCredentialHeaders(cred.id), {
+    'X-Secret-Header': 'super-secret-header-value',
+  });
+
+  assert.throws(
+    () => handler.getCredentialHeaders('missing-cred'),
+    /Credential not found/,
   );
 });

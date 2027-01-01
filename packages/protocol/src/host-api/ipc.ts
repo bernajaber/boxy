@@ -434,6 +434,8 @@ export const invokes = {
   detectLocalProviders: returns<DetectedLocalProvider[]>()(none),
   addCredential: returns<AppSettings>()(z.tuple([CredentialInput])),
   updateCredential: returns<AppSettings>()(z.tuple([Id, CredentialUpdate])),
+  /** Reads the decrypted custom headers for a single credential, only when its editor is opened. */
+  getCredentialHeaders: returns<Record<string, string>>()(z.tuple([Id])),
   removeCredential: returns<AppSettings>()(z.tuple([Id])),
   /** Checks a saved credential against its provider; the result arrives as its `status`. */
   testCredential: returns<AppSettings>()(z.tuple([Id])),

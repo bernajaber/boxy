@@ -59,7 +59,12 @@ import {
   subscriptionProviderFor,
 } from './credential-state';
 import {CredentialStatusDot} from './credential-status';
-import {CustomHeadersRow} from './custom-headers-editor';
+import {CustomHeadersRow, HeaderRowsEditor} from './custom-headers-editor';
+import {
+  type HeaderRow,
+  initialHeaderRows,
+  parseHeaderRows,
+} from './custom-headers-state';
 import {EditModelDialog} from './edit-model-dialog';
 import {ModelControls} from './model-controls';
 import type {CredentialActions, ModelActions, Run} from './models-tab';
@@ -138,7 +143,7 @@ export function ProviderPage({
   const [query, setQuery] = useState('');
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<ModelSummary | null>(null);
-  const headersKey = JSON.stringify(c.headers ?? null);
+  const headersKey = JSON.stringify(c.headerNames ?? null);
 
   useEffect(() => {
     let cancelled = false;
@@ -596,19 +601,26 @@ export function ProviderPage({
             </SettingsRow>
           )}
           {(c.adapter === 'openai-compatible' || c.baseURL) && (
-            <EditableRow
+            <EndpointUrlRow
               title={isBifrost ? 'Gateway URL' : 'Base URL'}
               description={c.baseURL ?? 'The provider’s default endpoint.'}
-              action="Edit"
               initial={c.baseURL ?? ''}
-              onSave={baseURL =>
-                run(() => onCredentials.update(c.id, {baseURL}))
+              headerNames={c.headerNames}
+              loadHeaders={() => host.getCredentialHeaders(c.id)}
+              onSave={(baseURL, headers) =>
+                run(() =>
+                  onCredentials.update(c.id, {
+                    baseURL,
+                    ...(headers !== undefined ? {headers} : {}),
+                  }),
+                )
               }
             />
           )}
           {!isSubscriptionCredential(c) && (
             <CustomHeadersRow
-              headers={c.headers}
+              headerNames={c.headerNames}
+              loadHeaders={() => host.getCredentialHeaders(c.id)}
               onSave={headers => onCredentials.update(c.id, {headers})}
             />
           )}
@@ -931,6 +943,200 @@ export function ProviderPage({
 }
 
 /** A setting with an inline field that opens when you click its button. */
+function EndpointUrlRow({
+  title,
+  description,
+  initial,
+  headerNames,
+  loadHeaders,
+  onSave,
+}: {
+  title: string;
+  description: string;
+  initial: string;
+  headerNames?: readonly string[];
+  loadHeaders: () => Promise<Record<string, string>>;
+  onSave: (baseURL: string, headers?: Record<string, string>) => Promise<void>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [value, setValue] = useState(initial);
+  const [rows, setRows] = useState<HeaderRow[]>(() => initialHeaderRows());
+  const [clearHeaders, setClearHeaders] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const hasSavedHeaders = (headerNames?.length ?? 0) > 0;
+
+  if (!hasSavedHeaders) {
+    return (
+      <EditableRow
+        title={title}
+        description={description}
+        action="Edit"
+        initial={initial}
+        onSave={next => onSave(next)}
+      />
+    );
+  }
+
+  const startEditing = async () => {
+    setError(null);
+    setValue(initial);
+    setClearHeaders(false);
+    setLoading(true);
+
+    try {
+      const loaded = await loadHeaders();
+      setRows(initialHeaderRows(loaded));
+      setEditing(true);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Could not load custom headers.',
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const nextUrl = value.trim();
+    if (!nextUrl) return;
+
+    let headers: Record<string, string> = {};
+
+    if (!clearHeaders) {
+      const parsed = parseHeaderRows(rows);
+
+      if (!parsed.ok) {
+        setError(parsed.error);
+
+        return;
+      }
+
+      headers = parsed.headers;
+    }
+
+    setError(null);
+    setSaving(true);
+
+    try {
+      await onSave(nextUrl, headers);
+      setEditing(false);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Could not save endpoint URL.',
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!editing) {
+    return (
+      <SettingsRow
+        title={title}
+        description={
+          <>
+            {description}
+            {error && (
+              <span role="alert" className="mt-1 block text-danger">
+                {error}
+              </span>
+            )}
+          </>
+        }
+      >
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={loading}
+          onClick={() => void startEditing()}
+        >
+          {loading ? 'Loading…' : 'Edit'}
+        </Button>
+      </SettingsRow>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-3 py-4 [&+&]:border-t [&+&]:border-hairline-soft">
+      <div className="flex flex-col gap-0.5">
+        <div className="type-small font-medium text-ink">{title}</div>
+        <div className="type-small text-pretty text-muted-ink">
+          Changing the endpoint URL requires confirming or clearing saved custom
+          headers so they are never sent to the wrong host.
+        </div>
+      </div>
+      <form className="grid gap-3" onSubmit={submit}>
+        <Input
+          autoFocus
+          type="text"
+          value={value}
+          onChange={e => setValue(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === 'Escape') {
+              e.stopPropagation();
+              setEditing(false);
+            }
+          }}
+          aria-label={title}
+          autoComplete="off"
+          spellCheck={false}
+          disabled={saving}
+          className="h-8 w-full max-w-md"
+        />
+        <label className="flex items-center gap-2 type-caption text-ink">
+          <input
+            type="checkbox"
+            checked={clearHeaders}
+            onChange={e => {
+              setClearHeaders(e.target.checked);
+              if (error) setError(null);
+            }}
+            disabled={saving}
+          />
+          <span>
+            Clear saved custom headers ({(headerNames ?? []).join(', ')})
+          </span>
+        </label>
+        {!clearHeaders && (
+          <HeaderRowsEditor
+            rows={rows}
+            onChange={next => {
+              setRows(next);
+              if (error) setError(null);
+            }}
+            disabled={saving}
+          />
+        )}
+        {error && (
+          <p role="alert" className="type-caption text-danger">
+            {error}
+          </p>
+        )}
+        <div className="flex items-center justify-end gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={saving}
+            onClick={() => {
+              setError(null);
+              setEditing(false);
+            }}
+          >
+            Cancel
+          </Button>
+          <Button type="submit" size="sm" disabled={!value.trim() || saving}>
+            {saving ? 'Saving…' : 'Save'}
+          </Button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 function EditableRow({
   title,
   description,

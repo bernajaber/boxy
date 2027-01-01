@@ -59,19 +59,16 @@ test('finds the Windows files that still need a signature', t => {
   );
 });
 
-test('releases are signed, and pull request builds never can be', () => {
+test('Boxy Windows releases stay unsigned until a Boxy signing publisher is configured', () => {
   const action = job =>
     job.steps.find(step => step.uses === './.github/actions/windows');
 
   const release = yaml('.github/workflows/release.yml');
   const {windows} = release.jobs;
-  assert.equal(windows.environment, 'release-signing');
-  assert.deepEqual(windows.permissions, {
-    contents: 'read',
-    'id-token': 'write',
-  });
+  assert.equal(windows.environment, undefined);
+  assert.equal(windows.permissions?.['id-token'], undefined);
 
-  assert.equal(action(windows).with.sign, 'true');
+  assert.equal(action(windows).with.sign, 'false');
 
   const ci = yaml('.github/workflows/ci.yml').jobs['windows-installer'];
   assert.equal(action(ci).with.sign, undefined);
@@ -84,6 +81,11 @@ test('releases are signed, and pull request builds never can be', () => {
   // An unsigned build that names a publisher would install, then refuse every update.
   assert.equal(
     yaml('apps/desktop/electron-builder.yml').win.signtoolOptions,
+    undefined,
+  );
+
+  assert.equal(
+    yaml('apps/desktop/electron-builder.signed.yml').win?.signtoolOptions,
     undefined,
   );
 });

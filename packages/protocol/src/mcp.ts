@@ -354,6 +354,12 @@ export const McpRequest = z.discriminatedUnion('type', [
     name: McpSecretName,
     value: z.string().max(10_000).nullable(),
   }),
+  /** Imports the n8n sign-in file: its contents, as the user chose it. */
+  z.object({
+    type: z.literal('mcp.importClients'),
+    ...checkout,
+    file: z.string().max(100_000),
+  }),
 ]);
 export type McpRequest = z.infer<typeof McpRequest>;
 export type McpTrustRequest = Extract<McpRequest, {type: 'mcp.trust'}>;
@@ -373,7 +379,7 @@ export type McpProposalRequest = z.infer<typeof McpProposalRequest>;
 /** A request about one configured server. */
 export type McpServerRequest = Exclude<
   McpRequest,
-  {type: 'mcp.list' | 'mcp.trust' | 'mcp.setSecret'}
+  {type: 'mcp.list' | 'mcp.trust' | 'mcp.setSecret' | 'mcp.importClients'}
 >;
 
 export function isMcpServerRequest(
@@ -384,7 +390,8 @@ export function isMcpServerRequest(
     r.type !== 'mcp.unfollow' &&
     r.type !== 'mcp.list' &&
     r.type !== 'mcp.trust' &&
-    r.type !== 'mcp.setSecret'
+    r.type !== 'mcp.setSecret' &&
+    r.type !== 'mcp.importClients'
   );
 }
 

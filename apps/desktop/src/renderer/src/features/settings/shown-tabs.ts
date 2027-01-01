@@ -35,7 +35,7 @@ export const SETTINGS_TAB_RULES: readonly SettingsTabRule[] = [
   {id: 'mcp'},
   {id: 'skills'},
   {id: 'mods', flag: 'mods'},
-  {id: 'cloud'},
+  {id: 'cloud', flag: 'cloud'},
   {id: 'updates', localOnly: true},
   {id: 'flags'},
   {id: 'advanced', localOnly: true},
@@ -62,10 +62,16 @@ export function shownTabs<T extends {id: string}>(
   });
 }
 
-/**
- * The tab to open: the saved one while it's offered, else `fallback`. A tab whose flag is off (e.g. Mods) falls back
- * to Feature flags.
- */
+export function shownSettingsTabs<T extends {id: string}>(
+  tabs: readonly T[],
+  on: (flag: FeatureFlagId) => boolean,
+  options: {isLocal?: boolean; signedIn?: boolean} = {},
+): T[] {
+  const {isLocal = true, signedIn = false} = options;
+
+  return shownTabs(tabs, id => on(id) || (id === 'cloud' && signedIn), isLocal);
+}
+
 export function tabToOpen<Id extends string>(
   saved: Id,
   shown: readonly {id: string}[],

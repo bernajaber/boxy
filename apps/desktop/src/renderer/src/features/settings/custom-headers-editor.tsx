@@ -116,27 +116,53 @@ export function CustomHeadersField({
 
 /** Inline-editable custom headers row on ProviderPage. */
 export function CustomHeadersRow({
-  headers,
+  headerNames,
+  loadHeaders,
   onSave,
 }: {
-  headers?: Record<string, string>;
+  headerNames?: readonly string[];
+  loadHeaders: () => Promise<Record<string, string>>;
   onSave: (headers: Record<string, string>) => Promise<void>;
 }) {
   const [editing, setEditing] = useState(false);
-  const [rows, setRows] = useState<HeaderRow[]>(() =>
-    initialHeaderRows(headers),
-  );
+  const [loading, setLoading] = useState(false);
+  const [rows, setRows] = useState<HeaderRow[]>(() => initialHeaderRows());
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const entries = Object.entries(headers ?? {});
+  const names = headerNames ?? [];
   const summary =
-    entries.length === 0
+    names.length === 0
       ? 'None · sent on every request and discovery call'
-      : entries.length === 1
-        ? `${entries[0]![0]} · 1 header`
-        : `${entries.map(([k]) => k).join(', ')} · ${entries.length} headers`;
+      : names.length === 1
+        ? `${names[0]} · 1 header`
+        : `${names.join(', ')} · ${names.length} headers`;
+
+  const startEditing = async () => {
+    setError(null);
+
+    if (names.length === 0) {
+      setRows(initialHeaderRows());
+      setEditing(true);
+
+      return;
+    }
+
+    setLoading(true);
+
+    try {
+      const loaded = await loadHeaders();
+      setRows(initialHeaderRows(loaded));
+      setEditing(true);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Could not load custom headers.',
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -168,23 +194,27 @@ export function CustomHeadersRow({
       <SettingsRow
         title="Custom headers"
         description={
-          entries.length > 0 ? (
-            <span className="font-mono type-caption">{summary}</span>
-          ) : (
-            summary
-          )
+          <>
+            {names.length > 0 ? (
+              <span className="font-mono type-caption">{summary}</span>
+            ) : (
+              summary
+            )}
+            {error && (
+              <span role="alert" className="mt-1 block text-danger">
+                {error}
+              </span>
+            )}
+          </>
         }
       >
         <Button
           size="sm"
           variant="outline"
-          onClick={() => {
-            setRows(initialHeaderRows(headers));
-            setError(null);
-            setEditing(true);
-          }}
+          disabled={loading}
+          onClick={() => void startEditing()}
         >
-          {entries.length > 0 ? 'Edit' : 'Add'}
+          {loading ? 'Loading…' : names.length > 0 ? 'Edit' : 'Add'}
         </Button>
       </SettingsRow>
     );

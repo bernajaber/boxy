@@ -182,6 +182,7 @@ export function Onboarding({
               onRestartServer={ob.restartMcpServer}
               onSignOutServer={ob.signOutMcpServer}
               onRemoveServer={ob.removeMcpServer}
+              onImportSignInFile={ob.importSignInFile}
               isLastStep={isLastStep}
               busy={ob.busy}
               onContinue={() => void ob.run(() => ob.advanceFrom('tools'))}

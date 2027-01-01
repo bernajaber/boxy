@@ -8,7 +8,7 @@ import {
 } from '../src/renderer/src/features/settings/settings-search-index';
 import {
   SETTINGS_TAB_RULES,
-  shownTabs,
+  shownSettingsTabs,
 } from '../src/renderer/src/features/settings/shown-tabs';
 
 describe('settings search', () => {
@@ -61,37 +61,74 @@ describe('settings search', () => {
     assert.ok(res.every(r => r.entry.tab === 'terminal'));
   });
 
-  it('respects production tab visibility on web with mods flag off and on', () => {
-    const webModsOff = new Set(
-      shownTabs(SETTINGS_TAB_RULES, () => false, false).map(t => t.id),
+  it('respects production tab visibility for desktop, web, mods, and cloud sign-in/flag rules', () => {
+    const webAllOff = new Set(
+      shownSettingsTabs(SETTINGS_TAB_RULES, () => false, {
+        isLocal: false,
+        signedIn: false,
+      }).map(t => t.id),
     );
 
-    assert.ok(!webModsOff.has('updates'));
-    assert.ok(!webModsOff.has('advanced'));
-    assert.ok(!webModsOff.has('mods'));
+    assert.ok(!webAllOff.has('updates'));
+    assert.ok(!webAllOff.has('advanced'));
+    assert.ok(!webAllOff.has('mods'));
+    assert.ok(!webAllOff.has('cloud'));
 
     assert.ok(
       searchSettings('update', {
-        allowedTabs: webModsOff,
+        allowedTabs: webAllOff,
         isDesktop: false,
       }).every(r => r.entry.tab !== 'updates'),
     );
 
     assert.ok(
       searchSettings('reset', {
-        allowedTabs: webModsOff,
+        allowedTabs: webAllOff,
         isDesktop: false,
       }).every(r => r.entry.tab !== 'advanced'),
     );
 
     assert.ok(
-      searchSettings('mods', {allowedTabs: webModsOff, isDesktop: false}).every(
+      searchSettings('mods', {allowedTabs: webAllOff, isDesktop: false}).every(
         r => r.entry.tab !== 'mods',
       ),
     );
 
+    assert.ok(
+      searchSettings('machine size', {
+        allowedTabs: webAllOff,
+        isDesktop: false,
+        signedIn: false,
+      }).every(r => r.entry.tab !== 'cloud'),
+    );
+
+    // Cloud tab appears when signed in even with cloud flag off, and when cloud flag is on
+    const desktopSignedIn = new Set(
+      shownSettingsTabs(SETTINGS_TAB_RULES, () => false, {
+        isLocal: true,
+        signedIn: true,
+      }).map(t => t.id),
+    );
+
+    assert.ok(desktopSignedIn.has('cloud'));
+    assert.ok(desktopSignedIn.has('updates'));
+    assert.ok(desktopSignedIn.has('advanced'));
+    assert.ok(!desktopSignedIn.has('mods'));
+
+    const webCloudFlagOn = new Set(
+      shownSettingsTabs(SETTINGS_TAB_RULES, id => id === 'cloud', {
+        isLocal: false,
+        signedIn: false,
+      }).map(t => t.id),
+    );
+
+    assert.ok(webCloudFlagOn.has('cloud'));
+
     const webModsOn = new Set(
-      shownTabs(SETTINGS_TAB_RULES, id => id === 'mods', false).map(t => t.id),
+      shownSettingsTabs(SETTINGS_TAB_RULES, id => id === 'mods', {
+        isLocal: false,
+        signedIn: false,
+      }).map(t => t.id),
     );
 
     assert.ok(webModsOn.has('mods'));
@@ -100,6 +137,15 @@ describe('settings search', () => {
       searchSettings('mods', {allowedTabs: webModsOn, isDesktop: false}).some(
         r => r.entry.tab === 'mods',
       ),
+    );
+
+    // Boxy CLI is indexed under its actual title, and removed Privacy switch is absent
+    const cli = searchSettings('Boxy CLI', {isDesktop: true});
+    assert.equal(cli[0]?.entry.id, 'term-cli');
+    assert.equal(cli[0]?.entry.title, 'Boxy CLI');
+
+    assert.ok(
+      searchSettings('telemetry').every(r => r.entry.id !== 'editor-telemetry'),
     );
   });
 

@@ -181,8 +181,8 @@ export const CredentialSummary = z.object({
   /** Vertex AI with Application Default Credentials: the GCP project and location. */
   project: z.string().optional(),
   location: z.string().optional(),
-  /** Custom HTTP headers sent with requests for this credential. Encrypted on disk; editable in Settings. */
-  headers: CustomHeaders.optional(),
+  /** Names of custom HTTP headers sent with requests for this credential. Values stay encrypted on disk and are fetched only when editing. */
+  headerNames: z.array(z.string()).optional(),
   /** How this credential authenticates: API key, Vertex ADC, or a Claude/ChatGPT subscription. */
   authKind: CredentialAuthKind.optional(),
   /** Connected account email for subscription credentials, when available. */
