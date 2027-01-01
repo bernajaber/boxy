@@ -1179,7 +1179,7 @@ export const invokes = {
   finishConflicts: returns<ConflictState>()(z.tuple([Place])),
   /** Aborts the merge or rebase in each checkout of the place, putting it back as it was before. */
   abortConflicts: returns<ConflictState>()(z.tuple([Place])),
-  /** Removes a worktree and its folder; its branch is deleted only when everything on it is merged. */
+  /** Removes a worktree and its folder while keeping its local branch intact. */
   removeWorktree: returns<WorktreeResult>()(
     z.tuple([Id, Id, RemoveWorktreeInput]),
   ),
