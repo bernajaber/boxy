@@ -1626,22 +1626,80 @@ test('fetchDefaultBranches enforces timeoutMs on git fetch without overlapping r
 
   assert.ok(elapsed < 1000, `expected bounded wait, got ${elapsed}ms`);
 
-  // Second call starts a fresh fetch with zero overlap against the terminated first fetch;
-  // a concurrent third call joins the bounded in-flight fetch without overlapping either.
-  await Promise.all([
-    fetchDefaultBranches(['/tmp/slow-repo'], slowGit, {timeoutMs: 200}),
-    fetchDefaultBranches(['/tmp/slow-repo'], slowGit, {timeoutMs: 200}),
-  ]);
+  // A shorter waiter joining a longer in-flight fetch returns at its own short deadline without overlapping.
+  let releaseLongFetch!: () => void;
+  const longGit = new Git({
+    ...localGit,
+    gitRaw: async (_cwd, args) => {
+      if (args[0] === 'rev-parse' && args.includes('--git-common-dir')) {
+        return '/tmp/long-join-repo/.git\n';
+      }
 
-  assert.equal(
-    fetchCount,
-    2,
-    'concurrent callers share one bounded retry fetch',
+      if (args[0] === 'fetch') {
+        fetchCount++;
+        activeFetches++;
+        maxConcurrentFetches = Math.max(maxConcurrentFetches, activeFetches);
+
+        try {
+          await new Promise<void>(resolve => {
+            releaseLongFetch = resolve;
+          });
+
+          return '';
+        } finally {
+          activeFetches--;
+        }
+      }
+
+      return 'refs/remotes/origin/main\n';
+    },
+  });
+
+  const longCaller = fetchDefaultBranches(['/tmp/long-join-repo'], longGit, {
+    timeoutMs: 2_000,
+  });
+
+  await new Promise(r => setTimeout(r, 15));
+  const shortStart = Date.now();
+  await fetchDefaultBranches(['/tmp/long-join-repo'], longGit, {timeoutMs: 50});
+  assert.ok(
+    Date.now() - shortStart < 500,
+    'short waiter joining a longer shared fetch must return within its own deadline',
   );
 
   assert.equal(
     maxConcurrentFetches,
     1,
-    'retries must never overlap a live fetch',
+    'short waiter must not start an overlapping fetch',
   );
+
+  releaseLongFetch?.();
+  await longCaller;
+
+  // Real git-host slot saturation test: withGitSlot enforces timeoutMs when all slots are busy.
+  const {MAX_CONCURRENT_GIT, withGitSlot} =
+    await import('../src/git/git-host.ts');
+
+  const releases: (() => void)[] = [];
+  const holders = Array.from({length: MAX_CONCURRENT_GIT}, () =>
+    withGitSlot(
+      () =>
+        new Promise<void>(resolve => {
+          releases.push(resolve);
+        }),
+    ),
+  );
+
+  try {
+    const slotStart = Date.now();
+    await assert.rejects(
+      () => withGitSlot(async () => 'never', 50),
+      /timed out after 50ms/,
+    );
+
+    assert.ok(Date.now() - slotStart < 500);
+  } finally {
+    for (const r of releases) r();
+    await Promise.all(holders);
+  }
 });

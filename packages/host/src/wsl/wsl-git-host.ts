@@ -172,14 +172,21 @@ export function wslGitHost(
   return {
     async git(cwd, args, env, options) {
       const unc = Boolean(parseWslUncPath(cwd));
+      const deadline = options?.timeoutMs ?? gitTimeoutMs(args);
+      const startedAt = Date.now();
 
       return withGitSlot(async () => {
+        const remaining =
+          deadline !== undefined
+            ? Math.max(1, deadline - (Date.now() - startedAt))
+            : undefined;
+
         const {stdout} = await run(
           distro,
           wslLocaleGitArgs(['-C', toLinux(cwd), ...mapArgs(args)]),
           {
             env: gitEnv(args, env),
-            timeout: options?.timeoutMs ?? gitTimeoutMs(args),
+            timeout: remaining,
             maxBuffer: 256 * 1024 * 1024,
           },
         );
@@ -191,20 +198,27 @@ export function wslGitHost(
         }
 
         return isPathRevParse(args) ? maybeToUnc(unc, trimmed) : trimmed;
-      });
+      }, options?.timeoutMs);
     },
 
     async gitRaw(cwd, args, env, options) {
       const unc = Boolean(parseWslUncPath(cwd));
+      const deadline = options?.timeoutMs ?? gitTimeoutMs(args);
+      const startedAt = Date.now();
 
       return withGitSlot(async () => {
         try {
+          const remaining =
+            deadline !== undefined
+              ? Math.max(1, deadline - (Date.now() - startedAt))
+              : undefined;
+
           const {stdout} = await run(
             distro,
             wslLocaleGitArgs(['-C', toLinux(cwd), ...mapArgs(args)]),
             {
               env: gitEnv(args, env),
-              timeout: options?.timeoutMs ?? gitTimeoutMs(args),
+              timeout: remaining,
               maxBuffer: 20 * 1024 * 1024,
             },
           );

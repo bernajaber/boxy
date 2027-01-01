@@ -734,19 +734,27 @@ export function boardService(ctx: AppContext) {
         );
 
         if (created) {
-          // Revalidate live thread, workspace, project, placement, stage, and running state after async worktree creation & setup.
+          // Revalidate live thread, workspace, project, placement, stage (including prompt), and running state after setup.
           const unmakeCreated = async () => {
-            const {machineFor} = worktreePlaces(ctx);
-            const m = machineFor(project.id, placement);
-            await ctx.mcp?.closeWorktree?.(project.id, created.id);
-            store.removeWorktree(project.id, created.id);
-            await wt
-              .removeWorktrees(
-                created.repos,
-                {deleteBranch: true, force: false},
-                m.g,
-              )
-              .catch(() => {});
+            const {exclusive, machineFor, threadsIn} = worktreePlaces(ctx);
+            await exclusive(
+              project.id,
+              placement,
+              async () => {
+                if (threadsIn(project.id, created.id, placement).length > 0)
+                  return;
+                const m = machineFor(project.id, placement);
+                await wt.removeWorktrees(
+                  created.repos,
+                  {deleteBranch: true, force: false},
+                  m.g,
+                );
+
+                await ctx.mcp?.closeWorktree?.(project.id, created.id);
+                store.removeWorktree(project.id, created.id);
+              },
+              true,
+            ).catch(() => {});
           };
 
           const liveThread = store.thread(thread.id);
@@ -754,12 +762,19 @@ export function boardService(ctx: AppContext) {
             ? store.workspace(liveThread.workspaceId)
             : undefined;
 
-          const liveStage = liveProject
-            ? resolveStage(
-                workspaceBoardStages(liveProject.board),
-                input.stageId,
-              )
-            : undefined;
+          const liveStages = liveProject
+            ? workspaceBoardStages(liveProject.board)
+            : [];
+
+          let liveStage: BoardStage | undefined;
+
+          try {
+            liveStage = liveProject
+              ? resolveStage(liveStages, input.stageId)
+              : undefined;
+          } catch {
+            liveStage = undefined;
+          }
 
           if (
             !liveThread ||
@@ -771,7 +786,8 @@ export function boardService(ctx: AppContext) {
             liveThread.worktreeId ||
             ctx.effectivePlacement(liveThread.placement) !== placement ||
             ctx.threads.running?.(liveThread.id) ||
-            liveStage.id !== stage.id
+            liveStage.id !== stage.id ||
+            liveStage.prompt !== stage.prompt
           ) {
             await unmakeCreated();
             throw new Error(
@@ -854,30 +870,49 @@ export function boardService(ctx: AppContext) {
       {allowCreation: opts?.allowWorktreeCreation},
     );
 
-    // Revalidate project, placement, and stage after async worktree creation & setup.
+    // Revalidate project, placement, and stage (including prompt) after async worktree creation & setup.
     const liveProject = store.workspace(project.id);
-    const liveStage = liveProject
-      ? resolveStage(workspaceBoardStages(liveProject.board), input.stageId)
-      : undefined;
+    const liveStages = liveProject
+      ? workspaceBoardStages(liveProject.board)
+      : [];
+
+    let liveStage: BoardStage | undefined;
+
+    try {
+      liveStage = liveProject
+        ? resolveStage(liveStages, input.stageId)
+        : undefined;
+    } catch {
+      liveStage = undefined;
+    }
 
     if (
       !liveProject ||
       !liveStage ||
       liveStage.id !== stage.id ||
+      liveStage.prompt !== stage.prompt ||
       resolveNewCardPlacement(liveProject, input.placement) !== placement
     ) {
       if (worktree) {
-        const {machineFor} = worktreePlaces(ctx);
-        const m = machineFor(project.id, placement);
-        await ctx.mcp?.closeWorktree?.(project.id, worktree.id);
-        store.removeWorktree(project.id, worktree.id);
-        await wt
-          .removeWorktrees(
-            worktree.repos,
-            {deleteBranch: true, force: false},
-            m.g,
-          )
-          .catch(() => {});
+        const {exclusive, machineFor, threadsIn} = worktreePlaces(ctx);
+        await exclusive(
+          project.id,
+          placement,
+          async () => {
+            if (threadsIn(project.id, worktree.id, placement).length > 0)
+              return;
+            const m = machineFor(project.id, placement);
+            await wt.removeWorktrees(
+              worktree.repos,
+              {deleteBranch: true, force: false},
+              m.g,
+            );
+
+            await ctx.mcp?.closeWorktree?.(project.id, worktree.id);
+            store.removeWorktree(project.id, worktree.id);
+          },
+          true,
+        ).catch(() => {});
       }
 
       throw new Error(

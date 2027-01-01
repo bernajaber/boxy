@@ -100,10 +100,30 @@ export class Git {
     options?: {timeoutMs?: number},
   ): Promise<string> {
     const retried = RETRIED_ON_REF_LOCK.has(subcommand(args) ?? '');
+    const deadlineAt =
+      options?.timeoutMs !== undefined &&
+      Number.isFinite(options.timeoutMs) &&
+      options.timeoutMs > 0
+        ? Date.now() + options.timeoutMs
+        : undefined;
 
     for (let attempt = 0; ; attempt++) {
+      const remaining =
+        deadlineAt !== undefined ? deadlineAt - Date.now() : undefined;
+
+      if (remaining !== undefined && remaining <= 0) {
+        throw new Error(
+          `git ${args.slice(0, 2).join(' ')} timed out after ${options!.timeoutMs}ms.`,
+        );
+      }
+
       try {
-        return await this.host.gitRaw(cwd, args, env, options);
+        return await this.host.gitRaw(
+          cwd,
+          args,
+          env,
+          remaining !== undefined ? {timeoutMs: remaining} : undefined,
+        );
       } catch (err) {
         const delay = REF_LOCK_RETRY_DELAYS_MS[attempt];
 
@@ -112,6 +132,9 @@ export class Git {
           delay === undefined ||
           !isRefLockError(err instanceof Error ? err.message : String(err))
         )
+          throw err;
+
+        if (deadlineAt !== undefined && Date.now() + delay >= deadlineAt)
           throw err;
 
         await new Promise(r => setTimeout(r, delay));
@@ -528,12 +551,17 @@ export class Git {
     );
   }
 
-  /** Removes a worktree whatever it holds, or just forgets one whose folder is already gone. */
-  async removeWorktree(cwd: string, path: string): Promise<void> {
+  /** Removes a worktree (with `--force` only when `force` is true), or forgets one whose folder is already gone. */
+  async removeWorktree(cwd: string, path: string, force = true): Promise<void> {
     const real = await this.host.realpath(path).catch(() => path);
 
     try {
-      await this.git(cwd, ['worktree', 'remove', '--force', real]);
+      await this.git(
+        cwd,
+        force
+          ? ['worktree', 'remove', '--force', real]
+          : ['worktree', 'remove', real],
+      );
     } catch (err) {
       await this.git(cwd, ['worktree', 'prune']);
 

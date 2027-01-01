@@ -149,6 +149,19 @@ export function beginWorktreeSetup(
     ctx.store.setWorktreeSetupError?.(place.workspaceId, place.worktreeId, msg);
   };
 
+  const hasEnabledCreateHooks = () =>
+    (ctx.store.workspace(place.workspaceId)?.hooks ?? []).some(
+      h =>
+        h.enabled &&
+        h.trigger === 'worktree:create' &&
+        h.command.trim().length > 0,
+    );
+
+  // Fail closed across restarts: persist pending/interrupted state immediately if create hooks are required.
+  if (hasEnabledCreateHooks()) {
+    setPersistedSetupError('Worktree setup is in progress or was interrupted.');
+  }
+
   const barrier = (async () => {
     const abortReason = await started;
 
@@ -807,6 +820,37 @@ export function worktreeService(ctx: AppContext) {
         }
       }
 
+      if (input.expectedPrNumber !== undefined) {
+        const firstRoot = w.repos[0]?.repoRoot;
+        const liveBranch = firstPath
+          ? await m.g.currentBranch(firstPath).catch(() => null)
+          : null;
+
+        const liveHead = firstPath
+          ? await m.g.headInfo(firstPath).catch(() => null)
+          : null;
+
+        const livePr =
+          firstRoot && liveBranch
+            ? await lookUpBranchPr(firstRoot, liveBranch).catch(() => undefined)
+            : undefined;
+
+        if (
+          !livePr ||
+          livePr.number !== input.expectedPrNumber ||
+          livePr.state !== 'merged' ||
+          !prMatchesCheckout(livePr, {
+            headSha: liveHead?.sha,
+            headCommitAt: liveHead?.commitAt,
+            worktreeCreatedAt: w.createdAt,
+          })
+        ) {
+          throw new Error(
+            `This worktree no longer matches merged PR #${input.expectedPrNumber}. Refresh and confirm again.`,
+          );
+        }
+      }
+
       if (input.force && input.expectedDirtyFiles !== undefined && !w.adopted) {
         const confirmed = new Set(input.expectedDirtyFiles);
         const liveDirty: string[] = [];
@@ -848,19 +892,25 @@ export function worktreeService(ctx: AppContext) {
           'worktree:archive',
         );
 
-        await ctx.scripts.stopPlaceAndWait({
-          workspaceId,
-          worktreeId,
-          placement: 'local',
-        });
+        await ctx.scripts.stopPlaceAndWait(
+          {
+            workspaceId,
+            worktreeId,
+            placement: 'local',
+          },
+          {holdClosed: true},
+        );
       }
 
       if (w.adopted) {
-        await ctx.scripts.stopPlaceAndWait({
-          workspaceId,
-          worktreeId,
-          placement: 'local',
-        });
+        await ctx.scripts.stopPlaceAndWait(
+          {
+            workspaceId,
+            worktreeId,
+            placement: 'local',
+          },
+          {holdClosed: true},
+        );
       }
 
       // Re-verify idle, target bindings, and live thread membership immediately before destructive removal.
@@ -931,6 +981,14 @@ export function worktreeService(ctx: AppContext) {
 
       return removed;
     } finally {
+      if (m.placement === 'local') {
+        ctx.scripts.releaseClosedPlace?.({
+          workspaceId,
+          worktreeId,
+          placement: 'local',
+        });
+      }
+
       guards.closing.delete(key);
     }
   }

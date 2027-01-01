@@ -133,24 +133,53 @@ async function sharedFetch(
   timeoutMs?: number,
 ): Promise<void> {
   const effectiveTimeoutMs = timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  const startedAt = Date.now();
   const repo = await g
-    .git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+    .git(
+      root,
+      ['rev-parse', '--path-format=absolute', '--git-common-dir'],
+      undefined,
+      {timeoutMs: effectiveTimeoutMs},
+    )
     .then(out => out.trim())
     .catch(() => root);
+
+  const remainingForJoin = Math.max(
+    1,
+    effectiveTimeoutMs - (Date.now() - startedAt),
+  );
 
   const key = `${repo}\0${branch}`;
   let inFlight = fetching.get(g);
   if (!inFlight) fetching.set(g, (inFlight = new Map()));
 
   const running = inFlight.get(key);
-  if (running) return running;
+
+  if (running) {
+    // Cap a shorter waiter without evicting the shared in-flight entry so no overlapping retry can start.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    try {
+      await Promise.race([
+        running,
+        new Promise<void>(resolve => {
+          timer = setTimeout(resolve, remainingForJoin);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+
+    return;
+  }
 
   const fetchPromise: Promise<void> = g
     .git(
       root,
       ['fetch', '-q', 'origin', branch],
       {GIT_TERMINAL_PROMPT: '0'},
-      {timeoutMs: effectiveTimeoutMs},
+      {timeoutMs: remainingForJoin},
     )
     // Offline or no `origin`: nothing to do, as before.
     .then(
@@ -1267,6 +1296,48 @@ async function cleanupTempRefs(
 }
 
 /**
+ * Whether `branch` is currently checked out OR being rebased in any worktree of `repoRoot`.
+ * Fails closed (`true`) if worktree enumeration fails.
+ */
+async function isBranchInUse(
+  g: Git,
+  repoRoot: string,
+  branch: string,
+): Promise<boolean> {
+  let list: {path: string; branch: string | null}[];
+
+  try {
+    list = await g.listWorktrees(repoRoot);
+  } catch {
+    return true;
+  }
+
+  if (list.some(w => w.branch === branch)) return true;
+
+  const fullRef = `refs/heads/${branch}`;
+
+  for (const w of list) {
+    const gitDir = await g
+      .git(w.path, ['rev-parse', '--path-format=absolute', '--git-dir'])
+      .then(out => out.trim())
+      .catch(() => '');
+
+    if (!gitDir) continue;
+
+    for (const sub of ['rebase-merge/head-name', 'rebase-apply/head-name']) {
+      const headName = await g.host
+        .readFile(join(gitDir, sub))
+        .then(s => s.trim())
+        .catch(() => '');
+
+      if (headName === fullRef) return true;
+    }
+  }
+
+  return false;
+}
+
+/**
  * Removes worktrees. Without `force`, one with uncommitted changes stops it before anything is removed. Commits that are
  * on no branch get one.
  */
@@ -1327,20 +1398,17 @@ export async function removeWorktrees(
       .then(out => out.trim())
       .catch(() => '');
 
-    await g.removeWorktree(r.repoRoot, r.path);
+    await g.removeWorktree(r.repoRoot, r.path, options.force);
 
-    // The default branch is never deleted, and a branch checked out in any remaining worktree is preserved.
+    // The default branch is never deleted, and a branch checked out or mid-rebase in any worktree is preserved.
     const defBranch = await g.defaultBranch(r.repoRoot);
 
     if (options.deleteBranch && r.branch !== defBranch && branchSha) {
-      const checkedOutElsewhere = await g
-        .listWorktrees(r.repoRoot)
-        .then(list => list.some(w => w.branch === r.branch))
-        .catch(() => true);
+      const checkedOutOrRebasing = await isBranchInUse(g, r.repoRoot, r.branch);
 
-      if (checkedOutElsewhere) {
+      if (checkedOutOrRebasing) {
         report.warnings.push(
-          `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it is checked out in another worktree.`,
+          `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it is checked out or being rebased in another worktree.`,
         );
       } else {
         const safelyMerged = await isBranchSquashMerged(
@@ -1354,31 +1422,19 @@ export async function removeWorktrees(
         );
 
         if (safelyMerged) {
-          // Verify the branch tip hasn't moved, then use `git branch -D` so Git preserves its full in-use protection
-          // (refusing branches checked out OR mid-rebase in any worktree).
-          const liveTip = await g
+          // Atomic compare-and-delete against the verified tip (after confirming not checked out or mid-rebase).
+          await g
             .git(r.repoRoot, [
-              'rev-parse',
-              '--verify',
-              '--quiet',
+              'update-ref',
+              '-d',
               `refs/heads/${r.branch}`,
+              branchSha,
             ])
-            .then(out => out.trim())
-            .catch(() => '');
-
-          if (liveTip === branchSha) {
-            await g
-              .git(r.repoRoot, ['branch', '-D', '--', r.branch])
-              .catch(() =>
-                report.warnings.push(
-                  `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it has commits that aren't merged or is in use.`,
-                ),
-              );
-          } else {
-            report.warnings.push(
-              `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it moved during removal.`,
+            .catch(() =>
+              report.warnings.push(
+                `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it moved or has commits that aren't merged.`,
+              ),
             );
-          }
         } else {
           report.warnings.push(
             `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it has commits that aren't merged.`,

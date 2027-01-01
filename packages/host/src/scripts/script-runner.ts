@@ -89,6 +89,8 @@ export class ScriptRunner {
   private readonly hookQueues = new Map<string, QueuedHookRun[]>();
   /** Places currently closing/removing: no new scripts or hooks may start in them while processes drain. */
   private readonly closingPlaces = new Set<string>();
+  /** Replaced children still exiting, keyed by `${placeKey}::${itemId}` so stopPlaceAndWait awaits them too. */
+  private readonly retiring = new Map<string, Set<Promise<ScriptRunState>>>();
   /** Pending throttled change notifications keyed by workspaceId. */
   private readonly pendingPush = new Map<
     string,
@@ -240,8 +242,13 @@ export class ScriptRunner {
     void this.stopPlaceAndWait(place);
   }
 
-  /** Stops all running scripts/hooks in `place`, blocks new starts while draining, and drops their run history. */
-  async stopPlaceAndWait(place: Place): Promise<void> {
+  /** Stops all running scripts/hooks in `place`, blocks new starts while draining, and drops their run history.
+   * Pass `holdClosed: true` to keep the place closed until `releaseClosedPlace(place)` is called after removal finishes.
+   */
+  async stopPlaceAndWait(
+    place: Place,
+    options?: {holdClosed?: boolean},
+  ): Promise<void> {
     const pKey = placeKey(place);
     const prefix = `${pKey}::`;
     this.closingPlaces.add(pKey);
@@ -264,6 +271,11 @@ export class ScriptRunner {
           changed = true;
         }
 
+        for (const [key, set] of this.retiring) {
+          if (!key.startsWith(prefix)) continue;
+          for (const done of set) exiting.push(done);
+        }
+
         if (exiting.length === 0) break;
         await Promise.allSettled(exiting);
       }
@@ -274,8 +286,13 @@ export class ScriptRunner {
 
       if (changed) this.notifyNow(place.workspaceId);
     } finally {
-      this.closingPlaces.delete(pKey);
+      if (!options?.holdClosed) this.closingPlaces.delete(pKey);
     }
+  }
+
+  /** Releases a closing guard previously held via `stopPlaceAndWait(place, {holdClosed: true})`. */
+  releaseClosedPlace(place: Place): void {
+    this.closingPlaces.delete(placeKey(place));
   }
 
   /** Stops all running scripts/hooks across every checkout of `workspaceId` and clears their state. */
@@ -540,8 +557,15 @@ export class ScriptRunner {
     const existing = this.runs.get(key);
 
     if (existing?.child) {
+      existing.stopping = true;
       this.killChild(existing.child);
-      existing.child = null;
+      let set = this.retiring.get(key);
+      if (!set) this.retiring.set(key, (set = new Set()));
+      set.add(existing.done);
+      void existing.done.finally(() => {
+        set?.delete(existing.done);
+        if (set?.size === 0) this.retiring.delete(key);
+      });
     }
 
     const child = osPlatform.spawnShell(command, {
@@ -708,11 +732,28 @@ export class ScriptRunner {
         entry.trigger === 'worktree:create' &&
         entry.place.worktreeId
       ) {
-        this.store.setWorktreeSetupError?.(
-          entry.place.workspaceId,
-          entry.place.worktreeId,
-          undefined,
+        // Clear persisted setupError only when EVERY enabled `worktree:create` hook for this place has succeeded.
+        const ws = this.store.workspace(entry.place.workspaceId);
+        const requiredHooks = (ws?.hooks ?? []).filter(
+          h =>
+            h.enabled &&
+            h.trigger === 'worktree:create' &&
+            h.command.trim().length > 0,
         );
+
+        const allSucceeded = requiredHooks.every(h => {
+          const run = this.runs.get(`${placeKey(entry.place)}::${h.id}`);
+
+          return run?.state.status === 'succeeded' && !run.stopping;
+        });
+
+        if (allSucceeded) {
+          this.store.setWorktreeSetupError?.(
+            entry.place.workspaceId,
+            entry.place.worktreeId,
+            undefined,
+          );
+        }
       }
 
       this.notifyNow(place.workspaceId);

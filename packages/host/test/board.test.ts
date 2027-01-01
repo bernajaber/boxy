@@ -2743,6 +2743,11 @@ test('board sendToBoard coalesces duplicate concurrent sends and serializes para
     );
 
     const wtsBeforeStale = (ctx.store.workspace('p1')!.worktrees ?? []).length;
+    const queueCountBeforeStale = events.filter(e =>
+      e.startsWith('queue:'),
+    ).length;
+
+    let staleCreatedPath = '';
     const origRun = (ctx as any).scripts.runHooksForTrigger;
 
     (ctx as any).scripts.runHooksForTrigger = async (
@@ -2752,6 +2757,11 @@ test('board sendToBoard coalesces duplicate concurrent sends and serializes para
       const res = await origRun(place, trigger);
 
       if (trigger === 'worktree:create') {
+        const wtObj = (ctx.store.workspace('p1')!.worktrees ?? []).find(
+          w => w.id === place.worktreeId,
+        );
+
+        if (wtObj) staleCreatedPath = wtObj.repos[0]?.path ?? '';
         threads.get(staleThread.id).archivedAt = Date.now();
       }
 
@@ -2763,10 +2773,24 @@ test('board sendToBoard coalesces duplicate concurrent sends and serializes para
       /changed while setting up/,
     );
 
+    const {existsSync} = await import('node:fs');
     assert.equal(
       (ctx.store.workspace('p1')!.worktrees ?? []).length,
       wtsBeforeStale,
-      'unused worktree from rejected stale board send must be cleaned up',
+      'unused worktree from rejected stale board send must be removed from store',
+    );
+
+    assert.ok(staleCreatedPath.length > 0);
+    assert.equal(
+      existsSync(staleCreatedPath),
+      false,
+      'unused worktree directory must be removed from disk on clean rollback',
+    );
+
+    assert.equal(
+      events.filter(e => e.startsWith('queue:')).length,
+      queueCountBeforeStale,
+      'rejected stale board send must not queue a stale stage prompt',
     );
   } finally {
     rmSync(tmp, {recursive: true, force: true});

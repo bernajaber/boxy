@@ -681,6 +681,7 @@ export function SourceControlPrTab({
   const [cleanupError, setCleanupError] = useState<string | null>(null);
 
   const cleanupWorktree = async (prInfo?: {
+    number?: number;
     headRefName?: string;
     baseRefName?: string;
   }) => {
@@ -704,6 +705,9 @@ export function SourceControlPrTab({
           ...(targetBranch && {expectedBranch: targetBranch}),
           ...(headCommit && {expectedHead: headCommit}),
           ...(prInfo?.baseRefName && {prBaseBranch: prInfo.baseRefName}),
+          ...(prInfo?.number !== undefined && {
+            expectedPrNumber: prInfo.number,
+          }),
         },
       );
 
@@ -951,6 +955,7 @@ export function SourceControlPrTab({
                 }
                 onClick={() =>
                   void cleanupWorktree({
+                    number: pr.number,
                     headRefName: pr.headRefName,
                     baseRefName: pr.baseRefName,
                   })
