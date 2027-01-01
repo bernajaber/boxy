@@ -69,12 +69,20 @@ function removedCount(
 ) {
   if (!remove || !data) return;
   const isProject = remove.field === 'linearProjectIds';
+  const isInitiative = remove.field === 'linearInitiativeIds';
+  const remainingProjectIds = new Set([
+    ...group.linearProjectIds.filter(id => !isProject || id !== remove.id),
+    ...(data.initiatives ?? [])
+      .filter(i => !isInitiative || i.id !== remove.id)
+      .flatMap(i => i.projectIds ?? []),
+  ]);
+
   const remaining = new Set([
     ...group.issueIds
-      .filter(id => isProject || id !== remove.id)
+      .filter(id => isProject || isInitiative || id !== remove.id)
       .map(id => currentIssueId(data, id)),
     ...data.projects
-      .filter(p => !isProject || p.id !== remove.id)
+      .filter(p => remainingProjectIds.has(p.id))
       .flatMap(p => p.issueIds ?? []),
   ]);
 
@@ -104,9 +112,9 @@ function AutoStatus({
           Automatically update Linear ticket status
         </span>
         <span className="block type-caption text-muted-ink">
-          Moves a ticket to In Progress when an agent starts work on it, and to
-          In Review when its pull request opens. Stopping an agent does not move
-          the ticket back.
+          Moves a ticket to In Progress when an agent starts work on it, to In
+          Review when its pull request opens, and to Done when its pull request
+          is merged. Stopping an agent does not move the ticket back.
         </span>
       </span>
     </div>
@@ -123,12 +131,16 @@ export function ProjectTasks(props: ProjectTasksProps): ReactNode {
   const [version, reset] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const initiatives = group.linearInitiativeIds?.length ?? 0;
   const projects = group.linearProjectIds.length;
   const direct = group.issueIds.length;
-  const linked = projects + direct > 0;
+  const linked = initiatives + projects + direct > 0;
   const data = props.view.links;
 
-  const isProject = remove?.field === 'linearProjectIds';
+  const isDisconnect =
+    remove?.field === 'linearProjectIds' ||
+    remove?.field === 'linearInitiativeIds';
+
   const lost = removedCount(
     group,
     data,
@@ -193,7 +205,7 @@ export function ProjectTasks(props: ProjectTasksProps): ReactNode {
           <DialogContent>
             <DialogHeader>
               <DialogTitle>
-                {isProject ? 'Disconnect' : 'Unlink'} {remove.label}?
+                {isDisconnect ? 'Disconnect' : 'Unlink'} {remove.label}?
               </DialogTitle>
               <DialogDescription>
                 {lost !== undefined && (
@@ -223,7 +235,7 @@ export function ProjectTasks(props: ProjectTasksProps): ReactNode {
                 Cancel
               </Button>
               <Button disabled={saving} onClick={() => void unlink()}>
-                {isProject ? 'Disconnect' : 'Unlink'}
+                {isDisconnect ? 'Disconnect' : 'Unlink'}
               </Button>
             </DialogFooter>
           </DialogContent>
@@ -245,7 +257,11 @@ function Actions({link, ask}: {link: Link; ask: (link: Link) => void}) {
       <DropdownMenuContent align="end">
         <DropdownMenuItem onClick={() => ask(link)}>
           <Unlink size={14} />
-          {link.field === 'issueIds' ? 'Unlink ticket' : 'Disconnect project'}
+          {link.field === 'issueIds'
+            ? 'Unlink ticket'
+            : link.field === 'linearInitiativeIds'
+              ? 'Disconnect initiative'
+              : 'Disconnect project'}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -367,16 +383,36 @@ function sourcesFor({
 
   for (const p of projects) {
     const manual = p.id === DIRECT;
+    const directProject = group.linearProjectIds.includes(p.id);
+    const parentInitiative =
+      !manual && p.initiativeId
+        ? data.initiatives?.find(i => i.id === p.initiativeId)
+        : undefined;
+
+    const name = parentInitiative
+      ? `Linear / ${parentInitiative.name} / ${p.name}`
+      : 'Linear / ' + p.name;
+
     sources.push({
       id: 'linear:' + p.id,
-      name: 'Linear / ' + p.name,
+      name,
       icon: manual ? <Link2 size={15} /> : <ProjectMark id={p.id} />,
-      action: !manual && (
-        <Actions
-          link={{id: p.id, label: p.name, field: 'linearProjectIds'}}
-          ask={ask}
-        />
-      ),
+      action:
+        !manual && directProject ? (
+          <Actions
+            link={{id: p.id, label: p.name, field: 'linearProjectIds'}}
+            ask={ask}
+          />
+        ) : parentInitiative ? (
+          <Actions
+            link={{
+              id: parentInitiative.id,
+              label: parentInitiative.name,
+              field: 'linearInitiativeIds',
+            }}
+            ask={ask}
+          />
+        ) : undefined,
       rows: (p.issueIds ?? []).flatMap(id => {
         const issue = lookup.get(id);
         if (!issue) return [];

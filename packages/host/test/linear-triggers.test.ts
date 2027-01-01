@@ -5,7 +5,10 @@ import type {BranchPr} from '@n8n-werk/protocol/host-api/types';
 
 import type {AppContext} from '../src/app-context';
 import {parsePr} from '../src/git/branch-pr';
-import {createLinearTriggers} from '../src/issues/linear-triggers';
+import {
+  createLinearTriggers,
+  inheritedLinearLineage,
+} from '../src/issues/linear-triggers';
 import type {ThreadMeta} from '../src/stores/workspace/types';
 
 const pr: BranchPr = {
@@ -96,7 +99,7 @@ test('existing turns and previously open PRs do not backfill; a draft becoming r
 });
 
 test('explicit Linear only; respect disabled Default for an unassigned checkout', async () => {
-  const {thread, triggers, calls, groups} = setup();
+  const {thread, triggers, calls} = setup();
 
   for (const source of ['branch', 'message', 'pr'] as const) {
     thread.issue = {source, id: 'APP-1'};
@@ -110,19 +113,156 @@ test('explicit Linear only; respect disabled Default for an unassigned checkout'
   thread.worktreeId = null;
   await triggers.turnStarted('t');
   await triggers.threadPr('t', pr);
-  groups.length = 0;
-  await triggers.threadPr('t', pr);
   assert.deepEqual(calls, []);
+  assert.equal(thread.linearProgress, undefined);
 });
 
-test('a rejected move never refreshes or retries; ambiguous worktree PRs are ignored', async () => {
-  const {thread, threads, triggers, calls} = setup(false);
-  thread.issue = {source: 'user', id: 'APP-1'};
+test('replacement threads inherit Linear issue and confirmed linearProgress after context-full (E1)', () => {
+  const original: ThreadMeta = {
+    id: 't-old',
+    workspaceId: 'p',
+    title: 'Work',
+    placement: 'local',
+    worktreeId: 'w',
+    createdAt: 100,
+    updatedAt: 200,
+    issue: {id: 'JAB-84', source: 'start', provider: 'linear'},
+    linearProgress: {started: true},
+  };
+
+  // Same worktree after context-full inherits issue and linearProgress.
+  assert.deepEqual(
+    inheritedLinearLineage([original], {
+      workspaceId: 'p',
+      worktreeId: 'w',
+      isContextFull: id => id === 't-old',
+    }),
+    {
+      issue: {id: 'JAB-84', source: 'start', provider: 'linear'},
+      linearProgress: {started: true},
+    },
+  );
+
+  // Without context-full/interrupted/archived or startedBy, a new sibling thread does not inherit.
+  assert.equal(
+    inheritedLinearLineage([original], {
+      workspaceId: 'p',
+      worktreeId: 'w',
+      isContextFull: () => false,
+    }),
+    undefined,
+  );
+
+  // Linked continuation (startedBy) in the same worktree inherits issue and linearProgress.
+  assert.deepEqual(
+    inheritedLinearLineage([original], {
+      workspaceId: 'p',
+      worktreeId: 'w',
+      startedBy: 't-old',
+    }),
+    {
+      issue: {id: 'JAB-84', source: 'start', provider: 'linear'},
+      linearProgress: {started: true},
+    },
+  );
+});
+
+test('records linearProgress only after MCP confirmation; failed moves can retry later', async () => {
+  let ok = false;
+  const thread: ThreadMeta = {
+    id: 't',
+    workspaceId: 'p',
+    title: 'Work',
+    placement: 'local',
+    worktreeId: 'w',
+    createdAt: 100,
+    updatedAt: 100,
+    issue: {id: 'APP-1', source: 'user'},
+  };
+
+  const threads = [thread];
+  const groups = [{id: 'g', worktreeIds: ['w'], autoLinearStatus: true}];
+  const events = [{type: 'turn.started'}];
+  const calls: string[] = [];
+  const ctx = {
+    env: {},
+    settings: {featureFlag: (id: string) => id === 'projects'},
+    threads: {cachedEvents: () => events},
+    store: {
+      threads,
+      thread: () => thread,
+      workspace: () => ({groups}),
+      updateThread: (_: string, patch: Partial<ThreadMeta>) =>
+        Object.assign(thread, patch),
+    },
+  } as unknown as AppContext;
+
+  const triggers = createLinearTriggers(
+    ctx,
+    (_, workspaceId) => {
+      calls.push('refresh ' + workspaceId);
+    },
+    async (_, id, target) => {
+      calls.push(target + ' ' + id);
+
+      return ok;
+    },
+    1000,
+  );
+
   await triggers.turnStarted('t');
+  assert.equal(thread.linearProgress?.started, undefined);
+  assert.deepEqual(calls, ['started APP-1']);
+
+  ok = true;
   await triggers.turnStarted('t');
+  assert.equal(thread.linearProgress?.started, true);
+  assert.deepEqual(calls, ['started APP-1', 'started APP-1', 'refresh p']);
+
+  // Once confirmed, it does not fire again.
+  await triggers.turnStarted('t');
+  assert.deepEqual(calls, ['started APP-1', 'started APP-1', 'refresh p']);
+
+  // Ambiguous worktree PRs are still ignored.
   threads.push({...thread, id: 'other', issue: {source: 'start', id: 'APP-2'}});
   await triggers.worktreePr('p', 'w', pr);
-  assert.deepEqual(calls, ['started APP-1']);
+  assert.deepEqual(calls, ['started APP-1', 'started APP-1', 'refresh p']);
+});
+
+test('advances to completed when a PR is merged and does not backfill old merges', async () => {
+  const {thread, triggers, calls} = setup();
+
+  // Already merged before boot: ignored.
+  await triggers.threadPr('t', {
+    ...pr,
+    state: 'merged',
+    createdAt: 500,
+    closedAt: 900,
+  });
+
+  assert.deepEqual(calls, []);
+  assert.equal(thread.linearProgress?.completed, undefined);
+
+  // Merged after boot: advances to completed and records confirmation.
+  await triggers.threadPr('t', {
+    ...pr,
+    state: 'merged',
+    createdAt: 500,
+    closedAt: 2500,
+  });
+
+  assert.deepEqual(calls, ['completed APP-1', 'refresh p']);
+  assert.equal(thread.linearProgress?.completed, true);
+
+  // Repeated poll does not re-trigger.
+  await triggers.threadPr('t', {
+    ...pr,
+    state: 'merged',
+    createdAt: 500,
+    closedAt: 2500,
+  });
+
+  assert.deepEqual(calls, ['completed APP-1', 'refresh p']);
 });
 
 test('main-checkout threads sharing one PR are ambiguous; a lone one moves', async () => {

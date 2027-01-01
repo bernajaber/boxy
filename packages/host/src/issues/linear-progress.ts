@@ -1,15 +1,94 @@
+import type {LinearStatus} from '@n8n-werk/protocol/host-api/types';
+
 import type {AppContext} from '../app-context';
 import {asRecord, asString, parseJsonLoose} from '../mcp-results';
 import {mcpConnectionState} from '../todos/adapters';
 import {parseIssueRef} from './issue-link';
 import {parseIssue, parseStatuses} from './issue-service';
-import {ticketDetail} from './ticket-plan';
+import {
+  isBlockedStatusName,
+  normalizeStatusName,
+  ticketDetail,
+} from './ticket-plan';
+
+export type LinearProgressTarget = 'started' | 'review' | 'completed';
+
+const PROGRESS_RE =
+  /\b(in progress|progress|em andamento|em progresso|fazendo|doing|working)\b/;
+
+const REVIEW_RE =
+  /\b(in review|code review|pr review|review|em revisao|revisao|revisar)\b/;
+
+const DONE_RE =
+  /\b(done|concluido|concluida|feito|feita|finalizado|finalizada|completo|completa|shipped|entregue)\b/;
+
+function uniqueMatch(statuses: LinearStatus[]): LinearStatus | undefined {
+  return statuses.length === 1 ? statuses[0] : undefined;
+}
+
+function hasDuplicateNames(statuses: LinearStatus[]): boolean {
+  const seen = new Set<string>();
+
+  for (const s of statuses) {
+    const key = normalizeStatusName(s.name);
+    if (seen.has(key)) return true;
+    seen.add(key);
+  }
+
+  return false;
+}
+
+/** Resolve the team's destination workflow state from `status.type` and localized/custom names. */
+export function resolveTargetStatus(
+  statuses: LinearStatus[],
+  target: LinearProgressTarget,
+): LinearStatus | undefined {
+  if (target === 'started') {
+    const candidates = statuses.filter(
+      s =>
+        s.type === 'started' &&
+        !isBlockedStatusName(s.name) &&
+        !REVIEW_RE.test(normalizeStatusName(s.name)),
+    );
+
+    if (!candidates.length || hasDuplicateNames(candidates)) return undefined;
+    const named = candidates.filter(s =>
+      PROGRESS_RE.test(normalizeStatusName(s.name)),
+    );
+
+    if (named.length > 0) return uniqueMatch(named);
+
+    return candidates[0];
+  }
+
+  if (target === 'review') {
+    const candidates = statuses.filter(
+      s =>
+        s.type === 'started' &&
+        !isBlockedStatusName(s.name) &&
+        REVIEW_RE.test(normalizeStatusName(s.name)),
+    );
+
+    return uniqueMatch(candidates);
+  }
+
+  const completed = statuses.filter(s => s.type === 'completed');
+  if (!completed.length || hasDuplicateNames(completed)) return undefined;
+  if (completed.length === 1) return completed[0];
+  const named = completed.filter(s =>
+    DONE_RE.test(normalizeStatusName(s.name)),
+  );
+
+  if (named.length > 0) return uniqueMatch(named);
+
+  return completed[0];
+}
 
 /** Best-effort: only advance an unchanged issue through its team's explicit workflow. */
 export async function advanceLinearIssue(
   ctx: Pick<AppContext, 'mcpService' | 'todos'>,
   id: string,
-  target: 'started' | 'review',
+  target: LinearProgressTarget,
 ): Promise<boolean> {
   const mcp = ctx.mcpService;
   // Same server the cache and issue service read through, so the write reaches the account that was read.
@@ -39,25 +118,29 @@ export async function advanceLinearIssue(
     // The display parser defaults missing types to unstarted. Never use that fallback to authorize a write.
     const state = asRecord(raw.state) ?? asRecord(raw.status);
     const type = asString(state?.type) ?? asString(raw.statusType);
-    const name = issue.status.name.toLowerCase();
+    const name = normalizeStatusName(issue.status.name);
     const detail = ticketDetail(issue, raw);
     if (
       (raw.statusType != null && raw.statusType !== type) ||
       (typeof raw.status === 'string' &&
-        raw.status.trim().toLowerCase() !== name) ||
+        normalizeStatusName(raw.status) !== name) ||
       detail.archived ||
       detail.completed ||
       detail.canceled ||
       !detail.blockers ||
       raw.archived ||
       raw.blocked ||
-      ['blocked', 'unknown'].includes(name)
+      isBlockedStatusName(name) ||
+      name === 'unknown'
     )
       return;
+
     if (target === 'started') {
       if (detail.started || (type !== 'backlog' && type !== 'unstarted'))
         return;
-    } else if (type !== 'started' || name !== 'in progress') return;
+    } else if (type !== 'started') {
+      return;
+    }
 
     return {
       name,
@@ -71,29 +154,33 @@ export async function advanceLinearIssue(
     const before = await current();
     if (!before || before.blockers.length > 25) return false;
     const statuses = parseStatuses(await read('list_issue_statuses', {team}));
-    const named = (name: string) =>
-      statuses.filter(s => s.name.toLowerCase() === name);
-
-    const source = named(before.name);
-    const destination = named(
-      target === 'started' ? 'in progress' : 'in review',
+    const source = statuses.filter(
+      s => normalizeStatusName(s.name) === before.name,
     );
+
+    const destination = resolveTargetStatus(statuses, target);
 
     if (
       source.length !== 1 ||
       source[0]?.type !== before.type ||
-      destination.length !== 1 ||
-      destination[0]?.type !== 'started'
+      !destination ||
+      normalizeStatusName(destination.name) === before.name
     )
       return false;
 
-    // Linear retains dependency links after the blocker closes.
+    if (target === 'review') {
+      const startedState = resolveTargetStatus(statuses, 'started');
+      if (
+        !startedState ||
+        normalizeStatusName(startedState.name) !== before.name
+      )
+        return false;
+    }
+
+    // Linear retains dependency links after the blocker closes. Canceled blockers stay dead-blockers (E1).
     for (const blocker of before.blockers) {
       const issue = parseIssue(await read('get_issue', {id: blocker}), '');
-      if (
-        issue?.id !== blocker ||
-        !['completed', 'canceled'].includes(issue.status.type)
-      )
+      if (issue?.id !== blocker || issue.status.type !== 'completed')
         return false;
     }
 
@@ -108,7 +195,7 @@ export async function advanceLinearIssue(
       return false;
     const saved = await mcp.callToolRaw(server, 'save_issue', {
       id,
-      state: destination[0].name,
+      state: destination.name,
     });
 
     return saved.ok && !saved.needsAuth;

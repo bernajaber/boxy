@@ -365,7 +365,8 @@ function ProjectFolder({
           {group.notes ||
           group.taskIds?.length ||
           group.issueIds.length ||
-          group.linearProjectIds.length ? (
+          group.linearProjectIds.length ||
+          group.linearInitiativeIds?.length ? (
             <SidebarAction
               title="Saved notes and links"
               aria-label="Saved notes and links"

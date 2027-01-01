@@ -30,10 +30,13 @@ export function useProjectLinear(
     groupId,
     group.issueIds,
     group.linearProjectIds,
+    group.linearInitiativeIds,
   ]);
 
   const linked = Boolean(
-    group.issueIds.length || group.linearProjectIds.length,
+    group.issueIds.length ||
+    group.linearProjectIds.length ||
+    group.linearInitiativeIds?.length,
   );
 
   const local = JSON.stringify([

@@ -2,7 +2,7 @@ import type {BranchPr} from '@n8n-werk/protocol/host-api/types';
 
 import type {AppContext} from '../app-context';
 import type {ThreadMeta} from '../stores/workspace/types';
-import {advanceLinearIssue} from './linear-progress';
+import {advanceLinearIssue, type LinearProgressTarget} from './linear-progress';
 import {projectsEnabled} from './projects-flag';
 
 function linkedIssue(t: ThreadMeta) {
@@ -14,6 +14,87 @@ function linkedIssue(t: ThreadMeta) {
     (link?.source === 'start' || link?.source === 'user')
   )
     return link.id;
+}
+
+function explicitLinearIssue(t: ThreadMeta) {
+  const link = t.issue;
+  if (
+    !t.reviewOf &&
+    (link?.provider ?? 'linear') === 'linear' &&
+    (link?.source === 'start' || link?.source === 'user')
+  )
+    return link.id;
+}
+
+/**
+ * Inherit the Linear issue link and confirmed progress when a replacement thread continues
+ * work in the same checkout (e.g. after `context-full`, interruption, or a linked continuation).
+ */
+export function inheritedLinearLineage(
+  threads: readonly ThreadMeta[],
+  opts: {
+    workspaceId: string;
+    worktreeId: string | null;
+    startedBy?: string;
+    isContextFull?: (threadId: string) => boolean;
+  },
+): Pick<ThreadMeta, 'issue' | 'linearProgress'> | undefined {
+  const candidates: ThreadMeta[] = [];
+
+  if (opts.startedBy) {
+    const parent = threads.find(t => t.id === opts.startedBy);
+
+    if (
+      parent &&
+      parent.workspaceId === opts.workspaceId &&
+      (parent.worktreeId ?? null) === (opts.worktreeId ?? null) &&
+      explicitLinearIssue(parent)
+    ) {
+      candidates.push(parent);
+    }
+  } else if (opts.worktreeId) {
+    for (const t of threads) {
+      if (
+        t.workspaceId !== opts.workspaceId ||
+        (t.worktreeId ?? null) !== opts.worktreeId ||
+        !explicitLinearIssue(t)
+      )
+        continue;
+
+      if (
+        opts.isContextFull?.(t.id) ||
+        t.interrupted ||
+        Boolean(t.archivedAt)
+      ) {
+        candidates.push(t);
+      }
+    }
+  }
+
+  if (!candidates.length) return undefined;
+  const issueIds = new Set(
+    candidates
+      .map(explicitLinearIssue)
+      .filter((id): id is string => Boolean(id)),
+  );
+
+  if (issueIds.size !== 1) return undefined;
+
+  const latest = [...candidates].sort((a, b) => b.updatedAt - a.updatedAt)[0]!;
+  const mergedProgress: NonNullable<ThreadMeta['linearProgress']> = {};
+
+  for (const t of candidates) {
+    if (t.linearProgress?.started) mergedProgress.started = true;
+    if (t.linearProgress?.review) mergedProgress.review = true;
+    if (t.linearProgress?.completed) mergedProgress.completed = true;
+  }
+
+  return {
+    issue: latest.issue ? {...latest.issue} : undefined,
+    ...(Object.keys(mergedProgress).length > 0 && {
+      linearProgress: mergedProgress,
+    }),
+  };
 }
 
 export function createLinearTriggers(
@@ -31,7 +112,9 @@ export function createLinearTriggers(
   ): Promise<void> | undefined;
 } {
   const pending = new Map<string, Promise<void>>();
+  const inFlight = new Set<string>();
   const drafts = new Set<string>();
+  const activePrs = new Set<string>();
 
   function enabled(t: ThreadMeta) {
     if (!projectsEnabled(ctx)) return false;
@@ -47,36 +130,47 @@ export function createLinearTriggers(
     return group?.autoLinearStatus !== false;
   }
 
-  function trigger(t: ThreadMeta, target: 'started' | 'review') {
-    if (!projectsEnabled(ctx)) return;
+  function trigger(t: ThreadMeta, target: LinearProgressTarget) {
+    if (!projectsEnabled(ctx) || !enabled(t)) return;
     const id = linkedIssue(t);
+    const flightKey = `${t.id}:${target}`;
     if (
       !id ||
       t.linearProgress?.[target] ||
+      inFlight.has(flightKey) ||
       (t.owner && t.owner.hostId !== ctx.store.hostId)
     )
       return;
 
-    // Consume the event before any async work. A skipped action is not permission to retry on a later poll.
-    try {
-      ctx.store.updateThread(t.id, {
-        linearProgress: {...t.linearProgress, [target]: true},
-      });
-    } catch (error) {
-      console.warn('Could not record Linear progress', error);
-
-      return;
-    }
-
-    if (!enabled(t)) return;
+    inFlight.add(flightKey);
 
     // A PR can appear while the first turn's status update is still in flight.
     const task = (pending.get(t.id) ?? Promise.resolve())
       .then(async () => {
         const current = ctx.store.thread(t.id);
-        if (!current || linkedIssue(current) !== id || !enabled(current))
+        if (
+          !current ||
+          current.linearProgress?.[target] ||
+          linkedIssue(current) !== id ||
+          !enabled(current)
+        )
           return;
-        if (await advance(ctx, id, target)) await refresh(ctx, t.workspaceId);
+        if (!(await advance(ctx, id, target))) return;
+
+        // Record progress only after MCP confirms the transition.
+        const latest = ctx.store.thread(t.id);
+
+        if (latest) {
+          try {
+            ctx.store.updateThread(t.id, {
+              linearProgress: {...latest.linearProgress, [target]: true},
+            });
+          } catch (error) {
+            console.warn('Could not record Linear progress', error);
+          }
+        }
+
+        await refresh(ctx, t.workspaceId);
       })
       .catch(error => {
         console.warn('Could not sync Linear status', error);
@@ -87,6 +181,7 @@ export function createLinearTriggers(
         });
       })
       .finally(() => {
+        inFlight.delete(flightKey);
         if (pending.get(t.id) === task) pending.delete(t.id);
       });
 
@@ -110,24 +205,44 @@ export function createLinearTriggers(
 
     // The PR belongs to the checkout. Don't guess which ticket it concerns when threads share it.
     if (!linked.length || new Set(linked.map(linkedIssue)).size !== 1) return;
-    // Keep the same owner for a draft and its review transition when a follow-up thread joins.
+    // Keep the same owner for a draft and its review/merge transitions when a follow-up thread joins.
     const first = linked.sort((a, b) => a.createdAt - b.createdAt)[0];
     if (first) return observe(first, pr);
   }
 
   function observe(t: ThreadMeta, pr: BranchPr) {
-    if (t.linearProgress?.review || !linkedIssue(t)) return;
+    if (!linkedIssue(t)) return;
     const key = t.id + ':' + pr.url;
-    if (pr.state === 'draft') drafts.add(key);
-    if (pr.state !== 'open') return;
-    // Polls also return PRs already open at startup. Only act on new ones or a witnessed draft becoming ready.
-    if (
-      !drafts.delete(key) &&
-      (!pr.createdAt || pr.createdAt < Math.max(boot, t.createdAt))
-    )
-      return;
+    const since = Math.max(boot, t.createdAt);
 
-    return trigger(t, 'review');
+    if (pr.state === 'draft') {
+      drafts.add(key);
+      activePrs.add(key);
+
+      return;
+    }
+
+    if (pr.state === 'open') {
+      activePrs.add(key);
+      if (t.linearProgress?.review) return;
+      // Polls also return PRs already open at startup. Only act on new ones or a witnessed draft becoming ready.
+      if (!drafts.delete(key) && (!pr.createdAt || pr.createdAt < since))
+        return;
+
+      return trigger(t, 'review');
+    }
+
+    if (pr.state === 'merged') {
+      if (t.linearProgress?.completed) return;
+      const witnessed = activePrs.delete(key) || drafts.delete(key);
+      const mergedFresh = pr.closedAt
+        ? pr.closedAt >= since
+        : Boolean(pr.createdAt && pr.createdAt >= since);
+
+      if (!witnessed && !mergedFresh) return;
+
+      return trigger(t, 'completed');
+    }
   }
 
   return {

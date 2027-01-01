@@ -64,7 +64,9 @@ export function ProjectTickets({
 }): ReactNode {
   const groupId = group.id;
   const linked = Boolean(
-    group.issueIds.length || group.linearProjectIds.length,
+    group.issueIds.length ||
+    group.linearProjectIds.length ||
+    group.linearInitiativeIds?.length,
   );
 
   const {plan, checking, error, refresh, reload} = view;

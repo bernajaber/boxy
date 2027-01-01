@@ -455,6 +455,7 @@ function Details({
                 key={JSON.stringify([
                   group.issueIds,
                   group.linearProjectIds,
+                  group.linearInitiativeIds,
                   group.notes,
                   group.description,
                 ])}

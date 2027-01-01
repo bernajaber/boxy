@@ -2,7 +2,7 @@ import type {
   LinearIssue,
   WorkspaceGroup,
 } from '@n8n-werk/protocol/host-api/types';
-import {Box, Check, Link2, Search, X} from 'lucide-react';
+import {Box, Check, Link2, Search, Target, X} from 'lucide-react';
 import {useState, type ReactNode} from 'react';
 
 import {Button} from '@/components/ui/button';
@@ -18,6 +18,7 @@ import {host} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 
 import {
+  type InitiativeSource,
   type LinearData,
   type Link,
   type Source,
@@ -25,7 +26,7 @@ import {
 } from './linear-data';
 import {currentIssueId} from './linear-links';
 
-const tabs = ['All', 'Projects', 'Tickets', 'Linked'] as const;
+const tabs = ['All', 'Initiatives', 'Projects', 'Tickets', 'Linked'] as const;
 type Tab = (typeof tabs)[number];
 interface Props {
   workspaceId: string;
@@ -37,16 +38,29 @@ interface Props {
 }
 
 function emptyResults(data: LinearData, tab: Tab) {
+  const initiatives = data.initiatives ?? [];
+
   return (
-    (tab === 'Tickets' || !data.projects.length) &&
-    (tab === 'Projects' || !data.issues.length)
+    (tab !== 'All' && tab !== 'Initiatives' ? true : !initiatives.length) &&
+    (tab !== 'All' && tab !== 'Projects' ? true : !data.projects.length) &&
+    (tab !== 'All' && tab !== 'Tickets' ? true : !data.issues.length)
   );
 }
 
-function linkOf(item: Source | LinearIssue): Link {
-  return 'title' in item
-    ? {field: 'issueIds', id: item.id, label: item.id}
-    : {field: 'linearProjectIds', id: item.id, label: item.name};
+function linkOf(
+  item: InitiativeSource | Source | LinearIssue,
+  kind: 'Initiatives' | 'Projects' | 'Tickets',
+): Link {
+  if (kind === 'Tickets' && 'title' in item)
+    return {field: 'issueIds', id: item.id, label: item.id};
+  if (kind === 'Initiatives' && 'name' in item)
+    return {field: 'linearInitiativeIds', id: item.id, label: item.name};
+
+  return {
+    field: 'linearProjectIds',
+    id: item.id,
+    label: 'name' in item ? item.name : item.id,
+  };
 }
 
 export function LinkDrawer({
@@ -70,11 +84,18 @@ export function LinkDrawer({
 
   // Search gives a moved ticket's current ID, which is not the one stored.
   const direct = new Set(group.issueIds.map(id => currentIssueId(linked, id)));
+  const linkedInitiativeIds = group.linearInitiativeIds ?? [];
   const has = (l: Link) =>
-    group[l.field].includes(l.id) ||
+    (l.field === 'linearInitiativeIds'
+      ? linkedInitiativeIds.includes(l.id)
+      : group[l.field].includes(l.id)) ||
     (l.field === 'issueIds' && direct.has(l.id));
 
   const selected = pending.filter(l => !has(l));
+  const initiatives = selected
+    .filter(l => l.field === 'linearInitiativeIds')
+    .map(l => l.id);
+
   const projects = selected
     .filter(l => l.field === 'linearProjectIds')
     .map(l => l.id);
@@ -82,7 +103,12 @@ export function LinkDrawer({
   const issues = selected.filter(l => l.field === 'issueIds').map(l => l.id);
   const {data: preview, message: previewMessage} = useLinear(
     workspaceId,
-    projects.length ? {linearProjectIds: projects} : null,
+    projects.length || initiatives.length
+      ? {
+          ...(projects.length && {linearProjectIds: projects}),
+          ...(initiatives.length && {linearInitiativeIds: initiatives}),
+        }
+      : null,
     300,
   );
 
@@ -94,9 +120,17 @@ export function LinkDrawer({
   );
 
   const known =
-    linked || (!group.issueIds.length && !group.linearProjectIds.length);
+    linked ||
+    (!group.issueIds.length &&
+      !group.linearProjectIds.length &&
+      !linkedInitiativeIds.length);
 
   const current: Link[] = [
+    ...linkedInitiativeIds.map(id => ({
+      field: 'linearInitiativeIds' as const,
+      id,
+      label: linked?.initiatives?.find(i => i.id === id)?.name ?? id,
+    })),
     ...group.linearProjectIds.map(id => ({
       field: 'linearProjectIds' as const,
       id,
@@ -132,6 +166,9 @@ export function LinkDrawer({
         ...group,
         issueIds: [...group.issueIds, ...issues],
         linearProjectIds: [...group.linearProjectIds, ...projects],
+        ...(initiatives.length || linkedInitiativeIds.length
+          ? {linearInitiativeIds: [...linkedInitiativeIds, ...initiatives]}
+          : {}),
       });
 
       close();
@@ -141,25 +178,37 @@ export function LinkDrawer({
     }
   }
 
-  function renderOption(item: Source | LinearIssue) {
-    const l = linkOf(item);
+  function renderOption(
+    item: InitiativeSource | Source | LinearIssue,
+    kind: 'Initiatives' | 'Projects' | 'Tickets',
+  ) {
+    const l = linkOf(item, kind);
     const already = has(l);
     const checked = selected.some(x => x.id === l.id && x.field === l.field);
-    const via =
-      'title' in item && linked?.projects.find(p => p.issueIds?.includes(l.id));
+    const viaProject =
+      kind === 'Tickets' &&
+      linked?.projects.find(p => p.issueIds?.includes(l.id));
+
+    const viaInitiative =
+      kind === 'Projects' &&
+      linked?.initiatives?.find(i => i.projectIds?.includes(l.id));
+
+    const via = viaProject || viaInitiative;
 
     return (
       <label
-        key={l.id}
+        key={l.field + ':' + l.id}
         className="flex cursor-pointer items-center gap-3 rounded-lg px-2.5 py-2.5 hover:bg-floor-hover has-checked:bg-selected has-disabled:cursor-default has-disabled:opacity-60"
       >
-        {'title' in item ? (
+        {kind === 'Tickets' && 'title' in item ? (
           <>
             <StatusIcon status={item.status} size={14} />
             <span className="shrink-0 font-mono text-[11px] text-muted-ink">
               {l.id}
             </span>
           </>
+        ) : kind === 'Initiatives' ? (
+          <InitiativeMark id={item.id} />
         ) : (
           <ProjectMark id={item.id} />
         )}
@@ -223,12 +272,12 @@ export function LinkDrawer({
               aria-label="Search Linear"
               maxLength={200}
               className="h-10 pl-9"
-              placeholder="Search projects, ticket titles or IDs…"
+              placeholder="Search initiatives, projects, ticket titles or IDs…"
               value={q}
               onChange={e => setQuery(e.target.value)}
             />
           </div>
-          <div className="flex gap-1">
+          <div className="flex flex-wrap gap-1">
             {tabs.map(t => (
               <Button
                 key={t}
@@ -246,7 +295,7 @@ export function LinkDrawer({
             <div className="flex max-h-20 flex-wrap gap-1 overflow-auto">
               {selected.map(l => (
                 <button
-                  key={l.id}
+                  key={l.field + ':' + l.id}
                   aria-label={'Remove ' + l.label + ' from selection'}
                   disabled={saving}
                   className="inline-flex items-center gap-1 rounded-md border border-hairline px-2 py-1 text-xs"
@@ -264,10 +313,12 @@ export function LinkDrawer({
           {manage &&
             matches.map(l => (
               <div
-                key={l.id}
+                key={l.field + ':' + l.id}
                 className="flex items-center gap-3 border-b border-hairline-soft py-3"
               >
-                {l.field === 'linearProjectIds' ? (
+                {l.field === 'linearInitiativeIds' ? (
+                  <InitiativeMark id={l.id} />
+                ) : l.field === 'linearProjectIds' ? (
                   <ProjectMark id={l.id} />
                 ) : (
                   <span className="type-caption text-muted-ink">{l.id}</span>
@@ -286,9 +337,14 @@ export function LinkDrawer({
               </div>
             ))}
           {data &&
-            (['Projects', 'Tickets'] as const).map(k => {
+            (['Initiatives', 'Projects', 'Tickets'] as const).map(k => {
               if (tab !== 'All' && tab !== k) return null;
-              const items = k === 'Projects' ? data.projects : data.issues;
+              const items =
+                k === 'Initiatives'
+                  ? (data.initiatives ?? [])
+                  : k === 'Projects'
+                    ? data.projects
+                    : data.issues;
 
               return (
                 items.length > 0 && (
@@ -296,7 +352,7 @@ export function LinkDrawer({
                     <h4 className="px-2 py-1 type-caption text-muted-ink">
                       {k}
                     </h4>
-                    {items.map(renderOption)}
+                    {items.map(item => renderOption(item, k))}
                   </section>
                 )
               );
@@ -317,7 +373,7 @@ export function LinkDrawer({
             <span className="flex-1 type-caption text-muted-ink">
               {selected.length > 0 &&
                 known &&
-                (!projects.length || preview) &&
+                ((!projects.length && !initiatives.length) || preview) &&
                 added.size +
                   ' new ticket' +
                   (added.size === 1 ? '' : 's') +
@@ -342,16 +398,24 @@ export function LinkDrawer({
   );
 }
 
-export function ProjectMark({id}: {id: string}): ReactNode {
-  const colors = [
-    'text-success-ink',
-    'text-warning-ink',
-    'text-attention-ink',
-    'text-unread',
-    'text-muted-ink',
-  ];
+const MARK_COLORS = [
+  'text-success-ink',
+  'text-warning-ink',
+  'text-attention-ink',
+  'text-unread',
+  'text-muted-ink',
+];
 
+function markTone(id: string): string {
   const hash = Array.from(id).reduce((n, c) => n + c.charCodeAt(0), 0);
 
-  return <Box size={16} className={colors[hash % colors.length]} />;
+  return MARK_COLORS[hash % MARK_COLORS.length]!;
+}
+
+export function ProjectMark({id}: {id: string}): ReactNode {
+  return <Box size={16} className={markTone(id)} />;
+}
+
+export function InitiativeMark({id}: {id: string}): ReactNode {
+  return <Target size={16} className={markTone(id)} />;
 }

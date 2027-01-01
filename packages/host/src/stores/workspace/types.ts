@@ -132,8 +132,8 @@ export interface ThreadMeta {
   issue?: ThreadIssueLink;
   /** Linked tasks/tickets across all sources (Linear, Plain, GitHub, Notion, Gmail, Todoist, Local). */
   links?: ThreadTaskLink[];
-  /** One-shot Linear actions already considered, even if skipped or unsuccessful. */
-  linearProgress?: {started?: boolean; review?: boolean};
+  /** Linear actions confirmed by MCP for this thread. */
+  linearProgress?: {started?: boolean; review?: boolean; completed?: boolean};
 }
 
 /**
@@ -163,6 +163,9 @@ export type ThreadRunOptions = Pick<
   | 'contextLimit'
   | 'board'
   | 'unattended'
+  | 'issue'
+  | 'links'
+  | 'linearProgress'
 > & {
   /** The id to give it, when the caller picked one already; a new one when absent. */
   id?: string;

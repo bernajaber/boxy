@@ -152,6 +152,9 @@ export class ThreadIndex {
       ...(run?.contextLimit && {contextLimit: run.contextLimit}),
       ...(run?.board && {board: run.board}),
       ...(run?.unattended && {unattended: true}),
+      ...(run?.issue && {issue: {...run.issue}}),
+      ...(run?.links?.length && {links: run.links.map(l => ({...l}))}),
+      ...(run?.linearProgress && {linearProgress: {...run.linearProgress}}),
     };
 
     this.file.data.threads.push(thread);
@@ -202,9 +205,12 @@ export class ThreadIndex {
       ...(source.topicsCheckedTurns !== undefined && {
         topicsCheckedTurns: Math.min(source.topicsCheckedTurns, turns),
       }),
-      // A fork carries on the same work, so it keeps the issue/task links (or the user's unlinking) as they were.
+      // A fork carries on the same work, so it keeps the issue/task links (or the user's unlinking) and Linear progress as they were.
       ...(source.issue && {issue: source.issue}),
       ...(source.links?.length && {links: source.links.map(l => ({...l}))}),
+      ...(source.linearProgress && {
+        linearProgress: {...source.linearProgress},
+      }),
       owner: this.owner(now),
     };
 
