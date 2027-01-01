@@ -132,13 +132,32 @@ test('a local terminal follows the window when it is resized', async () => {
   }
 });
 
+function availableUtf8Locale(): string {
+  for (const candidate of ['pt_BR.UTF-8', 'en_US.UTF-8', 'C.UTF-8', 'UTF-8']) {
+    try {
+      const charmap = execFileSync('locale', ['charmap'], {
+        encoding: 'utf8',
+        env: {...process.env, LC_ALL: candidate},
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+
+      if (charmap === 'UTF-8') return candidate;
+    } catch {
+      // Try next candidate.
+    }
+  }
+
+  return 'C.UTF-8';
+}
+
 test('CloudSandbox pins internal git messages to English under LC_ALL while preserving LC_CTYPE and agent shell locale', async () => {
+  const utf8Locale = availableUtf8Locale();
   const prevLanguage = process.env.LANGUAGE;
   const prevLcAll = process.env.LC_ALL;
   const prevLcCtype = process.env.LC_CTYPE;
 
   process.env.LANGUAGE = 'pt_BR';
-  process.env.LC_ALL = 'pt_BR.UTF-8';
+  process.env.LC_ALL = utf8Locale;
   delete process.env.LC_CTYPE;
 
   try {
@@ -165,7 +184,7 @@ test('CloudSandbox pins internal git messages to English under LC_ALL while pres
 
     const repoDir = cloud.mounts[0]!.path;
 
-    // Internal cloud git must emit English messages even when the provider inherits LC_ALL=pt_BR.UTF-8.
+    // Internal cloud git must emit English messages even when the provider inherits LC_ALL.
     await assert.rejects(
       cloud.git.gitRaw(repoDir, ['rev-list', '--count', 'nonexistent..HEAD']),
       /unknown revision|ambiguous argument/i,
@@ -180,7 +199,12 @@ test('CloudSandbox pins internal git messages to English under LC_ALL while pres
 
     assert.match(localeCheck, /^LC_MESSAGES=C$/m);
     assert.match(localeCheck, /^LANGUAGE=C$/m);
-    assert.match(localeCheck, /^LC_CTYPE=pt_BR\.UTF-8$/m);
+    assert.equal(
+      localeCheck.includes(`LC_CTYPE=${utf8Locale}\n`),
+      true,
+      localeCheck,
+    );
+
     assert.match(localeCheck, /^LC_ALL_SET=$/m);
     assert.match(localeCheck, /^CHARMAP=UTF-8$/m);
 
@@ -190,7 +214,7 @@ test('CloudSandbox pins internal git messages to English under LC_ALL while pres
     );
 
     assert.equal(agentLocale.exitCode, 0, agentLocale.output);
-    assert.equal(agentLocale.output, 'pt_BR:pt_BR.UTF-8');
+    assert.equal(agentLocale.output, `pt_BR:${utf8Locale}`);
   } finally {
     if (prevLanguage === undefined) delete process.env.LANGUAGE;
     else process.env.LANGUAGE = prevLanguage;

@@ -290,6 +290,30 @@ test(
   'wslLocaleGitArgs preserves inherited LC_ALL as LC_CTYPE while pinning LC_MESSAGES and LANGUAGE to C',
   {skip: process.platform === 'win32'},
   () => {
+    let utf8Locale = 'C.UTF-8';
+
+    for (const candidate of [
+      'pt_BR.UTF-8',
+      'en_US.UTF-8',
+      'C.UTF-8',
+      'UTF-8',
+    ]) {
+      try {
+        const charmap = execFileSync('locale', ['charmap'], {
+          encoding: 'utf8',
+          env: {PATH: process.env.PATH, LC_ALL: candidate},
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }).trim();
+
+        if (charmap === 'UTF-8') {
+          utf8Locale = candidate;
+          break;
+        }
+      } catch {
+        // Try next candidate.
+      }
+    }
+
     const wrapped = wslLocaleGitArgs([]);
     // Replace the trailing `git` exec target with `sh -c ...` to inspect the effective locale inside the wrapper.
     const args = [
@@ -304,13 +328,13 @@ test(
       env: {
         PATH: process.env.PATH,
         LANGUAGE: 'pt_BR',
-        LC_ALL: 'pt_BR.UTF-8',
+        LC_ALL: utf8Locale,
       },
     });
 
     assert.match(out, /^LC_MESSAGES=C$/m);
     assert.match(out, /^LANGUAGE=C$/m);
-    assert.match(out, /^LC_CTYPE=pt_BR\.UTF-8$/m);
+    assert.equal(out.includes(`LC_CTYPE=${utf8Locale}\n`), true, out);
     assert.match(out, /^LC_ALL_SET=$/m);
     assert.match(out, /^CHARMAP=UTF-8$/m);
   },

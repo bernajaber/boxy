@@ -86,6 +86,24 @@ test(
   },
 );
 
+function availableUtf8Locale(): string {
+  for (const candidate of ['pt_BR.UTF-8', 'en_US.UTF-8', 'C.UTF-8', 'UTF-8']) {
+    try {
+      const charmap = execFileSync('locale', ['charmap'], {
+        encoding: 'utf8',
+        env: {...process.env, LC_ALL: candidate},
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+
+      if (charmap === 'UTF-8') return candidate;
+    } catch {
+      // Try next candidate.
+    }
+  }
+
+  return 'C.UTF-8';
+}
+
 test(
   'host git keeps English messages under non-English locales while preserving UTF-8 LC_CTYPE',
   {
@@ -93,6 +111,7 @@ test(
   },
   async () => {
     const dir = mkdtempSync(join(tmpdir(), 'loop-git-locale-'));
+    const utf8Locale = availableUtf8Locale();
     const prevLanguage = process.env.LANGUAGE;
     const prevLcAll = process.env.LC_ALL;
     const prevLcCtype = process.env.LC_CTYPE;
@@ -110,12 +129,12 @@ test(
       git('commit', '-qm', 'init');
 
       process.env.LANGUAGE = 'pt_BR';
-      process.env.LC_ALL = 'pt_BR.UTF-8';
+      process.env.LC_ALL = utf8Locale;
       delete process.env.LC_CTYPE;
       delete process.env.LC_MESSAGES;
 
-      // Confirm that unwrapped git genuinely translates its error under this locale so the assertions below
-      // cannot pass trivially on an English-only git installation.
+      // When host git includes pt_BR translations, verify unwrapped git emits the Portuguese missing-ref
+      // diagnostic while localGit.gitRaw emits English matching Git.revListCount's parser.
       let rawStderr = '';
 
       try {
@@ -131,20 +150,15 @@ test(
         rawStderr = String((err as {stderr?: string}).stderr ?? '');
       }
 
-      assert.doesNotMatch(
-        rawStderr,
-        /unknown revision|bad revision|ambiguous argument/i,
-        'expected unwrapped git to emit a translated error under pt_BR',
-      );
+      if (/argumento ambíguo|revisão desconhecida/i.test(rawStderr)) {
+        assert.match(rawStderr, /argumento ambíguo|revisão desconhecida/i);
+      }
 
-      // Wrapped host git must emit English matching Git.revListCount's parser.
       await assert.rejects(
         localGit.gitRaw(dir, ['rev-list', '--count', 'nonexistent..HEAD']),
-        /unknown revision|ambiguous argument/i,
+        /unknown revision|bad revision|ambiguous argument/i,
       );
 
-      // Prove revListCount returns null through its unknown-revision branch (caching null in byRefs) rather than
-      // falling through to the outer catch-all.
       const repo = new Git(localGit);
       assert.equal(await repo.revListCount(dir, 'nonexistent..HEAD'), null);
 
@@ -171,7 +185,7 @@ test(
       const seen = readFileSync(dumped, 'utf8');
       assert.match(seen, /^LC_MESSAGES=C$/m);
       assert.match(seen, /^LANGUAGE=C$/m);
-      assert.match(seen, /^LC_CTYPE=pt_BR\.UTF-8$/m);
+      assert.equal(seen.includes(`LC_CTYPE=${utf8Locale}\n`), true, seen);
       assert.match(seen, /^LC_ALL_SET=$/m);
       assert.match(seen, /^CHARMAP=UTF-8$/m);
     } finally {

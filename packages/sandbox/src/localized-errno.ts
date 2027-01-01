@@ -1,4 +1,5 @@
-import {existsSync, readdirSync, readFileSync} from 'node:fs';
+import {constants} from 'node:fs';
+import {access, lstat, open, readdir, realpath} from 'node:fs/promises';
 import path from 'node:path';
 
 /** Base POSIX `strerror` strings that signal a sandbox-blocked write on macOS/Linux. */
@@ -16,13 +17,10 @@ const LINUX_ERRNO_MSGIDS = [
 
 const ALL_ERRNO_MSGIDS = [...BASE_ERRNO_MSGIDS, ...LINUX_ERRNO_MSGIDS] as const;
 
-/** Git config lock/write refusal templates that may omit `strerror` in non-English locales. */
-const GIT_CONFIG_REFUSAL_MSGIDS = [
-  'could not lock config file %s',
-  'could not write config file %s',
-] as const;
+/** Git config lock refusal template that omits `strerror` in non-English locales (e.g. `git branch -m`). */
+const GIT_CONFIG_LOCK_MSGIDS = ['could not lock config file %s'] as const;
 
-const DEFAULT_LOCALE_DIRS = [
+const STATIC_LOCALE_DIRS = [
   '/usr/share/locale-langpack',
   '/usr/share/locale',
   '/opt/homebrew/share/locale',
@@ -32,6 +30,14 @@ const DEFAULT_LOCALE_DIRS = [
 
 const MO_MAGIC_LE = 0x950412de;
 const MO_MAGIC_BE = 0xde120495;
+/** Upper bound on a single `.mo` catalog read (real `git.mo`/`libc.mo` files are ~100-800 KB). */
+const MAX_MO_BYTES = 4 * 1024 * 1024;
+/** Upper bound on catalog entries to prevent pathological loops on malformed files. */
+const MAX_MO_ENTRIES = 65_536;
+
+/** Protected `.git` config paths where an errno-less lock refusal indicates a sandbox block. */
+const PROTECTED_GIT_CONFIG_PATH =
+  /(?:^|[/\\])\.git[/\\](?:config(?:\.worktree)?|worktrees[/\\][^/\\]+[/\\]config\.worktree)$/i;
 
 export interface FormatTemplate {
   readonly prefix: string;
@@ -41,27 +47,30 @@ export interface FormatTemplate {
 export interface LocalizedDenialCatalog {
   readonly base: readonly string[];
   readonly linux: readonly string[];
-  readonly gitConfigRefusal: readonly FormatTemplate[];
+  readonly gitConfigLock: readonly FormatTemplate[];
 }
 
-const EMPTY: LocalizedDenialCatalog = {
+export const EMPTY_LOCALIZED_CATALOG: LocalizedDenialCatalog = {
   base: [],
   linux: [],
-  gitConfigRefusal: [],
+  gitConfigLock: [],
 };
 
-let defaultCatalog: LocalizedDenialCatalog | undefined;
+let defaultCatalogPromise: Promise<LocalizedDenialCatalog> | undefined;
 
 /**
  * Parses a GNU gettext `.mo` binary catalog and returns translations for the requested English `msgids`.
- * Returns an empty map on invalid or truncated buffers so a corrupt catalog never breaks sandbox execution.
+ * Returns an empty map on invalid, oversized, or truncated buffers so a corrupt catalog never breaks execution.
  */
 export function parseMoCatalog(
   buf: Buffer,
   msgids: readonly string[],
 ): Map<string, string> {
   const result = new Map<string, string>();
-  if (buf.length < 28 || msgids.length === 0) return result;
+
+  if (buf.length < 28 || buf.length > MAX_MO_BYTES || msgids.length === 0) {
+    return result;
+  }
 
   const magic = buf.readUInt32LE(0);
   let readU32: (offset: number) => number;
@@ -76,6 +85,7 @@ export function parseMoCatalog(
 
   if (
     count === 0 ||
+    count > MAX_MO_ENTRIES ||
     origTable + count * 8 > buf.length ||
     transTable + count * 8 > buf.length
   ) {
@@ -113,17 +123,16 @@ function splitFormatTemplate(translated: string): FormatTemplate | undefined {
   if (idx === -1) return undefined;
   const prefix = translated.slice(0, idx).toLowerCase();
   const suffix = translated.slice(idx + 2).toLowerCase();
-  // Require at least some literal translated text so a degenerate `%s`-only entry can't match arbitrary lines.
   if (!prefix.trim() && !suffix.trim()) return undefined;
 
   return {prefix, suffix};
 }
 
 /**
- * Checks whether `lowerOutput` contains a line matching a localized `%s` format template (e.g. Git's
- * `"could not lock config file %s"` in any installed locale) with a non-empty argument in place of `%s`.
+ * Checks whether `lowerOutput` contains a line matching a localized `"could not lock config file %s"` template
+ * whose `%s` argument is a sandbox-protected `.git/config*` path (ignoring alternate config files).
  */
-export function matchesLocalizedTemplate(
+export function matchesProtectedGitConfigLock(
   lowerOutput: string,
   templates: readonly FormatTemplate[],
 ): boolean {
@@ -135,46 +144,117 @@ export function matchesLocalizedTemplate(
     for (const {prefix, suffix} of templates) {
       if (prefix && !line.includes(prefix)) continue;
 
+      const start = prefix ? line.indexOf(prefix) + prefix.length : 0;
+      let captured: string;
+
       if (!suffix) {
-        const at = line.indexOf(prefix) + prefix.length;
-        if (line.slice(at).trim().length > 0) return true;
-        continue;
+        captured = line.slice(start).trim();
+      } else {
+        const end = line.indexOf(suffix, start);
+        if (end <= start) continue;
+        captured = line.slice(start, end).trim();
       }
 
-      const start = prefix ? line.indexOf(prefix) + prefix.length : 0;
-      const end = line.indexOf(suffix, start);
-      if (end > start && line.slice(start, end).trim().length > 0) return true;
+      // Strip surrounding quotes or trailing `: <reason>` if present.
+      const colonIdx = captured.indexOf(': ');
+      const cleaned = (colonIdx >= 0 ? captured.slice(0, colonIdx) : captured)
+        .replace(/^['"`]+|['"`.,]+$/g, '')
+        .trim();
+
+      if (PROTECTED_GIT_CONFIG_PATH.test(cleaned)) return true;
     }
   }
 
   return false;
 }
 
-/**
- * Loads localized `libc.mo` (`strerror`) and `git.mo` (config lock/write refusal) translations across all
- * installed locales in `localeDirs`. Scanning all installed locales rather than only `process.env` ensures
- * denials are recognized even when a sandboxed child command selects a different locale than the host app.
- *
- * Called lazily only on non-zero exits that did not already match English denial patterns, and cached once
- * per process for the default system locale directories.
- */
-export function localizedDenialCatalog(
-  localeDirs: readonly string[] = DEFAULT_LOCALE_DIRS,
-): LocalizedDenialCatalog {
-  const useDefault = localeDirs === DEFAULT_LOCALE_DIRS;
-  if (useDefault && defaultCatalog) return defaultCatalog;
+/** Reads a regular `.mo` file up to `MAX_MO_BYTES` without following symlinks or blocking on special files. */
+async function readBoundedRegularMo(filePath: string): Promise<Buffer | null> {
+  try {
+    const st = await lstat(filePath);
+    if (!st.isFile() || st.size < 28 || st.size > MAX_MO_BYTES) return null;
 
+    const fh = await open(
+      filePath,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
+    );
+
+    try {
+      const fdStat = await fh.stat();
+
+      if (!fdStat.isFile() || fdStat.size < 28 || fdStat.size > MAX_MO_BYTES) {
+        return null;
+      }
+
+      const buf = Buffer.allocUnsafe(fdStat.size);
+      const {bytesRead} = await fh.read(buf, 0, fdStat.size, 0);
+
+      return bytesRead === fdStat.size ? buf : buf.subarray(0, bytesRead);
+    } finally {
+      await fh.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** Discovers locale roots for the active `git` binary on `PATH`, `GIT_TEXTDOMAINDIR`, and standard OS prefixes. */
+async function discoverLocaleDirs(): Promise<string[]> {
+  const dirs = new Set<string>();
+
+  const textdomainDir = process.env.GIT_TEXTDOMAINDIR?.trim();
+
+  if (textdomainDir && path.isAbsolute(textdomainDir)) {
+    try {
+      const st = await lstat(textdomainDir);
+      if (st.isDirectory()) dirs.add(textdomainDir);
+    } catch {
+      // Ignore missing or unreadable GIT_TEXTDOMAINDIR.
+    }
+  }
+
+  // Locate the active `git` binary on PATH so non-standard prefixes (Nix, MacPorts, linuxbrew, custom builds)
+  // contribute their own `<prefix>/share/locale` directory.
+  const pathEnv = process.env.PATH ?? '';
+
+  for (const entry of pathEnv.split(path.delimiter)) {
+    if (!entry) continue;
+    const candidate = path.join(entry, 'git');
+
+    try {
+      await access(candidate, constants.X_OK);
+      const resolved = await realpath(candidate);
+      const prefixLocale = path.resolve(
+        path.dirname(resolved),
+        '..',
+        'share',
+        'locale',
+      );
+
+      dirs.add(prefixLocale);
+      break;
+    } catch {
+      // Not executable here; continue scanning PATH.
+    }
+  }
+
+  for (const dir of STATIC_LOCALE_DIRS) dirs.add(dir);
+
+  return [...dirs];
+}
+
+async function scanLocaleDirs(
+  dirs: readonly string[],
+): Promise<LocalizedDenialCatalog> {
   const baseSet = new Set<string>();
   const linuxSet = new Set<string>();
   const templateMap = new Map<string, FormatTemplate>();
 
-  for (const dir of localeDirs) {
-    if (!existsSync(dir)) continue;
-
+  for (const dir of dirs) {
     let locales: string[];
 
     try {
-      locales = readdirSync(dir);
+      locales = await readdir(dir);
     } catch {
       continue;
     }
@@ -191,58 +271,62 @@ export function localizedDenialCatalog(
       }
 
       const messagesDir = path.join(dir, locale, 'LC_MESSAGES');
-      const libcMo = path.join(messagesDir, 'libc.mo');
+      const [libcBuf, gitBuf] = await Promise.all([
+        readBoundedRegularMo(path.join(messagesDir, 'libc.mo')),
+        readBoundedRegularMo(path.join(messagesDir, 'git.mo')),
+      ]);
 
-      if (existsSync(libcMo)) {
-        try {
-          const parsed = parseMoCatalog(readFileSync(libcMo), ALL_ERRNO_MSGIDS);
+      if (libcBuf) {
+        const parsed = parseMoCatalog(libcBuf, ALL_ERRNO_MSGIDS);
 
-          for (const id of BASE_ERRNO_MSGIDS) {
-            const tr = parsed.get(id);
-            if (tr) baseSet.add(tr.toLowerCase());
-          }
+        for (const id of BASE_ERRNO_MSGIDS) {
+          const tr = parsed.get(id);
+          if (tr) baseSet.add(tr.toLowerCase());
+        }
 
-          for (const id of LINUX_ERRNO_MSGIDS) {
-            const tr = parsed.get(id);
-            if (tr) linuxSet.add(tr.toLowerCase());
-          }
-        } catch {
-          // Ignore unreadable locale catalogs.
+        for (const id of LINUX_ERRNO_MSGIDS) {
+          const tr = parsed.get(id);
+          if (tr) linuxSet.add(tr.toLowerCase());
         }
       }
 
-      const gitMo = path.join(messagesDir, 'git.mo');
+      if (gitBuf) {
+        const parsed = parseMoCatalog(gitBuf, GIT_CONFIG_LOCK_MSGIDS);
 
-      if (existsSync(gitMo)) {
-        try {
-          const parsed = parseMoCatalog(
-            readFileSync(gitMo),
-            GIT_CONFIG_REFUSAL_MSGIDS,
-          );
-
-          for (const id of GIT_CONFIG_REFUSAL_MSGIDS) {
-            const tr = parsed.get(id);
-            if (!tr) continue;
-            const tpl = splitFormatTemplate(tr);
-            if (tpl) templateMap.set(`${tpl.prefix}\0${tpl.suffix}`, tpl);
-          }
-        } catch {
-          // Ignore unreadable locale catalogs.
+        for (const id of GIT_CONFIG_LOCK_MSGIDS) {
+          const tr = parsed.get(id);
+          if (!tr) continue;
+          const tpl = splitFormatTemplate(tr);
+          if (tpl) templateMap.set(`${tpl.prefix}\0${tpl.suffix}`, tpl);
         }
       }
     }
   }
 
-  const catalog: LocalizedDenialCatalog =
-    baseSet.size === 0 && linuxSet.size === 0 && templateMap.size === 0
-      ? EMPTY
-      : {
-          base: [...baseSet],
-          linux: [...linuxSet],
-          gitConfigRefusal: [...templateMap.values()],
-        };
+  return baseSet.size === 0 && linuxSet.size === 0 && templateMap.size === 0
+    ? EMPTY_LOCALIZED_CATALOG
+    : {
+        base: [...baseSet],
+        linux: [...linuxSet],
+        gitConfigLock: [...templateMap.values()],
+      };
+}
 
-  if (useDefault) defaultCatalog = catalog;
+/**
+ * Asynchronously loads localized `libc.mo` (`strerror`) and `git.mo` (config lock refusal) catalogs across all
+ * installed locales so child-selected locales are recognized without blocking the host event loop.
+ *
+ * When `localeDirs` is omitted, discovers system + active-Git locale roots and shares a single in-flight/cached
+ * promise for the lifetime of the process.
+ */
+export function loadLocalizedDenialCatalog(
+  localeDirs?: readonly string[],
+): Promise<LocalizedDenialCatalog> {
+  if (localeDirs) return scanLocaleDirs(localeDirs);
 
-  return catalog;
+  if (!defaultCatalogPromise) {
+    defaultCatalogPromise = discoverLocaleDirs().then(scanLocaleDirs);
+  }
+
+  return defaultCatalogPromise;
 }

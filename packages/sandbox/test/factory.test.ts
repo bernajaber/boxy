@@ -4,6 +4,7 @@ import {
   mkdtempSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -15,7 +16,10 @@ import {
   isLinuxSandboxDeniedOutput,
   isSandboxDenied,
 } from '../src/local-sandbox.ts';
-import {parseMoCatalog} from '../src/localized-errno.ts';
+import {
+  loadLocalizedDenialCatalog,
+  parseMoCatalog,
+} from '../src/localized-errno.ts';
 
 test('an unisolated factory gives sandboxes on the requested folders, on any OS', async () => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'loop-fac-')));
@@ -132,7 +136,7 @@ function makeMoBuffer(
   return buf;
 }
 
-test('isSandboxDenied distinguishes localized git config lock failures from malformed config errors', () => {
+test('isSandboxDenied distinguishes localized git config lock failures from malformed or alternate config errors', async () => {
   const localeRoot = realpathSync(
     mkdtempSync(path.join(tmpdir(), 'loop-gitmo-')),
   );
@@ -168,12 +172,22 @@ test('isSandboxDenied distinguishes localized git config lock failures from malf
       writeFileSync(path.join(moDir, 'git.mo'), makeMoBuffer(entries));
     }
 
+    // Symlinked catalogs must be ignored by bounded regular-file reads.
+    const symDir = path.join(localeRoot, 'de', 'LC_MESSAGES');
+    mkdirSync(symDir, {recursive: true});
+    symlinkSync(
+      path.join(localeRoot, 'pt_BR', 'LC_MESSAGES', 'git.mo'),
+      path.join(symDir, 'git.mo'),
+    );
+
+    const catalog = await loadLocalizedDenialCatalog([localeRoot]);
+
     assert.equal(
       isSandboxDenied(
         128,
         null,
         'erro: não foi possível bloquear o arquivo de configuração .git/config\nfatal: o branch foi renomeado, mas a atualização do arquivo de configuração falhou\n',
-        [localeRoot],
+        catalog,
       ),
       true,
     );
@@ -183,25 +197,28 @@ test('isSandboxDenied distinguishes localized git config lock failures from malf
         128,
         null,
         'erreur : impossible de verrouiller le fichier de configuration /repo/.git/worktrees/wt/config.worktree\n',
-        [localeRoot],
+        catalog,
       ),
       true,
     );
 
     assert.equal(
-      isSandboxDenied(128, null, '错误：无法锁定配置文件 .git/config\n', [
-        localeRoot,
-      ]),
+      isSandboxDenied(
+        128,
+        null,
+        '错误：无法锁定配置文件 .git/config\n',
+        catalog,
+      ),
       true,
     );
 
-    // Ordinary malformed config errors mention `.git/config` but must NOT trigger sandboxDenied.
+    // Ordinary malformed config errors and generic write/lock errors on alternate config files must NOT trigger sandboxDenied.
     assert.equal(
       isSandboxDenied(
         128,
         null,
         'fatal: bad config line 1 in file .git/config\n',
-        [localeRoot],
+        catalog,
       ),
       false,
     );
@@ -211,7 +228,37 @@ test('isSandboxDenied distinguishes localized git config lock failures from malf
         128,
         null,
         'fatal: linha de configuração inválida 1 no arquivo .git/config\n',
-        [localeRoot],
+        catalog,
+      ),
+      false,
+    );
+
+    assert.equal(
+      isSandboxDenied(
+        128,
+        null,
+        'error: could not write config file /tmp/other.conf\n',
+        catalog,
+      ),
+      false,
+    );
+
+    assert.equal(
+      isSandboxDenied(
+        128,
+        null,
+        'error: could not lock config file /tmp/other.conf\n',
+        catalog,
+      ),
+      false,
+    );
+
+    assert.equal(
+      isSandboxDenied(
+        128,
+        null,
+        'erro: não foi possível bloquear o arquivo de configuração /tmp/other.conf\n',
+        catalog,
       ),
       false,
     );
@@ -221,7 +268,7 @@ test('isSandboxDenied distinguishes localized git config lock failures from malf
         128,
         null,
         "fatal: argumento ambíguo 'none': revisão desconhecida ou caminho fora da árvore de trabalho.\n",
-        [localeRoot],
+        catalog,
       ),
       false,
     );
@@ -230,7 +277,7 @@ test('isSandboxDenied distinguishes localized git config lock failures from malf
   }
 });
 
-test('localized libc .mo catalog lookup detects non-English strerror messages independently of parent env', () => {
+test('localized libc .mo catalog lookup detects non-English strerror messages independently of parent env', async () => {
   const entries = [
     ['Operation not permitted', 'Operação não permitida'],
     ['Read-only file system', 'Sistema de arquivos somente para leitura'],
@@ -265,45 +312,41 @@ test('localized libc .mo catalog lookup detects non-English strerror messages in
     mkdirSync(moDir, {recursive: true});
     writeFileSync(path.join(moDir, 'libc.mo'), makeMoBuffer(entries));
 
+    const catalog = await loadLocalizedDenialCatalog([localeRoot]);
+
     // Detection must work regardless of the parent app's own locale (e.g. English parent, pt_BR child command).
     assert.equal(
       isSandboxDenied(
         1,
         null,
         'touch: /etc/hosts: Sistema de arquivos somente para leitura',
-        [localeRoot],
+        catalog,
       ),
       true,
     );
 
     assert.equal(
-      isSandboxDenied(1, null, 'sh: 1: operação não permitida', [localeRoot]),
+      isSandboxDenied(1, null, 'sh: 1: operação não permitida', catalog),
       true,
     );
 
     assert.equal(
-      isLinuxSandboxDeniedOutput('bash: /etc/hosts: Permissão negada', [
-        localeRoot,
-      ]),
+      isLinuxSandboxDeniedOutput('bash: /etc/hosts: Permissão negada', catalog),
       true,
     );
 
     assert.equal(
-      isLinuxSandboxDeniedOutput('curl: (7) A rede está inacessível', [
-        localeRoot,
-      ]),
+      isLinuxSandboxDeniedOutput('curl: (7) A rede está inacessível', catalog),
       true,
     );
 
     assert.equal(
-      isLinuxSandboxDeniedOutput('mv: Dispositivo ou recurso ocupado', [
-        localeRoot,
-      ]),
+      isLinuxSandboxDeniedOutput('mv: Dispositivo ou recurso ocupado', catalog),
       true,
     );
 
     assert.equal(
-      isLinuxSandboxDeniedOutput('erro comum de teste', [localeRoot]),
+      isLinuxSandboxDeniedOutput('erro comum de teste', catalog),
       false,
     );
   } finally {
