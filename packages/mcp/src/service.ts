@@ -88,6 +88,7 @@ import {
   clearRefreshCache,
   FileAuthStore,
   grantId,
+  isLegacyAmbiguousRecord,
   isSignedIn,
   markNeedsSignIn,
   needsSignIn,
@@ -685,7 +686,8 @@ export class McpService {
         const pending = this.signIns.get(key);
         this.signIns.delete(key);
         pending?.abort?.abort(new Error('Sign-in cancelled.'));
-        if (grant) this.auth.set(grant, null);
+        if (grant && !isLegacyAmbiguousRecord(this.auth, grant))
+          this.auth.set(grant, null);
         for (const name of forget) this.secrets.set?.(name, null);
 
         break;
@@ -738,7 +740,12 @@ export class McpService {
             : undefined;
 
         if (url && target) {
-          target.store.set(target.key, null);
+          // Preserve a local-only `{legacyAmbiguous: true}` migration placeholder so a stale sign-out
+          // before a verified broker sign-in never publishes a shared deletion tombstone.
+          if (!isLegacyAmbiguousRecord(target.store, target.key)) {
+            target.store.set(target.key, null);
+          }
+
           await this.closeSharing(url);
         }
 

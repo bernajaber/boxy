@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 
-import {BUILTIN_CLIENTS, McpService} from '@n8n-werk/mcp';
+import {BUILTIN_CLIENTS, McpService, OAuthProvider} from '@n8n-werk/mcp';
 
 import {DOC_SYNC_META, withDocSyncTracking} from '../src/data/doc-sync-meta.ts';
 import type {Storage} from '../src/data/storage.ts';
@@ -510,16 +510,53 @@ test('real host SettingsStore + McpService migration neutralizes legacy grants/d
     'migrated ambiguous slack marker must not overwrite another device broker grant',
   );
 
-  // Now the migrated desktop user removes their local google client, signs in via broker, and signs out via broker.
+  // 1) Stale mcp.signOut BEFORE any new broker sign-in targets the `{legacyAmbiguous: true}` marker:
+  // it must preserve the local-only marker and NOT publish a shared deletion tombstone to otherDevice.
   await svc2.handle({type: 'mcp.setClient', client: 'google', clientId: null});
-  store2.mcpAuth.set(
-    'signin:google',
-    JSON.stringify({
-      presetClientId: BUILTIN_CLIENTS.google.client_id,
-      redirectUrl: 'http://127.0.0.1:33418/oauth/callback',
-      tokens: {access_token: 'fresh-broker-google', token_type: 'Bearer'},
-    }),
+  await svc2.handle({type: 'mcp.signOut', name: 'gmail'});
+  await store2.flush();
+
+  const exportedAfterStaleSignOut = await exportSyncMeta(hostStorage);
+  await importSyncMeta(otherDevice, exportedAfterStaleSignOut, 'merge');
+  const otherAfterStaleSignOut = JSON.parse(otherDocs.get('auth.json')!) as {
+    mcpAuth: Record<string, string>;
+  };
+
+  assert.ok(
+    otherAfterStaleSignOut.mcpAuth['signin:google'],
+    'stale mcp.signOut on a migration placeholder must NOT delete another device broker grant',
   );
+
+  // 2) Reverse import: importing an older verified broker grant (updatedAt=1500, dated before migration)
+  // into the migrated profile MUST replace `{legacyAmbiguous: true}` so the upgraded desktop picks it up.
+  const fromOtherDevice = await exportSyncMeta(otherDevice);
+  await importSyncMeta(hostStorage, fromOtherDevice, 'merge');
+  const hostAfterReverseImport = JSON.parse(hostDocs.get('auth.json')!) as {
+    mcpAuth: Record<string, string>;
+  };
+
+  assert.equal(
+    JSON.parse(
+      hostAfterReverseImport.mcpAuth['signin:google']!.replace(/^plain:/, ''),
+    ).tokens?.access_token,
+    'valid-broker-google',
+    'migrated profile must accept an older verified broker grant on reverse sync import',
+  );
+
+  // 3) Exercise OAuthProvider.saveTokens on the migrated store (clearing legacyAmbiguous on a fresh
+  // broker login), then perform a genuine broker mcp.signOut and verify otherDevice IS signed out.
+  const brokerProvider = new OAuthProvider(
+    store2.mcpAuth,
+    'signin:google',
+    'http://127.0.0.1:33418/oauth/callback',
+    undefined,
+    {client: {client_id: BUILTIN_CLIENTS.google.client_id}},
+  );
+
+  brokerProvider.saveTokens({
+    access_token: 'fresh-broker-google',
+    token_type: 'Bearer',
+  });
 
   await store2.flush();
 

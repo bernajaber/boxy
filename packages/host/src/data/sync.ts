@@ -295,7 +295,15 @@ export function mergeAuthJson(
 
       const v = incomingMap?.[k];
       if (typeof v !== 'string' || v.length === 0) continue;
-      const prev = existingMap[k];
+      const rawPrev = existingMap[k];
+      const prev =
+        field === 'mcpAuth' &&
+        typeof rawPrev === 'string' &&
+        isLegacyAmbiguousMarker(
+          decrypt ? (decrypt(rawPrev) ?? rawPrev) : rawPrev,
+        )
+          ? undefined
+          : rawPrev;
 
       const prevIsNewerChatGpt =
         field === 'credentials' &&
@@ -2050,6 +2058,8 @@ export async function importSyncMeta(
 
       const processedDocNames = new Set<string>();
 
+      let effectiveExistingDocMeta = existingDocMeta;
+
       for (const [name, rawText] of docEntries) {
         if (
           name === DOC_SYNC_META ||
@@ -2084,8 +2094,22 @@ export async function importSyncMeta(
               ? (v: string) => encrypt.decrypt?.(v) ?? v
               : undefined;
 
+            if (name === 'auth.json') {
+              const existingPlain = decryptFn
+                ? transformAuthJson(existing, v => unwrapPlain(decryptFn(v)))
+                : transformAuthJson(existing, v => unwrapPlain(v));
+
+              effectiveExistingDocMeta = stripLegacyMcpDocSyncMeta(
+                existingDocMeta,
+                existingPlain,
+              );
+            }
+
             const syncPair: DocSyncPair = {
-              existing: existingDocMeta.docs[name],
+              existing:
+                name === 'auth.json'
+                  ? effectiveExistingDocMeta.docs[name]
+                  : existingDocMeta.docs[name],
               incoming: incomingDocMeta.docs[name],
               incomingTracked,
             };
@@ -2156,7 +2180,7 @@ export async function importSyncMeta(
         );
 
         const {merged: mergedMeta, changed: metaChanged} = mergeDocSyncMeta(
-          existingDocMeta,
+          effectiveExistingDocMeta,
           scopedIncoming,
         );
 

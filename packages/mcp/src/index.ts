@@ -24,6 +24,7 @@ export {
   type AuthStore,
   ExternalOAuthCallback,
   type OAuthCallback,
+  OAuthProvider,
 } from './oauth.ts';
 export {
   oauthCallbackPage,

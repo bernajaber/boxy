@@ -196,6 +196,27 @@ test('runStable stages Boxy icon into immutable snapshots, keeps earlier snapsho
     'failed build must remove its staging directory',
   );
 
+  // Immediately after the failed build, --no-build must still resolve and launch firstSnapshot.
+  let reusedAfterFailure = '';
+  runStable({
+    argv: ['--no-build'],
+    rootDir,
+    stableDir,
+    pkg,
+    electronBinary: process.execPath,
+    spawnFn: (_bin: string, args: string[]) => {
+      reusedAfterFailure = args[0]!;
+
+      return {pid: 1001, unref() {}, on() {}};
+    },
+  });
+
+  assert.equal(
+    reusedAfterFailure,
+    firstSnapshot,
+    'failed build must preserve current pointing at firstSnapshot',
+  );
+
   // A second sequential build creates a new immutable snapshot without altering or deleting the first.
   runStable({
     argv: [],
@@ -262,9 +283,54 @@ test('runStable stages Boxy icon into immutable snapshots, keeps earlier snapsho
   assert.equal(fgSnapshot, secondSnapshot);
   assert.equal(fgCode, 7);
 
-  // --prune removes obsolete snapshots while preserving the current snapshot.
-  const pruned = pruneStableSnapshots(stableDir);
-  assert.equal(pruned, 1);
+  // --prune must REFUSE when a live process is still running against firstSnapshot (even though secondSnapshot is current).
+  const liveRunner = spawn(
+    process.execPath,
+    ['-e', 'setTimeout(() => {}, 30000)', firstSnapshot],
+    {stdio: 'ignore'},
+  );
+
+  try {
+    assert.throws(
+      () => pruneStableSnapshots(stableDir),
+      /while Boxy stable is running or building/,
+    );
+
+    assert.equal(existsSync(firstSnapshot), true);
+    assert.equal(existsSync(secondSnapshot), true);
+  } finally {
+    liveRunner.kill('SIGKILL');
+    await new Promise(r => liveRunner.once('exit', r));
+  }
+
+  // --prune must also REFUSE when an in-progress `.building-*` directory belongs to a live PID.
+  const activeStaging = join(
+    stableDir,
+    'runs',
+    `.building-run-1-${process.pid}-abc123`,
+  );
+
+  mkdirSync(activeStaging, {recursive: true});
+  assert.throws(
+    () =>
+      pruneStableSnapshots(stableDir, {
+        hasLiveProcess: () => false,
+        isAlive: (pid: number) => pid === process.pid,
+      }),
+    /while a build is in progress/,
+  );
+
+  assert.equal(existsSync(activeStaging), true);
+  assert.equal(existsSync(firstSnapshot), true);
+
+  // Once offline (and staging PID is dead), --prune removes firstSnapshot and the dead staging dir while keeping secondSnapshot.
+  const pruned = pruneStableSnapshots(stableDir, {
+    hasLiveProcess: () => false,
+    isAlive: () => false,
+  });
+
+  assert.equal(pruned, 2);
   assert.equal(existsSync(firstSnapshot), false);
+  assert.equal(existsSync(activeStaging), false);
   assert.equal(existsSync(secondSnapshot), true);
 });

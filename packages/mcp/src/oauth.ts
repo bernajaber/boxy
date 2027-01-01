@@ -361,7 +361,10 @@ export class OAuthProvider implements OAuthClientProvider {
     const saved = this.load();
 
     if (scope === 'all') {
-      this.store.set(this.key, null);
+      if (!saved.legacyAmbiguous) {
+        this.store.set(this.key, null);
+      }
+
       clearRefreshCache(this.store, this.key);
     }
 
@@ -390,6 +393,12 @@ export class OAuthProvider implements OAuthClientProvider {
     this.store.set(this.key, JSON.stringify(saved));
   }
 }
+
+/** True when `key` holds a local-only `{legacyAmbiguous: true}` migration placeholder (must not be deleted into a synced tombstone). */
+export const isLegacyAmbiguousRecord = (
+  store: AuthStore,
+  key: string,
+): boolean => loadSaved(store, key).legacyAmbiguous === true;
 
 /** The redirect URI registered with servers: a page on this computer that receives the sign-in result. */
 export function savedRedirect(

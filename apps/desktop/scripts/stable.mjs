@@ -90,18 +90,78 @@ function resolveCurrentSnapshot(stableDir) {
   return null;
 }
 
+function defaultIsAlive(pid) {
+  try {
+    process.kill(pid, 0);
+
+    return true;
+  } catch (err) {
+    return Boolean(err && typeof err === 'object' && err.code === 'EPERM');
+  }
+}
+
+function defaultHasLiveStableProcess(stableDir) {
+  if (process.platform === 'win32') return false;
+  const resolved = resolve(stableDir);
+  const res = spawnSync('ps', ['-eo', 'pid=,args='], {encoding: 'utf8'});
+  if (res.status !== 0 || !res.stdout) return true;
+
+  for (const line of res.stdout.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const match = /^(\d+)\s+(.*)$/.exec(trimmed);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    if (pid === process.pid) continue;
+    if (match[2].includes(resolved)) return true;
+  }
+
+  return false;
+}
+
+function buildingDirPid(name) {
+  const match = /^\.building-run-\d+-(\d+)-/.exec(name);
+  if (!match) return null;
+  const pid = Number(match[1]);
+
+  return Number.isInteger(pid) && pid > 0 ? pid : null;
+}
+
 /**
- * Removes obsolete immutable snapshots and aborted `.building-*` staging directories under `.stable/runs/`
- * while preserving the current snapshot pointer target.
+ * Offline cleanup: removes obsolete immutable snapshots and dead `.building-*` staging directories
+ * under `.stable/runs/` while preserving `current`. Refuses to delete anything if any Boxy stable
+ * process or in-progress build is active for `stableDir`.
  */
-export function pruneStableSnapshots(stableDir = stable) {
+export function pruneStableSnapshots(
+  stableDir = stable,
+  {hasLiveProcess = defaultHasLiveStableProcess, isAlive = defaultIsAlive} = {},
+) {
   const runsDir = join(stableDir, 'runs');
   if (!existsSync(runsDir)) return 0;
+
+  if (hasLiveProcess(stableDir)) {
+    throw new Error(
+      'Cannot prune .stable snapshots while Boxy stable is running or building. Quit Boxy first.',
+    );
+  }
+
+  const entries = readdirSync(runsDir);
+
+  for (const entry of entries) {
+    if (!entry.startsWith('.building-')) continue;
+    const pid = buildingDirPid(entry);
+
+    if (pid === null || isAlive(pid)) {
+      throw new Error(
+        `Cannot prune .stable snapshots while a build is in progress (${entry}).`,
+      );
+    }
+  }
 
   const current = resolveCurrentSnapshot(stableDir);
   let removed = 0;
 
-  for (const entry of readdirSync(runsDir)) {
+  for (const entry of entries) {
     const full = resolve(runsDir, entry);
     if (current && full === current) continue;
     rmSync(full, {recursive: true, force: true});
@@ -133,12 +193,14 @@ export function runStable({
     }
   },
   spawnFn = spawn,
+  hasLiveProcess = defaultHasLiveStableProcess,
+  isAlive = defaultIsAlive,
   onForegroundExit = code => process.exit(code ?? 0),
 } = {}) {
   const {noBuild, foreground, prune} = parseStableArgs(argv);
 
   if (prune) {
-    return pruneStableSnapshots(stableDir);
+    return pruneStableSnapshots(stableDir, {hasLiveProcess, isAlive});
   }
 
   const stablePkg = stablePackageJson(pkg);

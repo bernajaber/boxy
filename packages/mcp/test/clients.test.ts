@@ -929,7 +929,7 @@ test('mcp.setClientMetadataUrl rejects root URLs, tracks metadata source, and pr
   );
 });
 
-test('legacy imported client migrates to localAuth without moving or deleting ambiguous synced grants, and failing localAuth does not block startup', async () => {
+test('legacy imported client migrates to localAuth, neutralizes ambiguous synced grants, and failing localAuth does not block startup', async () => {
   const base = mkdtempSync(path.join(tmpdir(), 'loop-legacy-migrate-'));
   const globalFile = path.join(base, 'home', 'mcp.json');
   mkdirSync(path.dirname(globalFile), {recursive: true});
@@ -981,18 +981,21 @@ test('legacy imported client migrates to localAuth without moving or deleting am
 
   services.push(service);
 
-  // Desktop migration resolves ownership once: copies client:google to localAuth, removes client:google
-  // from syncedAuth (so future broker sign-outs sync normally), and leaves signin:google untouched in
-  // syncedAuth while recording its digest locally so desktop requires a fresh sign-in.
+  // Desktop migration resolves ownership once: copies client:google to localAuth, replaces any
+  // non-builtin signin:google with `{legacyAmbiguous: true}`, and removes client:google from syncedAuth.
   assert.equal(syncedAuth.get('client:google'), undefined);
-  assert.ok(syncedAuth.get(clientAuthKey('google')));
+  assert.equal(
+    JSON.parse(syncedAuth.get(clientAuthKey('google')) ?? '{}').legacyAmbiguous,
+    true,
+  );
+
   assert.deepEqual(service.view().localClients, [
     {client: 'google', clientId: 'legacy-own-id', hasSecret: true},
   ]);
 
   assert.equal(service.server('gmail')?.signedIn, false);
 
-  // Removing the local client on desktop still refuses the untagged ambiguous legacy grant in syncedAuth.
+  // Removing the local client on desktop still refuses the neutralized grant in syncedAuth.
   await service.handle({
     type: 'mcp.setClient',
     client: 'google',
@@ -1001,11 +1004,23 @@ test('legacy imported client migrates to localAuth without moving or deleting am
 
   assert.equal(service.server('gmail')?.signedIn, false);
 
-  // With the broker off (null), removing the local client must ALSO reject the remaining legacy grant
-  // (status must show signedIn: false, and signOut must not revoke the unowned legacy token).
+  // With the broker off (null), use a separate token-bearing un-migrated legacy fixture so both status
+  // and sign-out revocation genuinely exercise the broker-off ownership guard (not a tokenless marker).
+  const tokenBearingLegacyAuth = new FileAuthStore(
+    path.join(base, 'broker-off-synced.json'),
+  );
+
+  tokenBearingLegacyAuth.set(
+    clientAuthKey('google'),
+    JSON.stringify({
+      tokens: {access_token: 'unowned-legacy-tok', token_type: 'Bearer'},
+      redirectUrl: 'http://127.0.0.1:33418/oauth/callback',
+    }),
+  );
+
   const brokerOffService = new McpService({
     globalFile,
-    auth: syncedAuth,
+    auth: tokenBearingLegacyAuth,
     localAuth: new FileAuthStore(path.join(base, 'broker-off-local.json')),
     oauthBrokerUrl: null,
   });
