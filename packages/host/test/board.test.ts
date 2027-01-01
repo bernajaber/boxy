@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {test} from 'node:test';
 
 import {threadAppTool, worktreeAppTool} from '@n8n-werk/core';
@@ -143,8 +147,19 @@ function makeFakeContext(opts?: {
         else delete p.board;
       },
       markWorktreeBoardManaged: () => {},
-      setThreadsWorktree: () => {},
-      addWorktree: () => {},
+      setThreadsWorktree: (ids: readonly string[], wtId: string) => {
+        for (const id of ids) {
+          const t = threads.get(id);
+          if (t) t.worktreeId = wtId;
+        }
+      },
+      addWorktree: (workspaceId: string, wt: any) => {
+        const p = projects.get(workspaceId);
+
+        if (p) {
+          p.worktrees = [...(p.worktrees ?? []), wt];
+        }
+      },
     },
     settings: {
       models,
@@ -1836,7 +1851,7 @@ test('werk_board instructs the current thread to end its turn when moving itself
   assert.doesNotMatch(doneMove, /End your turn now/);
 });
 
-test('stopped (cancelled) stage bot releases pendingBotIds without firing general finish observers, and drains partial feedback', async () => {
+test('cancelled stage bot cleanup releases pendingBotIds and drains partial feedback with checkInFailed', async () => {
   const {
     ctx,
     threads,
@@ -2123,9 +2138,9 @@ test('werk_board send prefers thread_id over title, enforces mandatory confirmat
   assert.equal(newApproval.noRemember, true);
   assert.equal(newApproval.needsUser, true);
 
-  // Unapproved (declined) run through appTool throws and leaves zero side effects.
+  // Unapproved run through appTool throws and leaves zero side effects.
   await assert.rejects(
-    () => tool.run(newInput, {toolCallId: 'tc-declined', emit: () => {}}),
+    () => tool.run(newInput, {toolCallId: 'tc-unapproved', emit: () => {}}),
     /needs the user's approval/,
   );
 
@@ -2143,38 +2158,158 @@ test('werk_board send prefers thread_id over title, enforces mandatory confirmat
   assert.equal(createdThread.board.originThreadId, origin.threadId);
   assert.equal(createdThread.startedBy, origin.threadId);
 
-  // 3. Board-origin send targeting an off-board thread when approved with createsWorktree stamps originThreadId without overwriting startedBy.
-  const offBoard = ctx.store.createThread(
-    'p1',
-    'Off-board task',
-    'model-1',
-    undefined,
-    'local',
-    {startedBy: 'original-parent'},
-  );
+  // 3. Real disposable git repo: off-board send creates a worktree and stamps originThreadId without overwriting startedBy,
+  //    while ordinary moves on an already-on-board thread do not stamp originThreadId, and write-boundary rejects unapproved git init.
+  const tmpDir = mkdtempSync(join(tmpdir(), 'board-wt-test-'));
 
-  const offRes = await tool.run(
-    {action: 'send', thread_id: offBoard.id},
-    {
-      toolCallId: 'tc-off-wt',
-      emit: () => {},
-      approved: {
-        kind: 'app',
-        proposal: {
-          domain: 'board',
-          action: 'send',
-          title: offBoard.title,
-          workspaceId: 'p1',
-          workspaceName: 'Relay',
-          createsWorktree: true,
+  try {
+    const repoDir = join(tmpDir, 'repo');
+    const wtDir = join(tmpDir, 'worktrees');
+    execFileSync('git', ['init', '-b', 'main', repoDir], {stdio: 'ignore'});
+    execFileSync('git', [
+      '-C',
+      repoDir,
+      'config',
+      'user.email',
+      'test@example.com',
+    ]);
+    execFileSync('git', ['-C', repoDir, 'config', 'user.name', 'Test']);
+    writeFileSync(join(repoDir, 'README.md'), 'hello\n');
+    execFileSync('git', ['-C', repoDir, 'add', 'README.md']);
+    execFileSync('git', ['-C', repoDir, 'commit', '-m', 'init'], {
+      stdio: 'ignore',
+    });
+
+    (ctx.env as any).dataDir = wtDir;
+    (ctx.env as any).worktreesDir = wtDir;
+    ctx.store.workspace('p1')!.sources = [
+      {kind: 'folder', path: repoDir},
+    ] as any;
+
+    const offBoard = ctx.store.createThread(
+      'p1',
+      'Off-board git task',
+      'model-1',
+      undefined,
+      'local',
+      {startedBy: 'original-parent'},
+    );
+
+    const offApproval = await tool.policy.approval(
+      {action: 'send', thread_id: offBoard.id},
+      {},
+    );
+
+    assert.equal(offApproval.action.proposal.createsWorktree, true);
+    assert.equal(offApproval.action.proposal.placement, 'local');
+    assert.equal(offApproval.noRemember, true);
+    assert.equal(offApproval.needsUser, true);
+
+    const offRes = await tool.run(
+      {action: 'send', thread_id: offBoard.id},
+      {
+        toolCallId: 'tc-off-wt',
+        emit: () => {},
+        approved: offApproval.action,
+      },
+    );
+
+    assert.equal(offRes.ok, true, offRes.output);
+    assert.ok(threads.get(offBoard.id).worktreeId);
+    assert.equal(
+      threads.get(offBoard.id).board.originThreadId,
+      origin.threadId,
+    );
+
+    assert.equal(threads.get(offBoard.id).startedBy, 'original-parent');
+
+    // Ordinary move on an already-on-board card does NOT stamp originThreadId.
+    const existingCard = await svc.sendToBoard({
+      workspaceId: 'p1',
+      title: 'Already on board',
+    });
+
+    const moveApproval = await tool.policy.approval(
+      {action: 'move', thread_id: existingCard.threadId, stage: 'Build'},
+      {},
+    );
+
+    assert.equal(moveApproval.decision, 'allow');
+    assert.equal(moveApproval.action.proposal.createsWorktree, undefined);
+    await tool.run(
+      {action: 'move', thread_id: existingCard.threadId, stage: 'Build'},
+      {
+        toolCallId: 'tc-ordinary-move',
+        emit: () => {},
+        approved: moveApproval.action,
+      },
+    );
+
+    assert.equal(
+      threads.get(existingCard.threadId).board.originThreadId,
+      undefined,
+    );
+
+    // Write-boundary enforcement: if createsWorktree was false at approval time but a git repo exists at write time, refuse before creating any worktree or thread.
+    const beforeRefuseCount = threads.size;
+    const beforeRefuseWts = ctx.store.workspace('p1')!.worktrees?.length ?? 0;
+    const refused = await tool.run(
+      {action: 'send', title: 'Stale non-git approval'},
+      {
+        toolCallId: 'tc-stale-wt',
+        emit: () => {},
+        approved: {
+          kind: 'app',
+          proposal: {
+            domain: 'board',
+            action: 'send',
+            title: 'Stale non-git approval',
+            createsCard: true,
+            workspaceId: 'p1',
+            workspaceName: 'Relay',
+            placement: 'local',
+            createsWorktree: false,
+          },
         },
       },
-    },
-  );
+    );
 
-  assert.equal(offRes.ok, true);
-  assert.equal(threads.get(offBoard.id).board.originThreadId, origin.threadId);
-  assert.equal(threads.get(offBoard.id).startedBy, 'original-parent');
+    assert.equal(refused.ok, false);
+    assert.match(refused.output, /fresh user confirmation/);
+    assert.equal(threads.size, beforeRefuseCount);
+    assert.equal(
+      ctx.store.workspace('p1')!.worktrees?.length ?? 0,
+      beforeRefuseWts,
+    );
+
+    // Cloud proposal must be read-only and never invoke cloud sandbox/machine provisioning.
+    let cloudTouched = false;
+    (ctx as any).cloud = {
+      sandbox: () => {
+        cloudTouched = true;
+        throw new Error('Cloud must not be touched during propose');
+      },
+    };
+
+    (ctx as any).placements = () => ['cloud'];
+    (ctx as any).effectivePlacement = () => 'cloud';
+
+    const cloudApproval = await tool.policy.approval(
+      {action: 'send', title: 'Cloud card proposal'},
+      {},
+    );
+
+    assert.equal(cloudTouched, false);
+    assert.equal(cloudApproval.action.proposal.placement, 'cloud');
+    assert.equal(cloudApproval.needsUser, true);
+
+    // Restore local placement and clean sources for remaining assertions.
+    (ctx as any).placements = () => ['local'];
+    (ctx as any).effectivePlacement = () => 'local';
+    ctx.store.workspace('p1')!.sources = [];
+  } finally {
+    rmSync(tmpDir, {recursive: true, force: true});
+  }
 
   // 4. Non-board caller keeps prior autoApprove behavior and does NOT stamp originThreadId.
   const nonBoardThread = ctx.store.createThread(

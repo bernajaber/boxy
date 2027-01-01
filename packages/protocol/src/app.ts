@@ -417,6 +417,8 @@ const AppProposalSchema = z.discriminatedUnion('domain', [
     workspaceId: z.string().max(200).optional(),
     /** Destination workspace name shown on the approval card. */
     workspaceName: z.string().max(200).optional(),
+    /** Bound execution placement ('local' | 'cloud') at proposal time. */
+    placement: z.enum(['local', 'cloud']).optional(),
     /** True when approving this board action will create a new git worktree. */
     createsWorktree: z.boolean().optional(),
   }),

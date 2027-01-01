@@ -275,6 +275,7 @@ async function createBoardWorktree(
   project: StoredWorkspace,
   title: string,
   placement: 'local' | 'cloud',
+  opts?: {allowCreation?: boolean},
 ): Promise<StoredWorktree | null> {
   const {machineFor, exclusive} = worktreePlaces(ctx);
 
@@ -282,6 +283,12 @@ async function createBoardWorktree(
     const m = machineFor(project.id, placement);
     const roots = await m.roots();
     if (roots.length === 0) return null;
+
+    if (opts?.allowCreation === false) {
+      throw new Error(
+        'Creating a git worktree requires fresh user confirmation because the workspace repository state changed.',
+      );
+    }
 
     const existing = new Set<string>(
       (project.worktrees ?? []).flatMap(w => w.repos.map(r => r.branch)),
@@ -509,7 +516,11 @@ export function boardService(ctx: AppContext) {
     return ctx.effectivePlacement(preferred);
   }
 
-  /** Uses the same live worktree existence and git-root check as `sendToBoard` to tell whether a worktree will be created. */
+  /**
+   * Predicts whether `sendToBoard` will create a git worktree without waking or provisioning Cloud sandboxes.
+   * For Local, checks live git roots via `machineFor().roots()`; for Cloud, inspects saved source metadata only
+   * so proposal/Decline never triggers remote machine startup or cloning.
+   */
   async function willCreateWorktree(
     project: StoredWorkspace,
     placement: 'local' | 'cloud',
@@ -520,6 +531,12 @@ export function boardService(ctx: AppContext) {
       project.worktrees?.some(w => w.id === existingWorktreeId)
     ) {
       return false;
+    }
+
+    if (placement === 'cloud') {
+      return project.sources.some(
+        s => s.kind === 'repo' || (s.kind === 'folder' && Boolean(s.repo)),
+      );
     }
 
     const {machineFor} = worktreePlaces(ctx);
@@ -557,7 +574,11 @@ export function boardService(ctx: AppContext) {
 
   async function sendToBoard(
     input: SendToBoardInput,
-    opts?: {enforceBotReview?: boolean},
+    opts?: {
+      enforceBotReview?: boolean;
+      allowWorktreeCreation?: boolean;
+      expectedPlacement?: 'local' | 'cloud';
+    },
   ): Promise<SendToBoardResult> {
     requireBoardEnabled();
 
@@ -625,10 +646,18 @@ export function boardService(ctx: AppContext) {
 
       const placement = ctx.effectivePlacement(thread.placement);
 
+      if (opts?.expectedPlacement && placement !== opts.expectedPlacement) {
+        throw new Error(
+          'Board placement changed since approval; fresh confirmation is required.',
+        );
+      }
+
       let worktreeId = thread.worktreeId;
       let worktree: StoredWorktree | undefined = worktreeId
         ? project.worktrees?.find(w => w.id === worktreeId)
         : undefined;
+
+      let createdWorktree = false;
 
       if (worktree) {
         store.markWorktreeBoardManaged(project.id, worktree.id);
@@ -644,9 +673,11 @@ export function boardService(ctx: AppContext) {
           project,
           thread.title,
           placement,
+          {allowCreation: opts?.allowWorktreeCreation},
         );
 
         if (created) {
+          createdWorktree = true;
           worktree = created;
           worktreeId = created.id;
           store.setThreadsWorktree([thread.id], created.id);
@@ -657,7 +688,8 @@ export function boardService(ctx: AppContext) {
       const nextState: ThreadBoardState = {
         stageId: stage.id,
         status: 'working',
-        ...(input.originThreadId && {originThreadId: input.originThreadId}),
+        ...(createdWorktree &&
+          input.originThreadId && {originThreadId: input.originThreadId}),
         updatedAt: Date.now(),
       };
 
@@ -706,11 +738,18 @@ export function boardService(ctx: AppContext) {
     const stage = resolveStage(stages, input.stageId);
     const placement = resolveNewCardPlacement(project, input.placement);
 
+    if (opts?.expectedPlacement && placement !== opts.expectedPlacement) {
+      throw new Error(
+        'Board placement changed since approval; fresh confirmation is required.',
+      );
+    }
+
     const worktree = await createBoardWorktree(
       ctx,
       project,
       input.title,
       placement,
+      {allowCreation: opts?.allowWorktreeCreation},
     );
 
     const boardModel = project.board?.model
@@ -800,7 +839,11 @@ export function boardService(ctx: AppContext) {
 
   async function moveBoardCard(
     input: MoveBoardCardInput,
-    opts?: {enforceBotReview?: boolean},
+    opts?: {
+      enforceBotReview?: boolean;
+      allowWorktreeCreation?: boolean;
+      expectedPlacement?: 'local' | 'cloud';
+    },
   ): Promise<MoveBoardCardResult> {
     requireBoardEnabled();
     const thread = requireThread(input.threadId);
@@ -814,11 +857,17 @@ export function boardService(ctx: AppContext) {
     const target = resolveStage(stages, input.toStageId);
 
     if (!thread.board) {
-      const sent = await sendToBoard({
-        threadId: thread.id,
-        stageId: target.id,
-        ...(input.originThreadId && {originThreadId: input.originThreadId}),
-      });
+      const sent = await sendToBoard(
+        {
+          threadId: thread.id,
+          stageId: target.id,
+          ...(input.originThreadId && {originThreadId: input.originThreadId}),
+        },
+        {
+          allowWorktreeCreation: opts?.allowWorktreeCreation,
+          expectedPlacement: opts?.expectedPlacement,
+        },
+      );
 
       return {
         threadId: sent.threadId,
