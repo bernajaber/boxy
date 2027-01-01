@@ -2792,6 +2792,70 @@ test('board sendToBoard coalesces duplicate concurrent sends and serializes para
       queueCountBeforeStale,
       'rejected stale board send must not queue a stale stage prompt',
     );
+
+    // New-card path: editing the requested stage prompt mid-setup must reject without queueing a stale prompt
+    // and roll back the unused worktree on disk cleanly.
+    const wtsBeforeStageEdit = (ctx.store.workspace('p1')!.worktrees ?? [])
+      .length;
+
+    const queueBeforeStageEdit = events.filter(e =>
+      e.startsWith('queue:'),
+    ).length;
+
+    let stageEditPath = '';
+
+    (ctx as any).scripts.runHooksForTrigger = async (
+      place: {worktreeId: string | null},
+      trigger: string,
+    ) => {
+      const res = await origRun(place, trigger);
+
+      if (trigger === 'worktree:create') {
+        const wtObj = (ctx.store.workspace('p1')!.worktrees ?? []).find(
+          w => w.id === place.worktreeId,
+        );
+
+        if (wtObj) stageEditPath = wtObj.repos[0]?.path ?? '';
+        const ws = ctx.store.workspace('p1')!;
+        ws.board = {
+          ...ws.board,
+          stages: [
+            {
+              id: 'spec',
+              name: 'Spec',
+              prompt: 'Completely different prompt',
+              gate: 'auto',
+            },
+          ],
+        };
+      }
+
+      return res;
+    };
+
+    await assert.rejects(
+      () => svc.sendToBoard({workspaceId: 'p1', title: 'Stale stage card'}),
+      /changed while setting up/,
+    );
+
+    assert.equal(
+      (ctx.store.workspace('p1')!.worktrees ?? []).length,
+      wtsBeforeStageEdit,
+      'unused worktree from stale-stage new card must be removed from store',
+    );
+
+    assert.ok(stageEditPath.length > 0);
+    assert.equal(
+      existsSync(stageEditPath),
+      false,
+      'unused worktree from stale-stage new card must be removed from disk',
+    );
+
+    assert.equal(
+      events.filter(e => e.startsWith('queue:')).length,
+      queueBeforeStageEdit,
+      'rejected stale-stage new card must not queue a stale stage prompt',
+    );
   } finally {
     rmSync(tmp, {recursive: true, force: true});
   }

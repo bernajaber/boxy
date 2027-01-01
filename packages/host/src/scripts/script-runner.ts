@@ -230,7 +230,21 @@ export class ScriptRunner {
 
     for (const [key, entry] of this.runs) {
       if (!key.startsWith(prefix) || !key.endsWith(suffix)) continue;
-      if (entry.child) this.killChild(entry.child);
+
+      if (entry.child) {
+        entry.stopping = true;
+        entry.state.status = 'stopped';
+        entry.state.finishedAt = Date.now();
+        this.killChild(entry.child);
+        let set = this.retiring.get(key);
+        if (!set) this.retiring.set(key, (set = new Set()));
+        set.add(entry.done);
+        void entry.done.finally(() => {
+          set?.delete(entry.done);
+          if (set?.size === 0) this.retiring.delete(key);
+        });
+      }
+
       this.runs.delete(key);
     }
 
@@ -443,7 +457,9 @@ export class ScriptRunner {
       }
 
       const stopped = states.some(s => s?.status === 'stopped');
-      const failed = states.filter(s => s && s.status === 'failed');
+      const missingOrFailed = states.filter(
+        s => !s || s.status !== 'succeeded',
+      );
 
       if (stopped) {
         return {
@@ -453,12 +469,15 @@ export class ScriptRunner {
         };
       }
 
-      if (failed.length > 0) {
+      if (missingOrFailed.length > 0) {
         return {
           ok: false,
           status: 'failed',
-          failedHooks: failed.map(
-            s => matching.find(h => h.id === s!.id)?.command ?? s!.id,
+          failedHooks: missingOrFailed.map(
+            s =>
+              (s && matching.find(h => h.id === s.id)?.command) ??
+              s?.id ??
+              'worktree:create',
           ),
         };
       }
@@ -558,6 +577,8 @@ export class ScriptRunner {
 
     if (existing?.child) {
       existing.stopping = true;
+      existing.state.status = 'stopped';
+      existing.state.finishedAt = Date.now();
       this.killChild(existing.child);
       let set = this.retiring.get(key);
       if (!set) this.retiring.set(key, (set = new Set()));
@@ -692,6 +713,13 @@ export class ScriptRunner {
 
     const finish = (code: number | null, err?: Error) => {
       if (this.runs.get(key) !== entry) {
+        entry.child = null;
+
+        if (entry.state.status === 'running') {
+          entry.state.status = 'stopped';
+          entry.state.finishedAt = Date.now();
+        }
+
         resolveDone(entry.state);
 
         return;

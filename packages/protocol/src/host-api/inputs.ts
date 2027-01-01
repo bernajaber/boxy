@@ -465,8 +465,6 @@ export const RemoveWorktreeInput = z.strictObject({
   prBaseBranch: z.string().max(255).optional(),
   /** Merged pull request number confirmed in the PR tab, verified against the live checkout before removal. */
   expectedPrNumber: z.number().int().positive().optional(),
-  /** When `force` is true, refuse removal if any live uncommitted file was not in the set the user confirmed. */
-  expectedDirtyFiles: z.array(z.string().max(1000)).max(2000).optional(),
 });
 export type RemoveWorktreeInput = z.infer<typeof RemoveWorktreeInput>;
 

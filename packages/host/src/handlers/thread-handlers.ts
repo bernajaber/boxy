@@ -659,6 +659,18 @@ export function threadHandlers(
 
                 return names.slug ?? names.title;
               },
+              undefined,
+              createdId => {
+                // Bind the blank draft to the created worktree before setup runs so a retry after failed/cancelled
+                // setup reuses the same checkout instead of allocating a second worktree.
+                if (
+                  store.activeWorkspaceId === workspaceId &&
+                  !store.activeThreadId &&
+                  store.draftWorktreeId === draftWorktreeId
+                ) {
+                  ctx.activate(workspaceId, null, createdId, placement);
+                }
+              },
             )) ?? undefined;
 
           // Drafted in a named project, which its worktree joins, unless the project was deleted meanwhile.

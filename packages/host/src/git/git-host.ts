@@ -305,7 +305,7 @@ export const localGit: GitHost = {
             `git ${args.slice(0, 2).join(' ')} ${how} without saying why.`,
         );
       }
-    });
+    }, options?.timeoutMs);
   },
   exists: async abs => {
     const wsl = wslHostFor(abs);

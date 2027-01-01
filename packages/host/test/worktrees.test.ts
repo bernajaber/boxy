@@ -1676,7 +1676,8 @@ test('fetchDefaultBranches enforces timeoutMs on git fetch without overlapping r
   releaseLongFetch?.();
   await longCaller;
 
-  // Real git-host slot saturation test: withGitSlot enforces timeoutMs when all slots are busy.
+  // Real production fetchDefaultBranches under saturated MAX_CONCURRENT_GIT slots must finish within timeoutMs.
+  const {root: realRoot} = repo();
   const {MAX_CONCURRENT_GIT, withGitSlot} =
     await import('../src/git/git-host.ts');
 
@@ -1692,12 +1693,12 @@ test('fetchDefaultBranches enforces timeoutMs on git fetch without overlapping r
 
   try {
     const slotStart = Date.now();
-    await assert.rejects(
-      () => withGitSlot(async () => 'never', 50),
-      /timed out after 50ms/,
+    await fetchDefaultBranches([realRoot], localRepos, {timeoutMs: 80});
+    const slotElapsed = Date.now() - slotStart;
+    assert.ok(
+      slotElapsed < 500,
+      `production fetchDefaultBranches must respect timeoutMs under saturated slots, got ${slotElapsed}ms`,
     );
-
-    assert.ok(Date.now() - slotStart < 500);
   } finally {
     for (const r of releases) r();
     await Promise.all(holders);

@@ -243,7 +243,7 @@ export function wslGitHost(
               `wsl(${distro}) git ${args.slice(0, 2).join(' ')} failed (exit ${e.code ?? 'unknown'}).`,
           );
         }
-      });
+      }, options?.timeoutMs);
     },
 
     async exists(abs) {

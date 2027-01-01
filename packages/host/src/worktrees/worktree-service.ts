@@ -839,41 +839,12 @@ export function worktreeService(ctx: AppContext) {
           !livePr ||
           livePr.number !== input.expectedPrNumber ||
           livePr.state !== 'merged' ||
-          !prMatchesCheckout(livePr, {
-            headSha: liveHead?.sha,
-            headCommitAt: liveHead?.commitAt,
-            worktreeCreatedAt: w.createdAt,
-          })
+          !livePr.headSha ||
+          !liveHead?.sha ||
+          livePr.headSha !== liveHead.sha
         ) {
           throw new Error(
             `This worktree no longer matches merged PR #${input.expectedPrNumber}. Refresh and confirm again.`,
-          );
-        }
-      }
-
-      if (input.force && input.expectedDirtyFiles !== undefined && !w.adopted) {
-        const confirmed = new Set(input.expectedDirtyFiles);
-        const liveDirty: string[] = [];
-
-        for (const r of w.repos) {
-          if (r.path && (await m.g.exists(r.path))) {
-            for (const entry of await m.g.changedFiles(r.path)) {
-              const raw =
-                entry.length > 3 && entry[2] === ' '
-                  ? entry.slice(3).trim()
-                  : entry.trim();
-
-              const arrow = raw.lastIndexOf(' -> ');
-              liveDirty.push(arrow >= 0 ? raw.slice(arrow + 4) : raw);
-            }
-          }
-        }
-
-        const unconfirmed = liveDirty.filter(f => !confirmed.has(f));
-
-        if (unconfirmed.length > 0) {
-          throw new Error(
-            `Unconfirmed uncommitted changes appeared in this worktree (${unconfirmed.slice(0, 3).join(', ')}). Review and confirm again.`,
           );
         }
       }
@@ -887,12 +858,12 @@ export function worktreeService(ctx: AppContext) {
 
     try {
       if (m.placement === 'local' && !w.adopted) {
-        await ctx.scripts.runHooksForTrigger(
+        await ctx.scripts?.runHooksForTrigger?.(
           {workspaceId, worktreeId, placement: 'local'},
           'worktree:archive',
         );
 
-        await ctx.scripts.stopPlaceAndWait(
+        await ctx.scripts?.stopPlaceAndWait?.(
           {
             workspaceId,
             worktreeId,
@@ -903,7 +874,7 @@ export function worktreeService(ctx: AppContext) {
       }
 
       if (w.adopted) {
-        await ctx.scripts.stopPlaceAndWait(
+        await ctx.scripts?.stopPlaceAndWait?.(
           {
             workspaceId,
             worktreeId,
@@ -1732,6 +1703,7 @@ export function worktreeService(ctx: AppContext) {
     /** A name for the branch a model wrote (or a callback that fetches it once repos are confirmed); falls back to the first words of `text`. */
     suggestedSlug?: string | null | (() => Promise<string | null>),
     fetchTimeoutMs = NEW_THREAD_FETCH_TIMEOUT_MS,
+    onWorktreeCreated?: (worktreeId: string) => void,
   ): Promise<string | null> => {
     const m = machineFor(workspaceId, placement);
     if ((await m.roots()).length === 0) return null;
@@ -1803,6 +1775,7 @@ export function worktreeService(ctx: AppContext) {
     );
 
     if (!created) return null;
+    onWorktreeCreated?.(created.id);
     if (created.setup) await created.setup.run();
 
     return created.id;

@@ -75,11 +75,36 @@ export async function fetchDefaultBranches(
       ? options.timeoutMs
       : undefined;
 
+  const deadlineAt =
+    timeoutMs !== undefined ? Date.now() + timeoutMs : undefined;
+
   await Promise.all(
     roots.map(async root => {
-      const def = await g.defaultBranch(root).catch(() => null);
+      const defBudget =
+        deadlineAt !== undefined
+          ? Math.max(1, deadlineAt - Date.now())
+          : undefined;
+
+      const def = await g
+        .git(
+          root,
+          ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
+          undefined,
+          defBudget !== undefined ? {timeoutMs: defBudget} : undefined,
+        )
+        .then(out => out.trim().replace(/^origin\//, '') || null)
+        .catch(() =>
+          deadlineAt !== undefined && Date.now() >= deadlineAt
+            ? null
+            : g.defaultBranch(root).catch(() => null),
+        );
+
       if (!def) return;
-      await sharedFetch(g, root, def, timeoutMs);
+      const remaining =
+        deadlineAt !== undefined ? deadlineAt - Date.now() : undefined;
+
+      if (remaining !== undefined && remaining <= 0) return;
+      await sharedFetch(g, root, def, remaining);
     }),
   );
 }
@@ -1296,8 +1321,8 @@ async function cleanupTempRefs(
 }
 
 /**
- * Whether `branch` is currently checked out OR being rebased in any worktree of `repoRoot`.
- * Fails closed (`true`) if worktree enumeration fails.
+ * Whether `branch` is currently checked out, mid-rebase, or mid-bisect in any worktree of `repoRoot`.
+ * Fails closed (`true`) if worktree enumeration or git-dir inspection fails.
  */
 async function isBranchInUse(
   g: Git,
@@ -1317,20 +1342,50 @@ async function isBranchInUse(
   const fullRef = `refs/heads/${branch}`;
 
   for (const w of list) {
-    const gitDir = await g
-      .git(w.path, ['rev-parse', '--path-format=absolute', '--git-dir'])
-      .then(out => out.trim())
-      .catch(() => '');
+    let gitDir: string;
 
-    if (!gitDir) continue;
+    try {
+      gitDir = (
+        await g.git(w.path, [
+          'rev-parse',
+          '--path-format=absolute',
+          '--git-dir',
+        ])
+      ).trim();
+    } catch {
+      return true;
+    }
+
+    if (!gitDir) return true;
 
     for (const sub of ['rebase-merge/head-name', 'rebase-apply/head-name']) {
-      const headName = await g.host
-        .readFile(join(gitDir, sub))
-        .then(s => s.trim())
-        .catch(() => '');
+      const p = join(gitDir, sub);
 
-      if (headName === fullRef) return true;
+      if (await g.exists(p).catch(() => true)) {
+        const headName = await g.host
+          .readFile(p)
+          .then(s => s.trim())
+          .catch(() => null);
+
+        if (headName === null || headName === fullRef) return true;
+      }
+    }
+
+    // Fail closed if a bisect is active on this branch (BISECT_START stores the original branch name).
+    const bisectStart = join(gitDir, 'BISECT_START');
+
+    if (await g.exists(bisectStart).catch(() => true)) {
+      const bisectBranch = await g.host
+        .readFile(bisectStart)
+        .then(s => s.trim())
+        .catch(() => null);
+
+      if (
+        bisectBranch === null ||
+        bisectBranch === branch ||
+        bisectBranch === fullRef
+      )
+        return true;
     }
   }
 
@@ -1404,42 +1459,38 @@ export async function removeWorktrees(
     const defBranch = await g.defaultBranch(r.repoRoot);
 
     if (options.deleteBranch && r.branch !== defBranch && branchSha) {
-      const checkedOutOrRebasing = await isBranchInUse(g, r.repoRoot, r.branch);
+      const safelyMerged = await isBranchSquashMerged(
+        g,
+        r.repoRoot,
+        r.branch,
+        branchSha,
+        defBranch,
+        r.baseBranch,
+        options.prBaseBranch,
+      );
 
-      if (checkedOutOrRebasing) {
+      if (!safelyMerged) {
         report.warnings.push(
-          `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it is checked out or being rebased in another worktree.`,
+          `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it has commits that aren't merged.`,
+        );
+      } else if (await isBranchInUse(g, r.repoRoot, r.branch)) {
+        report.warnings.push(
+          `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it is checked out, rebasing, or bisecting in another worktree.`,
         );
       } else {
-        const safelyMerged = await isBranchSquashMerged(
-          g,
-          r.repoRoot,
-          r.branch,
-          branchSha,
-          defBranch,
-          r.baseBranch,
-          options.prBaseBranch,
-        );
-
-        if (safelyMerged) {
-          // Atomic compare-and-delete against the verified tip (after confirming not checked out or mid-rebase).
-          await g
-            .git(r.repoRoot, [
-              'update-ref',
-              '-d',
-              `refs/heads/${r.branch}`,
-              branchSha,
-            ])
-            .catch(() =>
-              report.warnings.push(
-                `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it moved or has commits that aren't merged.`,
-              ),
-            );
-        } else {
-          report.warnings.push(
-            `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it has commits that aren't merged.`,
+        // Atomic compare-and-delete against the verified tip immediately after confirming not in use.
+        await g
+          .git(r.repoRoot, [
+            'update-ref',
+            '-d',
+            `refs/heads/${r.branch}`,
+            branchSha,
+          ])
+          .catch(() =>
+            report.warnings.push(
+              `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it moved or has commits that aren't merged.`,
+            ),
           );
-        }
       }
     }
 

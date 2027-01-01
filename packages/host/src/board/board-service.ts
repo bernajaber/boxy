@@ -36,6 +36,7 @@ import {threadOwnSettings} from '../threads/thread-defaults';
 import {
   beginWorktreeSetup,
   worktreePlaces,
+  worktreeService,
 } from '../worktrees/worktree-service';
 import * as wt from '../worktrees/worktrees';
 
@@ -666,6 +667,7 @@ export function boardService(ctx: AppContext) {
 
       const stages = workspaceBoardStages(project.board);
       const stage = resolveStage(stages, input.stageId);
+      const initialStagePrompt = stage.prompt;
 
       // If already on the board, delegate to moveBoardCard so leave/enter events stay consistent.
       if (thread.board) {
@@ -716,6 +718,10 @@ export function boardService(ctx: AppContext) {
 
       let createdWorktree = false;
 
+      let activeStages = stages;
+      let activeStage = stage;
+      let activeProject = project;
+
       if (worktree) {
         store.markWorktreeBoardManaged(project.id, worktree.id);
       } else {
@@ -736,25 +742,15 @@ export function boardService(ctx: AppContext) {
         if (created) {
           // Revalidate live thread, workspace, project, placement, stage (including prompt), and running state after setup.
           const unmakeCreated = async () => {
-            const {exclusive, machineFor, threadsIn} = worktreePlaces(ctx);
-            await exclusive(
-              project.id,
-              placement,
-              async () => {
-                if (threadsIn(project.id, created.id, placement).length > 0)
-                  return;
-                const m = machineFor(project.id, placement);
-                await wt.removeWorktrees(
-                  created.repos,
-                  {deleteBranch: true, force: false},
-                  m.g,
-                );
+            const {threadsIn} = worktreePlaces(ctx);
+            if (threadsIn(project.id, created.id, placement).length > 0) return;
 
-                await ctx.mcp?.closeWorktree?.(project.id, created.id);
-                store.removeWorktree(project.id, created.id);
-              },
-              true,
-            ).catch(() => {});
+            try {
+              await worktreeService(ctx).remove(project.id, created.id, {
+                threads: 'local',
+                force: false,
+              });
+            } catch {}
           };
 
           const liveThread = store.thread(thread.id);
@@ -787,7 +783,7 @@ export function boardService(ctx: AppContext) {
             ctx.effectivePlacement(liveThread.placement) !== placement ||
             ctx.threads.running?.(liveThread.id) ||
             liveStage.id !== stage.id ||
-            liveStage.prompt !== stage.prompt
+            liveStage.prompt !== initialStagePrompt
           ) {
             await unmakeCreated();
             throw new Error(
@@ -795,6 +791,9 @@ export function boardService(ctx: AppContext) {
             );
           }
 
+          activeProject = liveProject;
+          activeStages = liveStages;
+          activeStage = liveStage;
           createdWorktree = true;
           worktree = created;
           worktreeId = created.id;
@@ -804,7 +803,7 @@ export function boardService(ctx: AppContext) {
       }
 
       const nextState: ThreadBoardState = {
-        stageId: stage.id,
+        stageId: activeStage.id,
         status: 'working',
         ...(createdWorktree &&
           input.originThreadId && {originThreadId: input.originThreadId}),
@@ -817,32 +816,33 @@ export function boardService(ctx: AppContext) {
       const branch = branchOfWorktree(worktree);
       ctx.loopEvents.boardStageEntered({
         threadId: thread.id,
-        stageId: stage.id,
-        stageName: stage.name,
+        stageId: activeStage.id,
+        stageName: activeStage.name,
         branch,
       });
 
       const boardStateSnapshot = buildBoardStateSnapshot(
         ctx,
-        project.id,
-        stages,
-        stage.id,
+        activeProject.id,
+        activeStages,
+        activeStage.id,
         nextState.status,
       );
 
-      const prompt = stageTurnMessage(stage, {
-        hasStageBots: stageBotsFor(ctx, project.id, stage.id).length > 0,
+      const prompt = stageTurnMessage(activeStage, {
+        hasStageBots:
+          stageBotsFor(ctx, activeProject.id, activeStage.id).length > 0,
         boardState: boardStateSnapshot,
       });
 
       queueStagePrompt(ctx, thread.id, prompt, {
         kind: 'board',
-        stageId: stage.id,
-        stageName: stage.name,
+        stageId: activeStage.id,
+        stageName: activeStage.name,
         boardState: boardStateSnapshot,
       });
 
-      return {threadId: thread.id, worktreeId, stageId: stage.id, branch};
+      return {threadId: thread.id, worktreeId, stageId: activeStage.id, branch};
     }
 
     // New item on the board: create a worktree + thread and kick off the first stage.
@@ -854,6 +854,7 @@ export function boardService(ctx: AppContext) {
 
     const stages = workspaceBoardStages(project.board);
     const stage = resolveStage(stages, input.stageId);
+    const initialStagePrompt = stage.prompt;
     const placement = resolveNewCardPlacement(project, input.placement);
 
     if (opts?.expectedPlacement && placement !== opts.expectedPlacement) {
@@ -890,29 +891,20 @@ export function boardService(ctx: AppContext) {
       !liveProject ||
       !liveStage ||
       liveStage.id !== stage.id ||
-      liveStage.prompt !== stage.prompt ||
+      liveStage.prompt !== initialStagePrompt ||
       resolveNewCardPlacement(liveProject, input.placement) !== placement
     ) {
       if (worktree) {
-        const {exclusive, machineFor, threadsIn} = worktreePlaces(ctx);
-        await exclusive(
-          project.id,
-          placement,
-          async () => {
-            if (threadsIn(project.id, worktree.id, placement).length > 0)
-              return;
-            const m = machineFor(project.id, placement);
-            await wt.removeWorktrees(
-              worktree.repos,
-              {deleteBranch: true, force: false},
-              m.g,
-            );
+        const {threadsIn} = worktreePlaces(ctx);
 
-            await ctx.mcp?.closeWorktree?.(project.id, worktree.id);
-            store.removeWorktree(project.id, worktree.id);
-          },
-          true,
-        ).catch(() => {});
+        if (threadsIn(project.id, worktree.id, placement).length === 0) {
+          try {
+            await worktreeService(ctx).remove(project.id, worktree.id, {
+              threads: 'local',
+              force: false,
+            });
+          } catch {}
+        }
       }
 
       throw new Error(

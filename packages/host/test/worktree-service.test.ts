@@ -1324,32 +1324,33 @@ test('removing a worktree with archive preserves thread recovery snapshots and e
       /not feat\/wrong-branch/,
     );
 
-    // Target-binding mismatch (unconfirmed replacement dirty file of same count) rejects too.
-    writeFileSync(join(wtPath, 'unconfirmed.txt'), 'new\n');
+    // Clean-only removal (force: false) refuses late uncommitted changes.
+    const dirtyFile = join(wtPath, 'late-edit.txt');
+    writeFileSync(dirtyFile, 'new\n');
     await assert.rejects(
       async () =>
         service.remove(workspaceId, wtId, {
           threads: 'archive',
-          force: true,
+          force: false,
           expectedBranch: 'feat/archive-keep-snap',
           expectedHead: head,
-          expectedDirtyFiles: ['other.txt'],
         }),
-      /Unconfirmed uncommitted changes/,
+      /uncommitted changes/,
     );
 
     assert.ok(
       stored(wtId),
-      'worktree must remain after target-binding rejection',
+      'worktree must remain after target-binding or dirty rejection',
     );
 
-    // Valid removal with confirmed dirty file archives the thread and preserves both recovery snapshot ref families.
+    // Once clean, removal archives the thread and preserves both recovery snapshot ref families.
+    const {rmSync: removeFile} = await import('node:fs');
+    removeFile(dirtyFile);
     await service.remove(workspaceId, wtId, {
       threads: 'archive',
-      force: true,
+      force: false,
       expectedBranch: 'feat/archive-keep-snap',
       expectedHead: head,
-      expectedDirtyFiles: ['unconfirmed.txt'],
     });
 
     assert.equal(stored(wtId), undefined);
