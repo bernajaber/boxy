@@ -26,8 +26,14 @@ async function startLateBgApproval(
   const s = await realHost(t);
   applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'ask'});
 
-  const thread = s.ctx.store.createThread(s.project.id, 'Late bg', s.modelId);
-  if (opts?.unattended) s.ctx.store.updateThread(thread.id, {unattended: true});
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Late bg',
+    s.modelId,
+    undefined,
+    'local',
+    opts?.unattended ? {unattended: true} : undefined,
+  );
 
   const events: CoreEvent[] = [];
   const unsub = s.ctx.events.subscribe((name, payload) => {
