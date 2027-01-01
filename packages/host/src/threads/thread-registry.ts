@@ -1473,6 +1473,7 @@ export class ThreadRegistry {
       if (t.events.some(e => e.type === 'mcp.update' && e.key === key))
         return true;
 
+      const prevMinSeq = t.minNextSeq;
       const event: CoreEvent = {
         type: 'mcp.update',
         ...(card && {card}),
@@ -1487,6 +1488,7 @@ export class ThreadRegistry {
       try {
         await this.changeIdle(threadId, t, {kind: 'notice', events: [event]});
       } catch (err) {
+        if (t.minNextSeq === event.seq) t.minNextSeq = prevMinSeq;
         if (!(err instanceof ThreadMovedError)) throw err;
 
         return false;
