@@ -260,6 +260,8 @@ export interface ThreadToolOptions {
   autoApprove?: () => boolean;
   /** Whether the user lets worktrees be made without a card; a thread proposed in a new worktree needs this too. */
   autoApproveWorktree?: () => boolean;
+  /** Require fresh user confirmation (ignoring saved allow rules and Full access) when starting a new thread. */
+  requireConfirmation?: () => boolean;
   /** Whether workspace projects are on. Off, the agent is told nothing of them. */
   projects?: boolean;
 }
@@ -268,6 +270,9 @@ export function threadAppTool(
   host: ThreadStarterHost,
   opts: ThreadToolOptions = {},
 ) {
+  const mustConfirmStart = (p: Proposal) =>
+    !p.action && Boolean(opts.requireConfirmation?.());
+
   return appTool({
     domain: 'thread',
     description: opts.reportsBack
@@ -278,7 +283,8 @@ export function threadAppTool(
       if (
         p.action === 'update' ||
         p.action === 'schedule' ||
-        p.action === 'message'
+        p.action === 'message' ||
+        mustConfirmStart(p)
       )
         return false;
 
@@ -287,6 +293,8 @@ export function threadAppTool(
         (!p.newWorktree || Boolean(opts.autoApproveWorktree?.()))
       );
     },
+    noRemember: mustConfirmStart,
+    needsUser: mustConfirmStart,
     async propose(input) {
       if (input.action === 'schedule' || input.action === 'unschedule') {
         const call = scheduleCall(input);

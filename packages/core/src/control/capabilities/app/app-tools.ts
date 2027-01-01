@@ -57,6 +57,8 @@ export interface AppToolsOptions {
   projects?: boolean;
   /** Which of these changes the user lets run without a card; each asks when absent or false. */
   autoApprove?: {worktree?: () => boolean; threads?: () => boolean};
+  /** Require fresh user confirmation (ignoring saved allow rules and Full access) for creation actions. */
+  requireConfirmation?: {worktree?: () => boolean; threads?: () => boolean};
 }
 
 /**
@@ -73,6 +75,9 @@ export function appTools(opts: AppToolsOptions): ToolProvider {
       ...(opts.autoApprove?.worktree && {
         autoApprove: opts.autoApprove.worktree,
       }),
+      ...(opts.requireConfirmation?.worktree && {
+        requireConfirmation: opts.requireConfirmation.worktree,
+      }),
       ...(opts.projects && {projects: true}),
     });
   if (opts.workspace)
@@ -85,6 +90,9 @@ export function appTools(opts: AppToolsOptions): ToolProvider {
       }),
       ...(opts.autoApprove?.worktree && {
         autoApproveWorktree: opts.autoApprove.worktree,
+      }),
+      ...(opts.requireConfirmation?.threads && {
+        requireConfirmation: opts.requireConfirmation.threads,
       }),
       ...(opts.projects && {projects: true}),
     });

@@ -574,6 +574,9 @@ export function MainPage(props: Props): ReactNode {
                   !t.reviewOf &&
                   !t.privateTo,
               )}
+              allThreads={workspace.threads.filter(
+                t => !t.automationId && !t.reviewOf && !t.privateTo,
+              )}
               runningThreadIds={
                 new Set(
                   workspace.threads
@@ -1067,6 +1070,11 @@ function Transcript({
 
                 if (!parent) return true;
                 if (bots?.bots.some(b => b.threadId === parent.id)) return true;
+                if (
+                  !parent.privateTo &&
+                  (parent.board || thread.board?.originThreadId)
+                )
+                  return true;
 
                 return (
                   parent.workspaceId === thread.workspaceId &&

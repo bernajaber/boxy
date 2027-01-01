@@ -56,11 +56,14 @@ export function BoardOnboarding({
         (bot.triggers ?? []).some(t => {
           if (!t.enabled || t.when.source !== 'loop') return false;
 
+          const matchedWorkspaces =
+            t.when.match?.workspace ?? t.when.match?.project;
+
           if (
             (t.when.event === 'board.stage.finished' ||
               t.when.event === 'board.stage.entered') &&
-            (!t.when.match?.project?.length ||
-              t.when.match.project.includes(project.id)) &&
+            (!matchedWorkspaces?.length ||
+              matchedWorkspaces.includes(project.id)) &&
             (!t.when.match?.stage?.length ||
               t.when.match.stage.includes(preset.stageId))
           ) {
