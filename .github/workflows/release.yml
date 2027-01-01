@@ -31,7 +31,7 @@ jobs:
   # lookup push access and pass the reserved versions to the read-only planner.
   drafts:
     if: >-
-      github.repository == 'n8n-io/werk' && github.ref == 'refs/heads/main' &&
+      github.repository == 'bernajaber/boxy' && github.ref == 'refs/heads/main' &&
       ((github.event_name == 'schedule' && vars.WERK_NIGHTLY_RELEASES == 'true') ||
        inputs.operation == 'release' || inputs.operation == 'prepared')
     environment: release-draft
@@ -57,7 +57,7 @@ jobs:
   plan:
     needs: drafts
     if: >-
-      !cancelled() && github.repository == 'n8n-io/werk' && github.ref == 'refs/heads/main' &&
+      !cancelled() && github.repository == 'bernajaber/boxy' && github.ref == 'refs/heads/main' &&
       (needs.drafts.result == 'success' || needs.drafts.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -118,7 +118,7 @@ jobs:
     if: >-
       !cancelled() && needs.plan.result == 'success' &&
       (needs.plan.outputs.operation == 'build' || needs.plan.outputs.operation == 'rehearse')
-    runs-on: blacksmith-6vcpu-macos-26
+    runs-on: macos-26
     environment: release-signing
     timeout-minutes: 60
     steps:

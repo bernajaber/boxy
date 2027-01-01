@@ -40,6 +40,23 @@ pnpm desktop
 
 When the app opens, connect a model and choose a project folder.
 
+### Ubuntu 24.04 and later
+
+Ubuntu 24.04 and later restrict unprivileged user namespaces, which the Chromium sandbox requires for AppImages. If you install Boxy with `scripts/install-linux.sh`, it offers to add a per-app AppArmor profile using `sudo`.
+
+If you run the AppImage directly instead, add the profile yourself from the folder that holds it:
+
+```sh
+APP=$(readlink -f Boxy-linux-x86_64.AppImage)
+NAME="boxy-$(printf '%s' "$APP" | cksum | cut -d' ' -f1)"
+case "$APP" in
+  *[\"*?@^{}\[\]]*) echo 'Move the AppImage to a path without "*?@^{}[] characters.' ;;
+  *) printf 'abi <abi/4.0>,\ninclude <tunables/global>\n\nprofile %s "%s" flags=(unconfined) {\n  userns,\n  include if exists <local/%s>\n}\n' "$NAME" "$APP" "$NAME" \
+      | sudo tee "/etc/apparmor.d/$NAME" >/dev/null &&
+      sudo apparmor_parser -r "/etc/apparmor.d/$NAME" ;;
+esac
+```
+
 ## How it differs from n8n Werk
 
 - **Separate data.** Boxy has its own data folders, so you can keep both apps installed. It starts empty and does not import your n8n Werk threads.

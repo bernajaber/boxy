@@ -7,7 +7,11 @@ import {test} from 'node:test';
 
 import {parse, stringify} from 'yaml';
 
-import {finalizeMacMetadata} from './release-mac-metadata.mjs';
+import {
+  finalizeMacMetadata,
+  macSigningRequirement,
+  signedMacVersion,
+} from './release-mac-metadata.mjs';
 
 const sha512 = bytes => createHash('sha512').update(bytes).digest('base64');
 
@@ -77,4 +81,70 @@ test('refuses to publish an empty DMG', async t => {
   const {files} = fixture(t);
   writeFileSync(files.dmg, '');
   await assert.rejects(finalizeMacMetadata(files), /Empty release file/);
+});
+
+test('signedMacVersion parameterizes the Apple Developer Team ID via APPLE_TEAM_ID', t => {
+  const previousTeamId = process.env.APPLE_TEAM_ID;
+  t.after(() => {
+    if (previousTeamId === undefined) delete process.env.APPLE_TEAM_ID;
+    else process.env.APPLE_TEAM_ID = previousTeamId;
+  });
+
+  process.env.APPLE_TEAM_ID = 'ABCDE12345';
+  const calls = [];
+
+  const exec = (cmd, args) => {
+    calls.push({cmd, args});
+
+    return cmd === 'plutil' ? '1.2.3\n' : '';
+  };
+
+  assert.equal(signedMacVersion('/tmp/Boxy.app', {exec}), '1.2.3');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].cmd, 'codesign');
+  assert.deepEqual(calls[0].args, [
+    '--verify',
+    '--deep',
+    '--strict',
+    '-R=identifier "com.bernajaber.boxy" and anchor apple generic and certificate leaf[subject.OU] = "ABCDE12345"',
+    '/tmp/Boxy.app',
+  ]);
+
+  assert.equal(calls[1].cmd, 'plutil');
+
+  // Explicit teamId overrides environment variable.
+  calls.length = 0;
+  assert.equal(
+    signedMacVersion('/tmp/Boxy.app', {teamId: 'ZYXWV98765', exec}),
+    '1.2.3',
+  );
+
+  assert.match(calls[0].args[3], /subject\.OU] = "ZYXWV98765"/);
+});
+
+test('macSigningRequirement rejects missing or invalid APPLE_TEAM_ID', t => {
+  const previousTeamId = process.env.APPLE_TEAM_ID;
+  t.after(() => {
+    if (previousTeamId === undefined) delete process.env.APPLE_TEAM_ID;
+    else process.env.APPLE_TEAM_ID = previousTeamId;
+  });
+
+  delete process.env.APPLE_TEAM_ID;
+  assert.throws(() => macSigningRequirement(), /APPLE_TEAM_ID is required/);
+
+  for (const invalid of [
+    '',
+    '   ',
+    'abcde12345',
+    'SHORT123',
+    'TOOLONG12345',
+    'ABCDE1234"',
+    'ABCDE" or true',
+  ]) {
+    assert.throws(
+      () => macSigningRequirement(invalid),
+      /APPLE_TEAM_ID/,
+      `expected ${JSON.stringify(invalid)} to fail`,
+    );
+  }
 });

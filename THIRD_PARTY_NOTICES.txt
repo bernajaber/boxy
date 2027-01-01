@@ -1,5 +1,11 @@
 THIRD-PARTY NOTICES
 
+Boxy is a fork of n8n Werk (https://github.com/n8n-io/werk), originally
+developed and copyright n8n GmbH, and is licensed under the Apache License,
+Version 2.0 (see LICENSE).
+
+The original n8n Werk third-party notices follow unchanged:
+
 n8n Werk is licensed under the Apache License, Version 2.0 (see LICENSE).
 It bundles the following third-party fonts, libraries, data, and assets, each
 under its own license:

@@ -528,6 +528,51 @@ test('only the schedule and an explicit dispatch can run the release workflow', 
   assert.match(workflow.jobs.cloud.if, /target == 'all'/);
   assert.match(workflow.jobs.cloud.if, /autopublish == 'true'/);
   assert.match(workflow.jobs.publish.if, /needs\.cloud\.result == 'success'/);
+  assert.match(
+    workflow.jobs.publish.if,
+    /needs\.plan\.outputs\.target == 'desktop'/,
+  );
+
+  assert.match(
+    workflow.jobs.drafts.if,
+    /github\.repository == 'bernajaber\/boxy'/,
+  );
+
+  assert.match(
+    workflow.jobs.drafts.if,
+    /vars\.WERK_NIGHTLY_RELEASES == 'true'/,
+  );
+
+  assert.match(
+    workflow.jobs.plan.if,
+    /github\.repository == 'bernajaber\/boxy'/,
+  );
+
+  assert.equal(workflow.jobs.mac['runs-on'], 'macos-26');
+
+  for (const [name, job] of Object.entries(workflow.jobs)) {
+    if (job['runs-on']) {
+      assert.doesNotMatch(
+        String(job['runs-on']),
+        /blacksmith/i,
+        `${name} must use a standard GitHub runner`,
+      );
+    }
+  }
+
+  const delivery = parse(
+    readFileSync(
+      new URL('../.github/workflows/release-delivery.yml', import.meta.url),
+      'utf8',
+    ),
+  );
+
+  assert.match(
+    delivery.jobs.downloads.if,
+    /github\.repository == 'bernajaber\/boxy'/,
+  );
+
+  assert.doesNotMatch(delivery.jobs.downloads.if, /n8n-io\/werk/);
 });
 
 test('a skipped drafts job does not skip the rest of the release workflow', () => {

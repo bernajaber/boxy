@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   downloads:
-    if: github.repository == 'n8n-io/werk' && github.ref == 'refs/heads/main'
+    if: github.repository == 'bernajaber/boxy' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:

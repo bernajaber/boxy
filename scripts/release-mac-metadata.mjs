@@ -6,18 +6,43 @@ import {basename, join} from 'node:path';
 
 import {parseDocument} from 'yaml';
 
+const APPLE_TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/;
+
+export function macSigningRequirement(teamId = process.env.APPLE_TEAM_ID) {
+  const resolved = typeof teamId === 'string' ? teamId.trim() : '';
+
+  if (!resolved) {
+    throw new Error(
+      'APPLE_TEAM_ID is required to verify the signed macOS app.',
+    );
+  }
+
+  if (!APPLE_TEAM_ID_PATTERN.test(resolved)) {
+    throw new Error(
+      'Invalid APPLE_TEAM_ID: expected a 10-character uppercase alphanumeric Apple Developer Team ID.',
+    );
+  }
+
+  return `identifier "com.bernajaber.boxy" and anchor apple generic and certificate leaf[subject.OU] = "${resolved}"`;
+}
+
 // Squirrel.Mac requires the bundle identity and Developer ID team of the
-// installed Loop and Werk copies. Check these before testing or shipping.
-export function signedMacVersion(app) {
-  execFileSync('codesign', [
+// installed copy. Check these before testing or shipping.
+export function signedMacVersion(app, options = {}) {
+  const {teamId = process.env.APPLE_TEAM_ID, exec = execFileSync} =
+    typeof options === 'string' ? {teamId: options} : options;
+
+  const requirement = macSigningRequirement(teamId);
+
+  exec('codesign', [
     '--verify',
     '--deep',
     '--strict',
-    '-R=identifier "com.bernajaber.boxy" and anchor apple generic and certificate leaf[subject.OU] = "GRHFXT3RL9"',
+    `-R=${requirement}`,
     app,
   ]);
 
-  return execFileSync(
+  return exec(
     'plutil',
     [
       '-extract',
