@@ -14,7 +14,6 @@ import {test} from 'node:test';
 
 import {
   parseStableArgs,
-  pruneStableSnapshots,
   runStable,
   stablePackageJson,
   stableSpawnOptions,
@@ -37,35 +36,21 @@ test('stablePackageJson uses Boxy productName for both name and productName', ()
   );
 });
 
-test('parseStableArgs defaults to detached build and supports --foreground / --no-detach / --no-build / --prune', () => {
-  assert.deepEqual(parseStableArgs([]), {
-    noBuild: false,
-    foreground: false,
-    prune: false,
-  });
-
+test('parseStableArgs defaults to detached build and supports --foreground / --no-detach / --no-build', () => {
+  assert.deepEqual(parseStableArgs([]), {noBuild: false, foreground: false});
   assert.deepEqual(parseStableArgs(['--no-build']), {
     noBuild: true,
     foreground: false,
-    prune: false,
   });
 
   assert.deepEqual(parseStableArgs(['--foreground']), {
     noBuild: false,
     foreground: true,
-    prune: false,
   });
 
   assert.deepEqual(parseStableArgs(['--no-detach', '--no-build']), {
     noBuild: true,
     foreground: true,
-    prune: false,
-  });
-
-  assert.deepEqual(parseStableArgs(['--prune']), {
-    noBuild: false,
-    foreground: false,
-    prune: true,
   });
 });
 
@@ -101,7 +86,7 @@ test('stable.mjs never mutates the shared node_modules Electron bundle Info.plis
   assert.doesNotMatch(src, /plutil|Info\.plist/);
 });
 
-test('runStable stages Boxy icon into immutable snapshots, keeps earlier snapshots across sequential rebuilds, cleans failed builds and --prune, and propagates non-zero foreground exit', async () => {
+test('runStable stages Boxy icon into immutable snapshots, cleans failed builds while preserving current, keeps earlier snapshots across sequential rebuilds, and propagates non-zero foreground exit', async () => {
   const rootDir = mkdtempSync(join(tmpdir(), 'boxy-stable-'));
   const stableDir = join(rootDir, '.stable');
   const pkg = {
@@ -282,89 +267,8 @@ test('runStable stages Boxy icon into immutable snapshots, keeps earlier snapsho
 
   assert.equal(fgSnapshot, secondSnapshot);
   assert.equal(fgCode, 7);
-
-  // --prune must REFUSE when a live process is still running against firstSnapshot (even though secondSnapshot is current).
-  const liveRunner = spawn(
-    process.execPath,
-    ['-e', 'setTimeout(() => {}, 30000)', firstSnapshot],
-    {stdio: 'ignore'},
+  assert.equal(
+    existsSync(join(firstSnapshot, 'out', 'main', 'index.js')),
+    true,
   );
-
-  try {
-    assert.throws(
-      () => pruneStableSnapshots(stableDir),
-      /while Boxy stable is running or building/,
-    );
-
-    assert.equal(existsSync(firstSnapshot), true);
-    assert.equal(existsSync(secondSnapshot), true);
-  } finally {
-    liveRunner.kill('SIGKILL');
-    await new Promise(r => liveRunner.once('exit', r));
-  }
-
-  // --prune must also REFUSE when an in-progress `.building-*` directory belongs to a live PID.
-  const activeStaging = join(
-    stableDir,
-    'runs',
-    `.building-run-1-${process.pid}-abc123`,
-  );
-
-  mkdirSync(activeStaging, {recursive: true});
-  assert.throws(
-    () =>
-      pruneStableSnapshots(stableDir, {
-        hasLiveProcess: () => false,
-        isAlive: (pid: number) => pid === process.pid,
-      }),
-    /while a build is in progress/,
-  );
-
-  assert.equal(existsSync(activeStaging), true);
-  assert.equal(existsSync(firstSnapshot), true);
-
-  // --prune must abort without deleting if `current` changes or a launch starts between the initial scan and deletion (handoff race).
-  let currentChecks = 0;
-  assert.throws(
-    () =>
-      pruneStableSnapshots(stableDir, {
-        hasLiveProcess: () => false,
-        isAlive: () => false,
-        resolveCurrent: () => {
-          currentChecks += 1;
-
-          return currentChecks === 1 ? secondSnapshot : firstSnapshot;
-        },
-      }),
-    /new snapshot was published while pruning/,
-  );
-
-  assert.equal(existsSync(firstSnapshot), true);
-
-  let scanCount = 0;
-  assert.throws(
-    () =>
-      pruneStableSnapshots(stableDir, {
-        hasLiveProcess: () => {
-          scanCount += 1;
-
-          return scanCount > 1;
-        },
-        isAlive: () => false,
-      }),
-    /started running or building while pruning/,
-  );
-
-  assert.equal(existsSync(firstSnapshot), true);
-
-  // Once offline (and staging PID is dead), --prune removes firstSnapshot and the dead staging dir while keeping secondSnapshot.
-  const pruned = pruneStableSnapshots(stableDir, {
-    hasLiveProcess: () => false,
-    isAlive: () => false,
-  });
-
-  assert.equal(pruned, 2);
-  assert.equal(existsSync(firstSnapshot), false);
-  assert.equal(existsSync(activeStaging), false);
-  assert.equal(existsSync(secondSnapshot), true);
 });
