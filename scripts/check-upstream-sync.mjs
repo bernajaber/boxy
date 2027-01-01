@@ -1,11 +1,11 @@
 // Detects upstream n8n-io/werk drift and verifies Boxy's 7 fork invariants.
 // Usage:
 //   node scripts/check-upstream-sync.mjs --detect [--upstream <url>] [--branch <name>] [--json]
-//   node scripts/check-upstream-sync.mjs --verify [--root <dir>] [--skip-brand] [--json]
+//   node scripts/check-upstream-sync.mjs --verify [--root <dir>] [--json]
 import {execFileSync, spawnSync} from 'node:child_process';
 import {existsSync, readdirSync, readFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 
 import YAML from 'yaml';
 
@@ -70,14 +70,27 @@ function compareTagNames(a, b) {
   return a.localeCompare(b);
 }
 
+/**
+ * Counts unique conflicted file paths from `git merge-tree --write-tree`
+ * machine-readable stage entries (lines before the first blank line).
+ */
 function countMergeTreeConflicts(stdout) {
   const lines = stdout.split('\n');
-  const conflicts = lines.filter(line => line.startsWith('CONFLICT ('));
+  const paths = new Set();
 
-  return conflicts.length;
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (line === '') break;
+
+    const match = /^\d+\s+[0-9a-f]+\s+[123]\t(.+)$/.exec(line);
+    if (match) paths.add(match[1]);
+  }
+
+  return paths.size;
 }
 
 function measureMergeTarget({cwd, mergeBase, headRef, targetRef, label}) {
+  const sha = git(['rev-parse', '--short', targetRef], {cwd}).stdout.trim();
   const commits = Number(
     git(['rev-list', '--count', `${mergeBase}..${targetRef}`], {
       cwd,
@@ -89,14 +102,23 @@ function measureMergeTarget({cwd, mergeBase, headRef, targetRef, label}) {
     allowFailure: true,
   });
 
-  const conflictLines = countMergeTreeConflicts(tree.stdout);
-  let conflicts = 0;
-
-  if (tree.status !== 0) {
-    conflicts = conflictLines > 0 ? conflictLines : 1;
+  if (tree.status !== 0 && tree.status !== 1) {
+    const detail = (tree.stderr || tree.stdout || '').trim();
+    throw new Error(
+      `git merge-tree --write-tree failed for ${label} (status ${tree.status}): ${detail}`,
+    );
   }
 
-  return {label, commits, conflicts};
+  const conflicts =
+    tree.status === 0 ? 0 : countMergeTreeConflicts(tree.stdout);
+
+  if (tree.status === 1 && conflicts === 0) {
+    throw new Error(
+      `git merge-tree --write-tree exited 1 for ${label} without machine-readable conflict entries`,
+    );
+  }
+
+  return {label, sha, commits, conflicts};
 }
 
 function cleanupTempRefs(cwd, prefix) {
@@ -113,9 +135,9 @@ function cleanupTempRefs(cwd, prefix) {
 }
 
 /**
- * Fetches upstream into temporary refs without touching the working tree,
- * then measures merge-base, pending commits, per-tag merge-tree conflicts,
- * and changes in sensitive fork areas.
+ * Fetches upstream into temporary refs without touching FETCH_HEAD, existing refs/tags,
+ * or the working tree, then measures merge-base, pending commits, per-tag merge-tree
+ * conflicts, and changes in sensitive fork areas.
  */
 export function detectUpstreamSync({
   cwd = process.cwd(),
@@ -132,6 +154,8 @@ export function detectUpstreamSync({
     git(
       [
         'fetch',
+        '--no-write-fetch-head',
+        '--no-prune',
         '--no-tags',
         upstream,
         `+refs/heads/${branch}:${mainTempRef}`,
@@ -206,7 +230,7 @@ export function detectUpstreamSync({
     );
 
     const changedFiles = git(
-      ['diff', '--name-only', `${mergeBase}..${upstreamSha}`],
+      ['diff', '--no-renames', '--name-only', `${mergeBase}..${upstreamSha}`],
       {cwd},
     )
       .stdout.split('\n')
@@ -233,6 +257,67 @@ export function detectUpstreamSync({
   } finally {
     cleanupTempRefs(cwd, tempPrefix);
   }
+}
+
+/**
+ * Strips JS/TS `//` and block comments while preserving string and template literals.
+ */
+function stripJsComments(source) {
+  let out = '';
+  let i = 0;
+
+  while (i < source.length) {
+    const ch = source[i];
+    const next = source[i + 1];
+
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch;
+      out += ch;
+      i++;
+
+      while (i < source.length) {
+        const c = source[i];
+        out += c;
+
+        if (c === '\\' && i + 1 < source.length) {
+          out += source[i + 1];
+          i += 2;
+          continue;
+        }
+
+        i++;
+        if (c === quote) break;
+      }
+
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < source.length && source[i] !== '\n') i++;
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      i += 2;
+
+      while (
+        i < source.length &&
+        !(source[i] === '*' && source[i + 1] === '/')
+      ) {
+        if (source[i] === '\n') out += '\n';
+        i++;
+      }
+
+      i += 2;
+      continue;
+    }
+
+    out += ch;
+    i++;
+  }
+
+  return out;
 }
 
 function readRepoFile(rootDir, relPath) {
@@ -280,6 +365,20 @@ function hasObjectKeyDeep(value, targetKey) {
   }
 
   return false;
+}
+
+function runModuleCheck(modulePath, scriptBody) {
+  const moduleUrl = pathToFileURL(modulePath).href;
+
+  execFileSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      scriptBody.replace('__MODULE_URL__', moduleUrl),
+    ],
+    {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']},
+  );
 }
 
 /**
@@ -338,13 +437,12 @@ export function verifyForkInvariants({
   });
 
   check('2-app-data-dir-isolated', () => {
-    const pathsTs = readRepoFile(
-      rootDir,
-      'packages/protocol/src/constants/paths.ts',
+    const pathsTs = stripJsComments(
+      readRepoFile(rootDir, 'packages/protocol/src/constants/paths.ts'),
     );
 
     if (
-      !/export\s+const\s+APP_DATA_DIR(?:\s*:\s*string)?\s*=\s*['"]\.boxy['"]/.test(
+      !/export\s+const\s+APP_DATA_DIR(?:\s*:\s*string)?\s*=\s*(['"])\.boxy\1\s*;/.test(
         pathsTs,
       )
     ) {
@@ -353,7 +451,9 @@ export function verifyForkInvariants({
       );
     }
 
-    const mainIndex = readRepoFile(rootDir, 'apps/desktop/src/main/index.ts');
+    const mainIndex = stripJsComments(
+      readRepoFile(rootDir, 'apps/desktop/src/main/index.ts'),
+    );
 
     if (/user-data-migration/.test(mainIndex)) {
       throw new Error(
@@ -367,9 +467,9 @@ export function verifyForkInvariants({
   });
 
   check('3-telemetry-disabled-by-default', () => {
-    const telemetryConfig = readRepoFile(
-      rootDir,
-      'packages/telemetry/src/config.ts',
+    const telemetryPath = join(rootDir, 'packages/telemetry/src/config.ts');
+    const telemetryConfig = stripJsComments(
+      readRepoFile(rootDir, 'packages/telemetry/src/config.ts'),
     );
 
     if (
@@ -381,46 +481,41 @@ export function verifyForkInvariants({
         'packages/telemetry/src/config.ts must define DEFAULT_POSTHOG_KEY as empty string',
       );
     }
+
+    runModuleCheck(
+      telemetryPath,
+      `
+      import assert from 'node:assert/strict';
+      import {DEFAULT_POSTHOG_KEY, resolveNodeTelemetryConfig, resolveBrowserTelemetryConfig} from '__MODULE_URL__';
+      assert.equal(DEFAULT_POSTHOG_KEY, '');
+      assert.equal(resolveNodeTelemetryConfig({isProduction: true, env: {}}).enabled, false);
+      assert.equal(resolveBrowserTelemetryConfig({isProduction: true, env: {}}).enabled, false);
+      `,
+    );
   });
 
   check('4-feedback-opt-in-no-fallback', () => {
-    const feedback = readRepoFile(
+    const feedbackPath = join(
       rootDir,
       'packages/host/src/feedback/feedback-delivery.ts',
     );
 
-    const feedbackBody = feedback.slice(
-      feedback.indexOf('export function createFeedbackDelivery'),
+    readRepoFile(rootDir, 'packages/host/src/feedback/feedback-delivery.ts');
+
+    runModuleCheck(
+      feedbackPath,
+      `
+      import assert from 'node:assert/strict';
+      import {createFeedbackDelivery, createInterviewDelivery} from '__MODULE_URL__';
+      const noNetwork = async () => { throw new Error('unexpected network call'); };
+      assert.equal(createFeedbackDelivery({}, noNetwork).configured, false);
+      assert.equal(createFeedbackDelivery({WERK_FEEDBACK_URL: 'https://example.com/feedback'}, noNetwork).configured, true);
+      assert.equal(createFeedbackDelivery({WERK_FEEDBACK_URL: 'https://example.com/feedback', WERK_FEEDBACK_ENABLED: 'false'}, noNetwork).configured, false);
+      assert.equal(createInterviewDelivery({}, noNetwork).configured, false);
+      assert.equal(createInterviewDelivery({WERK_INTERVIEW_URL: 'https://example.com/interview'}, noNetwork).configured, true);
+      assert.equal(createInterviewDelivery({WERK_INTERVIEW_URL: 'https://example.com/interview', WERK_FEEDBACK_ENABLED: 'false'}, noNetwork).configured, false);
+      `,
     );
-
-    if (feedbackBody === feedback) {
-      throw new Error('createFeedbackDelivery function not found');
-    }
-
-    if (
-      /(?:WERK_FEEDBACK_URL|feedbackUrl)\s*(?:\?\?|\|\|)\s*DEFAULT_FEEDBACK_URL/.test(
-        feedbackBody,
-      )
-    ) {
-      throw new Error(
-        'createFeedbackDelivery must not fall back to DEFAULT_FEEDBACK_URL',
-      );
-    }
-
-    if (/DEFAULT_INTERVIEW_URL/.test(feedbackBody)) {
-      throw new Error(
-        'createInterviewDelivery must not fall back to DEFAULT_INTERVIEW_URL',
-      );
-    }
-
-    if (
-      !/Boolean\(feedbackUrl\)/.test(feedbackBody) ||
-      !/Boolean\(env\.WERK_INTERVIEW_URL\)/.test(feedbackBody)
-    ) {
-      throw new Error(
-        'Feedback and interview delivery must remain strictly opt-in via env URLs',
-      );
-    }
   });
 
   check('5-release-feed-and-cli-bin', () => {
@@ -441,10 +536,12 @@ export function verifyForkInvariants({
       );
     }
 
-    const updater = readRepoFile(rootDir, 'apps/desktop/src/main/updater.ts');
+    const updater = stripJsComments(
+      readRepoFile(rootDir, 'apps/desktop/src/main/updater.ts'),
+    );
 
     if (
-      !/https:\/\/api\.github\.com\/repos\/bernajaber\/boxy\/releases/.test(
+      !/const\s+RELEASES_URL\s*=\s*(['"])https:\/\/api\.github\.com\/repos\/bernajaber\/boxy\/releases(?:\?[^'"]*)?\1\s*;/.test(
         updater,
       )
     ) {
@@ -453,17 +550,51 @@ export function verifyForkInvariants({
       );
     }
 
-    const releaseGithub = readRepoFile(rootDir, 'scripts/release-github.mjs');
+    const releaseGithub = stripJsComments(
+      readRepoFile(rootDir, 'scripts/release-github.mjs'),
+    );
 
-    if (!/['"]bernajaber\/boxy['"]/.test(releaseGithub)) {
-      throw new Error('scripts/release-github.mjs must target bernajaber/boxy');
+    if (
+      !/export\s+const\s+repository\s*=\s*(['"])bernajaber\/boxy\1\s*;/.test(
+        releaseGithub,
+      )
+    ) {
+      throw new Error(
+        'scripts/release-github.mjs repository must be bernajaber/boxy',
+      );
+    }
+
+    const releaseCandidate = stripJsComments(
+      readRepoFile(rootDir, 'scripts/release-candidate.mjs'),
+    );
+
+    if (
+      !releaseCandidate.includes('https://github.com/bernajaber/boxy/releases')
+    ) {
+      throw new Error(
+        'scripts/release-candidate.mjs must link to https://github.com/bernajaber/boxy/releases',
+      );
+    }
+
+    const installLinux = readRepoFile(rootDir, 'scripts/install-linux.sh')
+      .split('\n')
+      .filter(line => !/^\s*#/.test(line))
+      .join('\n');
+
+    if (!/REPO=(['"])bernajaber\/boxy\1/.test(installLinux)) {
+      throw new Error('scripts/install-linux.sh REPO must be bernajaber/boxy');
     }
 
     const cliPkg = JSON.parse(readRepoFile(rootDir, 'apps/cli/package.json'));
 
-    if (!cliPkg.bin || !('boxy' in cliPkg.bin) || 'werk' in cliPkg.bin) {
+    if (
+      !cliPkg.bin ||
+      typeof cliPkg.bin.boxy !== 'string' ||
+      cliPkg.bin.boxy.trim().length === 0 ||
+      'werk' in cliPkg.bin
+    ) {
       throw new Error(
-        `apps/cli/package.json bin must expose "boxy" (not "werk"), got ${JSON.stringify(cliPkg.bin)}`,
+        `apps/cli/package.json bin must map "boxy" to a non-empty entry (and omit "werk"), got ${JSON.stringify(cliPkg.bin)}`,
       );
     }
   });
@@ -492,18 +623,35 @@ export function verifyForkInvariants({
   });
 
   check('7-windows-lock-smoke-and-no-signtool', () => {
-    const dataLock = readRepoFile(rootDir, 'packages/host/src/data-lock.ts');
-    const holderMatch = /const\s+WINDOWS_HOLDER_IMAGE\s*=\s*([^\n;]+)/.exec(
-      dataLock,
+    const dataLock = stripJsComments(
+      readRepoFile(rootDir, 'packages/host/src/data-lock.ts'),
     );
 
-    if (!holderMatch || !/boxy/i.test(holderMatch[1])) {
+    const holderMatch =
+      /const\s+WINDOWS_HOLDER_IMAGE\s*=\s*\/([^/\n]+)\/([gimsuy]*)\s*;/.exec(
+        dataLock,
+      );
+
+    if (!holderMatch) {
       throw new Error(
-        'packages/host/src/data-lock.ts WINDOWS_HOLDER_IMAGE must include boxy.exe',
+        'packages/host/src/data-lock.ts must define WINDOWS_HOLDER_IMAGE regex',
       );
     }
 
-    const smokeWin = readRepoFile(rootDir, 'scripts/smoke-win.mjs');
+    const holderRegex = new RegExp(holderMatch[1], holderMatch[2]);
+
+    if (
+      !holderRegex.test('"boxy.exe","123"') ||
+      holderRegex.test('"n8n werk.exe","123"')
+    ) {
+      throw new Error(
+        'packages/host/src/data-lock.ts WINDOWS_HOLDER_IMAGE must match boxy.exe and reject n8n werk.exe',
+      );
+    }
+
+    const smokeWin = stripJsComments(
+      readRepoFile(rootDir, 'scripts/smoke-win.mjs'),
+    );
 
     if (!smokeWin.includes("join(installDir, 'Boxy.exe')")) {
       throw new Error(
@@ -514,6 +662,15 @@ export function verifyForkInvariants({
     if (!smokeWin.includes("join(installDir, 'Uninstall Boxy.exe')")) {
       throw new Error(
         "scripts/smoke-win.mjs must check join(installDir, 'Uninstall Boxy.exe')",
+      );
+    }
+
+    if (
+      smokeWin.includes('n8n Werk.exe') ||
+      smokeWin.includes('Uninstall n8n Werk.exe')
+    ) {
+      throw new Error(
+        'scripts/smoke-win.mjs must not reference n8n Werk.exe or Uninstall n8n Werk.exe',
       );
     }
 
@@ -556,7 +713,6 @@ function parseArgs(argv) {
     detect: false,
     verify: false,
     json: false,
-    skipBrand: false,
     upstream: DEFAULT_UPSTREAM_URL,
     branch: DEFAULT_UPSTREAM_BRANCH,
     root: process.cwd(),
@@ -568,7 +724,6 @@ function parseArgs(argv) {
     if (arg === '--detect') opts.detect = true;
     else if (arg === '--verify') opts.verify = true;
     else if (arg === '--json') opts.json = true;
-    else if (arg === '--skip-brand') opts.skipBrand = true;
     else if (arg === '--upstream' && argv[i + 1]) opts.upstream = argv[++i];
     else if (arg === '--branch' && argv[i + 1]) opts.branch = argv[++i];
     else if (arg === '--root' && argv[i + 1]) opts.root = resolve(argv[++i]);
@@ -597,7 +752,7 @@ function printDetectReport(report) {
 
   for (const target of report.targets) {
     console.log(
-      `  - ${target.label}: ${target.commits} commits, ${target.conflicts} conflicts`,
+      `  - ${target.label} (${target.sha}): ${target.commits} commits, ${target.conflicts} conflicts`,
     );
   }
 
@@ -650,7 +805,7 @@ if (isMain) {
     if (opts.verify) {
       output.verify = verifyForkInvariants({
         rootDir: opts.root,
-        runBrandCheck: !opts.skipBrand,
+        runBrandCheck: true,
       });
 
       if (!opts.json) printVerifyReport(output.verify);

@@ -33,8 +33,16 @@ const VERIFY_FILES = [
   'packages/host/src/feedback/feedback-delivery.ts',
   'packages/host/src/data-lock.ts',
   'scripts/release-github.mjs',
+  'scripts/release-candidate.mjs',
+  'scripts/install-linux.sh',
   'scripts/smoke-win.mjs',
 ];
+
+const ISOLATED_GIT_ENV = {
+  ...process.env,
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_NOSYSTEM: '1',
+};
 
 function createVerifyFixture() {
   const dir = mkdtempSync(join(tmpdir(), 'boxy-sync-verify-'));
@@ -63,7 +71,19 @@ function mutateFile(rootDir, relPath, transform) {
 }
 
 function git(cwd, args) {
-  return execFileSync('git', args, {cwd, encoding: 'utf8'}).trim();
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    env: ISOLATED_GIT_ENV,
+  }).trim();
+}
+
+function configureIsolatedRepo(cwd) {
+  git(cwd, ['config', 'user.email', 'test@example.com']);
+  git(cwd, ['config', 'user.name', 'Test']);
+  git(cwd, ['config', 'commit.gpgsign', 'false']);
+  git(cwd, ['config', 'tag.gpgsign', 'false']);
+  git(cwd, ['config', 'core.hooksPath', '/dev/null']);
 }
 
 function commitFile(cwd, relPath, content, message) {
@@ -74,7 +94,7 @@ function commitFile(cwd, relPath, content, message) {
   git(cwd, ['commit', '-m', message]);
 }
 
-test('verifyForkInvariants passes all 7 invariants on current repository (with --skip-brand)', () => {
+test('verifyForkInvariants passes all 7 invariants on current repository', () => {
   const result = verifyForkInvariants({
     rootDir: repoRoot,
     runBrandCheck: false,
@@ -84,7 +104,7 @@ test('verifyForkInvariants passes all 7 invariants on current repository (with -
   assert.equal(result.passed.length, 7);
 });
 
-test('CLI --verify passes end-to-end on clean fixture including brand.mjs --check', () => {
+test('CLI --verify passes end-to-end on clean fixture and rejects --skip-brand', () => {
   const dir = createVerifyFixture();
 
   try {
@@ -98,12 +118,21 @@ test('CLI --verify passes end-to-end on clean fixture including brand.mjs --chec
     const parsed = JSON.parse(res.stdout);
     assert.equal(parsed.verify.ok, true);
     assert.equal(parsed.verify.passed.length, 8);
+
+    const bypass = spawnSync(
+      process.execPath,
+      [scriptPath, '--verify', '--skip-brand', '--root', dir],
+      {encoding: 'utf8'},
+    );
+
+    assert.equal(bypass.status, 1);
+    assert.match(bypass.stderr, /--skip-brand/);
   } finally {
     rmSync(dir, {recursive: true, force: true});
   }
 });
 
-test('rejects each of the 7 broken fork invariants and failing brand check', () => {
+test('rejects each of the 7 broken fork invariants, inactive comment decoys, and failing brand check', () => {
   const cases = [
     {
       name: '1a: wrong appId in electron-builder.yml',
@@ -122,11 +151,14 @@ test('rejects each of the 7 broken fork invariants and failing brand check', () 
         ),
     },
     {
-      name: '2a: APP_DATA_DIR reverted to .n8n-werk',
+      name: '2a: APP_DATA_DIR commented out and reverted to .n8n-werk',
       expectedId: '2-app-data-dir-isolated',
       mutate: dir =>
         mutateFile(dir, 'packages/protocol/src/constants/paths.ts', s =>
-          s.replace("'.boxy'", "'.n8n-werk'"),
+          s.replace(
+            "export const APP_DATA_DIR = '.boxy';",
+            "// export const APP_DATA_DIR = '.boxy';\nexport const APP_DATA_DIR = '.n8n-werk';",
+          ),
         ),
     },
     {
@@ -140,13 +172,13 @@ test('rejects each of the 7 broken fork invariants and failing brand check', () 
         ),
     },
     {
-      name: '3: non-empty DEFAULT_POSTHOG_KEY',
+      name: '3: DEFAULT_POSTHOG_KEY commented out and non-empty active key',
       expectedId: '3-telemetry-disabled-by-default',
       mutate: dir =>
         mutateFile(dir, 'packages/telemetry/src/config.ts', s =>
           s.replace(
             "export const DEFAULT_POSTHOG_KEY: string = '';",
-            "export const DEFAULT_POSTHOG_KEY: string = 'phc_upstream_key';",
+            "// export const DEFAULT_POSTHOG_KEY: string = '';\nexport const DEFAULT_POSTHOG_KEY: string = 'phc_upstream_key';",
           ),
         ),
     },
@@ -166,10 +198,15 @@ test('rejects each of the 7 broken fork invariants and failing brand check', () 
       expectedId: '4-feedback-opt-in-no-fallback',
       mutate: dir =>
         mutateFile(dir, 'packages/host/src/feedback/feedback-delivery.ts', s =>
-          s.replace(
-            'url: env.WERK_INTERVIEW_URL,',
-            'url: env.WERK_INTERVIEW_URL ?? DEFAULT_INTERVIEW_URL,',
-          ),
+          s
+            .replace(
+              'Boolean(env.WERK_INTERVIEW_URL) &&',
+              'Boolean(env.WERK_INTERVIEW_URL ?? DEFAULT_INTERVIEW_URL) &&',
+            )
+            .replace(
+              'url: env.WERK_INTERVIEW_URL,',
+              'url: env.WERK_INTERVIEW_URL ?? DEFAULT_INTERVIEW_URL,',
+            ),
         ),
     },
     {
@@ -178,7 +215,7 @@ test('rejects each of the 7 broken fork invariants and failing brand check', () 
       mutate: dir =>
         mutateFile(dir, 'apps/desktop/electron-builder.yml', s =>
           s.replace(
-            'owner: bernajaber\n  repo: boxy',
+            /owner:\s*bernajaber\r?\n\s*repo:\s*boxy/,
             'owner: n8n-io\n  repo: werk',
           ),
         ),
@@ -192,11 +229,22 @@ test('rejects each of the 7 broken fork invariants and failing brand check', () 
         ),
     },
     {
-      name: '5c: apps/cli/package.json bin renamed to werk',
+      name: '5c: release-candidate.mjs points to n8n-io/werk',
+      expectedId: '5-release-feed-and-cli-bin',
+      mutate: dir =>
+        mutateFile(dir, 'scripts/release-candidate.mjs', s =>
+          s.replace(
+            'https://github.com/bernajaber/boxy/releases',
+            'https://github.com/n8n-io/werk/releases',
+          ),
+        ),
+    },
+    {
+      name: '5d: apps/cli/package.json bin.boxy is empty',
       expectedId: '5-release-feed-and-cli-bin',
       mutate: dir =>
         mutateFile(dir, 'apps/cli/package.json', s =>
-          s.replace('"boxy": "./dist/werk.mjs"', '"werk": "./dist/werk.mjs"'),
+          s.replace('"boxy": "./dist/werk.mjs"', '"boxy": ""'),
         ),
     },
     {
@@ -216,11 +264,14 @@ test('rejects each of the 7 broken fork invariants and failing brand check', () 
         ),
     },
     {
-      name: '7b: smoke-win.mjs reverted to Uninstall n8n Werk.exe',
+      name: '7b: smoke-win.mjs has Uninstall Boxy.exe only in a comment',
       expectedId: '7-windows-lock-smoke-and-no-signtool',
       mutate: dir =>
         mutateFile(dir, 'scripts/smoke-win.mjs', s =>
-          s.replace('Uninstall Boxy.exe', 'Uninstall n8n Werk.exe'),
+          s.replace(
+            "join(installDir, 'Uninstall Boxy.exe')",
+            "join(installDir, 'Uninstall n8n Werk.exe') // join(installDir, 'Uninstall Boxy.exe')",
+          ),
         ),
     },
     {
@@ -264,7 +315,7 @@ test('rejects each of the 7 broken fork invariants and failing brand check', () 
   }
 });
 
-test('detectUpstreamSync fetches into temp refs, measures merge-tree conflicts, alerts sensitive areas, and cleans up', () => {
+test('detectUpstreamSync isolates FETCH_HEAD/local tags, detects renamed sensitive files, measures conflicts, and cleans up', () => {
   const root = mkdtempSync(join(tmpdir(), 'boxy-sync-detect-'));
   const upstreamBare = join(root, 'upstream.git');
   const upstreamWork = join(root, 'upstream-work');
@@ -273,21 +324,32 @@ test('detectUpstreamSync fetches into temp refs, measures merge-tree conflicts, 
   try {
     git(root, ['init', '--bare', '-b', 'main', upstreamBare]);
     git(root, ['clone', upstreamBare, upstreamWork]);
-    git(upstreamWork, ['config', 'user.email', 'test@example.com']);
-    git(upstreamWork, ['config', 'user.name', 'Test']);
+    configureIsolatedRepo(upstreamWork);
 
     commitFile(upstreamWork, 'shared.txt', 'base\n', 'base commit');
+    commitFile(
+      upstreamWork,
+      'packages/telemetry/src/config.ts',
+      'export const DEFAULT_POSTHOG_KEY = "x";\n',
+      'telemetry base',
+    );
+
     git(upstreamWork, ['tag', 'v0.1.0']);
     git(upstreamWork, ['push', 'origin', 'main', '--tags']);
     const baseSha = git(upstreamWork, ['rev-parse', 'HEAD']);
 
-    // Clone fork at base and add a local diverging change.
+    // Clone fork at base, add a local tag, FETCH_HEAD sentinel, and prune config.
     git(root, ['clone', upstreamBare, forkWork]);
-    git(forkWork, ['config', 'user.email', 'test@example.com']);
-    git(forkWork, ['config', 'user.name', 'Test']);
+    configureIsolatedRepo(forkWork);
+    git(forkWork, ['config', 'fetch.prune', 'true']);
+    git(forkWork, ['config', 'fetch.pruneTags', 'true']);
+    git(forkWork, ['tag', 'local-keep']);
+    const fetchHeadPath = join(forkWork, '.git', 'FETCH_HEAD');
+    writeFileSync(fetchHeadPath, 'keep-me\n');
+
     commitFile(forkWork, 'shared.txt', 'fork-change\n', 'fork commit');
 
-    // Add two upstream tags: v0.1.1 (clean) and v0.1.2 (conflicting + sensitive files).
+    // Add two upstream tags: v0.1.1 (clean) and v0.1.2 (conflicting + sensitive rename & edits).
     commitFile(
       upstreamWork,
       '.github/workflows/ci.yml',
@@ -298,12 +360,16 @@ test('detectUpstreamSync fetches into temp refs, measures merge-tree conflicts, 
     git(upstreamWork, ['tag', 'v0.1.1']);
 
     commitFile(upstreamWork, 'shared.txt', 'upstream-conflict\n', 'conflict');
-    commitFile(
-      upstreamWork,
+
+    // Rename telemetry file out of its folder to verify rename alert coverage.
+    mkdirSync(join(upstreamWork, 'packages/other'), {recursive: true});
+    git(upstreamWork, [
+      'mv',
       'packages/telemetry/src/config.ts',
-      'export const DEFAULT_POSTHOG_KEY = "x";\n',
-      'telemetry',
-    );
+      'packages/other/moved.ts',
+    ]);
+
+    git(upstreamWork, ['commit', '-m', 'rename telemetry']);
 
     commitFile(
       upstreamWork,
@@ -342,8 +408,13 @@ test('detectUpstreamSync fetches into temp refs, measures merge-tree conflicts, 
 
     const t1 = report.targets.find(t => t.label === 'v0.1.1');
     const t2 = report.targets.find(t => t.label === 'v0.1.2');
-    assert.deepEqual(t1, {label: 'v0.1.1', commits: 1, conflicts: 0});
-    assert.deepEqual(t2, {label: 'v0.1.2', commits: 6, conflicts: 1});
+
+    assert.equal(t1?.commits, 1);
+    assert.equal(t1?.conflicts, 0);
+    assert.ok(t1?.sha);
+    assert.equal(t2?.commits, 6);
+    assert.equal(t2?.conflicts, 1);
+    assert.ok(t2?.sha);
 
     assert.deepEqual(report.alerts['ci.yml'], ['.github/workflows/ci.yml']);
     assert.deepEqual(report.alerts['electron-builder*.yml'], [
@@ -362,7 +433,9 @@ test('detectUpstreamSync fetches into temp refs, measures merge-tree conflicts, 
       'apps/desktop/src/main/updater.ts',
     ]);
 
-    // Checkout and temp refs remain completely clean.
+    // FETCH_HEAD, preexisting tags, checkout, and temp refs remain completely clean.
+    assert.equal(readFileSync(fetchHeadPath, 'utf8'), 'keep-me\n');
+    assert.equal(git(forkWork, ['tag', '-l', 'local-keep']), 'local-keep');
     assert.equal(git(forkWork, ['rev-parse', 'HEAD']), forkHeadBefore);
     assert.equal(git(forkWork, ['status', '--porcelain']), '');
     assert.equal(git(forkWork, ['for-each-ref', 'refs/tmp/upstream-sync']), '');
