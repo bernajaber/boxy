@@ -9,6 +9,7 @@ import {
   buildFeedbackEnvelope,
   createFeedbackDelivery,
   createInterviewDelivery,
+  isInterviewDeliveryEnabled,
   createN8nFeedback,
   DEFAULT_FEEDBACK_URL,
   DEFAULT_INTERVIEW_URL,
@@ -309,6 +310,54 @@ describe('user interview sign-ups', () => {
       });
 
     assert.deepEqual(tokens, [null, 'interview-token']);
+  });
+
+  it('isInterviewDeliveryEnabled requires a valid HTTPS WERK_INTERVIEW_URL and feedback not disabled', () => {
+    assert.equal(isInterviewDeliveryEnabled({}), false);
+    assert.equal(isInterviewDeliveryEnabled({WERK_INTERVIEW_URL: ''}), false);
+
+    assert.equal(
+      isInterviewDeliveryEnabled({
+        WERK_INTERVIEW_URL: 'http://insecure.example/interview',
+      }),
+      false,
+    );
+
+    assert.equal(
+      isInterviewDeliveryEnabled({
+        WERK_INTERVIEW_URL: 'not-a-url',
+      }),
+      false,
+    );
+
+    assert.equal(
+      isInterviewDeliveryEnabled({
+        WERK_INTERVIEW_URL: `${DEFAULT_INTERVIEW_URL}?token=1`,
+      }),
+      false,
+    );
+
+    assert.equal(
+      isInterviewDeliveryEnabled({
+        WERK_INTERVIEW_URL: DEFAULT_INTERVIEW_URL,
+        WERK_FEEDBACK_ENABLED: 'false',
+      }),
+      false,
+    );
+
+    assert.equal(
+      isInterviewDeliveryEnabled({WERK_INTERVIEW_URL: DEFAULT_INTERVIEW_URL}),
+      true,
+    );
+
+    // Manual delivery creation still surfaces invalid-URL diagnostics instead of silently disabling.
+    assert.throws(
+      () =>
+        createInterviewDelivery({
+          WERK_INTERVIEW_URL: 'http://insecure.example/interview',
+        }),
+      {code: 'FEEDBACK_URL_INVALID'},
+    );
   });
 
   it('trims details and rejects an invalid email', () => {

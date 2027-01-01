@@ -14,7 +14,7 @@ import {tmpdir, uptime} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 
-import {cliTelemetry, connectHost} from '../src/host/connect.ts';
+import {cliEdge, cliTelemetry, connectHost} from '../src/host/connect.ts';
 import {resolveDataDir, signedInAccount} from '../src/host/data-dir.ts';
 
 // Hosts booted here must not read the user's home: MCP servers, themes, the Personal folder.
@@ -289,4 +289,36 @@ test('telemetry-disabled marker survives a full connectHost boot and keeps telem
   } finally {
     await conn.close();
   }
+});
+
+test('cliEdge reports unauthorized account sessions with the boxy: prefix', () => {
+  const dir = tempDir();
+  writeFileSync(
+    join(dir, 'cli-session.json'),
+    JSON.stringify({serverUrl: 'https://account.example', token: 'tok'}),
+  );
+
+  const edge = cliEdge(dir, {} as never, {local: false, env});
+  assert.ok(edge.account?.onUnauthorized);
+
+  const chunks: string[] = [];
+  const originalWrite = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    chunks.push(
+      typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'),
+    );
+
+    return true;
+  }) as typeof process.stderr.write;
+
+  try {
+    edge.account.onUnauthorized();
+  } finally {
+    process.stderr.write = originalWrite;
+  }
+
+  assert.equal(
+    chunks.join(''),
+    'boxy: the account server refused the saved session. Sign in again.\n',
+  );
 });

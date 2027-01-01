@@ -85,6 +85,8 @@ export const MOVING_DATA_ARG = '--n8n-werk-moving-data';
 export const PACKAGED_ARG = '--n8n-werk-packaged';
 /** Passed to the window's preload when telemetry is disabled by process environment variables. */
 export const TELEMETRY_DISABLED_ARG = '--n8n-werk-telemetry-disabled';
+/** Passed to the window's preload when the user-interview webhook (`WERK_INTERVIEW_URL`) is configured. */
+export const INTERVIEW_ENABLED_ARG = '--n8n-werk-interview-enabled';
 /** Coarse OS version passed from main to the sandboxed preload for renderer telemetry. */
 export const OS_VERSION_ARG_PREFIX = '--n8n-werk-os-version=';
 /** Normalized Linux distro ID passed from main to the sandboxed preload for renderer telemetry. */

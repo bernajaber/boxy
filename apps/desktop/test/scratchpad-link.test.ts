@@ -49,6 +49,19 @@ test('registerScratchpadLinks handles cold-start argv, macOS open-url, and warm 
 
   electron.emit('second-instance', {}, [
     'n8n-werk',
+    'boxy://scratchpad/release-notes/2026-12-29%3Asummary',
+    '--flag',
+  ]);
+
+  assert.deepEqual(takePendingScratchpadLink(), {
+    padId: 'release-notes',
+    key: '2026-12-29:summary',
+  });
+
+  assert.equal(takePendingScratchpadLink(), null);
+
+  electron.emit('second-instance', {}, [
+    'n8n-werk',
     'werk://scratchpad/release-notes',
     '--flag',
   ]);
@@ -61,6 +74,7 @@ test('registerScratchpadLinks handles cold-start argv, macOS open-url, and warm 
 
   // Unrelated or invalid URLs must not trigger onOpen or preventDefault.
   const otherPrevent = t.mock.fn();
+  electron.emit('open-url', {preventDefault: otherPrevent}, 'boxy://thread/1');
   electron.emit('open-url', {preventDefault: otherPrevent}, 'werk://thread/1');
   electron.emit(
     'open-url',
@@ -72,5 +86,5 @@ test('registerScratchpadLinks handles cold-start argv, macOS open-url, and warm 
 
   assert.equal(otherPrevent.mock.callCount(), 0);
   assert.equal(takePendingScratchpadLink(), null);
-  assert.equal(onOpen.mock.callCount(), 3);
+  assert.equal(onOpen.mock.callCount(), 4);
 });

@@ -13,6 +13,7 @@ export {
 } from './mcp-oauth.ts';
 export {APP_DATA_DIR, APP_STATE_MARKERS, LEGACY_APP_DATA_DIR} from './paths.ts';
 export {
+  BOXY_SCHEME_PREFIX,
   LEGACY_PREVIEW_SCHEME,
   LOOP_SCHEME_PREFIX,
   LOOP_THREAD_PREFIX,

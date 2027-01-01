@@ -1075,7 +1075,7 @@ test('local one-shot uses bundled Bifrost rates, keeps cached prices and looks u
 
 test('boxy -p on a fresh --data-dir runs --model <provider>/<model> at --base-url, as Terminal-Bench calls it', async () => {
   const fresh = realpathSync(mkdtempSync(join(tmpdir(), 'loop-cli-tb-')));
-  // Sessions the old harness left: pointed to once.
+  // Legacy sessions directory present on disk: Boxy CLI must ignore it without warning or marker.
   mkdirSync(join(home, '.n8n-loop', 'cli', 'sessions'), {recursive: true});
   // With no small model, background jobs (the title) ask the run's model too, in any order.
   const solved = () =>
@@ -1134,13 +1134,15 @@ test('boxy -p on a fresh --data-dir runs --model <provider>/<model> at --base-ur
     error: null,
   });
 
-  assert.match(first.stderr, /cli\/sessions; they weren't imported/);
+  assert.doesNotMatch(first.stderr, /weren't imported/);
+  assert.equal(existsSync(join(fresh, 'cli-old-sessions-noticed')), false);
 
-  // The connection and model are kept, not added again, and the notice isn't repeated.
+  // The connection and model are kept, not added again, and no legacy sessions notice or marker is written.
   await solved();
   const second = await run();
   assert.equal(second.code, 0, second.stderr);
   assert.doesNotMatch(second.stderr, /weren't imported/);
+  assert.equal(existsSync(join(fresh, 'cli-old-sessions-noticed')), false);
 
   const again = await connectHost({dataDir: fresh, env, loadCatalog: false});
 

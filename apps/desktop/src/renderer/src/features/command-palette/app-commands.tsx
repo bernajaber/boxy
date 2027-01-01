@@ -38,12 +38,10 @@ import {
 
 import {modIcon, runModAction} from '@/features/mods';
 import {
-  SETTINGS_TABS,
+  type SETTINGS_TABS,
   type SettingsTabId,
 } from '@/features/settings/settings-tabs';
-import {shownTabs} from '@/features/settings/shown-tabs';
 import {ThreadStatusMark} from '@/features/sidebar/thread-row';
-import {local} from '@/lib/host';
 import {capitalize} from '@/lib/model-format';
 import {shortcutHint} from '@/lib/shortcuts';
 
@@ -103,6 +101,8 @@ type ModelInfo = AppSettings['models'][number];
 
 export interface AppCommandsInput {
   settings: AppSettings | null | undefined;
+  /** Settings tabs currently available in Settings (including signed-in Account & Cloud access). */
+  availableSettingsTabs: readonly (typeof SETTINGS_TABS)[number][];
   modelId: string | null | undefined;
   /** The effort the open thread runs at when it has its own, in place of its model's. */
   threadEffort?: string | null;
@@ -809,13 +809,8 @@ export function appCommands(a: AppCommandsInput): PaletteCommand[] {
   ];
 
   // Each settings tab, found by what someone wants to change ("slack", "dark mode", "api key") once they type.
-  // A tab behind a feature flag that's off isn't offered.
-  const flags = a.settings?.featureFlags;
-  const settingsTabs = shownTabs(
-    SETTINGS_TABS,
-    id => flags?.[id] ?? false,
-    Boolean(local()),
-  ).map((tab): PaletteCommand => ({
+  // Uses the caller's single availability list so signed-in Account & Cloud access matches Settings.
+  const settingsTabs = a.availableSettingsTabs.map((tab): PaletteCommand => ({
     id: `settings:${tab.id}`,
     group: 'Settings',
     label: tab.label,

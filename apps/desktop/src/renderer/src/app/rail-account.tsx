@@ -15,6 +15,7 @@ import {Button} from '@/components/ui/button';
 import {menuItemClass, menuSeparatorClass} from '@/components/ui/menu-styles';
 import {Popover, PopoverContent, PopoverTrigger} from '@/components/ui/popover';
 import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
+import {useFeatureFlag} from '@/features/feature-flags';
 import {
   accountInitial,
   formatAccountError,
@@ -25,14 +26,15 @@ import {local} from '@/lib/host';
 import {cn} from '@/lib/utils';
 
 /**
- * Quiet account button at the foot of the rail, below Settings (desktop only).
- * Opens a popover with Google sign-in (signed out) or account info + background sync status + sign-out (signed in).
+ * Quiet account button at the foot of the rail, below Settings: hidden when Cloud mode is off and the user is
+ * signed out, or on web. Opens a popover with Google sign-in (signed out) or account info + background sync status + sign-out (signed in).
  */
 export function RailAccountButton({
   onOpenAccountSettings,
 }: {
   onOpenAccountSettings: () => void;
 }) {
+  const cloudMode = useFeatureFlag('cloud');
   const status = useAccountStatus();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -42,6 +44,7 @@ export function RailAccountButton({
   } | null>(null);
 
   if (!local() || !status) return null;
+  if (!cloudMode && !status.signedIn) return null;
 
   const signedIn = status.signedIn;
   const working = busy || Boolean(status.busy);

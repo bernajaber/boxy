@@ -254,7 +254,25 @@ test('scratchpadDeepLink builds encoded werk://scratchpad URLs', () => {
   assert.equal(scratchpadDeepLink('Invalid_Pad', 'k1'), null);
 });
 
-test('parseScratchpadDeepLink parses valid werk:// and loop:// scratchpad links', () => {
+test('parseScratchpadDeepLink parses valid boxy://, werk://, and loop:// scratchpad links', () => {
+  assert.deepEqual(parseScratchpadDeepLink('boxy://scratchpad/status-ledger'), {
+    padId: 'status-ledger',
+  });
+
+  assert.deepEqual(
+    parseScratchpadDeepLink(
+      'boxy://scratchpad/status-ledger/2026-12-28%3Arelease-readiness',
+    ),
+    {padId: 'status-ledger', key: '2026-12-28:release-readiness'},
+  );
+
+  assert.deepEqual(
+    parseScratchpadDeepLink(
+      'BOXY://scratchpad/release-notes?key=v0.1.97%20%2F%20highlights',
+    ),
+    {padId: 'release-notes', key: 'v0.1.97 / highlights'},
+  );
+
   assert.deepEqual(parseScratchpadDeepLink('werk://scratchpad/status-ledger'), {
     padId: 'status-ledger',
   });
@@ -313,6 +331,18 @@ test('parseScratchpadDeepLink rejects invalid, malformed, or unrelated links', (
     undefined,
     '',
     'https://scratchpad/status-ledger/k1',
+    'boxy://thread/abc-123',
+    'boxy://scratchpad/',
+    'boxy://scratchpad/foo/../status-ledger',
+    'boxy://scratchpad/../status-ledger',
+    'boxy://scratchpad/status-ledger/..',
+    'boxy://scratchpad/status-ledger/%2e%2e',
+    'boxy://scratchpad/%2e%2e/status-ledger',
+    'boxy://scratchpad/status-ledger?key=%E0%A4%A',
+    'werk://scratchpad/foo/../status-ledger',
+    'werk://scratchpad/status-ledger/%2e',
+    'werk://scratchpad/status-ledger?key=%E0%A4%A',
+    'loop://scratchpad/status-ledger/%2e%2e',
     'werk://thread/abc-123',
     'werk://scratchpad/',
     'werk://scratchpad/Invalid_Pad',

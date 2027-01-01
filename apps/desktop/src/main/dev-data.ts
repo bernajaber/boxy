@@ -117,11 +117,9 @@ export function cloneStableData(stableDir: string, dest: string): void {
  * real `Application Support` dev profiles.
  */
 export function resolveDevDataDirs({
-  appDataDir,
   userDataDir,
   explicitUserData,
 }: {
-  appDataDir: string;
   userDataDir: string;
   explicitUserData: boolean;
 }): {own: string; stable: string; root: string; pinned: boolean} {
@@ -134,21 +132,10 @@ export function resolveDevDataDirs({
     };
   }
 
-  const werkDevDir = `${userDataDir} Dev`;
-  const legacyDevDir = join(appDataDir, 'n8n Loop Dev');
-  const useLegacyDevDir = !existsSync(werkDevDir) && existsSync(legacyDevDir);
-  const werkDevProfilesDir = `${userDataDir} Dev Profiles`;
-  const legacyDevProfilesDir = join(appDataDir, 'n8n Loop Dev Profiles');
-  const devProfilesDir =
-    useLegacyDevDir ||
-    (!existsSync(werkDevProfilesDir) && existsSync(legacyDevProfilesDir))
-      ? legacyDevProfilesDir
-      : werkDevProfilesDir;
-
   return {
-    own: useLegacyDevDir ? legacyDevDir : werkDevDir,
+    own: `${userDataDir} Dev`,
     stable: userDataDir,
-    root: devProfilesDir,
+    root: `${userDataDir} Dev Profiles`,
     pinned: false,
   };
 }

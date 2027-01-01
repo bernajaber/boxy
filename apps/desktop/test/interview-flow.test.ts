@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
-import {createInterviewFlow} from '../src/renderer/src/features/feedback/interview-flow.ts';
+import {
+  createInterviewFlow,
+  shouldPromptInterview,
+} from '../src/renderer/src/features/feedback/interview-flow.ts';
 
 function setup() {
   const events: {event: string; properties: unknown; id: string}[] = [];
@@ -105,4 +108,56 @@ test("signing up another way isn't dismissing the notice", () => {
   flow.promptDismissed('closed'); // The notice goes once they've signed up.
 
   assert.deepEqual(names(), ['prompt_shown', 'form_opened', 'form_completed']);
+});
+
+test('shouldPromptInterview stays off when interview webhook is not configured', () => {
+  assert.equal(
+    shouldPromptInterview({
+      enabled: false,
+      ready: true,
+      wasOnboarding: false,
+      asked: false,
+    }),
+    false,
+  );
+
+  assert.equal(
+    shouldPromptInterview({
+      enabled: true,
+      ready: true,
+      wasOnboarding: false,
+      asked: false,
+    }),
+    true,
+  );
+
+  assert.equal(
+    shouldPromptInterview({
+      enabled: true,
+      ready: false,
+      wasOnboarding: false,
+      asked: false,
+    }),
+    false,
+  );
+
+  assert.equal(
+    shouldPromptInterview({
+      enabled: true,
+      ready: true,
+      wasOnboarding: true,
+      asked: false,
+    }),
+    false,
+  );
+
+  assert.equal(
+    shouldPromptInterview({
+      enabled: true,
+      ready: true,
+      wasOnboarding: false,
+      asked: true,
+    }),
+    false,
+  );
 });

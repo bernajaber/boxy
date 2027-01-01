@@ -441,6 +441,17 @@ export function createFeedbackDelivery(
   });
 }
 
+/** Whether user-interview sign-ups have a valid, usable HTTPS webhook and feedback isn't explicitly disabled. */
+export function isInterviewDeliveryEnabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  try {
+    return createInterviewDelivery(env).configured;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Creates delivery for user interview sign-ups; `WERK_INTERVIEW_URL` points it at another webhook. It has a token of its
  * own, so a private feedback webhook's token is never sent to it.

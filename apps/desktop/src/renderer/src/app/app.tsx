@@ -494,7 +494,7 @@ export function App() {
   const modsOn = useFeatureFlag('mods');
   const projectsOn = useFeatureFlag('projects');
   const availableSettingsTabs = useSettingsTabs();
-  // A tab whose feature flag is off (e.g. Cloud, opened from an old error) shows Feature flags, where it's turned on.
+  // A tab whose feature flag is off (e.g. Mods) falls back to Feature flags.
   const settingsTab = tabToOpen<SettingsTabId>(
     storedSettingsTab,
     availableSettingsTabs,
@@ -4510,6 +4510,7 @@ export function App() {
         ? {voiceActive: voice.active, toggleVoice: voice.toggle}
         : {}),
       settings,
+      availableSettingsTabs,
       modelId: session.modelId,
       threadEffort: openThreadId ? session.threadEffort : null,
       threads: workspace?.threads ?? [],

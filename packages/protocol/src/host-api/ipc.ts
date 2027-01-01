@@ -2225,6 +2225,8 @@ export type N8nWerkApi = {
   isPackaged?: boolean;
   /** Whether telemetry is disabled by process environment variables (`TELEMETRY_DISABLED`, `DO_NOT_TRACK`, `CI`, etc.). */
   telemetryDisabled?: boolean;
+  /** Whether the user-interview webhook (`WERK_INTERVIEW_URL`) is configured and feedback is not disabled. */
+  interviewEnabled?: boolean;
 } & {
   [K in InvokeName]: (
     ...args: z.input<Invokes[K]['args']>
