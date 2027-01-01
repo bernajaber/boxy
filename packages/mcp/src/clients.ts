@@ -1,5 +1,3 @@
-import {createHash} from 'node:crypto';
-
 import {type McpLocalClientInfo, McpSignInClient} from '@n8n-werk/protocol';
 import {
   DEFAULT_OAUTH_BROKER_URL,
@@ -146,14 +144,6 @@ function replaceLocalClient(
   return changed;
 }
 
-const LEGACY_MIGRATED_KEY = 'oauth:legacy-clients-migrated';
-const ambiguousLegacyGrantKey = (client: McpSignInClient) =>
-  `legacy-ambiguous:${client}`;
-
-function grantDigest(raw: string): string {
-  return createHash('sha256').update(raw).digest('hex');
-}
-
 function isBuiltinTaggedGrant(client: McpSignInClient, raw: string): boolean {
   try {
     const parsed = JSON.parse(raw) as {presetClientId?: unknown};
@@ -165,38 +155,24 @@ function isBuiltinTaggedGrant(client: McpSignInClient, raw: string): boolean {
 }
 
 /**
- * True when `rawGrant` in `syncedStore` is the exact unverified legacy grant that sat beside a migrated
- * `client:<provider>` during upgrade (requiring a fresh sign-in before trusting it as a broker grant).
- */
-export function isAmbiguousLegacyGrant(
-  localStore: AuthStore,
-  client: McpSignInClient,
-  rawGrant: string | undefined,
-): boolean {
-  if (!rawGrant) return false;
-
-  try {
-    const recorded = localStore.get(ambiguousLegacyGrantKey(client));
-
-    return Boolean(recorded && recorded === grantDigest(rawGrant));
-  } catch {
-    return false;
-  }
-}
-
-/**
- * One-time idempotent migration for legacy desktop setups that stored imported `client:<provider>`
+ * Idempotent per-provider migration for legacy desktop setups that stored imported `client:<provider>`
  * credentials inside `auth.json` before `local-mcp-auth.json` existed.
- * Resolves ownership once: copies each legacy client to `localStore`, records the digest of any
- * non-builtin `signin:<provider>` grant locally so it is not reused as a broker grant, and removes
- * `client:<provider>` from `syncedStore` so future broker sign-outs sync normally.
+ *
+ * Resolves value and deletion ownership together before removing `client:<provider>` from `syncedStore`:
+ * - Copies `client:<provider>` to `localStore` (if absent).
+ * - If `signin:<provider>` in `syncedStore` is absent (e.g. an older local sign-out) or not tagged with
+ *   the provider's built-in client ID, writes `{legacyAmbiguous: true}` at `signin:<provider>`. That wipes
+ *   any private tokens, clears any older local deletion tombstone in `doc-sync-meta.json`, and is ignored
+ *   by sync until a fresh verified broker sign-in replaces it.
+ * - Removes `client:<provider>` from `syncedStore`. Because completion depends solely on whether
+ *   `client:<provider>` still exists in `syncedStore`, an interrupted or failed queued auth save retries
+ *   automatically on the next launch.
  */
 export function migrateLegacyLocalClients(
   syncedStore: AuthStore,
   localStore: AuthStore,
 ): void {
   if (syncedStore === localStore) return;
-  if (localStore.get(LEGACY_MIGRATED_KEY) === '1') return;
 
   for (const name of ALL_CLIENTS) {
     const legacyClient = importedClient(syncedStore, name);
@@ -208,14 +184,15 @@ export function migrateLegacyLocalClients(
 
     const rawGrant = syncedStore.get(clientAuthKey(name));
 
-    if (rawGrant && !isBuiltinTaggedGrant(name, rawGrant)) {
-      localStore.set(ambiguousLegacyGrantKey(name), grantDigest(rawGrant));
+    if (!rawGrant || !isBuiltinTaggedGrant(name, rawGrant)) {
+      syncedStore.set(
+        clientAuthKey(name),
+        JSON.stringify({legacyAmbiguous: true}),
+      );
     }
 
     syncedStore.set(clientKey(name), null);
   }
-
-  localStore.set(LEGACY_MIGRATED_KEY, '1');
 }
 
 /**

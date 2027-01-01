@@ -1228,10 +1228,22 @@ function isKnownBrokerGrant(provider: string, rawGrant: string): boolean {
   }
 }
 
+function isLegacyAmbiguousMarker(rawGrant: string): boolean {
+  try {
+    const decoded = JSON.parse(unwrapPlain(rawGrant)) as {
+      legacyAmbiguous?: unknown;
+    };
+
+    return decoded?.legacyAmbiguous === true;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Strips legacy own-client credentials (`client:*`) and ambiguous `signin:<provider>` grants
- * sitting beside a legacy `client:<provider>` from decoded plaintext `auth.json` at the sync boundary,
- * preserving only grants whose `presetClientId` matches the provider's built-in client ID (and unrelated broker grants).
+ * Strips legacy own-client credentials (`client:*`), migration `{legacyAmbiguous: true}` placeholders,
+ * and ambiguous `signin:<provider>` grants sitting beside an un-migrated `client:<provider>` from decoded
+ * plaintext `auth.json` at the sync boundary, while preserving verified built-in broker grants.
  */
 export function stripLegacyMcpClientsForSync(text: string): string {
   try {
@@ -1248,23 +1260,31 @@ export function stripLegacyMcpClientsForSync(text: string): string {
         .map(k => k.slice('client:'.length)),
     );
 
-    if (legacyProviders.size === 0) return text;
-
+    let changed = false;
     const filtered: Record<string, string> = {};
 
     for (const [k, v] of Object.entries(parsed.mcpAuth)) {
-      if (k.startsWith('client:')) continue;
+      if (k.startsWith('client:')) {
+        changed = true;
+        continue;
+      }
 
       if (k.startsWith('signin:')) {
         const provider = k.slice('signin:'.length);
 
-        if (legacyProviders.has(provider) && !isKnownBrokerGrant(provider, v)) {
+        if (
+          isLegacyAmbiguousMarker(v) ||
+          (legacyProviders.has(provider) && !isKnownBrokerGrant(provider, v))
+        ) {
+          changed = true;
           continue;
         }
       }
 
       filtered[k] = v;
     }
+
+    if (!changed) return text;
 
     return JSON.stringify({...parsed, mcpAuth: filtered}, null, 2) + '\n';
   } catch {
@@ -1275,9 +1295,9 @@ export function stripLegacyMcpClientsForSync(text: string): string {
 /**
  * Filters `doc-sync-meta.json` `auth.json` per-field timestamps and tombstones with the same
  * ownership decision as `stripLegacyMcpClientsForSync`: never sync `mcpAuth.client:*` metadata,
- * and drop `mcpAuth.signin:<provider>` metadata only when an un-migrated `client:<provider>` is
- * still present in `auth.json` without a verified built-in broker grant (so genuine broker sign-outs
- * on migrated profiles sync normally).
+ * drop `mcpAuth.signin:<provider>` metadata for `{legacyAmbiguous: true}` placeholders or when an
+ * un-migrated `client:<provider>` is still present in `auth.json` without a verified built-in broker
+ * grant, and preserve genuine broker sign-outs on migrated profiles.
  */
 function stripLegacyMcpDocSyncMeta(
   meta: DocSyncMetaFile,
@@ -1288,11 +1308,19 @@ function stripLegacyMcpDocSyncMeta(
 
   const mcpAuth = parseMcpAuth(rawAuthPlainText);
   const unmigratedLegacyProviders = new Set<string>();
+  const ambiguousMarkerProviders = new Set<string>();
 
   if (mcpAuth) {
-    for (const k of Object.keys(mcpAuth)) {
-      if (k.startsWith('client:'))
+    for (const [k, v] of Object.entries(mcpAuth)) {
+      if (k.startsWith('client:')) {
         unmigratedLegacyProviders.add(k.slice('client:'.length));
+      } else if (
+        k.startsWith('signin:') &&
+        typeof v === 'string' &&
+        isLegacyAmbiguousMarker(v)
+      ) {
+        ambiguousMarkerProviders.add(k.slice('signin:'.length));
+      }
     }
   }
 
@@ -1315,8 +1343,9 @@ function stripLegacyMcpDocSyncMeta(
       const provider = unitKey.slice('mcpAuth.signin:'.length);
 
       return (
-        unmigratedLegacyProviders.has(provider) &&
-        !verifiedBrokerProviders.has(provider)
+        ambiguousMarkerProviders.has(provider) ||
+        (unmigratedLegacyProviders.has(provider) &&
+          !verifiedBrokerProviders.has(provider))
       );
     }
 

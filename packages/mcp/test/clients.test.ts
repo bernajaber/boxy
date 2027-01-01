@@ -1146,9 +1146,18 @@ test('legacy imported client migrates to localAuth without moving or deleting am
     },
   };
 
+  const unmigratedForBroken = new FileAuthStore(
+    path.join(base, 'unmigrated-broken.json'),
+  );
+
+  unmigratedForBroken.set(
+    'client:google',
+    JSON.stringify({client_id: 'legacy-own-id', client_secret: 'legacy-sec'}),
+  );
+
   const resilient = new McpService({
     globalFile,
-    auth: syncedAuth,
+    auth: unmigratedForBroken,
     localAuth: brokenLocal,
     oauthBrokerUrl: 'https://broker.example/oauth/mcp',
   });

@@ -48,7 +48,7 @@ To build a local ad-hoc `Boxy.app` for daily use (no Apple Developer ID or notar
 pnpm desktop:package:mac
 ```
 
-Pass `--install` to copy `Boxy.app` into `/Applications` (or `--install-dir ~/Applications`), then open **Settings > Terminal > Shell** to install `/usr/local/bin/boxy` on your `PATH`. To launch a detached local build without packaging a `.app`, run `pnpm desktop:stable`.
+Pass `--install` to copy `Boxy.app` into `/Applications` (or `--install-dir ~/Applications`), then open **Settings > Terminal > Shell** to install `/usr/local/bin/boxy` on your `PATH`. To launch a detached local build without packaging a `.app`, run `pnpm desktop:stable` (or `pnpm desktop:stable --prune` to clean up unused historical snapshots while keeping the current one).
 
 ### Ubuntu 24.04 and later
 

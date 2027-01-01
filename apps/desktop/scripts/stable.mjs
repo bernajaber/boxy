@@ -1,12 +1,16 @@
 // Builds an immutable copy of the app into `.stable/runs/<id>/` and launches it detached so the copy
 // keeps running while the terminal closes, the agent edits the source, or another `desktop:stable` runs.
 // Leaves the shared node_modules Electron bundle untouched; for a full macOS Boxy.app bundle, use `pnpm desktop:package:mac`.
+// Run with `--prune` to remove unused historical snapshots and aborted staging folders while keeping the current snapshot.
 import {spawn, spawnSync} from 'node:child_process';
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -22,7 +26,9 @@ export function parseStableArgs(argv = process.argv.slice(2)) {
   const foreground =
     argv.includes('--foreground') || argv.includes('--no-detach');
 
-  return {noBuild, foreground};
+  const prune = argv.includes('--prune');
+
+  return {noBuild, foreground, prune};
 }
 
 /**
@@ -84,6 +90,27 @@ function resolveCurrentSnapshot(stableDir) {
   return null;
 }
 
+/**
+ * Removes obsolete immutable snapshots and aborted `.building-*` staging directories under `.stable/runs/`
+ * while preserving the current snapshot pointer target.
+ */
+export function pruneStableSnapshots(stableDir = stable) {
+  const runsDir = join(stableDir, 'runs');
+  if (!existsSync(runsDir)) return 0;
+
+  const current = resolveCurrentSnapshot(stableDir);
+  let removed = 0;
+
+  for (const entry of readdirSync(runsDir)) {
+    const full = resolve(runsDir, entry);
+    if (current && full === current) continue;
+    rmSync(full, {recursive: true, force: true});
+    removed += 1;
+  }
+
+  return removed;
+}
+
 export function runStable({
   argv = process.argv.slice(2),
   rootDir = root,
@@ -101,23 +128,52 @@ export function runStable({
       },
     );
 
-    if (build.status !== 0) process.exit(build.status ?? 1);
+    if (build.status !== 0) {
+      throw new Error(`electron-vite build exited with ${build.status ?? 1}`);
+    }
   },
   spawnFn = spawn,
   onForegroundExit = code => process.exit(code ?? 0),
 } = {}) {
-  const {noBuild, foreground} = parseStableArgs(argv);
+  const {noBuild, foreground, prune} = parseStableArgs(argv);
+
+  if (prune) {
+    return pruneStableSnapshots(stableDir);
+  }
+
   const stablePkg = stablePackageJson(pkg);
   let snapshotDir;
 
   if (!noBuild) {
     const runId = `run-${Date.now()}-${process.pid}-${Math.random().toString(16).slice(2, 8)}`;
+    const runsDir = join(stableDir, 'runs');
+    const stagingDir = join(runsDir, `.building-${runId}`);
     const relDir = join('runs', runId);
     snapshotDir = join(stableDir, relDir);
-    mkdirSync(snapshotDir, {recursive: true});
-    buildFn(join(snapshotDir, 'out'));
-    writeFileSync(join(snapshotDir, 'package.json'), JSON.stringify(stablePkg));
-    atomicWriteText(join(stableDir, 'current'), `${relDir}\n`);
+    mkdirSync(stagingDir, {recursive: true});
+
+    try {
+      buildFn(join(stagingDir, 'out'));
+      writeFileSync(
+        join(stagingDir, 'package.json'),
+        JSON.stringify(stablePkg),
+      );
+
+      // Stage the Boxy icon beside `out/` so `window.ts`'s `../../resources/icon.png` lookup
+      // finds the Boxy icon in macOS Dock and Linux/Windows windows.
+      const sourceIcon = join(rootDir, 'resources', 'icon.png');
+
+      if (existsSync(sourceIcon)) {
+        mkdirSync(join(stagingDir, 'resources'), {recursive: true});
+        copyFileSync(sourceIcon, join(stagingDir, 'resources', 'icon.png'));
+      }
+
+      renameSync(stagingDir, snapshotDir);
+      atomicWriteText(join(stableDir, 'current'), `${relDir}\n`);
+    } catch (err) {
+      rmSync(stagingDir, {recursive: true, force: true});
+      throw err;
+    }
   } else {
     snapshotDir = resolveCurrentSnapshot(stableDir);
 

@@ -24,7 +24,7 @@ import {windowKeyPush, windowMouseNav, windowTabKey} from './window-keys';
 
 /**
  * The mascot app icon, rendered from resources/icon.svg. Resolved from the built main folder:
- * out/main/ for `dev` and `start`, .stable/out/main/ for `stable`.
+ * out/main/ for `dev` and `start`, .stable/runs/<id>/out/main/ for `stable`.
  */
 export const APP_ICON =
   [

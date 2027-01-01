@@ -58,6 +58,8 @@ interface Saved {
   client?: OAuthClientInformationMixed;
   /** The preset client_id that minted `tokens`, making grants intrinsically bound to their client identity. */
   presetClientId?: string;
+  /** Set during one-time legacy desktop migration to neutralize an ambiguous grant/deletion without syncing it. */
+  legacyAmbiguous?: true;
   /** The redirect the client was registered with; another one needs a new registration. */
   redirectUrl?: string;
   tokens?: OAuthTokens;
@@ -305,8 +307,9 @@ export class OAuthProvider implements OAuthClientProvider {
     // A cancel during the token exchange must leave nothing stored.
     this.signal?.throwIfAborted();
     if (this.isStaleProvider) return;
+    const {legacyAmbiguous: _cleared, ...rest} = this.load();
     this.save({
-      ...this.load(),
+      ...rest,
       grant: this.exchangingCode
         ? this.stateValue
         : (grantId(this.store, this.key, this.preset?.client.client_id) ??

@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   writeFileSync,
 } from 'node:fs';
@@ -13,6 +14,7 @@ import {test} from 'node:test';
 
 import {
   parseStableArgs,
+  pruneStableSnapshots,
   runStable,
   stablePackageJson,
   stableSpawnOptions,
@@ -35,21 +37,35 @@ test('stablePackageJson uses Boxy productName for both name and productName', ()
   );
 });
 
-test('parseStableArgs defaults to detached build and supports --foreground / --no-detach / --no-build', () => {
-  assert.deepEqual(parseStableArgs([]), {noBuild: false, foreground: false});
+test('parseStableArgs defaults to detached build and supports --foreground / --no-detach / --no-build / --prune', () => {
+  assert.deepEqual(parseStableArgs([]), {
+    noBuild: false,
+    foreground: false,
+    prune: false,
+  });
+
   assert.deepEqual(parseStableArgs(['--no-build']), {
     noBuild: true,
     foreground: false,
+    prune: false,
   });
 
   assert.deepEqual(parseStableArgs(['--foreground']), {
     noBuild: false,
     foreground: true,
+    prune: false,
   });
 
   assert.deepEqual(parseStableArgs(['--no-detach', '--no-build']), {
     noBuild: true,
     foreground: true,
+    prune: false,
+  });
+
+  assert.deepEqual(parseStableArgs(['--prune']), {
+    noBuild: false,
+    foreground: false,
+    prune: true,
   });
 });
 
@@ -85,7 +101,7 @@ test('stable.mjs never mutates the shared node_modules Electron bundle Info.plis
   assert.doesNotMatch(src, /plutil|Info\.plist/);
 });
 
-test('runStable writes isolated immutable snapshots, detaches by default, preserves earlier snapshots on rebuild, and supports --no-build and --foreground', async () => {
+test('runStable stages Boxy icon into immutable snapshots, keeps earlier snapshots across sequential rebuilds, cleans failed builds and --prune, and propagates non-zero foreground exit', async () => {
   const rootDir = mkdtempSync(join(tmpdir(), 'boxy-stable-'));
   const stableDir = join(rootDir, '.stable');
   const pkg = {
@@ -93,6 +109,10 @@ test('runStable writes isolated immutable snapshots, detaches by default, preser
     productName: 'Boxy',
     version: '0.1.96',
   };
+
+  // Seed a Boxy icon at rootDir/resources/icon.png as in apps/desktop.
+  mkdirSync(join(rootDir, 'resources'), {recursive: true});
+  writeFileSync(join(rootDir, 'resources', 'icon.png'), 'fake-png-bytes');
 
   // --no-build without a prior snapshot throws clearly.
   assert.throws(
@@ -110,7 +130,7 @@ test('runStable writes isolated immutable snapshots, detaches by default, preser
   const spawnedDirs: string[] = [];
   let unrefCount = 0;
 
-  // First detached build creates an immutable snapshot under `.stable/runs/<id>`.
+  // First detached build creates an immutable snapshot with staged Boxy icon.
   runStable({
     argv: [],
     rootDir,
@@ -147,7 +167,36 @@ test('runStable writes isolated immutable snapshots, detaches by default, preser
     },
   );
 
-  // A concurrent or subsequent rebuild creates a second immutable snapshot without altering or deleting the first.
+  // APP_ICON resolves `../../resources/icon.png` from `out/main/`, which must exist inside the snapshot.
+  assert.equal(
+    readFileSync(join(firstSnapshot, 'resources', 'icon.png'), 'utf8'),
+    'fake-png-bytes',
+  );
+
+  // A failed build cleans up its `.building-*` staging folder and leaves `current` pointing at firstSnapshot.
+  assert.throws(
+    () =>
+      runStable({
+        argv: [],
+        rootDir,
+        stableDir,
+        pkg,
+        electronBinary: process.execPath,
+        buildFn: (outDir: string) => {
+          mkdirSync(join(outDir, 'main'), {recursive: true});
+          throw new Error('simulated build failure');
+        },
+      }),
+    /simulated build failure/,
+  );
+
+  assert.equal(
+    readdirSync(join(stableDir, 'runs')).some(d => d.startsWith('.building-')),
+    false,
+    'failed build must remove its staging directory',
+  );
+
+  // A second sequential build creates a new immutable snapshot without altering or deleting the first.
   runStable({
     argv: [],
     rootDir,
@@ -177,7 +226,6 @@ test('runStable writes isolated immutable snapshots, detaches by default, preser
   assert.equal(
     readFileSync(join(firstSnapshot, 'out', 'main', 'index.js'), 'utf8'),
     'export const v = 1;\n',
-    'rebuilding must never alter or delete an earlier running snapshot',
   );
 
   assert.equal(
@@ -185,7 +233,7 @@ test('runStable writes isolated immutable snapshots, detaches by default, preser
     'export const v = 2;\n',
   );
 
-  // --no-build --foreground launches the latest immutable snapshot and propagates its exit code cleanly.
+  // --no-build --foreground launches the latest immutable snapshot and propagates a distinct non-zero exit code.
   let fgSnapshot = '';
 
   const fgCode = await new Promise<number>(resolve => {
@@ -202,7 +250,7 @@ test('runStable writes isolated immutable snapshots, detaches by default, preser
       ) => {
         fgSnapshot = args[0]!;
 
-        return spawn(process.execPath, ['-e', 'process.exit(0)'], {
+        return spawn(process.execPath, ['-e', 'process.exit(7)'], {
           ...opts,
           stdio: 'ignore',
         });
@@ -212,9 +260,11 @@ test('runStable writes isolated immutable snapshots, detaches by default, preser
   });
 
   assert.equal(fgSnapshot, secondSnapshot);
-  assert.equal(fgCode, 0);
-  assert.equal(
-    existsSync(join(firstSnapshot, 'out', 'main', 'index.js')),
-    true,
-  );
+  assert.equal(fgCode, 7);
+
+  // --prune removes obsolete snapshots while preserving the current snapshot.
+  const pruned = pruneStableSnapshots(stableDir);
+  assert.equal(pruned, 1);
+  assert.equal(existsSync(firstSnapshot), false);
+  assert.equal(existsSync(secondSnapshot), true);
 });

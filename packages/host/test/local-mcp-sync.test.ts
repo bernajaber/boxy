@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import {mkdirSync, mkdtempSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {test} from 'node:test';
 
-import {BUILTIN_CLIENTS} from '@n8n-werk/mcp';
+import {BUILTIN_CLIENTS, McpService} from '@n8n-werk/mcp';
 
-import {DOC_SYNC_META} from '../src/data/doc-sync-meta.ts';
+import {DOC_SYNC_META, withDocSyncTracking} from '../src/data/doc-sync-meta.ts';
 import type {Storage} from '../src/data/storage.ts';
 import {
   exportSyncMeta,
@@ -11,6 +14,8 @@ import {
   stripLegacyMcpClientsForSync,
   transformAuthJson,
 } from '../src/data/sync.ts';
+import {plainCipher} from '../src/key-cipher.ts';
+import {SettingsStore} from '../src/stores/settings-store.ts';
 
 function memoryStorage(initialDocs: Record<string, string> = {}): {
   storage: Storage;
@@ -28,6 +33,7 @@ function memoryStorage(initialDocs: Record<string, string> = {}): {
       write: async (name: string, text: string) => {
         docs.set(name, text);
       },
+      version: async () => 1,
       names: async () => [...docs.keys()],
     },
     logs: {
@@ -348,4 +354,200 @@ test('migrated profile that later signs out of the broker syncs its real broker 
     undefined,
     'other device must honor genuine broker sign-out from a migrated profile',
   );
+});
+
+test('real host SettingsStore + McpService migration neutralizes legacy grants/deletions, syncs later broker sign-out, and retries after an interrupted auth save', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'boxy-host-mcp-migrate-'));
+  const globalFile = join(dir, 'mcp.json');
+  mkdirSync(dir, {recursive: true});
+  writeFileSync(
+    globalFile,
+    JSON.stringify({
+      mcpServers: {
+        gmail: {url: 'https://gmailmcp.googleapis.com/mcp/v1'},
+        slack: {url: 'https://mcp.slack.com/mcp'},
+      },
+    }),
+  );
+
+  // Seed a pre-upgrade profile with:
+  // 1) legacy client:google + an older local sign-out deletion tombstone for mcpAuth.signin:google
+  // 2) legacy client:slack + an untagged ambiguous signin:slack grant
+  const {storage: hostStorage, docs: hostDocs} = memoryStorage({
+    'auth.json': JSON.stringify({
+      mcpAuth: {
+        'client:google':
+          'plain:' + JSON.stringify({client_id: 'own-g', client_secret: 'sg'}),
+        'client:slack':
+          'plain:' + JSON.stringify({client_id: 'own-s', client_secret: 'ss'}),
+        'signin:slack':
+          'plain:' + JSON.stringify({tokens: {access_token: 'ambiguous-s'}}),
+      },
+    }),
+    [DOC_SYNC_META]: JSON.stringify({
+      version: 1,
+      docs: {
+        'auth.json': {
+          updatedAt: {
+            'mcpAuth.client:google': 1000,
+            'mcpAuth.client:slack': 1000,
+            'mcpAuth.signin:slack': 1200,
+          },
+          deletedAt: {
+            // Older local sign-out of legacy google client before upgrade:
+            'mcpAuth.signin:google': 2000,
+          },
+        },
+      },
+    }),
+  });
+
+  // First simulate an interrupted/failed queued auth.json write on initial launch.
+  let failAuthWrites = true;
+  const rawDocs = hostStorage.documents;
+  const trackedDocs = withDocSyncTracking({
+    read: name => rawDocs.read(name),
+    write: async (name, text) => {
+      if (name === 'auth.json' && failAuthWrites) {
+        throw new Error('simulated interrupted auth write');
+      }
+
+      await rawDocs.write(name, text);
+    },
+    version: () => rawDocs.version!('auth.json'),
+    setAside: async () => {},
+  });
+
+  const env = {
+    dataDir: dir,
+    cipher: plainCipher,
+    featureFlags: {},
+    ownMachine: true,
+  };
+
+  const store1 = await SettingsStore.open(env, trackedDocs);
+  const svc1 = new McpService({
+    globalFile,
+    auth: store1.mcpAuth,
+    localAuth: store1.localMcpAuth,
+    oauthBrokerUrl: 'https://broker.example/oauth/mcp',
+  });
+
+  await store1.flush();
+  await svc1.close();
+
+  // Because the queued auth.json write failed, client:google is still in persisted auth.json.
+  const afterFailedSave = JSON.parse(hostDocs.get('auth.json')!) as {
+    mcpAuth: Record<string, string>;
+  };
+
+  assert.ok(afterFailedSave.mcpAuth['client:google']);
+
+  // Second launch with healthy storage automatically retries migration (no premature completion flag).
+  failAuthWrites = false;
+  const store2 = await SettingsStore.open(env, trackedDocs);
+  const svc2 = new McpService({
+    globalFile,
+    auth: store2.mcpAuth,
+    localAuth: store2.localMcpAuth,
+    oauthBrokerUrl: 'https://broker.example/oauth/mcp',
+  });
+
+  await store2.flush();
+
+  const afterMigrationAuth = JSON.parse(hostDocs.get('auth.json')!) as {
+    mcpAuth: Record<string, string>;
+  };
+
+  assert.equal(afterMigrationAuth.mcpAuth['client:google'], undefined);
+  assert.equal(afterMigrationAuth.mcpAuth['client:slack'], undefined);
+
+  // Exporting after migration must NOT export ambiguous slack tokens and must NOT delete another device's
+  // valid broker grants for google or slack.
+  const exportedAfterMigration = await exportSyncMeta(hostStorage);
+  const {storage: otherDevice, docs: otherDocs} = memoryStorage({
+    'auth.json': JSON.stringify({
+      mcpAuth: {
+        'signin:google':
+          'plain:' +
+          JSON.stringify({
+            presetClientId: BUILTIN_CLIENTS.google.client_id,
+            tokens: {access_token: 'valid-broker-google'},
+          }),
+        'signin:slack':
+          'plain:' +
+          JSON.stringify({
+            presetClientId: BUILTIN_CLIENTS.slack.client_id,
+            tokens: {access_token: 'valid-broker-slack'},
+          }),
+      },
+    }),
+    [DOC_SYNC_META]: JSON.stringify({
+      version: 1,
+      docs: {
+        'auth.json': {
+          updatedAt: {
+            'mcpAuth.signin:google': 1500,
+            'mcpAuth.signin:slack': 1500,
+          },
+        },
+      },
+    }),
+  });
+
+  await importSyncMeta(otherDevice, exportedAfterMigration, 'merge');
+  const otherAfterMigration = JSON.parse(otherDocs.get('auth.json')!) as {
+    mcpAuth: Record<string, string>;
+  };
+
+  assert.ok(
+    otherAfterMigration.mcpAuth['signin:google'],
+    'older local google sign-out must not delete another device broker grant after migration',
+  );
+
+  assert.ok(
+    otherAfterMigration.mcpAuth['signin:slack'],
+    'migrated ambiguous slack marker must not overwrite another device broker grant',
+  );
+
+  // Now the migrated desktop user removes their local google client, signs in via broker, and signs out via broker.
+  await svc2.handle({type: 'mcp.setClient', client: 'google', clientId: null});
+  store2.mcpAuth.set(
+    'signin:google',
+    JSON.stringify({
+      presetClientId: BUILTIN_CLIENTS.google.client_id,
+      redirectUrl: 'http://127.0.0.1:33418/oauth/callback',
+      tokens: {access_token: 'fresh-broker-google', token_type: 'Bearer'},
+    }),
+  );
+
+  await store2.flush();
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(null, {status: 200})) as typeof fetch;
+
+  try {
+    await svc2.handle({type: 'mcp.signOut', name: 'gmail'});
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  await store2.flush();
+  await svc2.close();
+
+  // Export and merge the genuine broker sign-out into otherDevice: its broker google grant MUST now be removed.
+  const exportedAfterBrokerSignOut = await exportSyncMeta(hostStorage);
+  await importSyncMeta(otherDevice, exportedAfterBrokerSignOut, 'merge');
+  const otherAfterSignOut = JSON.parse(otherDocs.get('auth.json')!) as {
+    mcpAuth: Record<string, string>;
+  };
+
+  assert.equal(
+    otherAfterSignOut.mcpAuth['signin:google'],
+    undefined,
+    'genuine broker sign-out on a migrated profile must sync to other devices',
+  );
+
+  assert.ok(otherAfterSignOut.mcpAuth['signin:slack']);
 });
