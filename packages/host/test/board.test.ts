@@ -1472,7 +1472,7 @@ test('unrelated bot turns do not check off other waiting cards, and deleted bots
   assert.equal(movedB.stageId, 'build');
 });
 
-test('failed or incomplete stage bot turns do not check off or auto-advance waiting cards', async () => {
+test('failed or incomplete stage bot turns mark review failed without auto-advancing and unblock moveBoardCard', async () => {
   const {ctx, threads, savedBots, cachedEventsByThread} = makeFakeContext();
   const svc = boardService(ctx);
 
@@ -1902,21 +1902,7 @@ test('stopped (cancelled) stage bot releases pendingBotIds without firing genera
   await svc.onTurnFinished(prepareBot.threadId);
   assert.equal(threads.get(card.threadId).board.botReview.phase, 'waiting');
 
-  // Bot 2 is manually stopped (cancelled): ThreadRegistry routes cancelled only to onTurnCancelled -> board cleanup.
-  let generalTurnFinishedFired = false;
-
-  const routeTerminal = (threadId: string, status: string) => {
-    if (status !== 'cancelled') {
-      generalTurnFinishedFired = true;
-
-      return;
-    }
-
-    if (ctx.bots?.ofThread(threadId)) {
-      return svc.onTurnFinished(threadId);
-    }
-  };
-
+  // Bot 2 is manually stopped (cancelled): board cleanup releases pendingBotIds and drains partial feedback with checkInFailed.
   cachedEventsByThread.set(secondBot.threadId, [
     {
       type: 'turn.started',
@@ -1928,9 +1914,8 @@ test('stopped (cancelled) stage bot releases pendingBotIds without firing genera
   ctx.threads.lastTurnStatus = (id: string) =>
     id === secondBot.threadId ? 'cancelled' : 'completed';
 
-  await routeTerminal(secondBot.threadId, 'cancelled');
+  await svc.onTurnFinished(secondBot.threadId);
 
-  assert.equal(generalTurnFinishedFired, false);
   assert.equal(threads.get(card.threadId).board.stageId, 'prepare');
   assert.equal(threads.get(card.threadId).board.botReview.phase, 'failed');
   assert.deepEqual(
@@ -1942,10 +1927,12 @@ test('stopped (cancelled) stage bot releases pendingBotIds without firing genera
     secondBot.id,
   ]);
 
-  // Successful bot's held feedback must be drained into the current stage rather than stranded.
+  // Successful bot's held feedback must be drained into the current stage with checkInFailed (not checkIn).
   assert.equal(pendingByThread.get(card.threadId)?.length, 0);
   assert.match(queued.at(-1)!.text, /Add malformed signature repro\./);
   assert.match(queued.at(-1)!.text, /Prepare Security/);
+  assert.equal((queued.at(-1)!.intent as any)?.checkInFailed, true);
+  assert.equal((queued.at(-1)!.intent as any)?.checkIn, undefined);
 
   // Card is unblocked and can advance.
   const moved = await svc.moveBoardCard(
@@ -2047,6 +2034,20 @@ test('final stage Prepare PR allows explicit completion with force: true and pre
     origin.threadId,
   );
 
+  // Attach final review feedback and failure details before completing; Mark done must preserve them without pendingStageId.
+  threads.get(child.threadId).board.lastBotFeedback = {
+    botId: 'bot-1',
+    botName: 'Proof Auditor',
+    at: 1234,
+  };
+
+  threads.get(child.threadId).board.botReview = {
+    phase: 'failed',
+    pendingBotIds: [],
+    feedbackBotIds: ['bot-1'],
+    failedBotIds: ['bot-2'],
+  };
+
   const done = await svc.moveBoardCard({
     threadId: child.threadId,
     toStageId: 'prepare-pr',
@@ -2060,18 +2061,23 @@ test('final stage Prepare PR allows explicit completion with force: true and pre
     threads.get(child.threadId).board.originThreadId,
     origin.threadId,
   );
+
+  assert.deepEqual(threads.get(child.threadId).board.lastBotFeedback, {
+    botId: 'bot-1',
+    botName: 'Proof Auditor',
+    at: 1234,
+  });
+
+  assert.deepEqual(threads.get(child.threadId).board.botReview, {
+    phase: 'failed',
+    pendingBotIds: [],
+    feedbackBotIds: ['bot-1'],
+    failedBotIds: ['bot-2'],
+  });
 });
 
 test('werk_board send prefers thread_id over title, enforces mandatory confirmation for board-origin creations, and scopes non-board callers', async () => {
-  const {ctx, projects, threads} = makeFakeContext();
-  projects.get('p1').sources = [
-    {
-      kind: 'folder',
-      path: '/repos/p1',
-      repo: {remote: null, defaultBranch: 'main'},
-    },
-  ];
-
+  const {ctx, threads} = makeFakeContext();
   const svc = boardService(ctx);
 
   const origin = await svc.sendToBoard({
@@ -2112,12 +2118,17 @@ test('werk_board send prefers thread_id over title, enforces mandatory confirmat
   assert.equal(newApproval.action.proposal.createsCard, true);
   assert.equal(newApproval.action.proposal.workspaceId, 'p1');
   assert.equal(newApproval.action.proposal.workspaceName, 'Relay');
-  assert.equal(newApproval.action.proposal.createsWorktree, true);
+  assert.equal(newApproval.action.proposal.createsWorktree, false);
   assert.notEqual(newApproval.decision, 'allow');
   assert.equal(newApproval.noRemember, true);
   assert.equal(newApproval.needsUser, true);
 
-  // Declining produces no side effects (thread count unchanged until run is called with approval).
+  // Unapproved (declined) run through appTool throws and leaves zero side effects.
+  await assert.rejects(
+    () => tool.run(newInput, {toolCallId: 'tc-declined', emit: () => {}}),
+    /needs the user's approval/,
+  );
+
   assert.equal(threads.size, countBefore);
 
   const createdRes = await tool.run(newInput, {
@@ -2132,26 +2143,49 @@ test('werk_board send prefers thread_id over title, enforces mandatory confirmat
   assert.equal(createdThread.board.originThreadId, origin.threadId);
   assert.equal(createdThread.startedBy, origin.threadId);
 
-  // 3. Board-origin send targeting an off-board thread without worktree in a git repo requires mandatory confirmation.
+  // 3. Board-origin send targeting an off-board thread when approved with createsWorktree stamps originThreadId without overwriting startedBy.
   const offBoard = ctx.store.createThread(
     'p1',
     'Off-board task',
     'model-1',
     undefined,
     'local',
+    {startedBy: 'original-parent'},
   );
 
-  const offApproval = await tool.policy.approval(
+  const offRes = await tool.run(
     {action: 'send', thread_id: offBoard.id},
-    {},
+    {
+      toolCallId: 'tc-off-wt',
+      emit: () => {},
+      approved: {
+        kind: 'app',
+        proposal: {
+          domain: 'board',
+          action: 'send',
+          title: offBoard.title,
+          workspaceId: 'p1',
+          workspaceName: 'Relay',
+          createsWorktree: true,
+        },
+      },
+    },
   );
 
-  assert.equal(offApproval.action.proposal.createsWorktree, true);
-  assert.equal(offApproval.noRemember, true);
-  assert.equal(offApproval.needsUser, true);
+  assert.equal(offRes.ok, true);
+  assert.equal(threads.get(offBoard.id).board.originThreadId, origin.threadId);
+  assert.equal(threads.get(offBoard.id).startedBy, 'original-parent');
 
   // 4. Non-board caller keeps prior autoApprove behavior and does NOT stamp originThreadId.
-  const nonBoardTool = boardToolProvider(ctx, offBoard.id).tools!
+  const nonBoardThread = ctx.store.createThread(
+    'p1',
+    'Regular caller',
+    'model-1',
+    undefined,
+    'local',
+  );
+
+  const nonBoardTool = boardToolProvider(ctx, nonBoardThread.id).tools!
     .werk_board as any;
 
   const nonBoardApproval = await nonBoardTool.policy.approval(

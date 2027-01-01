@@ -216,6 +216,8 @@ export const SendToBoardInput = z.union([
     /** Existing thread to place on the board. */
     threadId: Id,
     stageId: z.string().trim().min(1).max(60).optional(),
+    /** Origin board card id when an eligible board card places an off-board thread into a new worktree. */
+    originThreadId: Id.optional(),
   }),
   z.object({
     /** Create a new worktree + thread in this project and place it on the board. */
@@ -236,6 +238,8 @@ export const MoveBoardCardInput = z.object({
   reason: z.string().trim().max(2000).optional(),
   /** True when the user moves the card directly (bypasses gates). */
   force: z.boolean().optional(),
+  /** Origin board card id when an eligible board card places an off-board thread into a new worktree. */
+  originThreadId: Id.optional(),
 });
 export type MoveBoardCardInput = z.infer<typeof MoveBoardCardInput>;
 

@@ -119,13 +119,14 @@ export function boardToolProvider(
     );
   }
 
-  function workspaceCreatesWorktree(workspaceId: string): boolean {
-    const p = ctx.store.workspace(workspaceId);
-    if (!p) return false;
+  function resolveWorkspaceById(id: string) {
+    const match = ctx.store.workspace(id);
 
-    return p.sources.some(
-      s => s.kind === 'repo' || (s.kind === 'folder' && Boolean(s.repo)),
-    );
+    if (!match || ctx.bots?.ofWorkspace(match.id)) {
+      throw new Error(`Workspace not found: ${id}`);
+    }
+
+    return match;
   }
 
   function requiresBoardConfirmation(proposal: BoardProposal): boolean {
@@ -135,12 +136,14 @@ export function boardToolProvider(
     );
   }
 
-  function propose(input: BoardToolInput): BoardProposal | null {
+  async function propose(input: BoardToolInput): Promise<BoardProposal | null> {
     if (input.action === 'status') return null;
 
     if (input.action === 'send') {
       if (!input.thread_id && input.title) {
         const p = resolveProject(input.workspace ?? input.project);
+        const placement = svc.resolveNewCardPlacement(p);
+        const createsWorktree = await svc.willCreateWorktree(p, placement);
 
         return {
           domain: 'board',
@@ -149,7 +152,7 @@ export function boardToolProvider(
           createsCard: true,
           workspaceId: p.id,
           workspaceName: p.name,
-          createsWorktree: workspaceCreatesWorktree(p.id),
+          createsWorktree,
           ...(input.stage && {stage: input.stage}),
         };
       }
@@ -158,7 +161,14 @@ export function boardToolProvider(
       const t = ctx.store.thread(tid);
       const p = t ? ctx.store.workspace(t.workspaceId) : undefined;
       const createsWorktree = Boolean(
-        t && !t.board && !t.worktreeId && p && workspaceCreatesWorktree(p.id),
+        t &&
+        !t.board &&
+        p &&
+        (await svc.willCreateWorktree(
+          p,
+          ctx.effectivePlacement(t.placement),
+          t.worktreeId,
+        )),
       );
 
       return {
@@ -178,9 +188,12 @@ export function boardToolProvider(
       input.action === 'move' &&
       t &&
       !t.board &&
-      !t.worktreeId &&
       p &&
-      workspaceCreatesWorktree(p.id),
+      (await svc.willCreateWorktree(
+        p,
+        ctx.effectivePlacement(t.placement),
+        t.worktreeId,
+      )),
     );
 
     return {
@@ -261,12 +274,29 @@ export function boardToolProvider(
               if (!input.thread_id && input.title) {
                 const boundWorkspaceId = approved?.proposal.workspaceId;
                 const p = boundWorkspaceId
-                  ? resolveProject(boundWorkspaceId)
+                  ? resolveWorkspaceById(boundWorkspaceId)
                   : resolveProject(input.workspace ?? input.project);
+
+                const placement = svc.resolveNewCardPlacement(p);
+                const actualCreatesWorktree = await svc.willCreateWorktree(
+                  p,
+                  placement,
+                );
+
+                if (
+                  isBoardOrigin() &&
+                  actualCreatesWorktree &&
+                  !approved?.proposal.createsWorktree
+                ) {
+                  return fail(
+                    'Creating a git worktree for this new board card requires fresh user confirmation because the workspace state changed.',
+                  );
+                }
 
                 const res = await svc.sendToBoard({
                   workspaceId: p.id,
                   title: input.title,
+                  placement,
                   ...(isBoardOrigin() && {originThreadId: currentThreadId}),
                   ...(input.prompt && {prompt: input.prompt}),
                   ...(input.stage && {stageId: input.stage}),
@@ -280,15 +310,43 @@ export function boardToolProvider(
 
               const tid = input.thread_id ?? currentThreadId;
               const thread = requireManageableThread(tid);
+              const project = ctx.store.workspace(thread.workspaceId);
+
+              if (project && !thread.board) {
+                const actualCreatesWorktree = await svc.willCreateWorktree(
+                  project,
+                  ctx.effectivePlacement(thread.placement),
+                  thread.worktreeId,
+                );
+
+                if (
+                  isBoardOrigin() &&
+                  ((actualCreatesWorktree &&
+                    !approved?.proposal.createsWorktree) ||
+                    (approved?.proposal.workspaceId &&
+                      approved.proposal.workspaceId !== project.id))
+                ) {
+                  return fail(
+                    'Creating a git worktree for this thread requires fresh user confirmation because the destination or worktree state changed.',
+                  );
+                }
+              }
+
+              const stampOrigin =
+                isBoardOrigin() &&
+                tid !== currentThreadId &&
+                !thread.board &&
+                Boolean(approved?.proposal.createsWorktree);
+
               const res = await svc.sendToBoard(
                 {
                   threadId: tid,
                   ...(input.stage && {stageId: input.stage}),
+                  ...(stampOrigin && {originThreadId: currentThreadId}),
                 },
                 {enforceBotReview: true},
               );
 
-              const project = ctx.store.workspace(thread.workspaceId);
               const stageName =
                 (project
                   ? workspaceBoardStages(project.board).find(
@@ -372,11 +430,39 @@ export function boardToolProvider(
               targetStageId = resolveStage(stages, targetStageId).id;
             }
 
+            if (input.action === 'move' && !thread.board) {
+              const actualCreatesWorktree = await svc.willCreateWorktree(
+                project,
+                ctx.effectivePlacement(thread.placement),
+                thread.worktreeId,
+              );
+
+              if (
+                isBoardOrigin() &&
+                ((actualCreatesWorktree &&
+                  !approved?.proposal.createsWorktree) ||
+                  (approved?.proposal.workspaceId &&
+                    approved.proposal.workspaceId !== project.id))
+              ) {
+                return fail(
+                  'Creating a git worktree for this thread requires fresh user confirmation because the destination or worktree state changed.',
+                );
+              }
+            }
+
+            const stampOrigin =
+              input.action === 'move' &&
+              isBoardOrigin() &&
+              tid !== currentThreadId &&
+              !thread.board &&
+              Boolean(approved?.proposal.createsWorktree);
+
             const res = await svc.moveBoardCard(
               {
                 threadId: tid,
                 toStageId: targetStageId,
                 ...(input.reason && {reason: input.reason}),
+                ...(stampOrigin && {originThreadId: currentThreadId}),
               },
               {enforceBotReview: input.action === 'move'},
             );

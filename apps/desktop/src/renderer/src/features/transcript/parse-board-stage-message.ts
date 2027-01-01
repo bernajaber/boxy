@@ -16,6 +16,7 @@ export interface BoardStageMessageInfo {
   fromStageName?: string;
   sentBack: boolean;
   checkIn?: boolean;
+  checkInFailed?: boolean;
   reason?: string;
   /** Snapshot of the board pipeline, bots per stage, and current position when this message was sent. */
   boardState?: BoardStageStateSnapshot;
@@ -29,6 +30,9 @@ const MOVED_RE = /^\[Board: moved to (.+)\](?:\r?\n|$)\s*/;
 const SENT_BACK_RE = /^\[Board: sent back from (.+?) to (.+)\](?:\r?\n|$)\s*/;
 const CHECK_IN_RE =
   /^\[Board: all stage bots have checked in for (.+)\](?:\r?\n|$)\s*/;
+
+const CHECK_IN_FAILED_RE =
+  /^\[Board: stage bot review finished with failures for (.+)\](?:\r?\n|$)\s*/;
 
 const BOARD_STATE_BLOCK_RE =
   /\[Board state\]\r?\n([\s\S]*?)\r?\n\[\/Board state\](?:\r?\n)*/;
@@ -269,8 +273,15 @@ export function parseBoardStageMessage(
     let parsedFromStageName: string | undefined;
     let parsedSentBack = false;
     let parsedCheckIn = false;
+    let parsedCheckInFailed = false;
 
     const exactHeaders: string[] = [];
+
+    if (intent.checkInFailed) {
+      exactHeaders.push(
+        `[Board: stage bot review finished with failures for ${intent.stageName}]`,
+      );
+    }
 
     if (intent.checkIn) {
       exactHeaders.push(
@@ -292,7 +303,15 @@ export function parseBoardStageMessage(
       const stripped = stripExactHeader(rest, header);
 
       if (stripped !== null) {
-        if (header.startsWith('[Board: all stage bots have checked in for ')) {
+        if (
+          header.startsWith(
+            '[Board: stage bot review finished with failures for ',
+          )
+        ) {
+          parsedCheckInFailed = true;
+        } else if (
+          header.startsWith('[Board: all stage bots have checked in for ')
+        ) {
           parsedCheckIn = true;
         }
 
@@ -303,30 +322,38 @@ export function parseBoardStageMessage(
     }
 
     if (!strippedHeader) {
-      const checkInMatch = CHECK_IN_RE.exec(rest);
+      const checkInFailedMatch = CHECK_IN_FAILED_RE.exec(rest);
 
-      if (checkInMatch) {
-        parsedCheckIn = true;
-        rest = rest.slice(checkInMatch[0].length);
+      if (checkInFailedMatch) {
+        parsedCheckInFailed = true;
+        rest = rest.slice(checkInFailedMatch[0].length);
       } else {
-        const sentBackMatch = SENT_BACK_RE.exec(rest);
+        const checkInMatch = CHECK_IN_RE.exec(rest);
 
-        if (sentBackMatch) {
-          parsedSentBack = true;
-          parsedFromStageName = sentBackMatch[1]?.trim();
-          rest = rest.slice(sentBackMatch[0].length);
+        if (checkInMatch) {
+          parsedCheckIn = true;
+          rest = rest.slice(checkInMatch[0].length);
         } else {
-          const movedMatch = MOVED_RE.exec(rest);
+          const sentBackMatch = SENT_BACK_RE.exec(rest);
 
-          if (movedMatch) {
-            rest = rest.slice(movedMatch[0].length);
+          if (sentBackMatch) {
+            parsedSentBack = true;
+            parsedFromStageName = sentBackMatch[1]?.trim();
+            rest = rest.slice(sentBackMatch[0].length);
+          } else {
+            const movedMatch = MOVED_RE.exec(rest);
+
+            if (movedMatch) {
+              rest = rest.slice(movedMatch[0].length);
+            }
           }
         }
       }
     }
 
     const sentBack = Boolean(intent.sentBack ?? parsedSentBack);
-    const checkIn = Boolean(intent.checkIn ?? parsedCheckIn);
+    const checkInFailed = Boolean(intent.checkInFailed ?? parsedCheckInFailed);
+    const checkIn = !checkInFailed && Boolean(intent.checkIn ?? parsedCheckIn);
     let parsedReason: string | undefined;
 
     if (sentBack || intent.reason) {
@@ -343,9 +370,28 @@ export function parseBoardStageMessage(
       fromStageName: intent.fromStageName ?? parsedFromStageName,
       sentBack,
       ...(checkIn && {checkIn: true}),
+      ...(checkInFailed && {checkInFailed: true}),
       ...(boardState && {boardState}),
       reason: intent.reason ?? parsedReason,
       prompt: withoutState.trim(),
+    };
+  }
+
+  const checkInFailedMatch = CHECK_IN_FAILED_RE.exec(trimmed);
+
+  if (checkInFailedMatch) {
+    const stageName = checkInFailedMatch[1]?.trim();
+    if (!stageName) return null;
+    const {rest, parsedState} = stripBoardStateBlock(
+      trimmed.slice(checkInFailedMatch[0].length).trim(),
+    );
+
+    return {
+      stageName,
+      sentBack: false,
+      checkInFailed: true,
+      ...(parsedState && {boardState: parsedState}),
+      prompt: rest.trim(),
     };
   }
 

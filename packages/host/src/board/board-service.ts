@@ -493,6 +493,68 @@ export function boardService(ctx: AppContext) {
     }
   }
 
+  function resolveNewCardPlacement(
+    project: StoredWorkspace,
+    requested?: 'local' | 'cloud',
+  ): 'local' | 'cloud' {
+    const placements = ctx.placements();
+    const preferred =
+      requested ??
+      (project.defaultPlacement === 'cloud' && placements.includes('cloud')
+        ? 'cloud'
+        : placements.includes('local')
+          ? 'local'
+          : 'cloud');
+
+    return ctx.effectivePlacement(preferred);
+  }
+
+  /** Uses the same live worktree existence and git-root check as `sendToBoard` to tell whether a worktree will be created. */
+  async function willCreateWorktree(
+    project: StoredWorkspace,
+    placement: 'local' | 'cloud',
+    existingWorktreeId?: string | null,
+  ): Promise<boolean> {
+    if (
+      existingWorktreeId &&
+      project.worktrees?.some(w => w.id === existingWorktreeId)
+    ) {
+      return false;
+    }
+
+    const {machineFor} = worktreePlaces(ctx);
+    const roots = await machineFor(project.id, placement).roots();
+
+    return roots.length > 0;
+  }
+
+  function preservedDoneDetails(
+    board: ThreadBoardState,
+  ): Pick<
+    ThreadBoardState,
+    'originThreadId' | 'lastBotFeedback' | 'botReview'
+  > {
+    const failedReview =
+      board.botReview &&
+      (board.botReview.phase === 'failed' ||
+        (board.botReview.failedBotIds?.length ?? 0) > 0)
+        ? {
+            phase: 'failed' as const,
+            pendingBotIds: [] as string[],
+            feedbackBotIds: [...board.botReview.feedbackBotIds],
+            ...(board.botReview.failedBotIds?.length && {
+              failedBotIds: [...board.botReview.failedBotIds],
+            }),
+          }
+        : undefined;
+
+    return {
+      ...(board.originThreadId && {originThreadId: board.originThreadId}),
+      ...(board.lastBotFeedback && {lastBotFeedback: board.lastBotFeedback}),
+      ...(failedReview && {botReview: failedReview}),
+    };
+  }
+
   async function sendToBoard(
     input: SendToBoardInput,
     opts?: {enforceBotReview?: boolean},
@@ -595,6 +657,7 @@ export function boardService(ctx: AppContext) {
       const nextState: ThreadBoardState = {
         stageId: stage.id,
         status: 'working',
+        ...(input.originThreadId && {originThreadId: input.originThreadId}),
         updatedAt: Date.now(),
       };
 
@@ -641,16 +704,7 @@ export function boardService(ctx: AppContext) {
 
     const stages = workspaceBoardStages(project.board);
     const stage = resolveStage(stages, input.stageId);
-    const placements = ctx.placements();
-    const preferred =
-      input.placement ??
-      (project.defaultPlacement === 'cloud' && placements.includes('cloud')
-        ? 'cloud'
-        : placements.includes('local')
-          ? 'local'
-          : 'cloud');
-
-    const placement = ctx.effectivePlacement(preferred);
+    const placement = resolveNewCardPlacement(project, input.placement);
 
     const worktree = await createBoardWorktree(
       ctx,
@@ -763,6 +817,7 @@ export function boardService(ctx: AppContext) {
       const sent = await sendToBoard({
         threadId: thread.id,
         stageId: target.id,
+        ...(input.originThreadId && {originThreadId: input.originThreadId}),
       });
 
       return {
@@ -817,7 +872,7 @@ export function boardService(ctx: AppContext) {
         const done: ThreadBoardState = {
           stageId: currentStage.id,
           status: 'done',
-          ...originLink,
+          ...preservedDoneDetails(thread.board),
           updatedAt: Date.now(),
         };
 
@@ -972,9 +1027,7 @@ export function boardService(ctx: AppContext) {
       store.setThreadBoard(thread.id, {
         stageId: thread.board.stageId,
         status: 'done',
-        ...(thread.board.originThreadId && {
-          originThreadId: thread.board.originThreadId,
-        }),
+        ...preservedDoneDetails(thread.board),
         updatedAt: Date.now(),
       });
 
@@ -1542,7 +1595,7 @@ export function boardService(ctx: AppContext) {
               kind: 'board',
               stageId: currentStage.id,
               stageName: currentStage.name,
-              checkIn: true,
+              checkInFailed: true,
               boardState: boardStateSnapshot,
             });
           }
@@ -1621,7 +1674,7 @@ export function boardService(ctx: AppContext) {
       return;
     }
 
-    // Do not start stage bot review or mark post-review idle while a non-bot message (such as a "[Board: moved to ...]"
+    // Do not start stage bot review or pause at a stage gate while a non-bot message (such as a "[Board: moved to ...]"
     // entry prompt queued during this turn) is still waiting. The thread itself still counts as running here: the
     // session reports the end of a turn just before it stops.
     if (ctx.queue.list(threadId).some(m => !m.botQueue)) return;
@@ -1683,5 +1736,7 @@ export function boardService(ctx: AppContext) {
     enableBoard,
     deleteBoard,
     onTurnFinished,
+    resolveNewCardPlacement,
+    willCreateWorktree,
   };
 }
