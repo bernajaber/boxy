@@ -978,8 +978,8 @@ function printHelp() {
   process.stdout.write(
     [
       'Usage:',
-      '  pnpm env:doctor [--json]',
-      '  pnpm env:bootstrap [--scope=cli|core|host|sandbox|desktop|full] [--with-os-deps] [--json]',
+      '  node scripts/dev-env.mjs doctor [--json]',
+      '  node scripts/dev-env.mjs bootstrap [--scope=cli|core|host|sandbox|desktop|full] [--with-os-deps] [--json]',
       '',
       'Options:',
       '  --scope=<name>   Workspace scope to install (default: full)',

@@ -18,7 +18,7 @@ import {
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 
-test('repository config pins Node 24.23.0, devcontainer sizing, scripts, and docs', () => {
+test('repository config pins Node 24.23.0 and devcontainer sizing', () => {
   const nodeVersionPath = join(REPO_ROOT, '.node-version');
   assert.ok(existsSync(nodeVersionPath), '.node-version must exist');
   assert.equal(readFileSync(nodeVersionPath, 'utf8').trim(), '24.23.0');
@@ -48,21 +48,41 @@ test('repository config pins Node 24.23.0, devcontainer sizing, scripts, and doc
     'ghcr.io/cirruslabs/ubuntu:24.04',
   );
 
-  const pkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.scripts['env:doctor'], 'node scripts/dev-env.mjs doctor');
-  assert.equal(
-    pkg.scripts['env:bootstrap'],
-    'node scripts/dev-env.mjs bootstrap',
-  );
-
   const docsPath = join(REPO_ROOT, 'docs/dev-environment.md');
   assert.ok(existsSync(docsPath), 'docs/dev-environment.md must exist');
   const docs = readFileSync(docsPath, 'utf8');
   assert.match(docs, /boat\.dev/);
   assert.match(docs, /\$0\.024/);
-  assert.match(docs, /env:doctor/);
-  assert.match(docs, /env:bootstrap/);
   assert.match(docs, /--with-os-deps/);
+});
+
+test('cold-start instructions invoke Node directly for doctor and every bootstrap scope', () => {
+  const pkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.scripts['env:doctor'], undefined);
+  assert.equal(pkg.scripts['env:bootstrap'], undefined);
+
+  const docs = readFileSync(join(REPO_ROOT, 'docs/dev-environment.md'), 'utf8');
+  const quickStart = docs.split('## Quick Start')[1].split('\n## ')[0];
+  const commands = [
+    'node scripts/dev-env.mjs doctor',
+    'node scripts/dev-env.mjs doctor --json',
+    ...VALID_SCOPES.map(
+      scope => `node scripts/dev-env.mjs bootstrap --scope=${scope}`,
+    ),
+  ];
+  const examples = [...quickStart.matchAll(/```sh\n([^`]+)```/g)].flatMap(
+    ([, block]) => block.trim().split('\n'),
+  );
+  assert.deepEqual(examples, commands);
+
+  const help = spawnSync(
+    process.execPath,
+    [join(REPO_ROOT, 'scripts/dev-env.mjs'), '--help'],
+    {encoding: 'utf8', cwd: REPO_ROOT},
+  );
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /^  node scripts\/dev-env\.mjs doctor \[/m);
+  assert.match(help.stdout, /^  node scripts\/dev-env\.mjs bootstrap \[/m);
 });
 
 test('parseArgs parses doctor and bootstrap flags and rejects invalid inputs', () => {
@@ -439,7 +459,7 @@ test('CLI doctor --json finishes in under 1 second with valid JSON', () => {
   assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.ok(
     elapsedMs < 1000,
-    `expected env:doctor --json in <1000ms, took ${elapsedMs}ms`,
+    `expected doctor --json in <1000ms, took ${elapsedMs}ms`,
   );
 
   const parsed = JSON.parse(result.stdout);
