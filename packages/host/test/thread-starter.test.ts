@@ -1092,3 +1092,22 @@ test("a bot's thread in a user workspace joins no project unless asked", async (
   await host.start({domain: 'thread', ...asked});
   assert.equal(projectOf(store, asked.threadId), 'release');
 });
+
+test('a thread started in a new worktree from a board card keeps startedBy linked to the origin card', async () => {
+  const {host, store, parent} = await setup();
+  store.setThreadBoard(parent.id, {
+    stageId: 'build',
+    status: 'working',
+    updatedAt: Date.now(),
+  });
+
+  const plan = await host.plan({
+    title: 'Audit refresh token tests',
+    prompt: 'Audit refresh token tests in a separate branch.',
+    branch: 'feat/audit-refresh-tests',
+  });
+
+  await host.start({domain: 'thread', ...plan});
+  const child = store.thread(plan.threadId)!;
+  assert.equal(child.startedBy, parent.id);
+});

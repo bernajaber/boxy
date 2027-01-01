@@ -16,7 +16,9 @@ function proposalTitle(
 ): string {
   if (tense === 'pending') {
     if (proposal.action === 'send') {
-      return `Send "${proposal.title}" to board${proposal.stage ? ` (${proposal.stage})` : ''}`;
+      return proposal.createsCard
+        ? `Create board card "${proposal.title}"${proposal.stage ? ` (${proposal.stage})` : ''}`
+        : `Send "${proposal.title}" to board${proposal.stage ? ` (${proposal.stage})` : ''}`;
     }
 
     if (proposal.action === 'send_back') {
@@ -32,7 +34,9 @@ function proposalTitle(
 
   if (tense === 'rejected') {
     if (proposal.action === 'send') {
-      return `Declined sending "${proposal.title}" to board`;
+      return proposal.createsCard
+        ? `Declined creating board card "${proposal.title}"`
+        : `Declined sending "${proposal.title}" to board`;
     }
 
     if (proposal.action === 'send_back') {
@@ -47,7 +51,9 @@ function proposalTitle(
   }
 
   if (proposal.action === 'send') {
-    return `Sent "${proposal.title}" to board${proposal.stage ? ` (${proposal.stage})` : ''}`;
+    return proposal.createsCard
+      ? `Created board card "${proposal.title}"${proposal.stage ? ` (${proposal.stage})` : ''}`
+      : `Sent "${proposal.title}" to board${proposal.stage ? ` (${proposal.stage})` : ''}`;
   }
 
   if (proposal.action === 'send_back') {
@@ -61,6 +67,38 @@ function proposalTitle(
   return `Moved "${proposal.title}" to ${proposal.stage ?? 'next stage'}`;
 }
 
+function destinationDetail(proposal: BoardProposal): string | null {
+  const parts: string[] = [];
+  const placeLabel =
+    proposal.placement === 'cloud'
+      ? 'Cloud'
+      : proposal.placement === 'local'
+        ? 'Local'
+        : null;
+
+  if (proposal.workspaceName) {
+    parts.push(
+      placeLabel
+        ? `Workspace: ${proposal.workspaceName} (${placeLabel})`
+        : `Workspace: ${proposal.workspaceName}`,
+    );
+  } else if (placeLabel) {
+    parts.push(`Placement: ${placeLabel}`);
+  }
+
+  if (proposal.createsWorktree) {
+    parts.push(
+      proposal.placement === 'cloud'
+        ? 'May start Cloud machine and create a git worktree'
+        : 'Creates a new git worktree',
+    );
+  } else if (proposal.createsCard) {
+    parts.push('Uses workspace checkout');
+  }
+
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
 export function BoardProposalCard({
   proposal,
   status,
@@ -69,6 +107,7 @@ export function BoardProposalCard({
 }: ProposalCardProps<BoardProposal>) {
   const [answering, setAnswering] = useState(false);
   const failed = status === 'approved' && result?.status === 'error';
+  const detail = destinationDetail(proposal);
 
   async function answer(approved: boolean) {
     if (answering) return;
@@ -95,6 +134,11 @@ export function BoardProposalCard({
             <span className="min-w-0 leading-5 font-medium text-pretty">
               {proposalTitle(proposal, 'pending')}
             </span>
+            {detail && (
+              <span className="type-caption text-pretty text-muted-ink">
+                {detail}
+              </span>
+            )}
             {proposal.reason && (
               <span className="type-caption text-pretty text-muted-ink">
                 {proposal.reason}
@@ -145,6 +189,9 @@ export function BoardProposalCard({
         <Columns3Icon size={14} className="shrink-0 text-muted-ink" />
         <span className="truncate font-medium">{heading}</span>
       </div>
+      {detail && (
+        <p className="mt-1 pl-5.5 type-caption text-muted-ink">{detail}</p>
+      )}
       {proposal.reason && (
         <p className="mt-1 pl-5.5 type-caption text-muted-ink">
           {proposal.reason}

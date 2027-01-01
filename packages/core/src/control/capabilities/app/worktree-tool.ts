@@ -127,6 +127,8 @@ After create or switch, every path and command in this thread is in the new fold
 export interface WorktreeToolOptions {
   /** Whether the user lets moves run without a card. Uncommitted changes then stay where they are. */
   autoApprove?: () => boolean;
+  /** Require fresh user confirmation (ignoring saved allow rules and Full access) when creating a new worktree. */
+  requireConfirmation?: () => boolean;
   /** Whether workspace projects are on. Off, the agent is offered no moves between them. */
   projects?: boolean;
 }
@@ -135,6 +137,9 @@ export function worktreeAppTool(
   host: WorktreeHost,
   opts: WorktreeToolOptions = {},
 ) {
+  const mustConfirmCreate = (p: {action: string}) =>
+    p.action === 'create' && Boolean(opts.requireConfirmation?.());
+
   return appActionTool({
     domain: 'worktree',
     needs: {
@@ -145,7 +150,9 @@ export function worktreeAppTool(
     },
     description: opts.projects ? PROJECTS_DESCRIPTION : DESCRIPTION,
     schema: opts.projects ? Input : InputWithoutProjects,
-    autoApprove: () => Boolean(opts.autoApprove?.()),
+    autoApprove: p => !mustConfirmCreate(p) && Boolean(opts.autoApprove?.()),
+    noRemember: mustConfirmCreate,
+    needsUser: mustConfirmCreate,
     async propose(input) {
       if (input.action === 'show') return null;
       if (

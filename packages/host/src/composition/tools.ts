@@ -452,11 +452,36 @@ export function sessionTools(ctx: AppContext): ExtraTools {
             ...(ctx.bots.ofThread(threadId) && {threadsReportBack: true}),
             projects: projectsEnabled(ctx),
             // Read on each call, so a change applies at once.
+            // Eligible board cards always confirm before creating another thread or worktree (confirm-and-link policy).
             autoApprove: {
               worktree: () =>
                 settings.autoWorktrees || Boolean(ctx.bots.ofThread(threadId)),
               threads: () =>
                 settings.autoThreads || Boolean(ctx.bots.ofThread(threadId)),
+            },
+            requireConfirmation: {
+              worktree: () => {
+                const t = store.thread(threadId);
+
+                return Boolean(
+                  t?.board &&
+                  !t.privateTo &&
+                  !t.reviewOf &&
+                  !ctx.bots.ofThread(threadId) &&
+                  !ctx.bots.ofWorkspace(t.workspaceId),
+                );
+              },
+              threads: () => {
+                const t = store.thread(threadId);
+
+                return Boolean(
+                  t?.board &&
+                  !t.privateTo &&
+                  !t.reviewOf &&
+                  !ctx.bots.ofThread(threadId) &&
+                  !ctx.bots.ofWorkspace(t.workspaceId),
+                );
+              },
             },
           });
 

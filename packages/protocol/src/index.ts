@@ -375,6 +375,8 @@ export const MessageIntent = z.discriminatedUnion('kind', [
     reason: z.string().max(2000).optional(),
     /** True when this message hands control back to the card after all stage bots checked in. */
     checkIn: z.boolean().optional(),
+    /** True when stage bot review ended with one or more failed/stopped bots while draining other feedback. */
+    checkInFailed: z.boolean().optional(),
     /** Snapshot of the board pipeline, bots per stage, and current position when this message was sent. */
     boardState: z
       .object({

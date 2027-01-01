@@ -107,37 +107,100 @@ export function boardToolProvider(
     return t;
   }
 
-  function propose(input: BoardToolInput): BoardProposal | null {
+  function isBoardOrigin(): boolean {
+    const self = ctx.store.thread(currentThreadId);
+
+    return Boolean(
+      self?.board &&
+      !self.privateTo &&
+      !self.reviewOf &&
+      !ctx.bots?.ofThread(self.id) &&
+      !ctx.bots?.ofWorkspace(self.workspaceId),
+    );
+  }
+
+  function resolveWorkspaceById(id: string) {
+    const match = ctx.store.workspace(id);
+
+    if (!match || ctx.bots?.ofWorkspace(match.id)) {
+      throw new Error(`Workspace not found: ${id}`);
+    }
+
+    return match;
+  }
+
+  function requiresBoardConfirmation(proposal: BoardProposal): boolean {
+    return (
+      isBoardOrigin() &&
+      Boolean(proposal.createsCard || proposal.createsWorktree)
+    );
+  }
+
+  async function propose(input: BoardToolInput): Promise<BoardProposal | null> {
     if (input.action === 'status') return null;
 
     if (input.action === 'send') {
-      if (input.title) {
+      if (!input.thread_id && input.title) {
+        const p = resolveProject(input.workspace ?? input.project);
+        const placement = svc.resolveNewCardPlacement(p);
+        const createsWorktree = await svc.willCreateWorktree(p, placement);
+
         return {
           domain: 'board',
           action: 'send',
           title: input.title,
+          createsCard: true,
+          workspaceId: p.id,
+          workspaceName: p.name,
+          placement,
+          createsWorktree,
           ...(input.stage && {stage: input.stage}),
         };
       }
 
       const tid = input.thread_id ?? currentThreadId;
       const t = ctx.store.thread(tid);
+      const p = t ? ctx.store.workspace(t.workspaceId) : undefined;
+      const placement = t ? ctx.effectivePlacement(t.placement) : undefined;
+      const createsWorktree = Boolean(
+        t &&
+        !t.board &&
+        p &&
+        placement &&
+        (await svc.willCreateWorktree(p, placement, t.worktreeId)),
+      );
 
       return {
         domain: 'board',
         action: 'send',
         title: t?.title ?? tid,
+        ...(p && {workspaceId: p.id, workspaceName: p.name}),
+        ...(placement && {placement}),
+        ...(createsWorktree && {createsWorktree: true}),
         ...(input.stage && {stage: input.stage}),
       };
     }
 
     const tid = input.thread_id ?? currentThreadId;
     const t = ctx.store.thread(tid);
+    const p = t ? ctx.store.workspace(t.workspaceId) : undefined;
+    const placement = t ? ctx.effectivePlacement(t.placement) : undefined;
+    const createsWorktree = Boolean(
+      input.action === 'move' &&
+      t &&
+      !t.board &&
+      p &&
+      placement &&
+      (await svc.willCreateWorktree(p, placement, t.worktreeId)),
+    );
 
     return {
       domain: 'board',
       action: input.action,
       title: t?.title ?? tid,
+      ...(p && {workspaceId: p.id, workspaceName: p.name}),
+      ...(placement && {placement}),
+      ...(createsWorktree && {createsWorktree: true}),
       ...(input.stage && {stage: input.stage}),
       ...(input.reason && {reason: input.reason.slice(0, 500)}),
     };
@@ -151,9 +214,11 @@ export function boardToolProvider(
           'Inspect and manage threads on a workspace board (Prepare -> Build -> Proof -> Prepare PR). Use action "status" to see stages and active board threads; "send" to place this thread (or a new worktree thread with title) onto the board; "move" to advance a thread to another stage (gated stages pause for user approval); "send_back" to return a thread to an earlier stage with a reason; "remove" to take a thread off the board.',
         schema: Input,
         propose,
-        // Board stage gates themselves pause for user approval; transitions run directly.
-        autoApprove: () => true,
-        async run(input) {
+        // Board stage gates pause for user approval on moves; creating a card or worktree from a board card requires fresh confirmation.
+        autoApprove: proposal => !requiresBoardConfirmation(proposal),
+        noRemember: proposal => requiresBoardConfirmation(proposal),
+        needsUser: proposal => requiresBoardConfirmation(proposal),
+        async run(input, approved) {
           if (!ctx.settings.featureFlag('board')) {
             return fail(
               'Board is disabled. Turn on the Board feature flag in Settings → Feature flags.',
@@ -205,14 +270,36 @@ export function boardToolProvider(
             }
 
             if (input.action === 'send') {
-              if (input.title) {
-                const p = resolveProject(input.workspace ?? input.project);
-                const res = await svc.sendToBoard({
-                  workspaceId: p.id,
-                  title: input.title,
-                  ...(input.prompt && {prompt: input.prompt}),
-                  ...(input.stage && {stageId: input.stage}),
-                });
+              if (!input.thread_id && input.title) {
+                const boundWorkspaceId = approved?.proposal.workspaceId;
+                const p = boundWorkspaceId
+                  ? resolveWorkspaceById(boundWorkspaceId)
+                  : resolveProject(input.workspace ?? input.project);
+
+                const placement =
+                  approved?.proposal.placement ??
+                  svc.resolveNewCardPlacement(p);
+
+                const res = await svc.sendToBoard(
+                  {
+                    workspaceId: p.id,
+                    title: input.title,
+                    placement,
+                    ...(isBoardOrigin() && {originThreadId: currentThreadId}),
+                    ...(input.prompt && {prompt: input.prompt}),
+                    ...(input.stage && {stageId: input.stage}),
+                  },
+                  {
+                    ...(isBoardOrigin() && {
+                      allowWorktreeCreation: Boolean(
+                        approved?.proposal.createsWorktree,
+                      ),
+                    }),
+                    ...(approved?.proposal.placement && {
+                      expectedPlacement: approved.proposal.placement,
+                    }),
+                  },
+                );
 
                 return ok(
                   JSON.stringify(res, null, 2),
@@ -222,15 +309,44 @@ export function boardToolProvider(
 
               const tid = input.thread_id ?? currentThreadId;
               const thread = requireManageableThread(tid);
+              const project = ctx.store.workspace(thread.workspaceId);
+
+              if (
+                isBoardOrigin() &&
+                approved?.proposal.workspaceId &&
+                project &&
+                approved.proposal.workspaceId !== project.id
+              ) {
+                return fail(
+                  'Destination workspace changed since approval; fresh confirmation is required.',
+                );
+              }
+
+              const stampOrigin =
+                isBoardOrigin() && tid !== currentThreadId && !thread.board;
+
               const res = await svc.sendToBoard(
                 {
                   threadId: tid,
                   ...(input.stage && {stageId: input.stage}),
+                  ...(stampOrigin && {originThreadId: currentThreadId}),
                 },
-                {enforceBotReview: true},
+                {
+                  enforceBotReview: true,
+                  ...(isBoardOrigin() &&
+                    !thread.board && {
+                      allowWorktreeCreation: Boolean(
+                        approved?.proposal.createsWorktree,
+                      ),
+                    }),
+                  ...(isBoardOrigin() &&
+                    !thread.board &&
+                    approved?.proposal.placement && {
+                      expectedPlacement: approved.proposal.placement,
+                    }),
+                },
               );
 
-              const project = ctx.store.workspace(thread.workspaceId);
               const stageName =
                 (project
                   ? workspaceBoardStages(project.board).find(
@@ -314,13 +430,47 @@ export function boardToolProvider(
               targetStageId = resolveStage(stages, targetStageId).id;
             }
 
+            if (
+              input.action === 'move' &&
+              !thread.board &&
+              isBoardOrigin() &&
+              approved?.proposal.workspaceId &&
+              approved.proposal.workspaceId !== project.id
+            ) {
+              return fail(
+                'Destination workspace changed since approval; fresh confirmation is required.',
+              );
+            }
+
+            const stampOrigin =
+              input.action === 'move' &&
+              isBoardOrigin() &&
+              tid !== currentThreadId &&
+              !thread.board;
+
             const res = await svc.moveBoardCard(
               {
                 threadId: tid,
                 toStageId: targetStageId,
                 ...(input.reason && {reason: input.reason}),
+                ...(stampOrigin && {originThreadId: currentThreadId}),
               },
-              {enforceBotReview: input.action === 'move'},
+              {
+                enforceBotReview: input.action === 'move',
+                ...(input.action === 'move' &&
+                  !thread.board &&
+                  isBoardOrigin() && {
+                    allowWorktreeCreation: Boolean(
+                      approved?.proposal.createsWorktree,
+                    ),
+                  }),
+                ...(input.action === 'move' &&
+                  !thread.board &&
+                  isBoardOrigin() &&
+                  approved?.proposal.placement && {
+                    expectedPlacement: approved.proposal.placement,
+                  }),
+              },
             );
 
             if (res.pausedForGate) {

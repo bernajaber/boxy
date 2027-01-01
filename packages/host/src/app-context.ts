@@ -1314,6 +1314,14 @@ export class AppContext {
           );
         }
       },
+      onTurnCancelled: threadId => {
+        // Only release pending board stage-bot reviews on Stop; general thread.finished observers stay untouched.
+        if (this.bots.ofThread(threadId)) {
+          void boardService(this)
+            .onTurnFinished(threadId)
+            .catch(err => console.error('Board turnCancelled error:', err));
+        }
+      },
       onAttention: threadId => {
         if (store.thread(threadId)?.reviewOf) return;
         if (this.attention.markUnread(threadId)) this.broadcastWorkspace();

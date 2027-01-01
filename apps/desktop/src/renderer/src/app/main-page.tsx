@@ -580,6 +580,9 @@ export function MainPage(props: Props): ReactNode {
                   !t.reviewOf &&
                   !t.privateTo,
               )}
+              allThreads={workspace.threads.filter(
+                t => !t.automationId && !t.reviewOf && !t.privateTo,
+              )}
               runningThreadIds={
                 new Set(
                   workspace.threads
@@ -1075,6 +1078,11 @@ function Transcript({
                 // A bot's thread opens with the bot's own message, which says who started it and opens its chat.
                 if (bots?.bots.some(b => b.threadId === parent.id))
                   return false;
+                if (
+                  !parent.privateTo &&
+                  (parent.board || thread.board?.originThreadId)
+                )
+                  return true;
 
                 return (
                   parent.workspaceId === thread.workspaceId &&

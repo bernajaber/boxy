@@ -24,23 +24,26 @@ export function BoardStageMessage({
   const [open, setOpen] = useState(false);
   const hasDetails = Boolean(info.boardState || info.prompt);
 
+  const isAlert = info.sentBack || Boolean(info.checkInFailed);
+
   return (
     <div
       className={cn(
         'my-2.5 overflow-hidden rounded-[10px] border',
-        info.sentBack
+        isAlert
           ? 'border-danger/25 bg-danger/[0.04]'
           : 'border-hairline bg-surface-card/70',
       )}
       data-board-stage-message
       data-board-sent-back={info.sentBack ? 'true' : undefined}
+      data-board-check-in-failed={info.checkInFailed ? 'true' : undefined}
     >
       <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
         <div className="flex min-w-0 items-center gap-2.5">
           <span
             className={cn(
               'flex size-6 shrink-0 items-center justify-center rounded-md border',
-              info.sentBack
+              isAlert
                 ? 'border-danger/25 bg-danger/10 text-danger'
                 : 'border-hairline bg-surface text-muted-ink',
             )}
@@ -56,14 +59,16 @@ export function BoardStageMessage({
             <span
               className={cn(
                 'font-medium',
-                info.sentBack ? 'text-danger' : 'text-muted-ink',
+                isAlert ? 'text-danger' : 'text-muted-ink',
               )}
             >
               {info.sentBack
                 ? 'Sent back'
-                : info.checkIn
-                  ? 'Bots checked in'
-                  : 'Board'}
+                : info.checkInFailed
+                  ? 'Bot review failed'
+                  : info.checkIn
+                    ? 'Bots checked in'
+                    : 'Board'}
             </span>
             <span className="text-muted-soft">·</span>
             {info.fromStageName && (

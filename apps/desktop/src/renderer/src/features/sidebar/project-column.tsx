@@ -44,6 +44,7 @@ import {
   TooltipShortcut,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import {countBoardAttention} from '@/features/board/board-status';
 import {
   clearFreshWorktree,
   pickFreshWorktree,
@@ -536,13 +537,7 @@ export const ProjectColumn = memo(function ProjectColumn({
   }, [owner, activeThread?.id, reveal]);
 
   const allIds = useMemo(() => threads.map(t => t.id), [threads]);
-  const boardAttention = useMemo(
-    () =>
-      threads.filter(
-        t => t.board?.status === 'waiting' || t.board?.status === 'sent-back',
-      ).length,
-    [threads],
-  );
+  const boardAttention = useMemo(() => countBoardAttention(threads), [threads]);
 
   const hasWorktreesOnSide = project.worktrees.some(
     w => (w.placement ?? 'local') === activePlacement,
