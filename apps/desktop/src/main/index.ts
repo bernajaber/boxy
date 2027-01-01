@@ -106,6 +106,7 @@ const explicitUserData = Boolean(
 
 // The dev build has its own data folder ("Boxy Dev"), or the saved or fresh one last picked from the DEV pill; the
 // stable app's folder only after a manual takeover from there. A test's --user-data-dir is used as given.
+const appDataDir = app.getPath('appData');
 const devDataDirs = resolveDevDataDirs({
   userDataDir: app.getPath('userData'),
   explicitUserData,
