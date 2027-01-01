@@ -68,3 +68,18 @@ test('denies other permissions and non-renderer origins such as preview frames',
     else process.env.ELECTRON_RENDERER_URL = prev;
   }
 });
+
+test('compares development renderer origins rather than URL prefixes', async () => {
+  const {isRendererUrl} = await load();
+  const prev = process.env.ELECTRON_RENDERER_URL;
+  process.env.ELECTRON_RENDERER_URL = 'http://localhost:5173';
+
+  try {
+    assert.equal(isRendererUrl('http://localhost:5173/index.html'), true);
+    assert.equal(isRendererUrl('http://localhost:51730/index.html'), false);
+    assert.equal(isRendererUrl('not a URL'), false);
+  } finally {
+    if (prev === undefined) delete process.env.ELECTRON_RENDERER_URL;
+    else process.env.ELECTRON_RENDERER_URL = prev;
+  }
+});

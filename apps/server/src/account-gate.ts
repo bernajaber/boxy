@@ -494,6 +494,7 @@ export function accountGate(
 
       if (method === 'GET' && path === SYNC_EVENTS_PATH) {
         const found = await session(req);
+        if (res.destroyed || res.writableEnded) return true;
         const token = requestToken(req);
         const clientOrigin =
           typeof req.headers['x-loop-origin'] === 'string'
@@ -536,7 +537,11 @@ export function accountGate(
 
         beat.unref?.();
 
+        let closed = false;
+
         const cleanup = () => {
+          if (closed) return;
+          closed = true;
           clearInterval(beat);
           unsubscribe();
         };

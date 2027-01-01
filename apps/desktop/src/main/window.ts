@@ -76,8 +76,18 @@ const rendererUrlCache = new Map<string, boolean>();
 
 /** Whether a URL is one of the renderer's own pages. */
 export function isRendererUrl(url: string): boolean {
-  if (process.env.ELECTRON_RENDERER_URL)
-    return url.startsWith(process.env.ELECTRON_RENDERER_URL);
+  if (process.env.ELECTRON_RENDERER_URL) {
+    try {
+      const configured = new URL(process.env.ELECTRON_RENDERER_URL);
+
+      return (
+        configured.origin !== 'null' &&
+        new URL(url).origin === configured.origin
+      );
+    } catch {
+      return false;
+    }
+  }
 
   if (!url.startsWith('file:')) return false;
 

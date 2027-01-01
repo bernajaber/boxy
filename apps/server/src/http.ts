@@ -1,12 +1,12 @@
 import {createHmac, randomBytes} from 'node:crypto';
-import {createReadStream, existsSync, statSync} from 'node:fs';
+import {createReadStream, existsSync, realpathSync, statSync} from 'node:fs';
 import {
   createServer,
   type IncomingMessage,
   type Server,
   type ServerResponse,
 } from 'node:http';
-import {extname, join, normalize, sep} from 'node:path';
+import {extname, isAbsolute, join, normalize, relative, sep} from 'node:path';
 import {Readable} from 'node:stream';
 
 import {
@@ -168,6 +168,7 @@ export function createHttpServer({
   const stream = async (req: IncomingMessage, res: ServerResponse) => {
     const token = requestToken(req);
     const {events} = await authed(req);
+    if (res.destroyed || res.writableEnded) return;
     res.writeHead(200, {
       'content-type': 'text/event-stream',
       'cache-control': 'no-store',
@@ -239,7 +240,11 @@ export function createHttpServer({
 
     beat.unref();
 
+    let closed = false;
+
     const close = () => {
+      if (closed) return;
+      closed = true;
       clearInterval(beat);
       unsubscribe();
     };
@@ -415,7 +420,9 @@ export function createHttpServer({
     streamBody.pipe(res);
   };
 
-  const files = (res: ServerResponse, path: string) => {
+  const files = (req: IncomingMessage, res: ServerResponse, path: string) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD')
+      throw new HttpError(405, 'Method not allowed.');
     if (!webDir) throw new HttpError(404, 'Not found.');
     let decoded: string;
 
@@ -444,7 +451,21 @@ export function createHttpServer({
 
     if (!file) throw new HttpError(404, 'Not found.');
 
-    const ext = extname(file);
+    let realRoot: string;
+    let realFile: string;
+
+    try {
+      realRoot = realpathSync(webDir);
+      realFile = realpathSync(file);
+      const rel = relative(realRoot, realFile);
+      if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel))
+        throw new HttpError(404, 'Not found.');
+      if (!statSync(realFile).isFile()) throw new HttpError(404, 'Not found.');
+    } catch {
+      throw new HttpError(404, 'Not found.');
+    }
+
+    const ext = extname(realFile);
     let cacheControl: string | undefined;
 
     if (ext === '.html') cacheControl = 'no-cache';
@@ -456,7 +477,10 @@ export function createHttpServer({
       ...(cacheControl ? {'cache-control': cacheControl} : {}),
     });
 
-    createReadStream(file).pipe(res);
+    if (req.method === 'HEAD') return res.end();
+    const body = createReadStream(realFile);
+    body.on('error', () => res.destroy());
+    body.pipe(res);
   };
 
   const mcpCallback = async (req: IncomingMessage, res: ServerResponse) => {
@@ -595,7 +619,7 @@ export function createHttpServer({
                       }
                     }
 
-                    return files(res, path);
+                    return files(req, res, path);
                   })();
 
     handle.catch((err: unknown) => {
