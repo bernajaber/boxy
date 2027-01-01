@@ -77,15 +77,12 @@ async function startLateBgApproval(
   );
 
   const events: CoreEvent[] = [];
-  let sawWaiting = false;
 
   const unsub = s.ctx.events.subscribe((name, payload) => {
     if (name === 'event') {
       const event = payload as CoreEvent;
       if (event.sessionId === thread.id) events.push(event);
     }
-
-    if (s.ctx.threads.status(thread.id) === 'waiting') sawWaiting = true;
   });
 
   t.after(unsub);
@@ -138,10 +135,12 @@ async function startLateBgApproval(
     'late approval.request',
   );
 
-  await waitFor(
-    () => sawWaiting || s.ctx.threads.status(thread.id) === 'waiting',
-    'thread status waiting',
-  );
+  if (!opts?.unattended) {
+    await waitFor(
+      () => s.ctx.threads.status(thread.id) === 'waiting',
+      'thread status waiting',
+    );
+  }
 
   const turnFinishedIdx = events.findIndex(
     e => e.type === 'turn.finished' && e.status === 'completed',
@@ -1970,6 +1969,17 @@ test('restart recovery with an overlapping open foreground turn closes only the 
 
   await host2.context.threads.noteOpen([{id: thread.id, run: agedRun}]);
 
+  // Also check the live transcript returned by `threads.events()` directly on aged load:
+  // the synthetic interrupted `turn.finished` must be strictly ordered after recovery notices.
+  const liveEvents = await host2.context.threads.events(thread.id);
+
+  for (let i = 1; i < liveEvents.length; i++) {
+    assert.ok(
+      liveEvents[i]!.seq > liveEvents[i - 1]!.seq,
+      `expected strictly increasing live seqs on aged recovery, got ${liveEvents[i - 1]!.seq} then ${liveEvents[i]!.seq}`,
+    );
+  }
+
   const reloaded = await host2.context.store.loadThread(thread.id);
   assert.ok(
     reloaded.events.some(
@@ -1990,6 +2000,138 @@ test('restart recovery with an overlapping open foreground turn closes only the 
   );
 
   assert.equal(existsSync(join(folder, bgTarget)), false);
+});
+
+test('a background run_script with a long provider callId still stamps background: true on approval.request while a newer turn runs', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'ask'});
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Long callId',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.client.on('event', e => {
+    if (e.sessionId === thread.id) events.push(e);
+  });
+
+  t.after(unsub);
+
+  // Use a provider callId longer than 64 chars so normalizeEventCallIds hashes/shortens it.
+  const longCallId = `call_${'x'.repeat(100)}`;
+  const origStream = s.model.doStream.bind(s.model);
+  let useLongId = true;
+  let holdSecondTurn: (() => void) | undefined;
+
+  s.model.doStream = async (...args) => {
+    if (useLongId) {
+      useLongId = false;
+
+      return {
+        stream: new ReadableStream({
+          start(c) {
+            c.enqueue({type: 'text-start', id: 't'});
+            c.enqueue({type: 'text-delta', id: 't', delta: 'ok'});
+            c.enqueue({type: 'text-end', id: 't'});
+            c.enqueue({
+              type: 'tool-call',
+              toolCallId: longCallId,
+              toolName: 'run_script',
+              input: JSON.stringify({
+                title: 'Long id bg script',
+                background: true,
+                code:
+                  'let ready = false;\n' +
+                  'for (let i = 0; i < 200; i++) {\n' +
+                  '  try { await fs.read(".go"); ready = true; break; }\n' +
+                  '  catch (e) {\n' +
+                  '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+                  '    await new Promise(r => setTimeout(r, 15));\n' +
+                  '  }\n' +
+                  '}\n' +
+                  'if (!ready) throw new Error("marker .go never appeared");\n' +
+                  'try { await sh("echo long-id > long-id.txt"); } catch {}\n' +
+                  'return "done";',
+              }),
+            });
+
+            c.enqueue({
+              type: 'finish',
+              usage: {
+                inputTokens: {
+                  total: 10,
+                  noCache: 10,
+                  cacheRead: 0,
+                  cacheWrite: 0,
+                },
+                outputTokens: {total: 5, text: 5, reasoning: 0},
+              },
+              finishReason: {unified: 'tool-calls', raw: 'tool-calls'},
+            });
+
+            c.close();
+          },
+        }),
+      };
+    }
+
+    if (
+      holdSecondTurn === undefined &&
+      events.some(e => e.type === 'turn.finished')
+    ) {
+      await new Promise<void>(resolve => {
+        holdSecondTurn = resolve;
+      });
+    }
+
+    return origStream(...args);
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+  await waitFor(
+    () => events.some(e => e.type === 'turn.finished'),
+    'turn 1 finished',
+  );
+
+  // Start turn 2 so t.session.running is true when the old background script emits approval.request.
+  const turn2 = s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
+  await waitFor(() => holdSecondTurn !== undefined, 'turn 2 running');
+
+  try {
+    writeFileSync(join(s.folder, '.go'), '1');
+    await waitFor(
+      () => events.some(e => e.type === 'approval.request'),
+      'bg approval.request while turn 2 runs',
+    );
+  } finally {
+    holdSecondTurn?.();
+  }
+
+  await turn2;
+  const req = events.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request',
+  );
+
+  assert.ok(req);
+  assert.equal(
+    req.background,
+    true,
+    'approval.request from a background run_script with a long provider callId must still carry background: true',
+  );
+
+  await s.client.invoke('sendToThread', thread.id, {
+    type: 'approval.respond',
+    requestId: req.requestId,
+    decision: 'reject',
+  });
+
+  await waitFor(
+    () => s.ctx.threads.status(thread.id) === 'idle',
+    'status idle',
+  );
 });
 
 test('answering a parked foreground question while a live background approval holds the lease resumes the foreground turn', async t => {

@@ -2284,7 +2284,16 @@ export class ThreadRegistry {
       const shownEnd = t.shownEnd;
       if (shownEnd) t.events.pop();
       const lost = await this.jobsLost(id, t.events, () => this.nextSeq(t));
-      if (shownEnd) t.events.push(shownEnd);
+
+      if (shownEnd) {
+        const displayEnd = lost
+          ? {...shownEnd, seq: this.nextSeq(t)}
+          : shownEnd;
+
+        t.shownEnd = displayEnd;
+        t.events.push(displayEnd);
+      }
+
       if (lost) this.append(id, t, 'notice');
       void this.backfillContextBreakdown(id, t);
       this.evict(id);
@@ -2349,18 +2358,19 @@ export class ThreadRegistry {
       (t.artifactCallIds ??= new Set()).add(rawEvent.callId);
     }
 
+    const normalized = normalizeEventCallIds(rawEvent, t.artifactCallIds);
+
     if (
-      rawEvent.type === 'tool.started' &&
-      rawEvent.tool === 'run_script' &&
-      (rawEvent.input as {background?: boolean} | undefined)?.background ===
+      normalized.type === 'tool.started' &&
+      normalized.tool === 'run_script' &&
+      (normalized.input as {background?: boolean} | undefined)?.background ===
         true &&
-      typeof rawEvent.callId === 'string'
+      typeof normalized.callId === 'string'
     ) {
-      (t.bgScriptCallIds ??= new Set()).add(rawEvent.callId);
+      (t.bgScriptCallIds ??= new Set()).add(normalized.callId);
       if (session) t.bgSessions.add(session);
     }
 
-    const normalized = normalizeEventCallIds(rawEvent, t.artifactCallIds);
     // Keep one strictly monotonic thread-level sequence across session rebuilds so interleaved events from an older
     // background script and a newer replacement session never collide or get dropped on log fold.
     const prevSeq = Math.max(t.events.at(-1)?.seq ?? -1, t.minNextSeq ?? -1);
