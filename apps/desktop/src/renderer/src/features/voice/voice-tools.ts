@@ -88,7 +88,7 @@ export const VOICE_TOOLS: RealtimeFunctionTool[] = [
     type: 'function',
     name: 'run_terminal_command',
     description:
-      'Type or run a shell command directly in an Boxy Terminal tab (NOT in Chat). Reuses the active or open terminal tab, or opens a new terminal tab if none is open. Use this whenever the user asks to type or run a command in the terminal.',
+      'Type or run a shell command directly in a Boxy Terminal tab (NOT in Chat). Reuses the active or open terminal tab, or opens a new terminal tab if none is open. Use this whenever the user asks to type or run a command in the terminal.',
     parameters: {
       type: 'object',
       properties: {

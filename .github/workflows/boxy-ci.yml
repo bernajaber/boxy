@@ -36,7 +36,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - run: node --test scripts/release*.test.mjs scripts/test-shard.test.mjs
+      - run: node --test scripts/*.test.mjs
+      - run: node scripts/brand.mjs --check
       - run: pnpm lint
       - run: pnpm boundaries
       - name: Cache Turborepo outputs
