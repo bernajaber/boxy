@@ -65,7 +65,7 @@ export interface ToolRunnerHost {
   history?(): HistoryAccess | undefined;
   scriptState?(): Record<string, unknown> | undefined;
   bgSignal?(): AbortSignal | undefined;
-  onBgScript?(state: 'start' | 'end', stop: () => void): void;
+  onBgScript?(state: 'start' | 'end' | 'ask', stop: () => void): void;
   /** Whether the user steered the turn with a message the agent hasn't read yet. */
   steered(): boolean;
   emit(event: CoreEventInput): void;
@@ -422,10 +422,29 @@ export class ToolRunner {
     const history = this.host.history?.();
     const scriptState = this.host.scriptState?.();
     const bgSignal = this.host.bgSignal?.();
+    let activeBgStop: (() => void) | undefined;
     const onBgScript = this.host.onBgScript
-      ? (state: 'start' | 'end', stop: () => void) =>
-          this.host.onBgScript?.(state, stop)
+      ? (state: 'start' | 'end' | 'ask', stop: () => void) => {
+          if (state === 'start') activeBgStop = stop;
+          this.host.onBgScript?.(state, stop);
+        }
       : undefined;
+
+    const wrapWait = (
+      inner?: <T>(wait: () => Promise<T>) => Promise<T>,
+    ): (<T>(wait: () => Promise<T>) => Promise<T>) | undefined => {
+      if (!activeBgStop && !inner) return undefined;
+
+      return wait => {
+        const run = () => {
+          if (activeBgStop) this.host.onBgScript?.('ask', activeBgStop);
+
+          return wait();
+        };
+
+        return inner ? inner(run) : run();
+      };
+    };
 
     // Approval and running get different contexts: deciding never touches the sandbox's write side, and running never
     // sees the policy.
@@ -446,7 +465,7 @@ export class ToolRunner {
           toolCallId,
           opts?.signal ?? signal,
           false,
-          opts?.onWait,
+          wrapWait(opts?.onWait),
         );
 
         if (!decision.approved) midRunDenied = true;
@@ -465,7 +484,7 @@ export class ToolRunner {
             signal: opts?.signal ?? signal,
           },
           true,
-          opts?.onWait,
+          wrapWait(opts?.onWait),
         ),
       approvalScope: this.host.opts.approvalScope ?? this.host.id,
       steered: () => this.host.steered(),

@@ -4721,9 +4721,19 @@ test('a retained script approved through the inbox while a queued rewind waits c
     await waitFor(() => !s.ctx.threads.running(thread.id), 'turn 2 idle');
     await waitFor(() => endHeld, 'turn 2 end append held');
 
-    // Queue rewind(1) behind Turn 2's held end append while status is idle.
+    // Queue rewind(1) behind Turn 2's held end append while status is idle, and observe its queue registration.
+    const liveMap = (
+      s.ctx.threads as unknown as {
+        live: Map<string, {pendingWrites: number}>;
+      }
+    ).live;
+
+    const writesBeforeRewind = liveMap.get(thread.id)?.pendingWrites ?? 0;
     rewindPromise = s.ctx.threads.rewind(thread.id, 1);
-    await new Promise(r => setTimeout(r, 20));
+    await waitFor(
+      () => (liveMap.get(thread.id)?.pendingWrites ?? 0) > writesBeforeRewind,
+      'rewind(1) registered on t.writeQueue behind held end append',
+    );
 
     // While end append is still held, retained S0 asks and receives a real Allow reply through the inbox.
     writeFileSync(join(s.folder, '.go-ret'), '1');
@@ -4752,24 +4762,27 @@ test('a retained script approved through the inbox while a queued rewind waits c
     releaseEnd();
   }
 
-  await rewindPromise;
+  try {
+    await rewindPromise;
 
-  // S0's approval.resolved append MUST still reach storage (not be dropped by rewind), and S0 must NOT execute
-  // before that approval commit finishes.
-  await waitFor(
-    () => resHeld,
-    'retained S0 approval.resolved append reached storage after rewind',
-    2_000,
-  );
+    // S0's approval.resolved append MUST still reach storage (not be dropped by rewind), and S0 must NOT execute
+    // before that approval commit finishes.
+    await waitFor(
+      () => resHeld,
+      'retained S0 approval.resolved append reached storage after rewind',
+      2_000,
+    );
 
-  await new Promise(r => setTimeout(r, 60));
-  assert.equal(
-    existsSync(join(s.folder, 'retained-ok.txt')),
-    false,
-    'retained script must not execute before its approval.resolved commits',
-  );
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(
+      existsSync(join(s.folder, 'retained-ok.txt')),
+      false,
+      'retained script must not execute before its approval.resolved commits',
+    );
+  } finally {
+    releaseRes();
+  }
 
-  releaseRes();
   await sendPromise;
   await turn2Promise;
 
@@ -4911,5 +4924,186 @@ test('rewindThread refused by a late background card preserves pre-existing queu
   await waitFor(
     () => s.ctx.threads.runs.owner(thread.id) === undefined,
     'lease released',
+  );
+});
+
+test('already-saved approval and Allow for a still-running earlier script survive rewind in folded storage, while a discarded turn reusing the same callId is dropped', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'ask'});
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Rewind already-saved + reused callId',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.client.on('event', e => {
+    if (e.sessionId === thread.id) events.push(e);
+  });
+
+  t.after(unsub);
+
+  const waitMarker = (name: string) =>
+    `for (let i = 0; i < 400; i++) {\n` +
+    `  try { await fs.read(${JSON.stringify(name)}); break; }\n` +
+    `  catch (e) {\n` +
+    `    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n` +
+    `    await new Promise(r => setTimeout(r, 15));\n` +
+    `  }\n` +
+    `}\n`;
+
+  // Turn 1 launches S0 (retained by rewind(1)), which asks & gets Allow, then stays running until .done0.
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Retained S0 with reused callId',
+      background: true,
+      code:
+        waitMarker('.go0') +
+        'await sh("echo s0-saved > s0-saved.txt");\n' +
+        waitMarker('.done0') +
+        'return "s0-done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 1,
+    'turn 1 finished',
+  );
+
+  // Turn 2 launches S1 (discarded by rewind(1)), reusing the SAME provider callId from FakeModel!
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Discarded S1 with reused callId',
+      background: true,
+      code:
+        waitMarker('.go1') +
+        'try { await sh("echo s1-dropped > s1-dropped.txt"); } catch {}\n' +
+        'return "s1-done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 2,
+    'turn 2 finished',
+  );
+
+  // Verify both turns reused the same provider callId.
+  const startedCallIds = events
+    .filter(
+      (e): e is Extract<CoreEvent, {type: 'tool.started'}> =>
+        e.type === 'tool.started' && e.tool === 'run_script',
+    )
+    .map(e => e.callId);
+
+  assert.equal(startedCallIds.length, 2);
+  assert.equal(
+    startedCallIds[0],
+    startedCallIds[1],
+    'fixture must exercise reused provider callIds across turns',
+  );
+
+  // S0 asks and receives Allow (ALREADY committed to storage BEFORE rewind(1)).
+  writeFileSync(join(s.folder, '.go0'), '1');
+  await waitFor(
+    () => events.filter(e => e.type === 'approval.request').length === 1,
+    'S0 approval.request',
+  );
+
+  const req0 = events.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request',
+  )!;
+
+  await s.client.invoke('sendToThread', thread.id, {
+    type: 'approval.respond',
+    requestId: req0.requestId,
+    decision: 'approve',
+  });
+
+  await waitForFileContent(
+    join(s.folder, 's0-saved.txt'),
+    's0-saved',
+    'S0 command ran after Allow',
+  );
+
+  // S1 asks and receives Reject (also committed before rewind(1)).
+  writeFileSync(join(s.folder, '.go1'), '1');
+  await waitFor(
+    () => events.filter(e => e.type === 'approval.request').length === 2,
+    'S1 approval.request',
+  );
+
+  const req1 = events.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request' && e.requestId !== req0.requestId,
+  )!;
+
+  await s.client.invoke('sendToThread', thread.id, {
+    type: 'approval.respond',
+    requestId: req1.requestId,
+    decision: 'reject',
+  });
+
+  await waitFor(
+    () => events.filter(e => e.type === 'approval.resolved').length === 2,
+    'S1 approval.resolved',
+  );
+
+  await s.ctx.threads.flush(thread.id);
+
+  // Rewind Turn 2 while S0 is still running.
+  await s.ctx.threads.rewind(thread.id, 1);
+  await s.ctx.threads.flush(thread.id);
+
+  // Folded storage must keep S0's already-saved request + Allow AND drop S1's request + Reject despite shared callId!
+  const folded = await s.ctx.store.loadThread(thread.id);
+  const foldedReqIds = folded.events
+    .filter(
+      (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+        e.type === 'approval.request',
+    )
+    .map(e => e.requestId);
+
+  const foldedResIds = folded.events
+    .filter(
+      (e): e is Extract<CoreEvent, {type: 'approval.resolved'}> =>
+        e.type === 'approval.resolved',
+    )
+    .map(e => e.requestId);
+
+  assert.deepEqual(
+    foldedReqIds,
+    [req0.requestId],
+    'folded storage must retain S0 already-saved request and drop discarded S1 request with reused callId',
+  );
+
+  assert.deepEqual(
+    foldedResIds,
+    [req0.requestId],
+    'folded storage must retain S0 already-saved Allow and drop discarded S1 Reject with reused callId',
+  );
+
+  // Let S0 finish and confirm discardedSeqs is retired once pendingWrites drains to 0.
+  writeFileSync(join(s.folder, '.done0'), '1');
+  await waitFor(
+    () => s.ctx.threads.runs.owner(thread.id) === undefined,
+    'lease released once S0 finishes',
+  );
+
+  const liveMap = (
+    s.ctx.threads as unknown as {
+      live: Map<string, {discardedSeqs?: Set<number>}>;
+    }
+  ).live;
+
+  assert.equal(
+    liveMap.get(thread.id)?.discardedSeqs,
+    undefined,
+    'discardedSeqs index must be retired once pending writes drain',
   );
 });

@@ -133,6 +133,10 @@ interface LiveThread {
   approvalSessions: Map<string, Session>;
   /** Active background `run_script` handles keyed by stop callback; holds the lease and pins the thread while non-empty. */
   activeBgScripts: Map<() => void, {session: Session; seq: number}>;
+  /** Launch-instance sequence number (`tool.started` seq) for each background approval requestId. */
+  approvalLaunchSeq: Map<string, number>;
+  /** Synchronous handoff of the launching background script token into the immediately emitted `approval.request`. */
+  askingBgStop?: () => void;
   /** Normalized tool callIds for background `run_script` calls on this thread, so their approvals carry `background: true`. */
   bgScriptCallIds?: Set<string>;
   /** Index into `events` of an uncommitted passive notice whose save is in flight; readers hide `events.slice(holdFrom)`. */
@@ -176,6 +180,8 @@ interface LiveThread {
   rewindEpoch: number;
   /** Event sequence numbers discarded by `rewind()` so queued pre-rewind snapshots never replay them after the cut. */
   discardedSeqs?: Set<number>;
+  /** Event sequence numbers currently queued in `append()` and not yet committed to storage. */
+  unsavedEventSeqs?: Set<number>;
   /** Set while a write is in flight so eviction waits for it to land. */
   writing: boolean;
   /** Just created empty on this host; avoids redundant DB reads before its first turn. */
@@ -1127,6 +1133,7 @@ export class ThreadRegistry {
               turnQuestions: new Set(),
               approvalSessions: new Map(),
               activeBgScripts: new Map(),
+              approvalLaunchSeq: new Map(),
               stale: false,
               version: tail.version,
               saved: tail.events.length,
@@ -1507,17 +1514,8 @@ export class ThreadRegistry {
         t.turnQuestions.clear();
         t.minNextSeq = Math.max(t.minNextSeq ?? -1, prevMaxSeq);
 
-        // Distinguish events belonging to retained earlier-turn scripts from events belonging to discarded turns so
-        // pre-rewind snapshots keep retained approvals/acks durable while discarding cut-turn events.
-        const keptCallIds = new Set(
-          cut.events
-            .filter(
-              (e): e is Extract<CoreEvent, {type: 'tool.started'}> =>
-                e.type === 'tool.started' && typeof e.callId === 'string',
-            )
-            .map(e => e.callId),
-        );
-
+        // Distinguish events belonging to retained earlier-turn script launches (by exact launch seq, never bare
+        // provider callId) from events belonging to discarded turns.
         const keptRequestIds = new Set(
           cut.events
             .filter(
@@ -1530,12 +1528,10 @@ export class ThreadRegistry {
         const droppedEvents = t.events.slice(cut.events.length);
 
         for (const ev of droppedEvents) {
-          if (
-            ev.type === 'approval.request' &&
-            typeof ev.callId === 'string' &&
-            keptCallIds.has(ev.callId)
-          ) {
-            keptRequestIds.add(ev.requestId);
+          if (ev.type === 'approval.request') {
+            const launchSeq = t.approvalLaunchSeq.get(ev.requestId);
+            if (launchSeq !== undefined && launchSeq <= cutSeq)
+              keptRequestIds.add(ev.requestId);
           }
         }
 
@@ -1551,6 +1547,14 @@ export class ThreadRegistry {
           if (isRetained) retainedLateEvents.push(ev);
           else discardedSeqs.add(ev.seq);
         }
+
+        for (const [reqId, launchSeq] of Array.from(t.approvalLaunchSeq)) {
+          if (launchSeq > cutSeq) t.approvalLaunchSeq.delete(reqId);
+        }
+
+        const retainedAlreadyCommitted = retainedLateEvents.filter(
+          e => !t.unsavedEventSeqs?.has(e.seq),
+        );
 
         t.events = [...cut.events, ...retainedLateEvents];
         t.history = cut.history;
@@ -1570,6 +1574,9 @@ export class ThreadRegistry {
           kind: 'rewind',
           toSeq: cutSeq,
           checkpoint: change(history, cut.history),
+          ...(retainedAlreadyCommitted.length > 0 && {
+            events: retainedAlreadyCommitted,
+          }),
         };
 
         if (this.runs.owner(threadId)) {
@@ -2312,6 +2319,7 @@ export class ThreadRegistry {
       turnQuestions: new Set(),
       approvalSessions: new Map(),
       activeBgScripts: new Map(),
+      approvalLaunchSeq: new Map(),
       stale: false,
       version: 0,
       saved: 0,
@@ -2345,6 +2353,7 @@ export class ThreadRegistry {
       turnQuestions: new Set(),
       approvalSessions: new Map(),
       activeBgScripts: new Map(),
+      approvalLaunchSeq: new Map(),
       stale: false,
       version: 0,
       saved: 0,
@@ -2532,6 +2541,7 @@ export class ThreadRegistry {
         ),
         approvalSessions: new Map(),
         activeBgScripts: new Map(),
+        approvalLaunchSeq: new Map(),
         ...(open && {open}),
         ...(options && {openOptions: options}),
         ...(left && {shownEnd: shown.at(-1)!}),
@@ -2611,10 +2621,16 @@ export class ThreadRegistry {
     threadId: string,
     t: LiveThread,
     session: Session,
-    state: 'start' | 'end',
+    state: 'start' | 'end' | 'ask',
     stop: () => void,
   ): void {
     if (this.quitting || this.live.get(threadId) !== t) return;
+
+    if (state === 'ask') {
+      t.askingBgStop = stop;
+
+      return;
+    }
 
     if (state === 'start') {
       t.pendingRelease = undefined;
@@ -2728,6 +2744,10 @@ export class ThreadRegistry {
     this.takeHanded(threadId, t, event);
 
     if (event.type === 'approval.request') {
+      const bgStop = t.askingBgStop;
+      t.askingBgStop = undefined;
+      const bgInfo = bgStop ? t.activeBgScripts.get(bgStop) : undefined;
+      if (bgInfo) t.approvalLaunchSeq.set(event.requestId, bgInfo.seq);
       t.asking.add(event.requestId);
       if (session) t.approvalSessions.set(event.requestId, session);
       if (session?.asks(event.requestId)) t.turnQuestions.add(event.requestId);
@@ -2876,6 +2896,13 @@ export class ThreadRegistry {
         : [...took, entry];
 
     const epoch = t.rewindEpoch;
+    const snapshottedSeqs = events.map(e => e.seq);
+
+    if (snapshottedSeqs.length > 0) {
+      const unsaved = (t.unsavedEventSeqs ??= new Set());
+      for (const seq of snapshottedSeqs) unsaved.add(seq);
+    }
+
     const hasPayload =
       events.length > 0 ||
       took.length > 0 ||
@@ -2883,36 +2910,36 @@ export class ThreadRegistry {
       more.toSeq !== undefined;
 
     this.enqueue(threadId, t, async () => {
-      if (t.unsaved !== undefined) return;
+      try {
+        if (t.unsaved !== undefined) return;
 
-      let toSave = entries;
+        let toSave = entries;
 
-      if (t.rewindEpoch !== epoch && t.discardedSeqs?.size) {
-        toSave = [];
+        if (t.rewindEpoch !== epoch && t.discardedSeqs?.size) {
+          toSave = [];
 
-        for (const e of entries) {
-          const kept = e.events?.filter(ev => !t.discardedSeqs!.has(ev.seq));
-          const hadEvents = (e.events?.length ?? 0) > 0;
-          const nextEntry: LogEntry = kept?.length
-            ? {...e, events: kept}
-            : hadEvents
-              ? {...e, events: undefined}
-              : e;
+          for (const e of entries) {
+            const kept = e.events?.filter(ev => !t.discardedSeqs!.has(ev.seq));
+            const hadEvents = (e.events?.length ?? 0) > 0;
+            const nextEntry: LogEntry = kept?.length
+              ? {...e, events: kept}
+              : hadEvents
+                ? {...e, events: undefined}
+                : e;
 
-          if (
-            (nextEntry.events?.length ?? 0) > 0 ||
-            nextEntry.messageId !== undefined ||
-            nextEntry.checkpoint !== undefined ||
-            nextEntry.toSeq !== undefined
-          ) {
-            toSave.push(nextEntry);
+            if (
+              (nextEntry.events?.length ?? 0) > 0 ||
+              nextEntry.messageId !== undefined ||
+              nextEntry.checkpoint !== undefined ||
+              nextEntry.toSeq !== undefined
+            ) {
+              toSave.push(nextEntry);
+            }
           }
+
+          if (toSave.length === 0 && !release) return;
         }
 
-        if (toSave.length === 0 && !release) return;
-      }
-
-      try {
         if (!this.runs.owner(threadId)) {
           if (!hasPayload || toSave.length === 0) return;
 
@@ -2959,6 +2986,11 @@ export class ThreadRegistry {
       } catch (err) {
         t.unsaved = err;
         throw err;
+      } finally {
+        if (t.unsavedEventSeqs && snapshottedSeqs.length > 0) {
+          for (const seq of snapshottedSeqs) t.unsavedEventSeqs.delete(seq);
+          if (t.unsavedEventSeqs.size === 0) t.unsavedEventSeqs = undefined;
+        }
       }
     });
   }
@@ -3130,6 +3162,8 @@ export class ThreadRegistry {
   /** Completes a `writeQueue` step and drains any deferred lease release if no further writes remain queued. */
   private finishQueueStep(threadId: string, t: LiveThread): void {
     t.pendingWrites--;
+
+    if (t.pendingWrites === 0) t.discardedSeqs = undefined;
 
     if (
       t.pendingWrites === 0 &&
