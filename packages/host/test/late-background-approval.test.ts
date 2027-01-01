@@ -662,9 +662,15 @@ test('an approval sent from another worker at the same place reaches the owning 
     loadCatalog: false,
   });
 
+  // Share hostA's host-id file with hostB so both workers have the exact same run place
+  // and are both eligible to claim runs at that place.
+  const dataB = join(dirB, 'data');
+  mkdirSync(dataB, {recursive: true});
+  writeFileSync(join(dataB, 'host-id'), hostA.context.store.hostId);
+
   const hostB = await createHost({
     env: {
-      ...testEnv(join(dirB, 'data')),
+      ...testEnv(dataB),
       mcp: 'disabled',
       globalSkills: false,
       runTiming: {renewMs: 30, patienceMs: 300},
@@ -673,7 +679,10 @@ test('an approval sent from another worker at the same place reaches the owning 
     loadCatalog: false,
   });
 
+  assert.equal(hostA.context.place, hostB.context.place);
+
   t.after(async () => {
+    releaseResolvedAppend?.();
     await Promise.all([hostA.dispose(1000), hostB.dispose(1000)]);
     rmSync(dirA, {recursive: true, force: true});
     rmSync(dirB, {recursive: true, force: true});
@@ -828,8 +837,7 @@ test('an approval sent from another worker at the same place reaches the owning 
     'hostA late approval.request',
   );
 
-  await hostA.context.threads.flush(thread.id);
-
+  // Do NOT flush hostA before hostB sends: deferred broadcast guarantees the lease is already held.
   const req = eventsA.find(
     (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
       e.type === 'approval.request',
@@ -840,23 +848,26 @@ test('an approval sent from another worker at the same place reaches the owning 
   // Hold the approval.resolved append before Host B sends the answer.
   holdResolvedAppend = true;
 
-  // Host B (another worker sharing the store) refreshes workspace state and sends the approval answer.
-  // No manual savedElsewhere wakeup: Host A's own RunKeeper lease renewal must detect and deliver it.
-  await hostB.context.store.refreshAsync();
-  await hostB.handlers.sendToThread(thread.id, {
-    type: 'approval.respond',
-    requestId: req.requestId,
-    decision: 'approve',
-  });
+  try {
+    // Host B (another eligible worker at the same place) refreshes workspace state, tries pickUp (must not steal),
+    // and sends the approval answer. No manual savedElsewhere wakeup: Host A's own RunKeeper renewal delivers it.
+    await hostB.context.store.refreshAsync();
+    await hostB.context.pickUp();
+    await hostB.handlers.sendToThread(thread.id, {
+      type: 'approval.respond',
+      requestId: req.requestId,
+      decision: 'approve',
+    });
 
-  // Wait until Host A has received the answer and is blocked committing approval.resolved.
-  await waitFor(() => appendHeld, 'approval.resolved append blocked');
-  // While the durable append is uncommitted, the approved command must NOT have executed yet.
-  await new Promise(resolve => setTimeout(resolve, 100));
-  assert.equal(existsSync(join(folder, 'shared.txt')), false);
-
-  // Release the append commit; now the command must execute and persist.
-  releaseResolvedAppend?.();
+    // Wait until Host A has received the answer and is blocked committing approval.resolved.
+    await waitFor(() => appendHeld, 'approval.resolved append blocked');
+    // While the durable append is uncommitted, the approved command must NOT have executed yet.
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(existsSync(join(folder, 'shared.txt')), false);
+  } finally {
+    // Unconditionally release the append barrier even if an assertion fails.
+    releaseResolvedAppend?.();
+  }
 
   await waitFor(
     () =>
@@ -1193,7 +1204,7 @@ test('restart after a late background approval closes the lost card and returns 
   );
 });
 
-test('settings invalidation while a late background approval is open keeps it answerable and retires once resolved', async t => {
+test('settings invalidation while a late background approval is open rebuilds the next turn on a fresh session, keeps one ordered seq stream, and still resolves the old card', async t => {
   const target = 'late-after-invalidate.txt';
   const {ctx, client, folder, threadId, events, request} =
     await startLateBgApproval(
@@ -1201,10 +1212,27 @@ test('settings invalidation while a late background approval is open keeps it an
       `await sh("echo invalidated-ok > ${target}"); return "done";`,
     );
 
+  const oldSession = ctx.threads.liveSession(threadId);
+  assert.ok(oldSession);
+
   // Trigger session invalidation while the late background approval card is waiting.
+  // The idle session retires immediately so the next turn gets fresh settings, while the old card stays reachable.
   ctx.threads.invalidate(threadId);
   assert.equal(ctx.threads.status(threadId), 'waiting');
-  assert.ok(ctx.threads.liveSession(threadId));
+  assert.equal(ctx.threads.liveSession(threadId), null);
+
+  // Start and finish a follow-up turn on a brand-new session while the old background card is still open.
+  await ctx.startTurn(threadId, {text: 'fresh session turn', attachments: []});
+
+  await waitFor(
+    () =>
+      events.filter(e => e.type === 'turn.finished' && e.status === 'completed')
+        .length === 2,
+    'fresh session follow-up finished',
+  );
+
+  const freshSession = ctx.threads.liveSession(threadId);
+  assert.ok(freshSession && freshSession !== oldSession);
 
   await client.invoke('sendToThread', threadId, {
     type: 'approval.respond',
@@ -1220,7 +1248,7 @@ test('settings invalidation while a late background approval is open keeps it an
           e.requestId === request.requestId &&
           e.approved === true,
       ),
-    'approval.resolved after invalidate',
+    'approval.resolved after invalidate and fresh-session turn',
   );
 
   await waitForFileContent(
@@ -1230,5 +1258,28 @@ test('settings invalidation while a late background approval is open keeps it an
   );
 
   await waitFor(() => ctx.threads.status(threadId) === 'idle', 'status idle');
-  assert.equal(ctx.threads.liveSession(threadId), null);
+  await ctx.threads.flush(threadId);
+
+  // Verify one strictly monotonic seq stream and that reload retains the interleaved approval.resolved.
+  const stored = await ctx.store.loadThread(threadId);
+  const seqs = stored.events.map(e => e.seq);
+
+  for (let i = 1; i < seqs.length; i++) {
+    const prev = seqs[i - 1];
+    const cur = seqs[i];
+    assert.ok(
+      prev !== undefined && cur !== undefined && cur > prev,
+      `expected strictly increasing seqs, got ${prev} then ${cur}`,
+    );
+  }
+
+  assert.ok(
+    stored.events.some(
+      e =>
+        e.type === 'approval.resolved' &&
+        e.requestId === request.requestId &&
+        e.approved === true,
+    ),
+    'reloaded transcript must retain interleaved approval.resolved from old session',
+  );
 });

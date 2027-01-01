@@ -389,8 +389,9 @@ export class ThreadRegistry {
     if (!t || !this.runs.owner(threadId)) return;
     const open = openTurn(t);
 
-    // Keep the owner lease while a live background script waits on an approval so no other worker steals it.
-    if (!open && t.asking.size > 0) {
+    // Keep the owner lease while a live background script waits on an approval (even if a newer foreground turn parked)
+    // so no other worker steals it.
+    if (hasLiveBgAsking(t)) {
       const took = t.took.splice(0);
       if (took.length > 0) await this.runs.append(threadId, {entries: took});
 
@@ -844,10 +845,22 @@ export class ThreadRegistry {
         if (this.deps.approvalTimeout?.(id))
           this.expireLater(id, await this.get(id), run.lastAt);
       } else if (meta.interrupted === undefined && this.left(run)) {
-        this.deps.store.updateThread(id, {interrupted: true});
-        const t = this.live.get(id);
-        if (t) this.outdated(id, t);
-        this.deps.onStatusChanged();
+        const loaded = await this.get(id);
+        const inboxWaiting = (await this.deps.store.runs.inbox(id)).some(
+          i => !i.held,
+        );
+
+        if (!openTurn(loaded) && !inboxWaiting) {
+          // A closed-turn lease left past the pickup window (e.g. a dead background script approval):
+          // `get()` reconciled any lost jobs/cards; finish the abandoned lease back to idle.
+          await this.changeOpen(id, loaded, {kind: 'end'}, 'finish').catch(
+            () => {},
+          );
+        } else {
+          this.deps.store.updateThread(id, {interrupted: true});
+          this.outdated(id, loaded);
+          this.deps.onStatusChanged();
+        }
       }
     }
   }
@@ -1497,12 +1510,14 @@ export class ThreadRegistry {
   /** The thread's session, created with current settings if it has none. */
   async session(threadId: string): Promise<Session> {
     const t = await this.get(threadId);
+    if (t.stale && t.session && !t.session.running) this.retire(t);
     if (t.session && !t.updating) return t.session;
     const discovery = this.deps.globalSkillDirs?.(threadId);
 
     const skillDirs = discovery && (await discovery);
     // Another caller may have created the session while discovery was reading the filesystem.
     while (t.updating) await t.updating;
+    if (t.stale && t.session && !t.session.running) this.retire(t);
     if (t.session) return t.session;
     const meta = this.deps.store.thread(threadId);
     if (!meta) throw new Error('Thread not found.');
@@ -1906,9 +1921,12 @@ export class ThreadRegistry {
     const jobs = this.jobsOf(threadId);
     let changed = false;
 
+    const lostCallIds = new Set<string>();
+
     for (const e of open.values()) {
       if (jobs.get(e.jobId)?.running) continue;
       jobs.markLost({id: e.jobId, command: e.command, logFile: e.logFile});
+      if (e.callId) lostCallIds.add(e.callId);
       events.push({
         ...e,
         seq: nextSeq(),
@@ -1920,7 +1938,8 @@ export class ThreadRegistry {
       changed = true;
     }
 
-    // Close any unresolved post-turn approval cards whose background script cannot survive a restart.
+    // Close unresolved approval cards whose background script cannot survive a restart, while preserving
+    // legitimate foreground questions of a newer open turn.
     const liveAsking = this.live.get(threadId)?.asking;
     const resolved = new Set(
       events.flatMap(e =>
@@ -1932,26 +1951,32 @@ export class ThreadRegistry {
     const lastFinish = events.findLastIndex(e => e.type === 'turn.finished');
     const turnOpen = lastStart !== -1 && lastFinish < lastStart;
 
-    if (!turnOpen) {
-      for (const e of events) {
-        if (
-          e.type !== 'approval.request' ||
-          resolved.has(e.requestId) ||
-          liveAsking?.has(e.requestId)
-        )
-          continue;
+    for (let i = 0; i < events.length; i++) {
+      const e = events[i]!;
+      if (
+        e.type !== 'approval.request' ||
+        resolved.has(e.requestId) ||
+        liveAsking?.has(e.requestId)
+      )
+        continue;
 
-        resolved.add(e.requestId);
-        events.push({
-          type: 'approval.resolved',
-          sessionId: threadId,
-          seq: nextSeq(),
-          requestId: e.requestId,
-          approved: false,
-        });
+      const belongsToLostOrClosed =
+        !turnOpen ||
+        i < lastStart ||
+        (e.callId !== undefined && lostCallIds.has(e.callId));
 
-        changed = true;
-      }
+      if (!belongsToLostOrClosed) continue;
+
+      resolved.add(e.requestId);
+      events.push({
+        type: 'approval.resolved',
+        sessionId: threadId,
+        seq: nextSeq(),
+        requestId: e.requestId,
+        approved: false,
+      });
+
+      changed = true;
     }
 
     return changed;
@@ -2253,10 +2278,29 @@ export class ThreadRegistry {
       (t.artifactCallIds ??= new Set()).add(rawEvent.callId);
     }
 
-    const event = normalizeEventCallIds(rawEvent, t.artifactCallIds);
+    const normalized = normalizeEventCallIds(rawEvent, t.artifactCallIds);
+    // Keep one strictly monotonic thread-level sequence across session rebuilds so interleaved events from an older
+    // background script and a newer replacement session never collide or get dropped on log fold.
+    const prevSeq = Math.max(t.events.at(-1)?.seq ?? -1, t.minNextSeq ?? -1);
+    const event =
+      normalized.seq <= prevSeq
+        ? {...normalized, seq: prevSeq + 1}
+        : normalized;
+
+    t.minNextSeq = Math.max(t.minNextSeq ?? -1, event.seq);
     t.events.push(event);
-    this.deps.onEvent(event);
-    this.deps.onThreadEvent?.(threadId, event);
+
+    // For a post-turn background approval emitted while unowned, defer broadcasting until takeOpen acquires the run
+    // lease so no worker can send a `stops: true` reply against an idle row before the lease is established.
+    const deferBroadcast =
+      event.type === 'approval.request' &&
+      !t.session?.running &&
+      !this.runs.owner(threadId);
+
+    if (!deferBroadcast) {
+      this.deps.onEvent(event);
+      this.deps.onThreadEvent?.(threadId, event);
+    }
 
     // A background command's output and endings arrive between turns too; they don't make the thread busy.
     if (
@@ -2318,11 +2362,21 @@ export class ThreadRegistry {
       this.append(
         threadId,
         t,
-        t.session?.asks(event.requestId) ? 'question' : 'reply',
+        session?.asks(event.requestId) ? 'question' : 'reply',
+        {},
+        undefined,
+        deferBroadcast
+          ? () => {
+              if (this.quitting || this.live.get(threadId) !== t) return;
+              this.deps.onEvent(event);
+              this.deps.onThreadEvent?.(threadId, event);
+              this.deps.onStatusChanged();
+            }
+          : undefined,
       );
     else if (event.type === 'approval.resolved') {
       this.append(threadId, t, 'answer');
-      if (t.stale && !t.session?.running && t.asking.size === 0) this.retire(t);
+      if (t.stale && !t.session?.running) this.retire(t);
     }
 
     if (event.type === 'turn.finished') {
@@ -2347,7 +2401,7 @@ export class ThreadRegistry {
       }
 
       this.end(threadId, t, event);
-      if (t.stale && t.asking.size === 0) this.retire(t);
+      if (t.stale) this.retire(t);
       // A cancelled turn was stopped by the user, so general finish observers stay quiet;
       // route only to onTurnCancelled so pending board stage-bot reviews can release cleanly.
       if (event.status !== 'cancelled') this.deps.onTurnFinished(threadId);
@@ -2361,7 +2415,7 @@ export class ThreadRegistry {
 
     if (status !== t.status || event.type === 'turn.started') {
       t.status = status;
-      this.deps.onStatusChanged();
+      if (!deferBroadcast) this.deps.onStatusChanged();
     }
   }
 
@@ -2379,6 +2433,7 @@ export class ThreadRegistry {
     kind: EntryKind,
     more: Pick<LogEntry, 'checkpoint' | 'toSeq'> = {},
     release?: 'finish' | 'wait',
+    afterSave?: () => void,
   ): void {
     if (this.quitting || this.live.get(threadId) !== t) return;
     const events = t.events.slice(t.saved).filter(e => e !== t.shownEnd);
@@ -2412,8 +2467,9 @@ export class ThreadRegistry {
 
       try {
         if (!this.runs.owner(threadId)) {
-          if (!t.session?.running && !openTurn(t) && t.asking.size > 0) {
+          if (!t.session?.running && !openTurn(t) && hasLiveBgAsking(t)) {
             await this.takeOpen(threadId, t, entries);
+            afterSave?.();
 
             return;
           }
@@ -2426,17 +2482,21 @@ export class ThreadRegistry {
             else await this.changeIdle(threadId, t, e);
           }
 
+          afterSave?.();
+
           return;
         }
 
-        const effectiveRelease =
-          release ??
-          (!t.session?.running &&
-          !openTurn(t) &&
-          t.asking.size === 0 &&
-          kind === 'answer'
-            ? 'finish'
-            : undefined);
+        let effectiveRelease = release;
+
+        if (
+          !effectiveRelease &&
+          !t.session?.running &&
+          kind === 'answer' &&
+          !hasLiveBgAsking(t)
+        ) {
+          effectiveRelease = openTurn(t) ? 'wait' : 'finish';
+        }
 
         const step = {entries: [...t.deferred, ...entries]};
         const seq = await this.runs.append(threadId, {
@@ -2454,6 +2514,7 @@ export class ThreadRegistry {
         t.deferred = [];
         if (seq !== null && effectiveRelease)
           await this.released(threadId, t, seq);
+        afterSave?.();
       } catch (err) {
         t.unsaved = err;
         throw err;
@@ -2631,7 +2692,7 @@ export class ThreadRegistry {
 
   private invalidateLive(t: LiveThread): void {
     if (!t.session) return;
-    if (t.session.running || t.asking.size > 0) t.stale = true;
+    if (t.session.running) t.stale = true;
     else this.retire(t);
   }
 
@@ -2644,12 +2705,7 @@ export class ThreadRegistry {
     if (session && observing) {
       t.stale = true;
       void observing.then(() => {
-        if (
-          t.session === session &&
-          t.stale &&
-          !session.running &&
-          t.asking.size === 0
-        )
+        if (t.session === session && t.stale && !session.running)
           this.retire(t);
       });
 
@@ -2720,6 +2776,13 @@ function leadsOf(
 
 const openTurn = (t: LiveThread): OpenTurn | undefined =>
   t.session ? t.session.openTurn : t.open;
+
+/** Whether any open approval card belongs to a live background script rather than a paused foreground turn. */
+const hasLiveBgAsking = (t: LiveThread): boolean => {
+  for (const id of t.asking) if (!t.turnQuestions.has(id)) return true;
+
+  return false;
+};
 
 /** The state of a thread that hasn't been run here since it was loaded. */
 const unrun = () => ({
