@@ -23,7 +23,10 @@ const ruleFor = (id: string) => {
   const rule = SETTINGS_TAB_RULES.find(r => r.id === id);
   if (!rule) throw new Error(`Missing Settings tab rule for ${id}`);
 
-  return rule;
+  return {
+    ...(rule.localOnly ? {localOnly: rule.localOnly} : {}),
+    ...(rule.flag ? {flag: rule.flag} : {}),
+  };
 };
 
 /**
