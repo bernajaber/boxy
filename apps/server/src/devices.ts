@@ -22,6 +22,8 @@ interface PairingCode {
 
 /** How long a pairing code works. */
 const PAIRING_MS = 10 * 60 * 1000;
+const PAIRING_FAILURE_LIMIT = 5;
+const PAIRING_LOCK_MS = 10 * 60 * 1000;
 
 const hash = (token: string) =>
   createHash('sha256').update(token).digest('hex');
@@ -41,6 +43,8 @@ function sameHash(a: string, b: string): boolean {
 export class DeviceStore {
   private devices: StoredDevice[];
   private codes: PairingCode[] = [];
+  private pairingFailures = 0;
+  private pairingLockedUntil = 0;
   private readonly file: string;
 
   constructor(
@@ -64,13 +68,28 @@ export class DeviceStore {
     return pairing;
   }
 
-  /** Spends a pairing code on a device, returning its token; undefined when the code is wrong or expired. */
+  /** Spends a pairing code on a device, returning its token; undefined when the code is wrong, expired, or pairing is temporarily locked. */
   pair(
     code: string,
     name: string,
   ): {device: Device; token: string} | undefined {
+    if (this.pairingLockedUntil > this.now()) return undefined;
+
+    if (this.pairingLockedUntil) {
+      this.pairingLockedUntil = 0;
+      this.pairingFailures = 0;
+    }
+
     const match = this.live().find(c => c.code === code.trim());
-    if (!match) return undefined;
+
+    if (!match) {
+      if (++this.pairingFailures >= PAIRING_FAILURE_LIMIT)
+        this.pairingLockedUntil = this.now() + PAIRING_LOCK_MS;
+
+      return undefined;
+    }
+
+    this.pairingFailures = 0;
     this.codes = this.codes.filter(c => c !== match);
 
     const token = randomBytes(32).toString('base64url');

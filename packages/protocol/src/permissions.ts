@@ -101,5 +101,37 @@ export const allowedFolders = (
       : [],
   );
 
-export const sameRule = (a: PermissionRule, b: PermissionRule): boolean =>
-  JSON.stringify(a) === JSON.stringify(b);
+export const sameRule = (a: PermissionRule, b: PermissionRule): boolean => {
+  if (a.decision !== b.decision || a.match.kind !== b.match.kind) return false;
+  const left = a.match;
+  const right = b.match;
+
+  switch (left.kind) {
+    case 'exec':
+      return (
+        right.kind === 'exec' &&
+        left.command === right.command &&
+        Boolean(left.outsideSandbox) === Boolean(right.outsideSandbox)
+      );
+    case 'write':
+      return right.kind === 'write' && left.path === right.path;
+    case 'mcp':
+      return (
+        right.kind === 'mcp' &&
+        left.server === right.server &&
+        left.tool === right.tool
+      );
+    case 'external':
+      return (
+        right.kind === 'external' &&
+        left.directory === right.directory &&
+        left.workspace === right.workspace
+      );
+    case 'app':
+      return (
+        right.kind === 'app' &&
+        left.domain === right.domain &&
+        left.scope === right.scope
+      );
+  }
+};

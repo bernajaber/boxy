@@ -48,7 +48,9 @@ export function deviceGate(
       }
 
       if (method === 'POST' && path === API_ROUTES.signOut) {
-        authed();
+        const token = authed();
+        const device = devices.authenticate(token);
+        if (device) devices.revoke(device.id);
         res.setHeader('set-cookie', clearSessionCookieHeaders(req));
         send(res, 200, {ok: true});
 
@@ -56,13 +58,12 @@ export function deviceGate(
       }
 
       if (method === 'POST' && path === API_ROUTES.pair) {
+        assertSameOriginMutation(req);
         const body = (await readJson(req)) as {code?: unknown; name?: unknown};
-        const paired =
-          typeof body.code === 'string' &&
-          devices.pair(
-            body.code,
-            typeof body.name === 'string' ? body.name : 'Device',
-          );
+        const paired = devices.pair(
+          typeof body?.code === 'string' ? body.code : '',
+          typeof body?.name === 'string' ? body.name : 'Device',
+        );
 
         if (!paired)
           throw new HttpError(403, 'That code is wrong or has expired.');

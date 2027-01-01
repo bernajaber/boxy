@@ -93,6 +93,7 @@ export function decodeWire(value: unknown): unknown {
   if (value && typeof value === 'object') {
     const record = value as Record<string, unknown>;
     const keys = Object.keys(record);
+    if (keys.includes('__proto__')) throw new Error('Unsafe wire object key.');
     if (
       keys.length === 1 &&
       keys[0] === BYTES &&

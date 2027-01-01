@@ -54,3 +54,9 @@ test('clients on a contract the host no longer serves are refused, and ones with
 
   assert.match(refuseClientVersion('abc') ?? '', /too old/);
 });
+
+test('rejects unsafe object keys at any depth', () => {
+  assert.throws(() =>
+    decodeWire(JSON.parse('{"nested":{"__proto__":{"x":1}}}')),
+  );
+});
