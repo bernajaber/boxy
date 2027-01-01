@@ -362,7 +362,7 @@ export function ManageWorktreesDialog({
       const what = n === 1 ? 'this worktree' : `these ${n} worktrees`;
       if (
         !confirm(
-          `Delete ${what} from disk?\nTheir folders go. A branch is deleted too when it's merged; one with uncommitted changes is kept.`,
+          `Delete ${what} from disk?\nClean worktree folders go and local branches stay; one with uncommitted changes is kept.`,
         )
       )
         return;
@@ -399,9 +399,9 @@ export function ManageWorktreesDialog({
           ? `the ${ownedItems[0]!.label} worktree`
           : `${ownedItems.length} worktrees`;
 
-      message = `Delete ${what}${placement === 'cloud' ? ' from Cloud' : ''}?\n${threadNote}Branches are deleted too, unless they have unmerged work.`;
+      message = `Delete ${what}${placement === 'cloud' ? ' from Cloud' : ''}?\n${threadNote}Local branches stay.`;
     } else {
-      message = `Remove ${adoptedItems.length} external ${adoptedItems.length === 1 ? 'worktree' : 'worktrees'} from Boxy and delete ${ownedItems.length} Boxy ${ownedItems.length === 1 ? 'worktree' : 'worktrees'}?\n${threadNote}External folders stay on disk; Boxy folders and merged branches are deleted.`;
+      message = `Remove ${adoptedItems.length} external ${adoptedItems.length === 1 ? 'worktree' : 'worktrees'} from Boxy and delete ${ownedItems.length} Boxy ${ownedItems.length === 1 ? 'worktree' : 'worktrees'}?\n${threadNote}External folders stay on disk; Boxy folders are deleted and local branches stay.`;
     }
 
     if (!confirm(message)) return;

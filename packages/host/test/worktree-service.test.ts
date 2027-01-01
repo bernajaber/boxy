@@ -926,7 +926,7 @@ test('worktrees made outside Boxy are listed and imported together, and can be r
   host.dispose();
 });
 
-test('worktrees made outside Boxy can be deleted from disk, keeping dirty ones and unmerged branches', async () => {
+test('worktrees made outside Boxy can be deleted from disk, keeping dirty ones and local branches', async () => {
   const {dir, h, work, host, workspaceId} = await setup();
   const merged = join(dir, 'out', 'merged');
   const ahead = join(dir, 'out', 'ahead');
@@ -936,6 +936,8 @@ test('worktrees made outside Boxy can be deleted from disk, keeping dirty ones a
   git(work, 'worktree', 'add', '-q', dirty, '-b', 'dirty');
   git(ahead, 'commit', '-q', '--allow-empty', '-m', 'not landed');
   writeFileSync(join(dirty, 'wip.txt'), 'wip');
+  const mergedTip = git(work, 'rev-parse', 'refs/heads/merged');
+  const aheadTip = git(work, 'rev-parse', 'refs/heads/ahead');
 
   const res = await h.deleteOutsideWorktrees(workspaceId, [
     merged,
@@ -946,13 +948,12 @@ test('worktrees made outside Boxy can be deleted from disk, keeping dirty ones a
 
   assert.match(res.message, /Deleted 2 worktrees/);
   assert.ok(!existsSync(merged) && !existsSync(ahead) && existsSync(dirty));
-  assert.ok(res.warnings.some(w => /ahead.*kept/.test(w)));
   assert.ok(res.warnings.some(w => /dirty: .*uncommitted/.test(w)));
   // The main checkout is never one of them, whatever the renderer sends.
   assert.ok(res.warnings.some(w => /isn't a worktree outside/.test(w)));
   assert.ok(existsSync(work));
-  const branches = git(work, 'branch', '--format=%(refname:short)');
-  assert.ok(!/\bmerged\b/.test(branches) && /\bahead\b/.test(branches));
+  assert.equal(git(work, 'rev-parse', 'refs/heads/merged'), mergedTip);
+  assert.equal(git(work, 'rev-parse', 'refs/heads/ahead'), aheadTip);
 
   host.dispose();
 });
@@ -1586,6 +1587,12 @@ test('merged-PR cleanup invokes fresh host-scoped PR lookup, rejects wrong-repos
       stored(wtId),
       undefined,
       'matching merged PR must pass fresh verification and remove the worktree',
+    );
+
+    assert.equal(
+      git(work, 'rev-parse', 'refs/heads/feat/pr-repo-bind'),
+      headSha,
+      'merged-PR cleanup must keep the local branch at its exact tip',
     );
 
     assert.equal(

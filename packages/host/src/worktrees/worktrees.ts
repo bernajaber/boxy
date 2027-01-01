@@ -1183,6 +1183,7 @@ async function cleanupTempRefs(
 export async function removeWorktrees(
   repos: WorktreeRepo[],
   options: {
+    /** Retained for call-site compatibility; shared worktree cleanup always keeps local branches. */
     deleteBranch: boolean;
     force: boolean;
     /** Pull request refs explicitly owned by this worktree checkout and no other active worktree. */
@@ -1225,51 +1226,11 @@ export async function removeWorktrees(
       );
     }
 
-    const branchSha = await g
-      .git(r.repoRoot, [
-        'rev-parse',
-        '--verify',
-        '--quiet',
-        `refs/heads/${r.branch}`,
-      ])
-      .then(out => out.trim())
-      .catch(() => '');
-
     await g.removeWorktree(r.repoRoot, r.path, options.force);
 
-    // The default branch is never deleted. Never run forced `branch -D`: require the branch to be an ancestor of
-    // HEAD (so upstream-only and squash-merged branches are kept for manual cleanup) and rely on non-forced
-    // `git branch -d` so Git rejects any unmerged, checked-out, rebasing, or bisecting branch it observes.
-    const defBranch = await g.defaultBranch(r.repoRoot);
-
-    if (options.deleteBranch && r.branch !== defBranch && branchSha) {
-      const mergedIntoHead = await g
-        .git(r.repoRoot, [
-          'merge-base',
-          '--is-ancestor',
-          `refs/heads/${r.branch}`,
-          'HEAD',
-        ])
-        .then(
-          () => true,
-          () => false,
-        );
-
-      if (!mergedIntoHead) {
-        report.warnings.push(
-          `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it isn't directly merged into HEAD.`,
-        );
-      } else {
-        try {
-          await g.git(r.repoRoot, ['branch', '-d', '--', r.branch]);
-        } catch {
-          report.warnings.push(
-            `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it has unmerged commits or is in use in another worktree.`,
-          );
-        }
-      }
-    }
-
+    // Local branches are intentionally preserved across all shared worktree cleanup paths (merged-PR cleanup,
+    // ordinary removal, Land, outside-worktree deletion, and rollback) so unmerged or concurrently updated tips
+    // are never deleted automatically.
     await cleanupTempRefs(g, r.repoRoot, options.prRefs);
   }
 
