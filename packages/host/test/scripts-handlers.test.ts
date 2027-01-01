@@ -527,6 +527,7 @@ test('manual rerun does not clear setupError while a displaced retiring create h
 
     const runner = new ScriptRunner(store, () => {});
     const startedFile = join(dir, 'first-started');
+    const releaseFile = join(dir, 'release-first');
     const exitedFile = join(dir, 'first-exited');
     const slowHookScript = join(dir, 'slow-hook.mjs');
 
@@ -535,11 +536,19 @@ test('manual rerun does not clear setupError while a displaced retiring create h
       [
         "import {existsSync, writeFileSync} from 'node:fs';",
         `const started = ${JSON.stringify(startedFile)};`,
+        `const release = ${JSON.stringify(releaseFile)};`,
         `const exited = ${JSON.stringify(exitedFile)};`,
         'if (!existsSync(started)) {',
         "  writeFileSync(started, '1');",
         "  process.on('SIGTERM', () => {",
-        "    setTimeout(() => { writeFileSync(exited, '1'); process.exit(0); }, 250);",
+        '    const poll = setInterval(() => {',
+        '      if (existsSync(release)) {',
+        '        clearInterval(poll);',
+        "        writeFileSync(exited, '1');",
+        '        process.exit(0);',
+        '      }',
+        '    }, 10);',
+        '    setTimeout(() => process.exit(0), 5000).unref();',
         '  });',
         '  setInterval(() => {}, 1000);',
         '} else {',
@@ -576,7 +585,8 @@ test('manual rerun does not clear setupError while a displaced retiring create h
       'runningCreateHooks must still report retiring create hook until it exits',
     );
 
-    // Once the retiring child finishes exiting, setupError clears and runningCreateHooks becomes empty.
+    // Release the retiring child; once it finishes exiting, setupError clears and runningCreateHooks becomes empty.
+    writeFileSync(releaseFile, '1');
     await waitFor(() => existsSync(exitedFile));
     await waitFor(
       () =>
