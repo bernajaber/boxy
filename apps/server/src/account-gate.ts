@@ -640,6 +640,7 @@ export function accountGate(
 
       if (method === 'POST' && path === CLOUD_PROVIDER_EXEC_STREAM_PATH) {
         const found = await session(req);
+        if (res.destroyed || res.writableEnded) return true;
         const token = requestToken(req);
         const body = (await readJson(req, 2 * 1024 * 1024)) as {
           id?: unknown;
@@ -649,6 +650,8 @@ export function accountGate(
             'cwd' | 'env' | 'timeoutMs' | 'shell' | 'maxOutputBytes'
           >;
         };
+
+        if (res.destroyed || res.writableEnded) return true;
 
         if (typeof body?.id !== 'string' || typeof body?.command !== 'string') {
           throw new HttpError(400, 'Expected {id, command, opts?}.');
@@ -717,6 +720,7 @@ export function accountGate(
 
       if (method === 'POST' && path === CLOUD_PROVIDER_PTY_OPEN_PATH) {
         const found = await session(req);
+        if (res.destroyed || res.writableEnded) return true;
         const token = requestToken(req);
         const body = (await readJson(req, 256 * 1024)) as {
           id?: unknown;
@@ -725,6 +729,8 @@ export function accountGate(
           rows?: unknown;
           env?: Record<string, string>;
         };
+
+        if (res.destroyed || res.writableEnded) return true;
 
         if (
           typeof body?.id !== 'string' ||

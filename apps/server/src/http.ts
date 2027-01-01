@@ -7,7 +7,7 @@ import {
   type ServerResponse,
 } from 'node:http';
 import {extname, isAbsolute, join, normalize, relative, sep} from 'node:path';
-import {Readable} from 'node:stream';
+import {pipeline, Readable} from 'node:stream';
 
 import {
   type Dispatcher,
@@ -455,8 +455,8 @@ export function createHttpServer({
     let realFile: string;
 
     try {
-      realRoot = realpathSync(webDir);
-      realFile = realpathSync(file);
+      realRoot = realpathSync.native(webDir);
+      realFile = realpathSync.native(file);
       const rel = relative(realRoot, realFile);
       if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel))
         throw new HttpError(404, 'Not found.');
@@ -479,8 +479,7 @@ export function createHttpServer({
 
     if (req.method === 'HEAD') return res.end();
     const body = createReadStream(realFile);
-    body.on('error', () => res.destroy());
-    body.pipe(res);
+    pipeline(body, res, () => {});
   };
 
   const mcpCallback = async (req: IncomingMessage, res: ServerResponse) => {

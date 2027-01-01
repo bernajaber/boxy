@@ -111,7 +111,7 @@ export const sameRule = (a: PermissionRule, b: PermissionRule): boolean => {
       return (
         right.kind === 'exec' &&
         left.command === right.command &&
-        left.outsideSandbox === right.outsideSandbox
+        Boolean(left.outsideSandbox) === Boolean(right.outsideSandbox)
       );
     case 'write':
       return right.kind === 'write' && left.path === right.path;

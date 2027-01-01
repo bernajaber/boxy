@@ -58,6 +58,7 @@ export function deviceGate(
       }
 
       if (method === 'POST' && path === API_ROUTES.pair) {
+        assertSameOriginMutation(req);
         const body = (await readJson(req)) as {code?: unknown; name?: unknown};
         const paired = devices.pair(
           typeof body?.code === 'string' ? body.code : '',

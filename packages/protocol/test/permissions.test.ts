@@ -40,3 +40,21 @@ test('compares permission rules independent of property order', () => {
   assert.equal(sameRule(a, b), true);
   assert.equal(sameRule(a, {decision: 'deny', match: b.match}), false);
 });
+
+test('an omitted sandbox flag equals an explicit false flag', () => {
+  const a: PermissionRule = {
+    decision: 'allow',
+    match: {kind: 'exec', command: 'test'},
+  };
+
+  const b: PermissionRule = {
+    decision: 'allow',
+    match: {kind: 'exec', command: 'test', outsideSandbox: false},
+  };
+
+  assert.equal(sameRule(a, b), true);
+  assert.equal(
+    sameRule(a, {...b, match: {...b.match, outsideSandbox: true}}),
+    false,
+  );
+});

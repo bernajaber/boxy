@@ -187,3 +187,54 @@ test('closing both stream sides cleans up one subscription once', async () => {
   res.emit('close');
   assert.equal(removed, 1);
 });
+
+test('closed cloud stream responses do not start a command or terminal', async () => {
+  const {accountGate} = await import('../src/account-gate');
+  const {CLOUD_PROVIDER_EXEC_STREAM_PATH, CLOUD_PROVIDER_PTY_OPEN_PATH} =
+    await import('@n8n-werk/sandbox');
+
+  let started = 0;
+  const hosts = {
+    cloudProviderExecStream() {
+      started++;
+    },
+    openCloudPty() {
+      started++;
+    },
+  };
+
+  const gate = accountGate(
+    {authenticate: async () => ({accountId: 'test'})} as never,
+    hosts as never,
+    {} as never,
+  );
+
+  for (const [path, body] of [
+    [CLOUD_PROVIDER_EXEC_STREAM_PATH, {id: 'test', command: 'ignored'}],
+    [CLOUD_PROVIDER_PTY_OPEN_PATH, {id: 'test', cwd: '/', cols: 80, rows: 24}],
+  ] as const) {
+    for (const initiallyClosed of [true, false]) {
+      const res = Object.assign(new EventEmitter(), {
+        destroyed: initiallyClosed,
+        writableEnded: false,
+        writeHead() {},
+        write() {},
+        end() {},
+      });
+
+      const req = Object.assign(new EventEmitter(), {
+        method: 'POST',
+        url: path,
+        headers: {'content-type': 'application/json'},
+        async *[Symbol.asyncIterator]() {
+          yield Buffer.from(JSON.stringify(body));
+          res.destroyed = true;
+        },
+      });
+
+      assert.equal(await gate.routes(req as never, res as never, path), true);
+    }
+  }
+
+  assert.equal(started, 0);
+});

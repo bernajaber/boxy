@@ -68,7 +68,7 @@ export class DeviceStore {
     return pairing;
   }
 
-  /** Spends a pairing code on a device, returning its token; undefined when the code is wrong or expired. */
+  /** Spends a pairing code on a device, returning its token; undefined when the code is wrong, expired, or pairing is temporarily locked. */
   pair(
     code: string,
     name: string,

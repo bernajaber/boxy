@@ -47,3 +47,31 @@ test('sign-out revokes only the authenticated device', async () => {
     rmSync(dir, {recursive: true, force: true});
   }
 });
+
+test('pairing rejects simple cross-site requests before recording failures', async () => {
+  const {deviceGate} = await import('../src/device-gate');
+  let attempted = 0;
+  const gate = deviceGate(
+    {
+      pair() {
+        attempted++;
+      },
+    } as never,
+    {} as never,
+  );
+
+  const req = {
+    method: 'POST',
+    headers: {'content-type': 'text/plain'},
+    async *[Symbol.asyncIterator]() {
+      yield Buffer.from('{}');
+    },
+  } as never;
+
+  await assert.rejects(gate.routes(req, {} as never, '/api/pair'), {
+    status: 403,
+    message: 'Cross-site request blocked.',
+  });
+
+  assert.equal(attempted, 0);
+});
