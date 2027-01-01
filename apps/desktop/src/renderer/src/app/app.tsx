@@ -325,6 +325,7 @@ import {WebLinkContext} from '@/lib/web-link-context';
 import {AppLoading} from './app-loading';
 import {AppRail, type RailView} from './app-rail';
 import {buildStripItems} from './build-strip-items';
+import {countFinishedTurns} from './finished-turns';
 import {MainPage, type MainPageKind, NewArtifact} from './main-page';
 import type {PanelShortcut} from './panel-shortcut';
 import {
@@ -3084,7 +3085,7 @@ export function App() {
   const canAttach = ready && !showingProjectPage && !chatCovered && !isArchived;
   const hasItems = transcript.items.length > 0;
   const finishedTurns = isArchived
-    ? transcript.items.filter(item => item.kind === 'turn-end').length
+    ? countFinishedTurns(transcript.items, session.omittedFinishedTurns)
     : 0;
 
   const mainKind = ((): MainPageKind => {
@@ -5074,9 +5075,10 @@ export function App() {
     );
 
     const changesTotal = changes.length + branchChanges.length;
-    const totalTurns = transcript.items.filter(
-      item => item.kind === 'turn-end',
-    ).length;
+    const totalTurns = countFinishedTurns(
+      transcript.items,
+      session.omittedFinishedTurns,
+    );
 
     const tabDetailById = new Map<string, string>();
 
@@ -5430,9 +5432,10 @@ export function App() {
             };
           }
 
-          const turns = transcript.items.filter(
-            item => item.kind === 'turn-end',
-          ).length;
+          const turns = countFinishedTurns(
+            transcript.items,
+            session.omittedFinishedTurns,
+          );
 
           if (!thread || openBotOf || readOnlyLocal || turns === 0) {
             return {

@@ -882,6 +882,10 @@ export function useAppState(callbacks: Callbacks) {
             events: [],
             queued: [],
             promptSuggestion: null,
+            hasEarlierEvents: undefined,
+            earliestSeq: undefined,
+            totalEventCount: undefined,
+            omittedFinishedTurns: undefined,
           };
 
           const latestWs = lastWorkspace.current ?? placeOf;
