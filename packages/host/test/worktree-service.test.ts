@@ -1308,11 +1308,12 @@ test('removing a worktree with archive preserves thread recovery snapshots and e
       'local',
     );
 
-    // Record a recovery snapshot ref for the thread.
+    // Record both recovery snapshot ref families for the thread.
     const head = git(wtPath, 'rev-parse', 'HEAD');
     git(work, 'update-ref', `refs/rokura/${thread.id}`, head);
+    git(work, 'update-ref', `refs/rokura-turns/${thread.id}/1`, head);
 
-    // Target-binding mismatch rejects before removing anything.
+    // Target-binding mismatch (branch) rejects before removing anything.
     await assert.rejects(
       async () =>
         service.remove(workspaceId, wtId, {
@@ -1323,17 +1324,32 @@ test('removing a worktree with archive preserves thread recovery snapshots and e
       /not feat\/wrong-branch/,
     );
 
+    // Target-binding mismatch (unconfirmed replacement dirty file of same count) rejects too.
+    writeFileSync(join(wtPath, 'unconfirmed.txt'), 'new\n');
+    await assert.rejects(
+      async () =>
+        service.remove(workspaceId, wtId, {
+          threads: 'archive',
+          force: true,
+          expectedBranch: 'feat/archive-keep-snap',
+          expectedHead: head,
+          expectedDirtyFiles: ['other.txt'],
+        }),
+      /Unconfirmed uncommitted changes/,
+    );
+
     assert.ok(
       stored(wtId),
       'worktree must remain after target-binding rejection',
     );
 
-    // Valid removal archives the thread and preserves its recovery snapshot ref.
+    // Valid removal with confirmed dirty file archives the thread and preserves both recovery snapshot ref families.
     await service.remove(workspaceId, wtId, {
       threads: 'archive',
-      force: false,
+      force: true,
       expectedBranch: 'feat/archive-keep-snap',
       expectedHead: head,
+      expectedDirtyFiles: ['unconfirmed.txt'],
     });
 
     assert.equal(stored(wtId), undefined);
@@ -1341,6 +1357,36 @@ test('removing a worktree with archive preserves thread recovery snapshots and e
       git(work, 'for-each-ref', `refs/rokura/${thread.id}`),
       '',
       'archiving a worktree must preserve refs/rokura/* recovery snapshots',
+    );
+
+    assert.notEqual(
+      git(work, 'for-each-ref', `refs/rokura-turns/${thread.id}/1`),
+      '',
+      'archiving a worktree must preserve refs/rokura-turns/* recovery snapshots',
+    );
+
+    // Permanent thread deletion via the production owner cleans up both snapshot ref families.
+    ctx.store.deleteThread(thread.id);
+    const deadline = Date.now() + 2_000;
+
+    while (
+      Date.now() < deadline &&
+      (git(work, 'for-each-ref', `refs/rokura/${thread.id}`) !== '' ||
+        git(work, 'for-each-ref', `refs/rokura-turns/${thread.id}`) !== '')
+    ) {
+      await new Promise(r => setTimeout(r, 25));
+    }
+
+    assert.equal(
+      git(work, 'for-each-ref', `refs/rokura/${thread.id}`),
+      '',
+      'permanent thread deletion must clean up refs/rokura/*',
+    );
+
+    assert.equal(
+      git(work, 'for-each-ref', `refs/rokura-turns/${thread.id}`),
+      '',
+      'permanent thread deletion must clean up refs/rokura-turns/*',
     );
   } finally {
     host.dispose();

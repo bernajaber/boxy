@@ -425,11 +425,17 @@ test('worktree:create hook blocks until child exits on stop() or timeout, and st
         return r;
       });
 
-    await waitFor(() => runner.runningCreateHooks(project.id).length === 1);
+    await waitFor(
+      () =>
+        runner.runningCreateHooks(project.id).length === 1 &&
+        existsSync(marker) &&
+        readFileSync(marker, 'utf8').length > 0,
+    );
+
     assert.equal(
       settled,
       false,
-      'worktree:create promise must remain pending while hook runs',
+      'worktree:create promise must remain pending while hook is actively writing',
     );
 
     const active = runner.runningCreateHooks(project.id);
@@ -444,22 +450,21 @@ test('worktree:create hook blocks until child exits on stop() or timeout, and st
     assert.equal(runner.runningCreateHooks(project.id).length, 0);
 
     // Confirm the stopped child actually exited and cannot keep writing after cancellation resolves.
-    const sizeAfterStop = existsSync(marker)
-      ? readFileSync(marker, 'utf8').length
-      : 0;
+    const sizeAfterStop = readFileSync(marker, 'utf8').length;
+    assert.ok(
+      sizeAfterStop > 0,
+      'child must have written at least once before stop',
+    );
 
     await new Promise(r => setTimeout(r, 120));
-    const sizeLater = existsSync(marker)
-      ? readFileSync(marker, 'utf8').length
-      : 0;
-
+    const sizeLater = readFileSync(marker, 'utf8').length;
     assert.equal(
       sizeLater,
       sizeAfterStop,
       'cancelled hook child must stop writing before bootstrap resolves',
     );
 
-    // Timeout must kill the hook, wait for exit, and return timed-out.
+    // Timeout must kill the hook, wait for exit, stop writes, and return timed-out.
     const timedOut = await runner.runHooksForTrigger(
       place,
       'worktree:create',
@@ -470,6 +475,13 @@ test('worktree:create hook blocks until child exits on stop() or timeout, and st
     assert.equal(timedOut.ok, false);
     assert.equal(timedOut.status, 'timed-out');
     assert.equal(runner.runningCreateHooks(project.id).length, 0);
+    const sizeAfterTimeout = readFileSync(marker, 'utf8').length;
+    await new Promise(r => setTimeout(r, 120));
+    assert.equal(
+      readFileSync(marker, 'utf8').length,
+      sizeAfterTimeout,
+      'timed-out hook child must stop writing before bootstrap resolves',
+    );
 
     runner.shutdown();
     await store.flush();

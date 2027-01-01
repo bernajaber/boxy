@@ -654,6 +654,7 @@ export function SourceControlPrTab({
   defaultBase,
   basePicker,
   uncommittedCount = 0,
+  dirtyFiles,
   aheadCount = 0,
   onCreateBranch,
   onAskAgent,
@@ -669,6 +670,7 @@ export function SourceControlPrTab({
   defaultBase?: string;
   basePicker?: ReactNode;
   uncommittedCount?: number;
+  dirtyFiles?: readonly string[];
   aheadCount?: number;
   onCreateBranch?: (name: string) => Promise<void>;
   onAskAgent?: (text: string) => void;
@@ -678,20 +680,27 @@ export function SourceControlPrTab({
   const [cleaningUp, setCleaningUp] = useState(false);
   const [cleanupError, setCleanupError] = useState<string | null>(null);
 
-  const cleanupWorktree = async (prBaseBranch?: string) => {
+  const cleanupWorktree = async (prInfo?: {
+    headRefName?: string;
+    baseRefName?: string;
+  }) => {
     if (!place?.worktreeId || cleaningUp || adopted) return;
 
-    const force = uncommittedCount > 0;
+    const confirmedDirty = dirtyFiles ? [...dirtyFiles] : undefined;
+    const dirtyTotal = confirmedDirty?.length ?? uncommittedCount;
+    const force = dirtyTotal > 0;
     if (
       force &&
       !confirm(
-        `This worktree has ${uncommittedCount} uncommitted ${uncommittedCount === 1 ? 'change' : 'changes'} that will be lost. Remove it anyway?`,
+        `This worktree has ${dirtyTotal} uncommitted ${dirtyTotal === 1 ? 'change' : 'changes'}${confirmedDirty?.length ? ` (${confirmedDirty.slice(0, 3).join(', ')}${confirmedDirty.length > 3 ? ', …' : ''})` : ''} that will be lost. Remove it anyway?`,
       )
     )
       return;
 
     setCleaningUp(true);
     setCleanupError(null);
+
+    const targetBranch = prInfo?.headRefName || branch || undefined;
 
     try {
       const res = await host.removeWorktree(
@@ -700,10 +709,10 @@ export function SourceControlPrTab({
         {
           threads: 'archive',
           force,
-          ...(branch && {expectedBranch: branch}),
+          ...(targetBranch && {expectedBranch: targetBranch}),
           ...(headCommit && {expectedHead: headCommit}),
-          ...(prBaseBranch && {prBaseBranch}),
-          ...(force && {expectedDirtyCount: uncommittedCount}),
+          ...(prInfo?.baseRefName && {prBaseBranch: prInfo.baseRefName}),
+          ...(force && confirmedDirty && {expectedDirtyFiles: confirmedDirty}),
         },
       );
 
@@ -946,7 +955,12 @@ export function SourceControlPrTab({
               <button
                 type="button"
                 disabled={cleaningUp}
-                onClick={() => void cleanupWorktree(pr.baseRefName)}
+                onClick={() =>
+                  void cleanupWorktree({
+                    headRefName: pr.headRefName,
+                    baseRefName: pr.baseRefName,
+                  })
+                }
                 className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-(--radius-xs) bg-ink px-2.5 text-[11.5px] font-medium text-surface transition-colors hover:bg-ink/85 disabled:pointer-events-none disabled:opacity-40"
               >
                 {cleaningUp ? (

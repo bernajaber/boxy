@@ -16,6 +16,7 @@ import {
   nameOf,
   placementOf,
   worktreePlaces,
+  type WorktreeSetupHandle,
 } from './worktree-service';
 import * as wt from './worktrees';
 
@@ -389,11 +390,11 @@ export function threadWorktreeHost(
       const expectedWorkspaceId = t.workspaceId;
       const expectedWorktreeId = t.worktreeId ?? null;
 
-      const {message, runSetup} = await exclusive(
+      const {message, setup} = await exclusive(
         t.workspaceId,
         t.placement,
         async () => {
-          let setup: (() => Promise<void>) | null = null;
+          let setupHandle: WorktreeSetupHandle | null = null;
           const {
             t: currentThread,
             p: proj,
@@ -417,137 +418,152 @@ export function threadWorktreeHost(
           let target: StoredWorktree | undefined;
           let inProject: string | undefined;
 
-          if (proposal.action === 'create') {
-            const roots = await requireRoots(m);
-            const id = randomUUID();
-
-            if (
-              !proposal.existing &&
-              (!proposal.base || proposal.base.startsWith('origin/'))
-            ) {
-              await wt.fetchDefaultBranches(roots, m.g);
-            }
-
-            const repos = proposal.existing
-              ? await wt.existingBranchWorktrees(
-                  roots,
-                  m.placeFor(id, proposal.branch),
-                  proposal.branch,
-                  m.g,
-                  m.copy,
-                )
-              : await wt.createWorktrees(
-                  roots,
-                  m.placeFor(id, proposal.branch),
-                  proposal.branch,
-                  proposal.base ?? undefined,
-                  m.g,
-                  m.copy,
-                  {preferRemoteDefault: true},
-                );
-
-            store.addWorktree(
-              proj.id,
-              {
-                id,
-                createdAt: Date.now(),
-                repos,
-                ...(placement === 'cloud' && {placement: 'cloud' as const}),
-              },
-              isBotWork(ctx, currentThread.id) ? 'bot' : 'agent',
-            );
-
-            setup = beginWorktreeSetup(ctx, {
-              workspaceId: proj.id,
-              worktreeId: id,
-              placement,
-            });
-
-            // The project approved for it, else the one this thread is in, so a worktree made from a named project
-            // stays there. Read now, after Git: a project deleted since approval, or meanwhile, leaves it in No project.
-            if (projectsEnabled(ctx)) {
-              const now = project(proj.id);
-              const owner =
-                proposal.groupId === undefined
-                  ? groupOfThread(now, store.thread(threadId) ?? t)
-                  : groupsOf(now).find(x => x.id === proposal.groupId);
-
-              if (owner && owner.id !== 'default')
-                store.moveWorktreesToGroup(proj.id, owner.id, [id]);
-              inProject = !owner
-                ? `The project ${proposal.groupName ?? proposal.groupId} is gone, so the new worktree is in No project.`
-                : owner.id === 'default'
-                  ? 'The new worktree is in No project.'
-                  : `The new worktree is in the project ${owner.name}.`;
-            }
-
-            target = worktree(project(proj.id), id);
-          } else if (proposal.worktreeId) {
-            target = worktree(proj, proposal.worktreeId);
-          }
-
-          const where = target ? nameOf(target) : mainLabel;
-          const notes: string[] = [];
-
-          if (proposal.carry) {
-            const from = await placeCheckouts(m, fromW);
-            const to = await placeCheckouts(m, target);
-
-            for (const c of from) {
-              const dest = to.find(d => d.repoRoot === c.repoRoot);
-              if (!dest) continue;
-              const sha = await m.g.stash(c.path, `Boxy: brought to ${where}`);
-
-              if (!sha) continue;
-              if (await m.g.stashApply(dest.path, sha))
-                await m.g.stashDrop(c.path, sha);
-              else
-                notes.push(
-                  `The uncommitted changes from ${basename(c.repoRoot)} conflicted there, so they are kept in the stash list (git stash list) and nothing was lost.`,
-                );
-            }
-
-            if (notes.length === 0)
-              notes.push(
-                `The uncommitted changes came along; ${label} has none now.`,
-              );
-          } else if (proposal.changes.length) {
-            notes.push(
-              `${proposal.changes.length} uncommitted file${proposal.changes.length === 1 ? '' : 's'} stayed in ${label}; they are not in the new folder.`,
-            );
-          }
-
-          const mounts = mountsFor(ctx, proj, placement, target);
-          store.setThreadsWorktree([threadId], target?.id ?? null);
-
           try {
-            ctx.threads.retarget(threadId, mounts);
-          } catch (err) {
-            store.setThreadsWorktree([threadId], fromW?.id ?? null);
+            if (proposal.action === 'create') {
+              const roots = await requireRoots(m);
+              const id = randomUUID();
+
+              if (
+                !proposal.existing &&
+                (!proposal.base || proposal.base.startsWith('origin/'))
+              ) {
+                await wt.fetchDefaultBranches(roots, m.g);
+              }
+
+              const repos = proposal.existing
+                ? await wt.existingBranchWorktrees(
+                    roots,
+                    m.placeFor(id, proposal.branch),
+                    proposal.branch,
+                    m.g,
+                    m.copy,
+                  )
+                : await wt.createWorktrees(
+                    roots,
+                    m.placeFor(id, proposal.branch),
+                    proposal.branch,
+                    proposal.base ?? undefined,
+                    m.g,
+                    m.copy,
+                    {preferRemoteDefault: true},
+                  );
+
+              store.addWorktree(
+                proj.id,
+                {
+                  id,
+                  createdAt: Date.now(),
+                  repos,
+                  ...(placement === 'cloud' && {placement: 'cloud' as const}),
+                },
+                isBotWork(ctx, currentThread.id) ? 'bot' : 'agent',
+              );
+
+              setupHandle = beginWorktreeSetup(ctx, {
+                workspaceId: proj.id,
+                worktreeId: id,
+                placement,
+              });
+
+              // The project approved for it, else the one this thread is in, so a worktree made from a named project
+              // stays there. Read now, after Git: a project deleted since approval, or meanwhile, leaves it in No project.
+              if (projectsEnabled(ctx)) {
+                const now = project(proj.id);
+                const owner =
+                  proposal.groupId === undefined
+                    ? groupOfThread(
+                        now,
+                        store.thread(threadId) ?? currentThread,
+                      )
+                    : groupsOf(now).find(x => x.id === proposal.groupId);
+
+                if (owner && owner.id !== 'default')
+                  store.moveWorktreesToGroup(proj.id, owner.id, [id]);
+                inProject = !owner
+                  ? `The project ${proposal.groupName ?? proposal.groupId} is gone, so the new worktree is in No project.`
+                  : owner.id === 'default'
+                    ? 'The new worktree is in No project.'
+                    : `The new worktree is in the project ${owner.name}.`;
+              }
+
+              target = worktree(project(proj.id), id);
+            } else if (proposal.worktreeId) {
+              target = worktree(proj, proposal.worktreeId);
+            }
+
+            const where = target ? nameOf(target) : mainLabel;
+            const notes: string[] = [];
+
+            if (proposal.carry) {
+              const from = await placeCheckouts(m, fromW);
+              const to = await placeCheckouts(m, target);
+
+              for (const c of from) {
+                const dest = to.find(d => d.repoRoot === c.repoRoot);
+                if (!dest) continue;
+                const sha = await m.g.stash(
+                  c.path,
+                  `Boxy: brought to ${where}`,
+                );
+
+                if (!sha) continue;
+                if (await m.g.stashApply(dest.path, sha))
+                  await m.g.stashDrop(c.path, sha);
+                else
+                  notes.push(
+                    `The uncommitted changes from ${basename(c.repoRoot)} conflicted there, so they are kept in the stash list (git stash list) and nothing was lost.`,
+                  );
+              }
+
+              if (notes.length === 0)
+                notes.push(
+                  `The uncommitted changes came along; ${label} has none now.`,
+                );
+            } else if (proposal.changes.length) {
+              notes.push(
+                `${proposal.changes.length} uncommitted file${proposal.changes.length === 1 ? '' : 's'} stayed in ${label}; they are not in the new folder.`,
+              );
+            }
+
+            const mounts = mountsFor(ctx, proj, placement, target);
+            store.setThreadsWorktree([threadId], target?.id ?? null);
+
+            try {
+              ctx.threads.retarget(threadId, mounts);
+            } catch (err) {
+              store.setThreadsWorktree([threadId], fromW?.id ?? null);
+              changed([threadId]);
+              throw new Error(
+                `Couldn't move this thread: ${(err as Error).message}${target && proposal.action === 'create' ? ` The worktree was made and kept at ${target.repos.map(r => r.path).join(', ')}.` : ''}`,
+              );
+            }
+
             changed([threadId]);
-            throw new Error(
-              `Couldn't move this thread: ${(err as Error).message}${target && proposal.action === 'create' ? ` The worktree was made and kept at ${target.repos.map(r => r.path).join(', ')}.` : ''}`,
+            const branch = target?.repos[0]?.branch ?? proposal.branch;
+
+            return {
+              setup: setupHandle,
+              message: [
+                `This thread now works in ${where}, on ${branch}${proposal.action === 'create' && proposal.base ? `, started from ${proposal.base}` : ''}. Its folders: ${mounts.map(x => `${x.name} → ${x.path}`).join(', ')}.`,
+                ...(inProject ? [inProject] : []),
+                ...notes,
+                `Every path and command from here on is in this folder. Paths into ${label} are refused now; use the ones above. Background commands already running stay where they started.`,
+              ].join('\n'),
+            };
+          } catch (err) {
+            // Always settle the registered setup barrier if stash/carry/retarget throws before run() is reached.
+            setupHandle?.abort(
+              err instanceof Error ? err.message : String(err),
             );
+
+            throw err;
           }
-
-          changed([threadId]);
-          const branch = target?.repos[0]?.branch ?? proposal.branch;
-
-          return {
-            runSetup: setup,
-            message: [
-              `This thread now works in ${where}, on ${branch}${proposal.action === 'create' && proposal.base ? `, started from ${proposal.base}` : ''}. Its folders: ${mounts.map(x => `${x.name} → ${x.path}`).join(', ')}.`,
-              ...(inProject ? [inProject] : []),
-              ...notes,
-              `Every path and command from here on is in this folder. Paths into ${label} are refused now; use the ones above. Background commands already running stay where they started.`,
-            ].join('\n'),
-          };
         },
         proposal.action === 'create',
       );
 
-      if (runSetup) {
-        await runSetup();
+      if (setup) {
+        await setup.run();
       }
 
       return message;

@@ -336,19 +336,19 @@ async function createBoardWorktree(
 
       ctx.store.addWorktree(project.id, next, 'board');
 
-      const runSetup = beginWorktreeSetup(ctx, {
+      const setup = beginWorktreeSetup(ctx, {
         workspaceId: project.id,
         worktreeId: next.id,
         placement,
       });
 
-      return {stored: next, runSetup};
+      return {stored: next, setup};
     },
     true,
   );
 
   if (!created) return null;
-  await created.runSetup();
+  await created.setup.run();
 
   return created.stored;
 }
@@ -611,16 +611,17 @@ export function boardService(ctx: AppContext) {
     },
   ): Promise<SendToBoardResult> {
     if ('threadId' in input) {
-      const inflight = inFlightBoardSends.get(input.threadId);
+      const key = `${input.threadId}::${input.stageId ?? ''}::${Boolean(opts?.enforceBotReview)}::${opts?.allowWorktreeCreation ?? ''}::${opts?.expectedPlacement ?? ''}`;
+      const inflight = inFlightBoardSends.get(key);
       if (inflight) return inflight;
 
       const pending = sendToBoardInner(input, opts).finally(() => {
-        if (inFlightBoardSends.get(input.threadId) === pending) {
-          inFlightBoardSends.delete(input.threadId);
+        if (inFlightBoardSends.get(key) === pending) {
+          inFlightBoardSends.delete(key);
         }
       });
 
-      inFlightBoardSends.set(input.threadId, pending);
+      inFlightBoardSends.set(key, pending);
 
       return pending;
     }
@@ -733,11 +734,32 @@ export function boardService(ctx: AppContext) {
         );
 
         if (created) {
+          // Revalidate live thread, project, placement, stage, and running state after async worktree creation & setup.
+          const liveThread = requireThread(thread.id);
+          const liveProject = requireProject(liveThread.workspaceId);
+          const liveStage = resolveStage(
+            workspaceBoardStages(liveProject.board),
+            input.stageId,
+          );
+
+          if (
+            liveThread.archivedAt ||
+            liveThread.board ||
+            liveThread.worktreeId ||
+            ctx.effectivePlacement(liveThread.placement) !== placement ||
+            ctx.threads.running?.(liveThread.id) ||
+            liveStage.id !== stage.id
+          ) {
+            throw new Error(
+              'This thread or board stage changed while setting up its worktree. Try again.',
+            );
+          }
+
           createdWorktree = true;
           worktree = created;
           worktreeId = created.id;
-          store.setThreadsWorktree([thread.id], created.id);
-          ctx.threads.invalidate(thread.id);
+          store.setThreadsWorktree([liveThread.id], created.id);
+          ctx.threads.invalidate(liveThread.id);
         }
       }
 

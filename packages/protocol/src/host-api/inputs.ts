@@ -463,8 +463,8 @@ export const RemoveWorktreeInput = z.strictObject({
   expectedHead: z.string().max(64).optional(),
   /** Base branch a merged PR targeted, checked alongside the repository default branch. */
   prBaseBranch: z.string().max(255).optional(),
-  /** When `force` is true, refuse removal if uncommitted changes exceed what the user confirmed. */
-  expectedDirtyCount: z.number().int().min(0).optional(),
+  /** When `force` is true, refuse removal if any live uncommitted file was not in the set the user confirmed. */
+  expectedDirtyFiles: z.array(z.string().max(1000)).max(2000).optional(),
 });
 export type RemoveWorktreeInput = z.infer<typeof RemoveWorktreeInput>;
 

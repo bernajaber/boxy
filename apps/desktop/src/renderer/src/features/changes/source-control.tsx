@@ -1927,6 +1927,12 @@ export const SourceControl = memo(function SourceControl({
               ) : undefined
             }
             uncommittedCount={changeCount}
+            dirtyFiles={[
+              ...new Set([
+                ...staged.map(f => f.path),
+                ...files.map(f => f.path),
+              ]),
+            ]}
             aheadCount={log?.upstream?.ahead ?? log?.ahead ?? 0}
             onCreateBranch={
               local && local.worktreeId === null ? createBranch : undefined

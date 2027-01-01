@@ -1428,17 +1428,14 @@ test('removeWorktrees deletes an exact squash-merged branch and owned refs while
   // Advance main with another unrelated commit after the squash-merge.
   commit(root, 'other-after-squash.txt', 'later\n');
 
-  // Attach explicitly owned PR ref plus deleted thread snapshot refs.
+  // Attach explicitly owned PR ref with its exact recorded OID.
   const tip = sh(root, 'rev-parse', 'feat/squash');
   sh(root, 'update-ref', 'refs/werk/pull/42', tip);
-  sh(root, 'update-ref', 'refs/rokura/thread-sq', tip);
-  sh(root, 'update-ref', 'refs/rokura-turns/thread-sq/1', tip);
 
   const report = await removeWorktrees([sq!], {
     deleteBranch: true,
     force: false,
-    prRefs: [{repoRoot: root, pr: 42}],
-    deletedThreadIds: ['thread-sq'],
+    prRefs: [{repoRoot: root, pr: 42, oid: tip}],
   });
 
   assert.deepEqual(report.warnings, []);
@@ -1451,19 +1448,38 @@ test('removeWorktrees deletes an exact squash-merged branch and owned refs while
   assert.equal(
     sh(root, 'for-each-ref', 'refs/werk/pull/42'),
     '',
-    'explicitly owned PR ref for removed branch should be cleaned up',
+    'explicitly owned PR ref matching recorded OID should be cleaned up',
   );
 
-  assert.equal(
-    sh(root, 'for-each-ref', 'refs/rokura/thread-sq'),
-    '',
-    'deleted thread snapshot ref should be cleaned up',
+  // Replaced PR ref (different OID than recorded at checkout) MUST NOT be deleted.
+  const [sq2] = await createWorktrees([root], dir('squash-2'), 'feat/squash-2');
+  commit(sq2!.path, 'f3.txt', 'v3\n');
+  const tip2 = sh(root, 'rev-parse', 'feat/squash-2');
+  sh(root, 'merge', '--squash', 'feat/squash-2');
+  sh(
+    root,
+    '-c',
+    'user.email=t@t',
+    '-c',
+    'user.name=t',
+    'commit',
+    '-qm',
+    'feat: squash 2',
   );
 
-  assert.equal(
-    sh(root, 'for-each-ref', 'refs/rokura-turns/thread-sq'),
+  const mainHeadNow = sh(root, 'rev-parse', 'main');
+  sh(root, 'update-ref', 'refs/werk/pull/43', mainHeadNow);
+
+  await removeWorktrees([sq2!], {
+    deleteBranch: true,
+    force: false,
+    prRefs: [{repoRoot: root, pr: 43, oid: tip2}],
+  });
+
+  assert.notEqual(
+    sh(root, 'for-each-ref', 'refs/werk/pull/43'),
     '',
-    'deleted thread turn snapshot refs should be cleaned up',
+    'replaced PR ref with different OID must be kept',
   );
 
   // Whitespace-only difference MUST NOT be treated as squash-merged (exact content containment).
@@ -1537,28 +1553,48 @@ test('removeWorktrees deletes an exact squash-merged branch and owned refs while
   assert.match(sh(root, 'branch', '--list', 'feat/wip'), /feat\/wip/);
 });
 
-test('fetchDefaultBranches respects timeoutMs, evicts stalled shared fetch, and allows retry', async () => {
+test('fetchDefaultBranches enforces timeoutMs on git fetch without overlapping retries', async () => {
   const {Git} = await import('../src/git/git.ts');
   const {localGit} = await import('../src/git/git-host.ts');
   let fetchCount = 0;
-  let releaseFirstFetch!: () => void;
+  let activeFetches = 0;
+  let maxConcurrentFetches = 0;
+  let firstTimedOut = false;
+
   const slowGit = new Git({
     ...localGit,
-    gitRaw: async (_cwd, args) => {
+    gitRaw: async (_cwd, args, _env, options) => {
       if (args[0] === 'rev-parse' && args.includes('--git-common-dir')) {
         return '/tmp/slow-repo/.git\n';
       }
 
       if (args[0] === 'fetch') {
         fetchCount++;
+        activeFetches++;
+        maxConcurrentFetches = Math.max(maxConcurrentFetches, activeFetches);
 
-        if (fetchCount === 1) {
-          await new Promise<void>(resolve => {
-            releaseFirstFetch = resolve;
-          });
+        try {
+          if (fetchCount === 1) {
+            const deadline = options?.timeoutMs;
+            assert.ok(
+              deadline && deadline > 0,
+              'sharedFetch must pass timeoutMs directly to gitRaw',
+            );
+
+            await new Promise<void>((_, reject) => {
+              const t = setTimeout(() => {
+                firstTimedOut = true;
+                reject(new Error('ETIMEDOUT'));
+              }, deadline);
+
+              t.unref();
+            });
+          }
+
+          return '';
+        } finally {
+          activeFetches--;
         }
-
-        return '';
       }
 
       return 'refs/remotes/origin/main\n';
@@ -1568,16 +1604,22 @@ test('fetchDefaultBranches respects timeoutMs, evicts stalled shared fetch, and 
   const startedAt = Date.now();
   await fetchDefaultBranches(['/tmp/slow-repo'], slowGit, {timeoutMs: 60});
   const elapsed = Date.now() - startedAt;
-  assert.equal(fetchCount, 1, 'first fetch must actually have started');
-  assert.ok(elapsed < 1000, `expected bounded wait, got ${elapsed}ms`);
-
-  // Second call must start a fresh fetch rather than joining the evicted stalled promise.
-  await fetchDefaultBranches(['/tmp/slow-repo'], slowGit, {timeoutMs: 200});
+  assert.equal(fetchCount, 1, 'first fetch must have started');
+  assert.equal(firstTimedOut, true, 'first fetch must terminate via deadline');
   assert.equal(
-    fetchCount,
-    2,
-    'stalled fetch entry must be evicted so git can retry',
+    activeFetches,
+    0,
+    'first fetch must be fully terminated before returning',
   );
 
-  releaseFirstFetch?.();
+  assert.ok(elapsed < 1000, `expected bounded wait, got ${elapsed}ms`);
+
+  // Second call starts a fresh fetch with zero overlap against the terminated first fetch.
+  await fetchDefaultBranches(['/tmp/slow-repo'], slowGit, {timeoutMs: 200});
+  assert.equal(fetchCount, 2, 'subsequent call must retry cleanly');
+  assert.equal(
+    maxConcurrentFetches,
+    1,
+    'retries must never overlap a live fetch',
+  );
 });

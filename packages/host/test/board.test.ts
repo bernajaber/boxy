@@ -2648,24 +2648,34 @@ test('board sendToBoard coalesces duplicate concurrent sends and serializes para
       'init',
     );
 
+    const {GitLocks} = await import('../src/git/git-locks');
     const {ctx, threads} = makeFakeContext();
+    (ctx as any).gitLocks = new GitLocks();
     (ctx.env as any).dataDir = wtDir;
     (ctx.env as any).worktreesDir = wtDir;
     ctx.store.workspace('p1')!.sources = [
       {kind: 'folder', path: repoDir},
     ] as any;
 
-    const hookCalls: string[] = [];
+    const events: string[] = [];
     (ctx as any).scripts = {
       runHooksForTrigger: async (
         place: {worktreeId: string | null},
         trigger: string,
       ) => {
-        hookCalls.push(`${trigger}:${place.worktreeId}`);
+        await new Promise(r => setTimeout(r, 35));
+        events.push(`hook:${trigger}:${place.worktreeId}`);
 
         return {ok: true, status: 'succeeded', failedHooks: []};
       },
     };
+
+    const origAdd = ctx.queue.add.bind(ctx.queue);
+    ctx.queue.add = ((threadId: string, msg: any, opts?: any) => {
+      events.push(`queue:${threads.get(threadId)?.worktreeId}`);
+
+      return origAdd(threadId, msg, opts);
+    }) as any;
 
     const svc = boardService(ctx);
     const existing = ctx.store.createThread(
@@ -2676,7 +2686,7 @@ test('board sendToBoard coalesces duplicate concurrent sends and serializes para
       'local',
     );
 
-    // Concurrent duplicate sends for the same thread must coalesce into one worktree creation.
+    // Concurrent equivalent sends for the same thread must coalesce into one worktree creation.
     const [dup1, dup2] = await Promise.all([
       svc.sendToBoard({threadId: existing.id}),
       svc.sendToBoard({threadId: existing.id}),
@@ -2685,7 +2695,7 @@ test('board sendToBoard coalesces duplicate concurrent sends and serializes para
     assert.equal(dup1.worktreeId, dup2.worktreeId);
     assert.ok(dup1.worktreeId);
 
-    // Parallel new cards in the same git project must serialize cleanly via exclusive(wait=true).
+    // Parallel new cards in the same git project must serialize cleanly under a real GitLocks instance.
     const [card1, card2] = await Promise.all([
       svc.sendToBoard({workspaceId: 'p1', title: 'Parallel card alpha'}),
       svc.sendToBoard({workspaceId: 'p1', title: 'Parallel card beta'}),
@@ -2697,10 +2707,24 @@ test('board sendToBoard coalesces duplicate concurrent sends and serializes para
     assert.equal(threads.get(card1.threadId).worktreeId, card1.worktreeId);
     assert.equal(threads.get(card2.threadId).worktreeId, card2.worktreeId);
     assert.equal(
-      hookCalls.filter(c => c.startsWith('worktree:create:')).length,
+      events.filter(c => c.startsWith('hook:worktree:create:')).length,
       3,
       'all three distinct board worktree creations must run worktree:create hooks',
     );
+
+    // Downstream stage prompt queueing must occur AFTER worktree:create finishes for each card.
+    for (const wtId of [card1.worktreeId, card2.worktreeId]) {
+      const hookIdx = events.indexOf(`hook:worktree:create:${wtId}`);
+      const queueIdx = events.indexOf(`queue:${wtId}`);
+      assert.ok(hookIdx >= 0);
+
+      if (queueIdx >= 0) {
+        assert.ok(
+          queueIdx > hookIdx,
+          'board stage queue must wait for worktree:create hook',
+        );
+      }
+    }
   } finally {
     rmSync(tmp, {recursive: true, force: true});
   }

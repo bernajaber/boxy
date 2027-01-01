@@ -53,6 +53,7 @@ interface ActiveRun {
   place: Place;
   command: string;
   trigger?: HookTrigger;
+  stopping: boolean;
   state: ScriptRunState;
   child: ChildProcess | null;
   partial: string;
@@ -186,12 +187,11 @@ export class ScriptRunner {
     const key = `${placeKey(place)}::${id}`;
     this.clearHookQueue(key);
     const entry = this.runs.get(key);
-    if (!entry?.child || entry.state.status !== 'running') return false;
+    if (!entry?.child || entry.state.status !== 'running' || entry.stopping)
+      return false;
 
+    entry.stopping = true;
     this.killChild(entry.child);
-    entry.child = null;
-    entry.state.status = 'stopped';
-    entry.state.finishedAt = Date.now();
     this.notifyNow(place.workspaceId);
 
     return true;
@@ -217,8 +217,14 @@ export class ScriptRunner {
 
   /** Stops all running scripts/hooks in `place` and drops their run history (e.g. when removing a worktree). */
   stopPlace(place: Place): void {
+    void this.stopPlaceAndWait(place);
+  }
+
+  /** Stops all running scripts/hooks in `place`, waits for their processes to exit, and drops their run history. */
+  async stopPlaceAndWait(place: Place): Promise<void> {
     const prefix = `${placeKey(place)}::`;
     let changed = false;
+    const exiting: Promise<ScriptRunState>[] = [];
 
     this.clearHookQueuesMatching(key => key.startsWith(prefix));
 
@@ -226,17 +232,20 @@ export class ScriptRunner {
       if (!key.startsWith(prefix)) continue;
 
       if (entry.child) {
+        entry.stopping = true;
         this.killChild(entry.child);
-        entry.child = null;
+        exiting.push(entry.done);
       }
 
-      if (entry.state.status === 'running') {
-        entry.state.status = 'stopped';
-        entry.state.finishedAt = Date.now();
-      }
-
-      this.runs.delete(key);
       changed = true;
+    }
+
+    if (exiting.length > 0) {
+      await Promise.allSettled(exiting);
+    }
+
+    for (const key of this.runs.keys()) {
+      if (key.startsWith(prefix)) this.runs.delete(key);
     }
 
     if (changed) this.notifyNow(place.workspaceId);
@@ -361,15 +370,9 @@ export class ScriptRunner {
         ]);
 
         if (outcome.timedOut) {
-          // Stop any still-running hooks and wait for them to exit so no background writer races the first turn.
+          // Stop any still-running hooks and wait for confirmed child exit so no background writer races the first turn.
           for (const hook of matching) this.stop(place, hook.id);
-          await Promise.race([
-            allDone,
-            new Promise<void>(resolve => {
-              const grace = setTimeout(resolve, 4_000);
-              grace.unref();
-            }),
-          ]);
+          await allDone;
 
           return {
             ok: false,
@@ -547,6 +550,7 @@ export class ScriptRunner {
       place,
       command,
       trigger,
+      stopping: false,
       state,
       child,
       partial: '',
@@ -656,8 +660,13 @@ export class ScriptRunner {
       entry.child = null;
 
       if (entry.state.status === 'running') {
-        entry.state.status = !err && code === 0 ? 'succeeded' : 'failed';
-        entry.state.exitCode = code;
+        entry.state.status = entry.stopping
+          ? 'stopped'
+          : !err && code === 0
+            ? 'succeeded'
+            : 'failed';
+
+        entry.state.exitCode = entry.stopping ? undefined : code;
         entry.state.finishedAt = Date.now();
       }
 

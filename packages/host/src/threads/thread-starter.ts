@@ -152,18 +152,18 @@ export function threadStarterHost(
           source,
         );
 
-        const runSetup = beginWorktreeSetup(ctx, {
+        const setup = beginWorktreeSetup(ctx, {
           workspaceId,
           worktreeId: id,
           placement,
         });
 
-        return {id, repos, runSetup};
+        return {id, repos, setup};
       },
       true,
     );
 
-    await made.runSetup();
+    await made.setup.run();
 
     return {id: made.id, repos: made.repos};
   }

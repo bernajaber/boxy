@@ -1647,6 +1647,11 @@ export class AppContext {
     );
   }
 
+  /** Whether a turn is currently in async preflight/startup for `threadId`. */
+  isThreadStarting(threadId: string): boolean {
+    return this.startingTurns.has(threadId);
+  }
+
   /**
    * Starts a turn in the thread with a message whose attachments are already saved with it. When another device runs
    * the thread, the message waits in its inbox for that device to take in.
@@ -1656,12 +1661,6 @@ export class AppContext {
     message: OutgoingMessage,
     canStart?: () => boolean,
   ): Promise<void> {
-    const thread = this.store.thread(threadId);
-
-    if (thread?.worktreeId) {
-      await awaitWorktreeReady(this, thread.workspaceId, thread.worktreeId);
-    }
-
     await this.run(threadId, outgoingItem(message), canStart);
   }
 
@@ -1845,10 +1844,30 @@ export class AppContext {
     item?: InboxItem,
     canStart?: () => boolean,
   ): Promise<void> {
+    const initialThread = this.store.thread(threadId);
+
+    if (initialThread?.worktreeId) {
+      await awaitWorktreeReady(
+        this,
+        initialThread.workspaceId,
+        initialThread.worktreeId,
+      );
+    }
+
     const waiting = await this.threads.begin(threadId, item);
     if (!waiting) return;
 
     try {
+      const liveThread = this.store.thread(threadId);
+
+      if (liveThread?.worktreeId) {
+        await awaitWorktreeReady(
+          this,
+          liveThread.workspaceId,
+          liveThread.worktreeId,
+        );
+      }
+
       const open = this.threads.openTurn(threadId);
       const next = waiting.find(i => !i.held && messageOf(i));
 
