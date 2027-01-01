@@ -836,7 +836,7 @@ export function worktreeService(ctx: AppContext) {
     return canonicalRemote(stripped).toLowerCase();
   };
 
-  /** Removes a worktree and its branch (if merged), then settles its threads. Callers hold the machine's lock. */
+  /** Removes a worktree while keeping its local branch, then settles its threads. Callers hold the machine's lock. */
   async function closeWorktree(
     workspaceId: string,
     worktreeId: string,
@@ -941,21 +941,7 @@ export function worktreeService(ctx: AppContext) {
       verifiedPrHeadSha = resolvedPr.headSha;
     }
 
-    // Refresh origin/<default> BEFORE asserting idle or reserving removal, so network I/O never opens a window for
-    // new turns or threads to race deletion.
-    if (!w.adopted && !input.keepBranch) {
-      const repoRoots = [
-        ...new Set(w.repos.map(r => r.repoRoot).filter(Boolean)),
-      ];
-
-      if (repoRoots.length > 0) {
-        await wt
-          .fetchDefaultBranches(repoRoots, m.g, {timeoutMs: 3_000})
-          .catch(() => {});
-      }
-    }
-
-    // Re-read live state after any network fetch.
+    // Re-read live state after any PR lookup.
     p = project(workspaceId);
     w = worktree(p, worktreeId);
 

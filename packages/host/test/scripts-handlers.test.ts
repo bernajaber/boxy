@@ -501,115 +501,219 @@ test('worktree:create hook blocks until child exits on stop() or timeout, and st
   }
 });
 
-test('manual rerun does not clear setupError while a displaced retiring create hook is still running', async () => {
-  const {existsSync} = await import('node:fs');
-  const dir = mkdtempSync(join(tmpdir(), 'loop-retiring-hook-'));
+test(
+  'manual rerun does not clear setupError while a displaced retiring create hook is still running (POSIX signal)',
+  {skip: process.platform === 'win32'},
+  async () => {
+    const {existsSync} = await import('node:fs');
+    const dir = mkdtempSync(join(tmpdir(), 'loop-retiring-hook-'));
+
+    try {
+      const store = await WorkspaceStore.open(null, join(dir, 'data'));
+      const project = store.createWorkspace({
+        name: 'Retiring Hook Project',
+        sources: [{kind: 'folder', path: dir}],
+      });
+
+      store.addWorktree(project.id, {
+        id: 'wt-retire',
+        createdAt: Date.now(),
+        repos: [
+          {repoRoot: dir, path: dir, branch: 'feat/r', baseBranch: 'main'},
+        ],
+        setupError: 'Worktree setup failed.',
+      });
+
+      const place: Place = {
+        workspaceId: project.id,
+        worktreeId: 'wt-retire',
+        placement: 'local',
+      };
+
+      const runner = new ScriptRunner(store, () => {});
+      const startedFile = join(dir, 'first-started');
+      const releaseFile = join(dir, 'release-first');
+      const exitedFile = join(dir, 'first-exited');
+      const slowHookScript = join(dir, 'slow-hook.mjs');
+
+      writeFileSync(
+        slowHookScript,
+        [
+          "import {existsSync, writeFileSync} from 'node:fs';",
+          `const started = ${JSON.stringify(startedFile)};`,
+          `const release = ${JSON.stringify(releaseFile)};`,
+          `const exited = ${JSON.stringify(exitedFile)};`,
+          'if (!existsSync(started)) {',
+          "  process.on('SIGTERM', () => {",
+          '    const poll = setInterval(() => {',
+          '      if (existsSync(release)) {',
+          '        clearInterval(poll);',
+          "        writeFileSync(exited, '1');",
+          '        process.exit(0);',
+          '      }',
+          '    }, 10);',
+          '    setTimeout(() => process.exit(0), 5000).unref();',
+          '  });',
+          "  writeFileSync(started, '1');",
+          '  setInterval(() => {}, 1000);',
+          '} else {',
+          '  process.exit(0);',
+          '}',
+        ].join('\n'),
+      );
+
+      const hook = store.addWorkspaceHook(project.id, {
+        trigger: 'worktree:create',
+        command: `"${process.execPath}" "${slowHookScript}"`,
+      });
+
+      runner.run(place, {id: hook.id, kind: 'hook'});
+      await waitFor(() => existsSync(startedFile));
+
+      runner.run(place, {id: hook.id, kind: 'hook'});
+      await waitFor(
+        () => runner.runsForPlace(place)[hook.id]?.status === 'succeeded',
+      );
+
+      assert.equal(existsSync(exitedFile), false);
+      assert.ok(
+        store.workspace(project.id)?.worktrees?.[0]?.setupError,
+        'setupError must remain set while displaced retiring child is still exiting',
+      );
+
+      assert.equal(
+        runner.runningCreateHooks(project.id).length,
+        1,
+        'runningCreateHooks must still report retiring create hook until it exits',
+      );
+
+      writeFileSync(releaseFile, '1');
+      await waitFor(() => existsSync(exitedFile));
+      await waitFor(
+        () =>
+          store.workspace(project.id)?.worktrees?.[0]?.setupError === undefined,
+      );
+
+      assert.equal(runner.runningCreateHooks(project.id).length, 0);
+
+      runner.shutdown();
+      await store.flush();
+    } finally {
+      rmSync(dir, {recursive: true, force: true});
+    }
+  },
+);
+
+test('retiring create hook blocks setup readiness across platforms while retiring normal script does not', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'loop-retiring-portable-'));
 
   try {
     const store = await WorkspaceStore.open(null, join(dir, 'data'));
     const project = store.createWorkspace({
-      name: 'Retiring Hook Project',
+      name: 'Portable Retiring Project',
       sources: [{kind: 'folder', path: dir}],
     });
 
     store.addWorktree(project.id, {
-      id: 'wt-retire',
+      id: 'wt-retire-p',
       createdAt: Date.now(),
-      repos: [{repoRoot: dir, path: dir, branch: 'feat/r', baseBranch: 'main'}],
+      repos: [{repoRoot: dir, path: dir, branch: 'feat/p', baseBranch: 'main'}],
       setupError: 'Worktree setup failed.',
     });
 
     const place: Place = {
       workspaceId: project.id,
-      worktreeId: 'wt-retire',
+      worktreeId: 'wt-retire-p',
       placement: 'local',
     };
 
     const runner = new ScriptRunner(store, () => {});
-    const startedFile = join(dir, 'first-started');
-    const releaseFile = join(dir, 'release-first');
-    const exitedFile = join(dir, 'first-exited');
-    const slowHookScript = join(dir, 'slow-hook.mjs');
-
-    writeFileSync(
-      slowHookScript,
-      [
-        "import {existsSync, writeFileSync} from 'node:fs';",
-        `const started = ${JSON.stringify(startedFile)};`,
-        `const release = ${JSON.stringify(releaseFile)};`,
-        `const exited = ${JSON.stringify(exitedFile)};`,
-        'if (!existsSync(started)) {',
-        "  writeFileSync(started, '1');",
-        "  process.on('SIGTERM', () => {",
-        '    const poll = setInterval(() => {',
-        '      if (existsSync(release)) {',
-        '        clearInterval(poll);',
-        "        writeFileSync(exited, '1');",
-        '        process.exit(0);',
-        '      }',
-        '    }, 10);',
-        '    setTimeout(() => process.exit(0), 5000).unref();',
-        '  });',
-        '  setInterval(() => {}, 1000);',
-        '} else {',
-        '  process.exit(0);',
-        '}',
-      ].join('\n'),
-    );
-
     const hook = store.addWorkspaceHook(project.id, {
       trigger: 'worktree:create',
-      command: `"${process.execPath}" "${slowHookScript}"`,
+      command: `"${process.execPath}" -e "process.exit(0)"`,
     });
 
-    // Start the slow first run.
-    runner.run(place, {id: hook.id, kind: 'hook'});
-    await waitFor(() => existsSync(startedFile));
+    // Simulate a controllable retiring create-hook entry (portable across Windows where taskkill /T /F cannot be caught).
+    const retiringMap = (
+      runner as unknown as {
+        retiring: Map<
+          string,
+          Set<{
+            place: Place;
+            state: {
+              id: string;
+              kind: 'hook' | 'script';
+              name: string;
+              status: string;
+              output: string[];
+              startedAt: number;
+            };
+            trigger?: string;
+            done: Promise<void>;
+          }>
+        >;
+      }
+    ).retiring;
 
-    // Displace it with a fast manual rerun (second invocation exits 0 immediately).
+    const retireKey = `${project.id}:wt-retire-p::${hook.id}`;
+    let finishRetiring: (() => void) | undefined;
+    const retiringEntry = {
+      place,
+      state: {
+        id: hook.id,
+        kind: 'hook' as const,
+        name: hook.command,
+        status: 'stopping',
+        output: [],
+        startedAt: Date.now(),
+      },
+      trigger: 'worktree:create',
+      done: new Promise<void>(resolve => {
+        finishRetiring = resolve;
+      }),
+    };
+
+    retiringMap.set(retireKey, new Set([retiringEntry]));
+
     runner.run(place, {id: hook.id, kind: 'hook'});
     await waitFor(
       () => runner.runsForPlace(place)[hook.id]?.status === 'succeeded',
     );
 
-    // While the displaced first child has not yet exited, setupError must stay set and runningCreateHooks must still list it.
-    assert.equal(existsSync(exitedFile), false);
-    assert.ok(
-      store.workspace(project.id)?.worktrees?.[0]?.setupError,
-      'setupError must remain set while displaced retiring child is still exiting',
-    );
-
     assert.equal(
-      runner.runningCreateHooks(project.id).length,
-      1,
-      'runningCreateHooks must still report retiring create hook until it exits',
+      runner.isCreateSetupComplete(place),
+      false,
+      'retiring create hook must keep setup incomplete',
     );
 
-    // Release the retiring child; once it finishes exiting, setupError clears and runningCreateHooks becomes empty.
-    writeFileSync(releaseFile, '1');
-    await waitFor(() => existsSync(exitedFile));
-    await waitFor(
-      () =>
-        store.workspace(project.id)?.worktrees?.[0]?.setupError === undefined,
-    );
+    assert.equal(runner.runningCreateHooks(project.id).length, 1);
+    assert.ok(store.workspace(project.id)?.worktrees?.[0]?.setupError);
 
-    assert.equal(runner.runningCreateHooks(project.id).length, 0);
+    retiringMap.get(retireKey)?.delete(retiringEntry);
+    finishRetiring?.();
+    const normalKey = `${project.id}:wt-retire-p::normal-script`;
+    const normalEntry = {
+      place,
+      state: {
+        id: 'normal-script',
+        kind: 'script' as const,
+        name: 'Dev server',
+        status: 'stopping',
+        output: [],
+        startedAt: Date.now(),
+      },
+      done: new Promise<void>(() => {}),
+    };
 
-    // Restarting an unrelated normal script while its displaced child is retiring must NOT mark setup incomplete.
-    const normalScript = store.addWorkspaceScript(project.id, {
-      name: 'Dev server',
-      command: `"${process.execPath}" -e "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 200)); setInterval(() => {}, 1000);"`,
-    });
-
-    runner.run(place, {id: normalScript.id, kind: 'script'});
-    await new Promise(r => setTimeout(r, 40));
-    runner.run(place, {id: normalScript.id, kind: 'script'});
+    retiringMap.set(normalKey, new Set([normalEntry]));
     assert.equal(
       runner.isCreateSetupComplete(place),
       true,
       'an unrelated retiring normal script must not block worktree:create setup readiness',
     );
 
+    retiringMap.delete(retireKey);
+    retiringMap.delete(normalKey);
     runner.shutdown();
     await store.flush();
   } finally {

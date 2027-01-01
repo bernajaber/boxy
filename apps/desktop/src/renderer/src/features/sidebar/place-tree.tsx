@@ -1221,7 +1221,7 @@ export function PlaceTree({
 
     if (
       !confirm(
-        `Delete ${finishedEntries.length} closed ${finishedEntries.length === 1 ? 'worktree' : 'worktrees'}?\n${threadNote}Branches are deleted too, unless they have unmerged work.`,
+        `Delete ${finishedEntries.length} closed ${finishedEntries.length === 1 ? 'worktree' : 'worktrees'}?\n${threadNote}Local branches stay.`,
       )
     )
       return;
