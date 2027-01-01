@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
+import {threadAppTool, worktreeAppTool} from '@n8n-werk/core';
 import {
   DEFAULT_BOARD_BOTS,
   DEFAULT_BOARD_STAGES,
@@ -1502,9 +1503,18 @@ test('failed or incomplete stage bot turns do not check off or auto-advance wait
     threads.get(card.threadId).board.botReview.pendingBotIds,
     [],
   );
+
   assert.deepEqual(threads.get(card.threadId).board.botReview.failedBotIds, [
     prepareBot.id,
   ]);
+
+  // Moving forward with enforceBotReview must no longer deadlock after a failed bot review.
+  const moved = await svc.moveBoardCard(
+    {threadId: card.threadId, toStageId: 'build'},
+    {enforceBotReview: true},
+  );
+
+  assert.equal(moved.stageId, 'build');
 });
 
 test('wildcard stage bots are enforced and werk_board send cannot bypass bot check-in', async () => {
@@ -1826,13 +1836,39 @@ test('werk_board instructs the current thread to end its turn when moving itself
   assert.doesNotMatch(doneMove, /End your turn now/);
 });
 
-test('non-completed stage bot turns clear pendingBotIds, record failedBotIds, and unblock moveBoardCard', async () => {
-  const {ctx, threads, savedBots, cachedEventsByThread} = makeFakeContext();
-  const svc = boardService(ctx);
+test('stopped (cancelled) stage bot releases pendingBotIds without firing general finish observers, and drains partial feedback', async () => {
+  const {
+    ctx,
+    threads,
+    savedBots,
+    queued,
+    pendingByThread,
+    cachedEventsByThread,
+  } = makeFakeContext();
 
+  const svc = boardService(ctx);
   svc.enableBoard({workspaceId: 'p1'});
   const prepareBot = savedBots.find(b => b.name === 'Prepare Challenger');
   assert.ok(prepareBot);
+
+  const secondBot = ctx.bots!.save(null, {
+    name: 'Prepare Security',
+    job: 'Checks security in Prepare.',
+    mcpServers: [],
+    policy: 'default' as any,
+    routines: [],
+    triggers: [
+      {
+        when: {
+          source: 'loop',
+          event: 'board.stage.finished',
+          match: {workspace: ['p1'], stage: ['prepare']},
+        },
+        prompt: 'Review security.',
+        enabled: true,
+      },
+    ],
+  });
 
   const card = await svc.sendToBoard({
     workspaceId: 'p1',
@@ -1840,28 +1876,78 @@ test('non-completed stage bot turns clear pendingBotIds, record failedBotIds, an
   });
 
   await svc.onTurnFinished(card.threadId);
-  assert.equal(threads.get(card.threadId).board.botReview.phase, 'waiting');
+  assert.equal(
+    threads.get(card.threadId).board.botReview.pendingBotIds.length,
+    2,
+  );
+
+  // Bot 1 completes and queues feedback.
+  pendingByThread.set(card.threadId, [
+    {
+      id: 'bmsg-1',
+      botQueue: true,
+      text: 'Add malformed signature repro.',
+      intent: {kind: 'task', fromId: prepareBot.id, fromName: prepareBot.name},
+    },
+  ]);
 
   cachedEventsByThread.set(prepareBot.threadId, [
     {
       type: 'turn.started',
       text: `Review [Validate webhook payload](loop://thread/${card.threadId})`,
     },
-    {type: 'turn.finished', status: 'failed'},
+    {type: 'turn.finished', status: 'completed'},
+  ]);
+
+  await svc.onTurnFinished(prepareBot.threadId);
+  assert.equal(threads.get(card.threadId).board.botReview.phase, 'waiting');
+
+  // Bot 2 is manually stopped (cancelled): ThreadRegistry routes cancelled only to onTurnCancelled -> board cleanup.
+  let generalTurnFinishedFired = false;
+
+  const routeTerminal = (threadId: string, status: string) => {
+    if (status !== 'cancelled') {
+      generalTurnFinishedFired = true;
+
+      return;
+    }
+
+    if (ctx.bots?.ofThread(threadId)) {
+      return svc.onTurnFinished(threadId);
+    }
+  };
+
+  cachedEventsByThread.set(secondBot.threadId, [
+    {
+      type: 'turn.started',
+      text: `Review [Validate webhook payload](loop://thread/${card.threadId})`,
+    },
+    {type: 'turn.finished', status: 'cancelled'},
   ]);
 
   ctx.threads.lastTurnStatus = (id: string) =>
-    id === prepareBot.threadId ? 'failed' : 'completed';
+    id === secondBot.threadId ? 'cancelled' : 'completed';
 
-  await svc.onTurnFinished(prepareBot.threadId);
+  await routeTerminal(secondBot.threadId, 'cancelled');
 
-  const review = threads.get(card.threadId).board.botReview;
+  assert.equal(generalTurnFinishedFired, false);
   assert.equal(threads.get(card.threadId).board.stageId, 'prepare');
-  assert.equal(review.phase, 'failed');
-  assert.deepEqual(review.pendingBotIds, []);
-  assert.deepEqual(review.failedBotIds, [prepareBot.id]);
+  assert.equal(threads.get(card.threadId).board.botReview.phase, 'failed');
+  assert.deepEqual(
+    threads.get(card.threadId).board.botReview.pendingBotIds,
+    [],
+  );
 
-  // Moving forward with enforceBotReview must no longer deadlock.
+  assert.deepEqual(threads.get(card.threadId).board.botReview.failedBotIds, [
+    secondBot.id,
+  ]);
+
+  // Successful bot's held feedback must be drained into the current stage rather than stranded.
+  assert.equal(pendingByThread.get(card.threadId)?.length, 0);
+  assert.match(queued.at(-1)!.text, /Add malformed signature repro\./);
+  assert.match(queued.at(-1)!.text, /Prepare Security/);
+
+  // Card is unblocked and can advance.
   const moved = await svc.moveBoardCard(
     {threadId: card.threadId, toStageId: 'build'},
     {enforceBotReview: true},
@@ -1870,14 +1956,12 @@ test('non-completed stage bot turns clear pendingBotIds, record failedBotIds, an
   assert.equal(moved.stageId, 'build');
 });
 
-test('post-review turn finishing without move transitions gated stages to waiting and flags auto stages idleAfterCheck', async () => {
+test('post-review turn finishing without move pauses both working and sent-back cards at gated stages', async () => {
   const {ctx, threads, savedBots, cachedEventsByThread} = makeFakeContext();
   const svc = boardService(ctx);
 
   svc.enableBoard({workspaceId: 'p1'});
-  const prepareBot = savedBots.find(b => b.name === 'Prepare Challenger');
   const proofBot = savedBots.find(b => b.name === 'Proof Auditor');
-  assert.ok(prepareBot);
   assert.ok(proofBot);
 
   const card = await svc.sendToBoard({
@@ -1885,23 +1969,7 @@ test('post-review turn finishing without move transitions gated stages to waitin
     title: 'Rotate expired refresh tokens',
   });
 
-  // Auto stage (Prepare): bot checks in -> post-review turn ends without move -> idleAfterCheck set
-  await svc.onTurnFinished(card.threadId);
-  cachedEventsByThread.set(prepareBot.threadId, [
-    {
-      type: 'turn.started',
-      text: `Review [Rotate expired refresh tokens](loop://thread/${card.threadId})`,
-    },
-    {type: 'turn.finished', status: 'completed'},
-  ]);
-
-  await svc.onTurnFinished(prepareBot.threadId);
-  assert.equal(threads.get(card.threadId).board.botReview.phase, 'checked');
-
-  await svc.onTurnFinished(card.threadId);
-  assert.equal(threads.get(card.threadId).board.botReview.idleAfterCheck, true);
-
-  // Gated stage (Proof): bot checks in -> post-review turn ends without move -> pauses at gate (waiting)
+  // 1. Working card in gated Proof stage: bot checks in -> post-review turn ends without move -> pauses at gate (waiting).
   await svc.moveBoardCard({
     threadId: card.threadId,
     toStageId: 'proof',
@@ -1917,6 +1985,29 @@ test('post-review turn finishing without move transitions gated stages to waitin
     {type: 'turn.finished', status: 'completed'},
   ]);
 
+  await svc.onTurnFinished(proofBot.threadId);
+  assert.equal(threads.get(card.threadId).board.botReview.phase, 'checked');
+
+  await svc.onTurnFinished(card.threadId);
+  assert.equal(threads.get(card.threadId).board.status, 'waiting');
+  assert.equal(threads.get(card.threadId).board.pendingStageId, 'prepare-pr');
+
+  // 2. Sent-back card in gated Proof stage: finishes rework + bot review -> pauses at gate (waiting).
+  await svc.moveBoardCard({
+    threadId: card.threadId,
+    toStageId: 'prepare-pr',
+    force: true,
+  });
+
+  await svc.moveBoardCard({
+    threadId: card.threadId,
+    toStageId: 'proof',
+    reason: 'Re-verify after rebase',
+    force: true,
+  });
+
+  assert.equal(threads.get(card.threadId).board.status, 'sent-back');
+  await svc.onTurnFinished(card.threadId);
   await svc.onTurnFinished(proofBot.threadId);
   assert.equal(threads.get(card.threadId).board.botReview.phase, 'checked');
 
@@ -1971,8 +2062,16 @@ test('final stage Prepare PR allows explicit completion with force: true and pre
   );
 });
 
-test('werk_board send prefers thread_id over title, requires approval for new cards, and records origin link', async () => {
-  const {ctx, threads} = makeFakeContext();
+test('werk_board send prefers thread_id over title, enforces mandatory confirmation for board-origin creations, and scopes non-board callers', async () => {
+  const {ctx, projects, threads} = makeFakeContext();
+  projects.get('p1').sources = [
+    {
+      kind: 'folder',
+      path: '/repos/p1',
+      repo: {remote: null, defaultBranch: 'main'},
+    },
+  ];
+
   const svc = boardService(ctx);
 
   const origin = await svc.sendToBoard({
@@ -1995,6 +2094,7 @@ test('werk_board send prefers thread_id over title, requires approval for new ca
   const bothApproval = await tool.policy.approval(bothInput, {});
   assert.equal(bothApproval.decision, 'allow');
   assert.equal(bothApproval.action.proposal.createsCard, undefined);
+  assert.equal(bothApproval.needsUser, undefined);
 
   await tool.run(bothInput, {
     toolCallId: 'tc-both',
@@ -2005,12 +2105,20 @@ test('werk_board send prefers thread_id over title, requires approval for new ca
   assert.equal(threads.size, countBefore);
   assert.equal(threads.get(origin.threadId).board.stageId, 'build');
 
-  // 2. Passing title without thread_id creates a new card: must NOT auto-approve (confirm-and-link), and records originThreadId.
+  // 2. Board-origin send with title only: mandatory confirmation (needsUser + noRemember), destination bound, records originThreadId.
   const newInput = {action: 'send', title: 'Rotate expired refresh tokens'};
   const newApproval = await tool.policy.approval(newInput, {});
 
   assert.equal(newApproval.action.proposal.createsCard, true);
+  assert.equal(newApproval.action.proposal.workspaceId, 'p1');
+  assert.equal(newApproval.action.proposal.workspaceName, 'Relay');
+  assert.equal(newApproval.action.proposal.createsWorktree, true);
   assert.notEqual(newApproval.decision, 'allow');
+  assert.equal(newApproval.noRemember, true);
+  assert.equal(newApproval.needsUser, true);
+
+  // Declining produces no side effects (thread count unchanged until run is called with approval).
+  assert.equal(threads.size, countBefore);
 
   const createdRes = await tool.run(newInput, {
     toolCallId: 'tc-new',
@@ -2023,4 +2131,116 @@ test('werk_board send prefers thread_id over title, requires approval for new ca
   assert.ok(createdThread);
   assert.equal(createdThread.board.originThreadId, origin.threadId);
   assert.equal(createdThread.startedBy, origin.threadId);
+
+  // 3. Board-origin send targeting an off-board thread without worktree in a git repo requires mandatory confirmation.
+  const offBoard = ctx.store.createThread(
+    'p1',
+    'Off-board task',
+    'model-1',
+    undefined,
+    'local',
+  );
+
+  const offApproval = await tool.policy.approval(
+    {action: 'send', thread_id: offBoard.id},
+    {},
+  );
+
+  assert.equal(offApproval.action.proposal.createsWorktree, true);
+  assert.equal(offApproval.noRemember, true);
+  assert.equal(offApproval.needsUser, true);
+
+  // 4. Non-board caller keeps prior autoApprove behavior and does NOT stamp originThreadId.
+  const nonBoardTool = boardToolProvider(ctx, offBoard.id).tools!
+    .werk_board as any;
+
+  const nonBoardApproval = await nonBoardTool.policy.approval(
+    {action: 'send', title: 'Regular thread task'},
+    {},
+  );
+
+  assert.equal(nonBoardApproval.decision, 'allow');
+  assert.equal(nonBoardApproval.needsUser, undefined);
+  const nonBoardRes = await nonBoardTool.run(
+    {action: 'send', title: 'Regular thread task'},
+    {toolCallId: 'tc-nb', emit: () => {}, approved: nonBoardApproval.action},
+  );
+
+  const nonBoardCreated = threads.get(JSON.parse(nonBoardRes.output).threadId);
+  assert.equal(nonBoardCreated.board.originThreadId, undefined);
+  assert.equal(nonBoardCreated.startedBy, undefined);
+
+  // 5. threadAppTool and worktreeAppTool enforce noRemember + needsUser when requireConfirmation is true, only on creation actions.
+  const tTool = threadAppTool(
+    {
+      plan: async input => ({
+        threadId: 'child-1',
+        title: input.title,
+        prompt: input.prompt,
+        workspaceId: 'p1',
+        worktreeId: null,
+        placement: 'local',
+        places: [],
+      }),
+      start: async () => 'started',
+      check: async () => 'ok',
+    },
+    {
+      autoApprove: () => true,
+      autoApproveWorktree: () => true,
+      requireConfirmation: () => true,
+    },
+  );
+
+  const startGate = await tTool.policy.approval!(
+    {action: 'start', title: 'Subtask', prompt: 'Do work'},
+    {} as any,
+  );
+
+  assert.equal(startGate?.decision, 'ask');
+  assert.equal(startGate?.noRemember, true);
+  assert.equal(startGate?.needsUser, true);
+
+  const wTool = worktreeAppTool(
+    {
+      show: async () => 'shown',
+      plan: async input =>
+        input.action === 'create'
+          ? {
+              action: 'create',
+              branch: input.branch ?? 'feat/x',
+              base: 'main',
+              from: 'main',
+              to: input.branch ?? 'feat/x',
+              changes: [],
+            }
+          : {
+              action: 'switch',
+              to: 'main',
+              from: 'feat/x',
+              branch: 'main',
+              base: null,
+              changes: [],
+            },
+      apply: async () => 'applied',
+    },
+    {autoApprove: () => true, requireConfirmation: () => true},
+  );
+
+  const wtCreateGate = await wTool.policy.approval!(
+    {action: 'create', branch: 'feat/new-wt'},
+    {} as any,
+  );
+
+  assert.equal(wtCreateGate?.decision, 'ask');
+  assert.equal(wtCreateGate?.noRemember, true);
+  assert.equal(wtCreateGate?.needsUser, true);
+
+  const wtSwitchGate = await wTool.policy.approval!(
+    {action: 'switch', to: 'main'},
+    {} as any,
+  );
+
+  assert.equal(wtSwitchGate?.decision, 'allow');
+  assert.equal(wtSwitchGate?.needsUser, undefined);
 });

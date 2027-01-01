@@ -91,10 +91,8 @@ export interface ThreadBoardState {
     phase: 'waiting' | 'checked' | 'failed';
     pendingBotIds: string[];
     feedbackBotIds: string[];
-    /** Bots whose review turn ended in a non-completed status (failed, interrupted, etc.). */
+    /** Bots whose review turn ended in a non-completed status (failed, cancelled, interrupted, etc.). */
     failedBotIds?: string[];
-    /** True when the card finished a post-review turn without advancing to the next stage. */
-    idleAfterCheck?: boolean;
   };
   /** Timestamp of the last stage transition. */
   updatedAt: number;

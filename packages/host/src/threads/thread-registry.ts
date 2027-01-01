@@ -242,6 +242,8 @@ export interface ThreadRegistryDeps {
   onThreadEvent?(threadId: string, event: CoreEvent): void;
   /** A thread's turn finished, just before the status change is reported. */
   onTurnFinished(threadId: string): void;
+  /** A thread's turn was cancelled by Stop. Routed only to board stage-bot cleanup, not general finish observers. */
+  onTurnCancelled?(threadId: string): void;
   /** Something happened in a thread the user should look at outside a turn, e.g. a background command failed. */
   onAttention?(threadId: string): void;
   /** A thread's status changed, or it started a turn. */
@@ -2197,8 +2199,10 @@ export class ThreadRegistry {
 
       this.end(threadId, t, event);
       if (t.stale) this.retire(t);
-      // A cancelled turn was stopped by the user, so there's nothing new to tell them about.
+      // A cancelled turn was stopped by the user, so general finish observers stay quiet;
+      // route only to onTurnCancelled so pending board stage-bot reviews can release cleanly.
       if (event.status !== 'cancelled') this.deps.onTurnFinished(threadId);
+      else this.deps.onTurnCancelled?.(threadId);
       if (event.withdrawn)
         this.deps.onTurnWithdrawn(threadId, t.events.length === 0);
     }

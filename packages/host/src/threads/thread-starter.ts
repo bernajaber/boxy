@@ -34,10 +34,10 @@ const LIST_LIMIT = 30;
 
 /**
  * Lets the agent in one thread start others: a thread in a place the user picks on the card (this thread's own by
- * default), on this thread's model, whose first turn starts without opening it. Threads started in the same place
- * (or by a bot) remember which one started them; threads started in another worktree or place run detached. The agent
- * may also ask for a new worktree for it, on this computer, which is made only once the user approves, right before
- * the thread starts there.
+ * default), on this thread's model, whose first turn starts without opening it. Threads started in the same place,
+ * by a bot, or from a board card remember which one started them; other threads started in another worktree or place
+ * run detached. The agent may also ask for a new worktree for it, on this computer, which is made only once the user
+ * approves, right before the thread starts there.
  */
 export function threadStarterHost(
   ctx: AppContext,
@@ -501,7 +501,11 @@ export function threadStarterHost(
         childWorktreeId === (parent.worktreeId ?? null) &&
         place.placement === (parent.placement ?? 'local');
 
-      const linked = Boolean(bot) || samePlace || Boolean(parent.board);
+      const fromBoardCard = Boolean(
+        parent.board && !parent.privateTo && !parent.reviewOf,
+      );
+
+      const linked = Boolean(bot) || samePlace || fromBoardCard;
 
       // The project a child with a new worktree or none joins: the one the card named. Read now, after Git, so one
       // deleted meanwhile leaves the child in No project. One in an existing worktree stays in that worktree's project.

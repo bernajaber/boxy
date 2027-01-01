@@ -107,38 +107,88 @@ export function boardToolProvider(
     return t;
   }
 
+  function isBoardOrigin(): boolean {
+    const self = ctx.store.thread(currentThreadId);
+
+    return Boolean(
+      self?.board &&
+      !self.privateTo &&
+      !self.reviewOf &&
+      !ctx.bots?.ofThread(self.id) &&
+      !ctx.bots?.ofWorkspace(self.workspaceId),
+    );
+  }
+
+  function workspaceCreatesWorktree(workspaceId: string): boolean {
+    const p = ctx.store.workspace(workspaceId);
+    if (!p) return false;
+
+    return p.sources.some(
+      s => s.kind === 'repo' || (s.kind === 'folder' && Boolean(s.repo)),
+    );
+  }
+
+  function requiresBoardConfirmation(proposal: BoardProposal): boolean {
+    return (
+      isBoardOrigin() &&
+      Boolean(proposal.createsCard || proposal.createsWorktree)
+    );
+  }
+
   function propose(input: BoardToolInput): BoardProposal | null {
     if (input.action === 'status') return null;
 
     if (input.action === 'send') {
       if (!input.thread_id && input.title) {
+        const p = resolveProject(input.workspace ?? input.project);
+
         return {
           domain: 'board',
           action: 'send',
           title: input.title,
           createsCard: true,
+          workspaceId: p.id,
+          workspaceName: p.name,
+          createsWorktree: workspaceCreatesWorktree(p.id),
           ...(input.stage && {stage: input.stage}),
         };
       }
 
       const tid = input.thread_id ?? currentThreadId;
       const t = ctx.store.thread(tid);
+      const p = t ? ctx.store.workspace(t.workspaceId) : undefined;
+      const createsWorktree = Boolean(
+        t && !t.board && !t.worktreeId && p && workspaceCreatesWorktree(p.id),
+      );
 
       return {
         domain: 'board',
         action: 'send',
         title: t?.title ?? tid,
+        ...(p && {workspaceId: p.id, workspaceName: p.name}),
+        ...(createsWorktree && {createsWorktree: true}),
         ...(input.stage && {stage: input.stage}),
       };
     }
 
     const tid = input.thread_id ?? currentThreadId;
     const t = ctx.store.thread(tid);
+    const p = t ? ctx.store.workspace(t.workspaceId) : undefined;
+    const createsWorktree = Boolean(
+      input.action === 'move' &&
+      t &&
+      !t.board &&
+      !t.worktreeId &&
+      p &&
+      workspaceCreatesWorktree(p.id),
+    );
 
     return {
       domain: 'board',
       action: input.action,
       title: t?.title ?? tid,
+      ...(p && createsWorktree && {workspaceId: p.id, workspaceName: p.name}),
+      ...(createsWorktree && {createsWorktree: true}),
       ...(input.stage && {stage: input.stage}),
       ...(input.reason && {reason: input.reason.slice(0, 500)}),
     };
@@ -152,10 +202,11 @@ export function boardToolProvider(
           'Inspect and manage threads on a workspace board (Prepare -> Build -> Proof -> Prepare PR). Use action "status" to see stages and active board threads; "send" to place this thread (or a new worktree thread with title) onto the board; "move" to advance a thread to another stage (gated stages pause for user approval); "send_back" to return a thread to an earlier stage with a reason; "remove" to take a thread off the board.',
         schema: Input,
         propose,
-        // Board stage gates pause for user approval on moves, while creating a brand-new card/worktree requires confirmation.
-        autoApprove: proposal =>
-          !(proposal.action === 'send' && proposal.createsCard),
-        async run(input) {
+        // Board stage gates pause for user approval on moves; creating a card or worktree from a board card requires fresh confirmation.
+        autoApprove: proposal => !requiresBoardConfirmation(proposal),
+        noRemember: proposal => requiresBoardConfirmation(proposal),
+        needsUser: proposal => requiresBoardConfirmation(proposal),
+        async run(input, approved) {
           if (!ctx.settings.featureFlag('board')) {
             return fail(
               'Board is disabled. Turn on the Board feature flag in Settings → Feature flags.',
@@ -208,11 +259,15 @@ export function boardToolProvider(
 
             if (input.action === 'send') {
               if (!input.thread_id && input.title) {
-                const p = resolveProject(input.workspace ?? input.project);
+                const boundWorkspaceId = approved?.proposal.workspaceId;
+                const p = boundWorkspaceId
+                  ? resolveProject(boundWorkspaceId)
+                  : resolveProject(input.workspace ?? input.project);
+
                 const res = await svc.sendToBoard({
                   workspaceId: p.id,
                   title: input.title,
-                  originThreadId: currentThreadId,
+                  ...(isBoardOrigin() && {originThreadId: currentThreadId}),
                   ...(input.prompt && {prompt: input.prompt}),
                   ...(input.stage && {stageId: input.stage}),
                 });

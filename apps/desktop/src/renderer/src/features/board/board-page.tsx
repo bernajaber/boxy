@@ -49,6 +49,11 @@ import {relativeTime} from '@/lib/relative-time';
 import {cn} from '@/lib/utils';
 
 import {BoardOnboarding} from './board-onboarding';
+import {
+  type BoardCardDisplayState,
+  countBoardAttention,
+  resolveBoardCardDisplayState,
+} from './board-status';
 import {ExistingThreadPicker} from './existing-thread-picker';
 import {NewTaskPopover} from './new-task-popover';
 
@@ -114,62 +119,18 @@ function worktreeBranch(
   return w?.repos[0]?.branch ?? w?.name ?? null;
 }
 
-type CardDisplayState =
-  | 'done'
-  | 'needs-approval'
-  | 'sent-back'
-  | 'bot-failed'
-  | 'waiting-gate'
-  | 'waiting-bot'
-  | 'working'
-  | 'idle';
-
-function resolveCardDisplayState(card: ThreadSummary): CardDisplayState {
-  const b = card.board;
-  if (!b) return 'idle';
-  if (b.status === 'done') return 'done';
-  if (card.status === 'waiting') return 'needs-approval';
-  if (b.status === 'sent-back') return 'sent-back';
-
-  if (
-    b.botReview?.phase === 'failed' ||
-    (b.botReview?.failedBotIds?.length ?? 0) > 0
-  ) {
-    return 'bot-failed';
-  }
-
-  if (b.status === 'waiting') return 'waiting-gate';
-
-  if (
-    b.botReview?.phase === 'waiting' &&
-    b.botReview.pendingBotIds.length > 0
-  ) {
-    return 'waiting-bot';
-  }
-
-  if (card.status === 'running') return 'working';
-
-  return 'idle';
-}
-
-function cardNeedsAttention(state: CardDisplayState): boolean {
-  return (
-    state === 'needs-approval' ||
-    state === 'waiting-gate' ||
-    state === 'sent-back' ||
-    state === 'bot-failed'
-  );
-}
-
 export function BoardPage({
   project,
   threads,
+  allThreads,
   runningThreadIds,
   onOpenModelSettings,
   onOpenThread,
 }: {
   project: Workspace;
   threads: ThreadSummary[];
+  /** Optional workspace-wide visible threads used to resolve cross-workspace origin/continuation links. */
+  allThreads?: ThreadSummary[];
   runningThreadIds?: ReadonlySet<string>;
   onOpenModelSettings?: () => void;
   onOpenThread: (threadId: string) => void;
@@ -236,15 +197,23 @@ export function BoardPage({
     [boardThreads],
   );
 
+  const visibleAllThreads = useMemo(
+    () =>
+      (allThreads ?? threads).filter(
+        t => !t.archivedAt && !t.reviewOf && !t.privateTo,
+      ),
+    [allThreads, threads],
+  );
+
   const threadsById = useMemo(
-    () => new Map(activeThreads.map(t => [t.id, t])),
-    [activeThreads],
+    () => new Map(visibleAllThreads.map(t => [t.id, t])),
+    [visibleAllThreads],
   );
 
   const continuationsByOrigin = useMemo(() => {
     const map = new Map<string, ThreadSummary[]>();
 
-    for (const t of activeThreads) {
+    for (const t of visibleAllThreads) {
       const originId = t.board?.originThreadId ?? t.startedBy;
       if (!originId || originId === t.id) continue;
       const list = map.get(originId);
@@ -253,7 +222,7 @@ export function BoardPage({
     }
 
     return map;
-  }, [activeThreads]);
+  }, [visibleAllThreads]);
 
   const byStage = useMemo(() => {
     const map = new Map<string, ThreadSummary[]>();
@@ -269,11 +238,13 @@ export function BoardPage({
   }, [stages, activeBoardThreads]);
 
   const attentionCount = useMemo(
-    () =>
-      activeBoardThreads.filter(t =>
-        cardNeedsAttention(resolveCardDisplayState(t)),
-      ).length,
-    [activeBoardThreads],
+    () => countBoardAttention(boardThreads),
+    [boardThreads],
+  );
+
+  const doneAttentionCount = useMemo(
+    () => countBoardAttention(doneThreads),
+    [doneThreads],
   );
 
   const editingStage = editingStageId
@@ -665,7 +636,7 @@ export function BoardPage({
 
                       const isBusy = busyIds.has(card.id);
                       const isSendingBack = sendBackCard?.threadId === card.id;
-                      const displayState = resolveCardDisplayState(card);
+                      const displayState = resolveBoardCardDisplayState(card);
                       const originId = b.originThreadId ?? card.startedBy;
                       const originThread =
                         originId && originId !== card.id
@@ -676,220 +647,33 @@ export function BoardPage({
                         continuationsByOrigin.get(card.id) ?? [];
 
                       return (
-                        <div
+                        <BoardCardItem
                           key={card.id}
-                          className={cn(
-                            'group flex flex-col gap-2 rounded-[11px] border bg-surface-card p-3 transition-colors',
-                            displayState === 'needs-approval'
-                              ? 'border-attention-ink/45'
-                              : displayState === 'waiting-gate'
-                                ? 'border-warning-ink/45'
-                                : displayState === 'sent-back' ||
-                                    displayState === 'bot-failed'
-                                  ? 'border-danger/45'
-                                  : 'border-hairline-soft hover:border-hairline',
-                          )}
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <button
-                              type="button"
-                              onClick={() => onOpenThread(card.id)}
-                              className="min-w-0 flex-1 text-left text-[13px] font-medium leading-snug text-ink hover:underline"
-                            >
-                              {card.title}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleRemove(card.id)}
-                              disabled={isBusy}
-                              title="Remove from board"
-                              className="shrink-0 rounded p-0.5 text-muted-soft opacity-0 transition-opacity hover:bg-floor-hover hover:text-ink group-hover:opacity-100 [@media(hover:none)]:opacity-100"
-                            >
-                              <XIcon size={12} />
-                            </button>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-ink">
-                            <StatusPill state={displayState} />
-                            {branch && (
-                              <span className="inline-flex max-w-[165px] items-center gap-1 truncate rounded bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-muted-ink">
-                                <GitBranchIcon size={10} className="shrink-0" />
-                                <span className="truncate">{branch}</span>
-                              </span>
-                            )}
-                            <span className="ml-auto text-[10.5px] text-muted-soft">
-                              {relativeTime(b.updatedAt)}
-                            </span>
-                          </div>
-
-                          <ModThreadBadges
-                            threadId={card.id}
-                            workspaceId={project.id}
-                            className="flex-wrap"
-                          />
-
-                          {(originThread || continuations.length > 0) && (
-                            <CardLinksRow
-                              originThread={originThread}
-                              continuations={continuations}
-                              onOpenThread={onOpenThread}
-                            />
-                          )}
-
-                          {b.status === 'sent-back' && b.sentBackReason && (
-                            <p className="rounded-[8px] bg-danger/8 px-2 py-1.5 text-[11.5px] leading-snug text-danger">
-                              {b.sentBackReason}
-                            </p>
-                          )}
-
-                          {(b.botReview?.phase === 'waiting' ||
-                            b.botReview?.phase === 'failed' ||
-                            (b.botReview?.failedBotIds?.length ?? 0) > 0 ||
-                            card.queuedBots?.length ||
-                            b.lastBotFeedback) && (
-                            <BotActivityRow
-                              waitingBotIds={
-                                b.botReview?.phase === 'waiting'
-                                  ? b.botReview.pendingBotIds
-                                  : undefined
-                              }
-                              failedBotIds={b.botReview?.failedBotIds}
-                              queuedBots={card.queuedBots}
-                              lastFeedback={b.lastBotFeedback}
-                              botsById={botsById}
-                              onOpenThread={onOpenThread}
-                            />
-                          )}
-
-                          {isSendingBack ? (
-                            <div className="flex flex-col gap-1.5 pt-1">
-                              <input
-                                dir="auto"
-                                type="text"
-                                autoFocus
-                                value={sendBackReason}
-                                onChange={e =>
-                                  setSendBackReason(e.target.value)
-                                }
-                                onKeyDown={e => {
-                                  if (e.key === 'Enter' && !isBusy) {
-                                    void handleMove(
-                                      card.id,
-                                      sendBackCard.toStageId,
-                                      {
-                                        reason:
-                                          sendBackReason.trim() || undefined,
-                                        force: true,
-                                      },
-                                    );
-                                  } else if (e.key === 'Escape') {
-                                    e.stopPropagation();
-                                    setSendBackCard(null);
-                                  }
-                                }}
-                                placeholder="Why send it back?"
-                                className="w-full rounded-[7px] border border-hairline bg-surface px-2 py-1 text-[12px] text-ink placeholder:text-muted-soft focus:border-cta focus:outline-none"
-                              />
-                              <div className="flex items-center justify-end gap-1.5">
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="ghost"
-                                  className="h-6 px-2 text-[11px]"
-                                  onClick={() => setSendBackCard(null)}
-                                >
-                                  Cancel
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  className="h-6 px-2 text-[11px]"
-                                  disabled={isBusy}
-                                  onClick={() =>
-                                    void handleMove(
-                                      card.id,
-                                      sendBackCard.toStageId,
-                                      {
-                                        reason:
-                                          sendBackReason.trim() || undefined,
-                                        force: true,
-                                      },
-                                    )
-                                  }
-                                >
-                                  Send back
-                                </Button>
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="flex items-center gap-1.5 pt-0.5">
-                              {b.status === 'waiting' ? (
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  className="h-6 gap-1 px-2 text-[11px]"
-                                  disabled={isBusy}
-                                  onClick={() => void handleApprove(card.id)}
-                                >
-                                  <CheckIcon size={11} />
-                                  Approve
-                                </Button>
-                              ) : nextStage ? (
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  className="h-6 gap-1 px-2 text-[11px]"
-                                  disabled={isBusy}
-                                  onClick={() =>
-                                    void handleMove(card.id, nextStage.id, {
-                                      force: true,
-                                    })
-                                  }
-                                >
-                                  {nextStage.name}
-                                  <ArrowRightIcon size={11} />
-                                </Button>
-                              ) : (
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  className="h-6 gap-1 px-2 text-[11px]"
-                                  disabled={isBusy}
-                                  onClick={() =>
-                                    void handleMove(card.id, stage.id, {
-                                      force: true,
-                                    })
-                                  }
-                                >
-                                  <CheckIcon size={11} />
-                                  Mark done
-                                </Button>
-                              )}
-
-                              {prevStage && (
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="ghost"
-                                  className="h-6 gap-1 px-2 text-[11px] text-muted-ink hover:text-ink"
-                                  disabled={isBusy}
-                                  onClick={() => {
-                                    setSendBackCard({
-                                      threadId: card.id,
-                                      toStageId: prevStage.id,
-                                    });
-
-                                    setSendBackReason('');
-                                  }}
-                                >
-                                  <CornerUpLeftIcon size={11} />
-                                  Back
-                                </Button>
-                              )}
-                            </div>
-                          )}
-                        </div>
+                          card={card}
+                          project={project}
+                          stage={stage}
+                          nextStage={nextStage}
+                          prevStage={prevStage}
+                          displayState={displayState}
+                          branch={branch}
+                          originThread={originThread}
+                          continuations={continuations}
+                          botsById={botsById}
+                          isBusy={isBusy}
+                          isSendingBack={isSendingBack}
+                          sendBackToStageId={sendBackCard?.toStageId}
+                          sendBackReason={sendBackReason}
+                          onSendBackReasonChange={setSendBackReason}
+                          onStartSendBack={toStageId => {
+                            setSendBackCard({threadId: card.id, toStageId});
+                            setSendBackReason('');
+                          }}
+                          onCancelSendBack={() => setSendBackCard(null)}
+                          onOpenThread={onOpenThread}
+                          onApprove={handleApprove}
+                          onMove={handleMove}
+                          onRemove={handleRemove}
+                        />
                       );
                     })
                   )}
@@ -920,10 +704,15 @@ export function BoardPage({
             <span className="rounded-full bg-surface-card px-2 py-0.5 text-[11px] tabular-nums text-muted-ink">
               {doneThreads.length}
             </span>
+            {doneAttentionCount > 0 && (
+              <span className="rounded-full bg-attention-ink/15 px-2 py-0.5 text-[11px] font-medium text-attention-ink">
+                {doneAttentionCount} needs you
+              </span>
+            )}
           </button>
 
           {doneExpanded && (
-            <div className="mt-2.5 grid max-h-[220px] grid-cols-1 gap-2 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            <div className="mt-2.5 grid max-h-[260px] grid-cols-1 gap-2 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
               {doneThreads.map(card => {
                 const b = card.board!;
                 const branch = worktreeBranch(
@@ -932,6 +721,8 @@ export function BoardPage({
                 );
 
                 const isBusy = busyIds.has(card.id);
+                const isSendingBack = sendBackCard?.threadId === card.id;
+                const displayState = resolveBoardCardDisplayState(card);
                 const originId = b.originThreadId ?? card.startedBy;
                 const originThread =
                   originId && originId !== card.id
@@ -939,74 +730,41 @@ export function BoardPage({
                     : undefined;
 
                 const continuations = continuationsByOrigin.get(card.id) ?? [];
-                const lastIdx = stages.length - 1;
-                const reopenStage = stages[Math.max(0, lastIdx - 1)];
+                const cardStageIdx = stages.findIndex(s => s.id === b.stageId);
+                const resolvedIdx =
+                  cardStageIdx >= 0 ? cardStageIdx : stages.length - 1;
+
+                const cardStage = stages[resolvedIdx]!;
+                const prevStage = stages[resolvedIdx - 1];
 
                 return (
-                  <div
+                  <BoardCardItem
                     key={card.id}
-                    className="group flex flex-col gap-1.5 rounded-[11px] border border-hairline-soft bg-surface-card/70 p-2.5"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onOpenThread(card.id)}
-                        className="min-w-0 flex-1 text-left text-[12.5px] font-medium leading-snug text-ink hover:underline"
-                      >
-                        {card.title}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleRemove(card.id)}
-                        disabled={isBusy}
-                        title="Remove from board"
-                        className="shrink-0 rounded p-0.5 text-muted-soft opacity-0 transition-opacity hover:bg-floor-hover hover:text-ink group-hover:opacity-100 [@media(hover:none)]:opacity-100"
-                      >
-                        <XIcon size={12} />
-                      </button>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-ink">
-                      <StatusPill state="done" />
-                      {branch && (
-                        <span className="inline-flex max-w-[150px] items-center gap-1 truncate rounded bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-muted-ink">
-                          <GitBranchIcon size={10} className="shrink-0" />
-                          <span className="truncate">{branch}</span>
-                        </span>
-                      )}
-                      <span className="ml-auto text-[10.5px] text-muted-soft">
-                        {relativeTime(b.updatedAt)}
-                      </span>
-                    </div>
-
-                    {(originThread || continuations.length > 0) && (
-                      <CardLinksRow
-                        originThread={originThread}
-                        continuations={continuations}
-                        onOpenThread={onOpenThread}
-                      />
-                    )}
-
-                    {reopenStage && reopenStage.id !== b.stageId && (
-                      <div className="flex items-center gap-1.5 pt-0.5">
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          className="h-6 gap-1 px-2 text-[11px] text-muted-ink hover:text-ink"
-                          disabled={isBusy}
-                          onClick={() =>
-                            void handleMove(card.id, reopenStage.id, {
-                              force: true,
-                            })
-                          }
-                        >
-                          <CornerUpLeftIcon size={11} />
-                          Send back to {reopenStage.name}
-                        </Button>
-                      </div>
-                    )}
-                  </div>
+                    card={card}
+                    project={project}
+                    stage={cardStage}
+                    prevStage={prevStage}
+                    displayState={displayState}
+                    branch={branch}
+                    originThread={originThread}
+                    continuations={continuations}
+                    botsById={botsById}
+                    isBusy={isBusy}
+                    isSendingBack={isSendingBack}
+                    sendBackToStageId={sendBackCard?.toStageId}
+                    sendBackReason={sendBackReason}
+                    onSendBackReasonChange={setSendBackReason}
+                    onStartSendBack={toStageId => {
+                      setSendBackCard({threadId: card.id, toStageId});
+                      setSendBackReason('');
+                    }}
+                    onCancelSendBack={() => setSendBackCard(null)}
+                    onOpenThread={onOpenThread}
+                    onApprove={handleApprove}
+                    onMove={handleMove}
+                    onRemove={handleRemove}
+                    completed
+                  />
                 );
               })}
             </div>
@@ -1071,7 +829,260 @@ export function BoardPage({
   );
 }
 
-function StatusPill({state}: {state: CardDisplayState}) {
+function BoardCardItem({
+  card,
+  project,
+  stage,
+  nextStage,
+  prevStage,
+  displayState,
+  branch,
+  originThread,
+  continuations,
+  botsById,
+  isBusy,
+  isSendingBack,
+  sendBackToStageId,
+  sendBackReason,
+  onSendBackReasonChange,
+  onStartSendBack,
+  onCancelSendBack,
+  onOpenThread,
+  onApprove,
+  onMove,
+  onRemove,
+  completed,
+}: {
+  card: ThreadSummary;
+  project: Workspace;
+  stage: BoardStage;
+  nextStage?: BoardStage;
+  prevStage?: BoardStage;
+  displayState: BoardCardDisplayState;
+  branch: string | null;
+  originThread?: ThreadSummary;
+  continuations: readonly ThreadSummary[];
+  botsById: ReadonlyMap<string, Bot>;
+  isBusy: boolean;
+  isSendingBack: boolean;
+  sendBackToStageId?: string;
+  sendBackReason: string;
+  onSendBackReasonChange: (value: string) => void;
+  onStartSendBack: (toStageId: string) => void;
+  onCancelSendBack: () => void;
+  onOpenThread: (threadId: string) => void;
+  onApprove: (threadId: string) => Promise<void>;
+  onMove: (
+    threadId: string,
+    toStageId: string,
+    opts?: {reason?: string; force?: boolean},
+  ) => Promise<void>;
+  onRemove: (threadId: string) => Promise<void>;
+  completed?: boolean;
+}) {
+  const b = card.board!;
+
+  return (
+    <div
+      className={cn(
+        'group flex flex-col gap-2 rounded-[11px] border p-3 transition-colors',
+        completed ? 'bg-surface-card/75' : 'bg-surface-card',
+        displayState === 'needs-approval'
+          ? 'border-attention-ink/45'
+          : displayState === 'waiting-gate'
+            ? 'border-warning-ink/45'
+            : displayState === 'sent-back' || displayState === 'bot-failed'
+              ? 'border-danger/45'
+              : 'border-hairline-soft hover:border-hairline',
+      )}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => onOpenThread(card.id)}
+          className="min-w-0 flex-1 text-left text-[13px] font-medium leading-snug text-ink hover:underline"
+        >
+          {card.title}
+        </button>
+        <button
+          type="button"
+          onClick={() => void onRemove(card.id)}
+          disabled={isBusy}
+          title="Remove from board"
+          className="shrink-0 rounded p-0.5 text-muted-soft opacity-0 transition-opacity hover:bg-floor-hover hover:text-ink group-hover:opacity-100 [@media(hover:none)]:opacity-100"
+        >
+          <XIcon size={12} />
+        </button>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-ink">
+        <StatusPill state={displayState} />
+        {completed && displayState !== 'done' && <StatusPill state="done" />}
+        {branch && (
+          <span className="inline-flex max-w-[165px] items-center gap-1 truncate rounded bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-muted-ink">
+            <GitBranchIcon size={10} className="shrink-0" />
+            <span className="truncate">{branch}</span>
+          </span>
+        )}
+        <span className="ml-auto text-[10.5px] text-muted-soft">
+          {relativeTime(b.updatedAt)}
+        </span>
+      </div>
+
+      <ModThreadBadges
+        threadId={card.id}
+        workspaceId={project.id}
+        className="flex-wrap"
+      />
+
+      {(originThread || continuations.length > 0) && (
+        <CardLinksRow
+          originThread={originThread}
+          continuations={continuations}
+          onOpenThread={onOpenThread}
+        />
+      )}
+
+      {b.status === 'sent-back' && b.sentBackReason && (
+        <p className="rounded-[8px] bg-danger/8 px-2 py-1.5 text-[11.5px] leading-snug text-danger">
+          {b.sentBackReason}
+        </p>
+      )}
+
+      {(b.botReview?.phase === 'waiting' ||
+        b.botReview?.phase === 'failed' ||
+        (b.botReview?.failedBotIds?.length ?? 0) > 0 ||
+        card.queuedBots?.length ||
+        b.lastBotFeedback) && (
+        <BotActivityRow
+          waitingBotIds={
+            b.botReview?.phase === 'waiting'
+              ? b.botReview.pendingBotIds
+              : undefined
+          }
+          failedBotIds={b.botReview?.failedBotIds}
+          queuedBots={card.queuedBots}
+          lastFeedback={b.lastBotFeedback}
+          botsById={botsById}
+          onOpenThread={onOpenThread}
+        />
+      )}
+
+      {isSendingBack && sendBackToStageId ? (
+        <div className="flex flex-col gap-1.5 pt-1">
+          <input
+            dir="auto"
+            type="text"
+            autoFocus
+            value={sendBackReason}
+            onChange={e => onSendBackReasonChange(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && !isBusy) {
+                void onMove(card.id, sendBackToStageId, {
+                  reason: sendBackReason.trim() || undefined,
+                  force: true,
+                });
+              } else if (e.key === 'Escape') {
+                e.stopPropagation();
+                onCancelSendBack();
+              }
+            }}
+            placeholder="Why send it back?"
+            className="w-full rounded-[7px] border border-hairline bg-surface px-2 py-1 text-[12px] text-ink placeholder:text-muted-soft focus:border-cta focus:outline-none"
+          />
+          <div className="flex items-center justify-end gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-6 px-2 text-[11px]"
+              onClick={onCancelSendBack}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              className="h-6 px-2 text-[11px]"
+              disabled={isBusy}
+              onClick={() =>
+                void onMove(card.id, sendBackToStageId, {
+                  reason: sendBackReason.trim() || undefined,
+                  force: true,
+                })
+              }
+            >
+              Send back
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex items-center gap-1.5 pt-0.5">
+          {!completed &&
+            (b.status === 'waiting' ? (
+              <Button
+                type="button"
+                size="sm"
+                className="h-6 gap-1 px-2 text-[11px]"
+                disabled={isBusy}
+                onClick={() => void onApprove(card.id)}
+              >
+                <CheckIcon size={11} />
+                Approve
+              </Button>
+            ) : nextStage ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-6 gap-1 px-2 text-[11px]"
+                disabled={isBusy}
+                onClick={() =>
+                  void onMove(card.id, nextStage.id, {
+                    force: true,
+                  })
+                }
+              >
+                {nextStage.name}
+                <ArrowRightIcon size={11} />
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                className="h-6 gap-1 px-2 text-[11px]"
+                disabled={isBusy}
+                onClick={() =>
+                  void onMove(card.id, stage.id, {
+                    force: true,
+                  })
+                }
+              >
+                <CheckIcon size={11} />
+                Mark done
+              </Button>
+            ))}
+
+          {prevStage && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-6 gap-1 px-2 text-[11px] text-muted-ink hover:text-ink"
+              disabled={isBusy}
+              onClick={() => onStartSendBack(prevStage.id)}
+            >
+              <CornerUpLeftIcon size={11} />
+              Back
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StatusPill({state}: {state: BoardCardDisplayState}) {
   if (state === 'needs-approval') {
     return (
       <span className="inline-flex items-center gap-1 rounded-full bg-attention-ink/15 px-1.5 py-0.5 text-[10.5px] font-medium text-attention-ink">
@@ -1110,7 +1121,7 @@ function StatusPill({state}: {state: CardDisplayState}) {
 
   if (state === 'waiting-bot') {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-info-ink/15 px-1.5 py-0.5 text-[10.5px] font-medium text-info-ink">
+      <span className="inline-flex items-center gap-1 rounded-full border border-info-ink/35 bg-surface px-1.5 py-0.5 text-[10.5px] font-medium text-info-ink">
         <span className="size-1.5 animate-pulse rounded-full bg-info-ink" />
         Waiting for bot
       </span>
@@ -1120,7 +1131,7 @@ function StatusPill({state}: {state: CardDisplayState}) {
   if (state === 'done') {
     return (
       <span className="inline-flex items-center gap-1 rounded-full bg-success-ink/15 px-1.5 py-0.5 text-[10.5px] font-medium text-success-ink">
-        <span className="size-1.5 rounded-full bg-success-ink" />
+        <CheckIcon size={10} className="shrink-0" />
         Done
       </span>
     );
@@ -1128,8 +1139,8 @@ function StatusPill({state}: {state: CardDisplayState}) {
 
   if (state === 'working') {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-success-ink/12 px-1.5 py-0.5 text-[10.5px] font-medium text-success-ink">
-        <span className="size-1.5 animate-pulse rounded-full bg-success-ink" />
+      <span className="inline-flex items-center gap-1 rounded-full bg-info-ink/15 px-1.5 py-0.5 text-[10.5px] font-medium text-info-ink">
+        <span className="size-1.5 animate-pulse rounded-full bg-info-ink" />
         Working
       </span>
     );

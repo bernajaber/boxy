@@ -411,8 +411,14 @@ const AppProposalSchema = z.discriminatedUnion('domain', [
     title: z.string().max(400),
     stage: z.string().max(60).optional(),
     reason: z.string().max(500).optional(),
-    /** True when `send` will create a brand-new board card and worktree rather than targeting an existing thread. */
+    /** True when `send` will create a brand-new board card rather than targeting an existing thread. */
     createsCard: z.boolean().optional(),
+    /** Destination workspace id bound at proposal time when creating a card or worktree. */
+    workspaceId: z.string().max(200).optional(),
+    /** Destination workspace name shown on the approval card. */
+    workspaceName: z.string().max(200).optional(),
+    /** True when approving this board action will create a new git worktree. */
+    createsWorktree: z.boolean().optional(),
   }),
 ]);
 

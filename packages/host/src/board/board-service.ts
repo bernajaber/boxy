@@ -1405,12 +1405,14 @@ export function boardService(ctx: AppContext) {
   }
 
   /**
-   * Coordinates stage bot check-ins when turns finish:
+   * Coordinates stage bot check-ins when turns finish (or when a stage bot turn is stopped):
    * - When a board card completes its first turn in a stage with bots, marks the card as waiting
    *   on those bots and emits `board.stage.finished` once.
-   * - When a stage bot finishes its turn, checks it off on any waiting card; once every bot has
-   *   checked in, either prompts the card to address/skip bot feedback and move on, or advances
-   *   automatically if no bot sent feedback.
+   * - When a stage bot finishes or stops, checks it off on any waiting card (recording non-completed
+   *   bots in `failedBotIds`). Once no bots remain pending, either prompts the card with any held
+   *   feedback (reporting failures without auto-advancing when any bot failed) or hands control back
+   *   to move on.
+   * - When a card completes a post-review turn in a gated stage without moving, pauses it at the gate.
    */
   async function onTurnFinished(threadId: string): Promise<void> {
     if (!ctx.settings.featureFlag('board')) return;
@@ -1497,6 +1499,54 @@ export function boardService(ctx: AppContext) {
         ctx.broadcastWorkspace();
 
         if (reviewFailed) {
+          const heldFeedback =
+            ctx.queue.takeBotMessages?.(card.id, activeBotIds) ?? [];
+
+          if (heldFeedback.length > 0) {
+            const project = store.workspace(card.workspaceId);
+            if (!project) continue;
+            const stages = workspaceBoardStages(project.board);
+            const curIdx = stages.findIndex(s => s.id === board.stageId);
+            if (curIdx < 0) continue;
+            const currentStage = stages[curIdx]!;
+            const failedNames = failedBotIds.map(
+              id => ctx.bots?.all().find(b => b.id === id)?.name ?? id,
+            );
+
+            const boardStateSnapshot = buildBoardStateSnapshot(
+              ctx,
+              card.workspaceId,
+              stages,
+              currentStage.id,
+              'bot review failed',
+            );
+
+            const parts: string[] = [
+              `[Board: stage bot review finished with failures for ${currentStage.name}]`,
+              `Failed or stopped stage bots: ${failedNames.join(', ')}.`,
+              formatBoardStateBlock(boardStateSnapshot),
+            ];
+
+            for (const msg of heldFeedback) {
+              const fromName =
+                msg.intent?.kind === 'task' ? msg.intent.fromName : 'Stage bot';
+
+              parts.push(`[Feedback from ${fromName}]\n${msg.text.trim()}`);
+            }
+
+            parts.push(
+              `Address any relevant feedback from the bots that completed, then decide whether to retry or move on from ${currentStage.name} without auto-advancing.`,
+            );
+
+            queueStagePrompt(ctx, card.id, parts.join('\n\n'), {
+              kind: 'board',
+              stageId: currentStage.id,
+              stageName: currentStage.name,
+              checkIn: true,
+              boardState: boardStateSnapshot,
+            });
+          }
+
           continue;
         }
 
@@ -1579,7 +1629,8 @@ export function boardService(ctx: AppContext) {
     if (thread.board.botReview) {
       if (
         thread.board.botReview.phase === 'checked' &&
-        thread.board.status === 'working'
+        (thread.board.status === 'working' ||
+          thread.board.status === 'sent-back')
       ) {
         const project = store.workspace(thread.workspaceId);
         const stages = workspaceBoardStages(project?.board);
@@ -1592,21 +1643,6 @@ export function boardService(ctx: AppContext) {
             ...thread.board,
             status: 'waiting',
             pendingStageId: nextStage.id,
-            updatedAt: Date.now(),
-          });
-
-          ctx.broadcastWorkspace();
-
-          return;
-        }
-
-        if (!thread.board.botReview.idleAfterCheck) {
-          store.setThreadBoard(threadId, {
-            ...thread.board,
-            botReview: {
-              ...thread.board.botReview,
-              idleAfterCheck: true,
-            },
             updatedAt: Date.now(),
           });
 
