@@ -196,7 +196,7 @@ test('isSandboxDenied distinguishes localized git config lock failures from malf
     mkdirSync(symDir, {recursive: true});
     symlinkSync(externalMo, path.join(symDir, 'git.mo'));
 
-    // Oversized catalog (> MAX_MO_BYTES) must be ignored by bounded regular-file reads.
+    // Oversized catalog (> MAX_MO_BYTES) must be rejected and not loaded.
     const bigDir = path.join(localeRoot, 'es', 'LC_MESSAGES');
     mkdirSync(bigDir, {recursive: true});
     const bigBuf = Buffer.concat([

@@ -358,6 +358,8 @@ test(
       assert.match(deniedOutput, /The sandbox may have blocked this:/);
 
       const unknownRefOutput = await runOne('git log none', 'bad revision');
+      assert.match(unknownRefOutput, /"exitCode":128/);
+      assert.match(unknownRefOutput, /argumento ambíguo|revisão desconhecida/i);
       assert.doesNotMatch(
         unknownRefOutput,
         /The sandbox may have blocked this:/,
@@ -365,6 +367,8 @@ test(
 
       writeFileSync(join(s.folder, '.git', 'config'), '[core\n');
       const malformedOutput = await runOne('git status', 'malformed config');
+      assert.match(malformedOutput, /"exitCode":128/);
+      assert.match(malformedOutput, /\.git\/config/i);
       assert.doesNotMatch(
         malformedOutput,
         /The sandbox may have blocked this:/,
