@@ -495,7 +495,8 @@ export class ThreadRegistry {
     const t = this.live.get(threadId);
 
     if (!t?.session?.running) {
-      if (t && !t.writing) this.deps.onWaiting?.(threadId);
+      if (t && (!t.writing || !this.runs.owner(threadId)))
+        this.deps.onWaiting?.(threadId);
 
       return;
     }
@@ -2209,16 +2210,15 @@ export class ThreadRegistry {
     if (event.type === 'approval.request') t.asking.add(event.requestId);
     else if (event.type === 'approval.resolved')
       t.asking.delete(event.requestId);
-    else if (event.type === 'turn.finished') t.asking.clear();
 
     // Still waiting while any card is open, whatever else the turn does meanwhile (a background command's output, a
-    // parallel call finishing, a subagent working). When no turn is running, resolving the last card returns to idle.
+    // parallel call finishing, a subagent working, or the turn finishing while a background script still waits on a
+    // card). When no turn is running, resolving the last card returns to idle.
     let status: ThreadStatus = 'idle';
 
-    if (event.type !== 'turn.finished') {
-      if (t.asking.size) status = 'waiting';
-      else if (t.session?.running) status = 'running';
-    }
+    if (t.asking.size) status = 'waiting';
+    else if (event.type !== 'turn.finished' && t.session?.running)
+      status = 'running';
 
     if (event.type === 'turn.started') {
       t.catchUpBefore = this.deps.store.thread(threadId)?.catchUp;

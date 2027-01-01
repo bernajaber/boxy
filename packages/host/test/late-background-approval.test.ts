@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {existsSync, readFileSync} from 'node:fs';
+import {existsSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {test, type TestContext} from 'node:test';
 
@@ -45,14 +45,14 @@ async function startLateBgApproval(
 
   t.after(unsub);
 
-  // Trigger a background run_script that waits briefly so the main turn finishes
-  // before requesting approval for sh().
+  // Trigger a background run_script that waits on a marker file so the main
+  // turn deterministically finishes before sh() requests approval.
   s.model.call = {
     toolName: 'run_script',
     input: {
       title: 'Late background script',
       background: true,
-      code,
+      code: `for (;;) { try { await fs.read(".go"); break; } catch { await new Promise(r => setTimeout(r, 10)); } }\n${code}`,
     },
   };
 
@@ -69,6 +69,9 @@ async function startLateBgApproval(
   );
 
   await waitFor(() => !s.ctx.threads.running(thread.id), 'session not running');
+
+  // Release the background script now that the main turn is over.
+  writeFileSync(join(s.folder, '.go'), '1');
 
   // Then wait for the background script's late approval request to appear.
   await waitFor(
@@ -96,7 +99,7 @@ test('approving a late background run_script card executes the command and retur
   const {ctx, client, folder, threadId, events, request} =
     await startLateBgApproval(
       t,
-      `await new Promise(r => setTimeout(r, 150)); await sh("echo late-ok > ${target}"); return "done";`,
+      `await sh("echo late-ok > ${target}"); return "done";`,
     );
 
   await client.invoke('sendToThread', threadId, {
@@ -134,7 +137,7 @@ test('rejecting a late background run_script card skips the command and returns 
   const {ctx, client, folder, threadId, events, request} =
     await startLateBgApproval(
       t,
-      `await new Promise(r => setTimeout(r, 150)); try { await sh("echo should-not-run > ${target}"); } catch {} return "done";`,
+      `try { await sh("echo should-not-run > ${target}"); } catch {} return "done";`,
     );
 
   await client.invoke('sendToThread', threadId, {
@@ -172,7 +175,7 @@ test('expiring a late background run_script card via timeout skips the command a
   const target = 'late-expire-timer.txt';
   const {ctx, folder, threadId, events, request} = await startLateBgApproval(
     t,
-    `await new Promise(r => setTimeout(r, 150)); try { await sh("echo should-not-run > ${target}"); } catch {} return "done";`,
+    `try { await sh("echo should-not-run > ${target}"); } catch {} return "done";`,
     {unattended: true},
   );
 
@@ -197,7 +200,7 @@ test('expiring a late background run_script card via inbox item skips the comman
   const target = 'late-expire-inbox.txt';
   const {ctx, folder, threadId, events, request} = await startLateBgApproval(
     t,
-    `await new Promise(r => setTimeout(r, 150)); try { await sh("echo should-not-run > ${target}"); } catch {} return "done";`,
+    `try { await sh("echo should-not-run > ${target}"); } catch {} return "done";`,
   );
 
   const put = await ctx.threads.runs.put(threadId, {
@@ -232,7 +235,7 @@ test('multiple concurrent late background approval cards stay waiting until the 
   const target2 = 'late-multi-2.txt';
   const {ctx, client, folder, threadId, events} = await startLateBgApproval(
     t,
-    `await new Promise(r => setTimeout(r, 150)); await Promise.all([sh("echo one > ${target1}"), sh("echo two > ${target2}")]); return "done";`,
+    `await Promise.all([sh("echo one > ${target1}"), sh("echo two > ${target2}")]); return "done";`,
   );
 
   await waitFor(
@@ -291,4 +294,90 @@ test('multiple concurrent late background approval cards stay waiting until the 
   assert.equal(readFileSync(join(folder, target2), 'utf8').trim(), 'two');
   await ctx.threads.flush(threadId);
   assert.deepEqual(await ctx.store.runs.inbox(threadId), []);
+});
+
+test('a background run_script approval requested before turn.finished stays waiting and answerable after turn end', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'ask'});
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Mid-turn bg',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+
+  const unsub = s.ctx.events.subscribe((name, payload) => {
+    if (name === 'event') {
+      const event = payload as CoreEvent;
+      if (event.sessionId === thread.id) events.push(event);
+    }
+  });
+
+  t.after(unsub);
+
+  const target = 'bg-across-turn-end.txt';
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Immediate background script',
+      background: true,
+      code: `await sh("echo across-ok > ${target}"); return "done";`,
+    },
+  };
+
+  await s.client.invoke('messageThread', thread.id, {
+    text: 'Start immediate background script',
+    attachments: [],
+  });
+
+  await waitFor(
+    () =>
+      events.some(e => e.type === 'turn.finished' && e.status === 'completed'),
+    'main turn finished',
+  );
+
+  await waitFor(
+    () => events.some(e => e.type === 'approval.request'),
+    'background approval.request',
+  );
+
+  await waitFor(() => !s.ctx.threads.running(thread.id), 'session not running');
+  assert.equal(s.ctx.threads.status(thread.id), 'waiting');
+
+  const request = events.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request',
+  );
+
+  assert.ok(request);
+
+  await s.client.invoke('sendToThread', thread.id, {
+    type: 'approval.respond',
+    requestId: request.requestId,
+    decision: 'approve',
+  });
+
+  await waitFor(
+    () =>
+      events.some(
+        e =>
+          e.type === 'approval.resolved' &&
+          e.requestId === request.requestId &&
+          e.approved === true,
+      ),
+    'approval.resolved after turn end',
+  );
+
+  await waitFor(() => existsSync(join(s.folder, target)), 'file created');
+  assert.equal(
+    readFileSync(join(s.folder, target), 'utf8').trim(),
+    'across-ok',
+  );
+
+  await waitFor(
+    () => s.ctx.threads.status(thread.id) === 'idle',
+    'status idle',
+  );
 });
