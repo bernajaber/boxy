@@ -78,10 +78,12 @@ fi
 - **No usage data sent to n8n.** Telemetry and the feedback form are off.
 - **Its own updates.** Boxy looks for new versions in this repository, not in n8n's.
 
-Two parts still depend on n8n's servers:
+- **Own MCP OAuth clients.** You can configure your own local OAuth `client_id` / `client_secret` for Google, Slack, GitHub, HubSpot and Asana in **Settings > MCP > OAuth clients** (stored locally on your desktop and never synced). Generic OAuth MCP servers use dynamic client registration with local Boxy metadata (independent of `n8n-loop-*.run.app`).
 
-- Signing in to Google, Slack, GitHub, HubSpot and Asana MCP servers supports your own local OAuth `client_id` / `client_secret` in **Settings > MCP > OAuth clients** (kept locally on your machine, with dynamic client registration independent of `n8n-loop-*.run.app`). n8n's shared sign-in service remains only as an optional fallback (where Google and Slack accept only n8n accounts).
-- Cloud mode, which is off by default, still points to n8n's service. Leave it off.
+Optional n8n-hosted services:
+
+- **Shared MCP sign-in fallback.** If you do not configure your own OAuth client for Google, Slack, GitHub, HubSpot or Asana, Boxy can fall back to n8n's shared sign-in service (where Google and Slack accept only n8n accounts).
+- **Cloud mode.** Off by default; still points to n8n's service. Leave it off for local daily use.
 
 ## Work on Boxy
 

@@ -147,8 +147,13 @@ export class OAuthProvider implements OAuthClientProvider {
     private readonly preset?: PresetClient,
     private readonly signal?: AbortSignal,
     private readonly configuredClientMetadataUrl?: string | null,
+    private readonly isStale?: () => boolean,
   ) {
     if (preset?.anyResource) this.validateResourceURL = async () => undefined;
+  }
+
+  get isStaleProvider(): boolean {
+    return Boolean(this.isStale?.());
   }
 
   validateResourceURL?: OAuthClientProvider['validateResourceURL'];
@@ -237,18 +242,22 @@ export class OAuthProvider implements OAuthClientProvider {
 
   saveClientInformation(client: OAuthClientInformationMixed): void {
     this.signal?.throwIfAborted();
+    if (this.isStaleProvider) return;
     // A preset client is never registered; the SDK only stamps it with its server, which it doesn't need kept.
     if (this.preset) return;
     this.save({...this.load(), client, redirectUrl: this.redirect});
   }
 
   tokens(): OAuthTokens | undefined {
+    if (this.isStaleProvider) return undefined;
+
     return this.load().tokens;
   }
 
   saveTokens(tokens: OAuthTokens): void {
     // A cancel during the token exchange must leave nothing stored.
     this.signal?.throwIfAborted();
+    if (this.isStaleProvider) return;
     this.save({
       ...this.load(),
       grant: this.exchangingCode
@@ -292,6 +301,7 @@ export class OAuthProvider implements OAuthClientProvider {
   invalidateCredentials(
     scope: 'all' | 'client' | 'tokens' | 'verifier' | 'discovery',
   ): void {
+    if (this.isStaleProvider) return;
     const saved = this.load();
 
     if (scope === 'all') {
@@ -713,11 +723,18 @@ export function singleFlightRefreshFetch(
 
   return async (input, init) => {
     const refreshToken = extractRefreshToken(input, init);
-    if (refreshToken) return runRefresh(input, init, refreshToken);
+
+    if (refreshToken) {
+      if (provider.isStaleProvider)
+        throw new Error('OAuth client configuration changed.');
+
+      return runRefresh(input, init, refreshToken);
+    }
 
     const sentToken = bearerToken(input, init);
     const res = await baseFetch(input, init);
-    if (res.status !== 401 || !sentToken) return res;
+    if (res.status !== 401 || !sentToken || provider.isStaleProvider)
+      return res;
 
     const slot = slotFor(provider.store, provider.key);
     // If the server just rejected the cached refreshed access token, drop the cache so a
@@ -734,6 +751,8 @@ export function singleFlightRefreshFetch(
 
       if (snapshot?.ok) refreshedToken = snapshot.accessToken;
     }
+
+    if (provider.isStaleProvider) return res;
 
     const latestToken = refreshedToken ?? provider.tokens()?.access_token;
 

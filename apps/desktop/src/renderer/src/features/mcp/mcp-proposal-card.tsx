@@ -202,6 +202,7 @@ function Applied({
       <ServerRow
         server={server}
         canSaveSecrets={view.canSaveSecrets}
+        localClients={view.localClients}
         readOnly
         actions={serverRowActions(server, run, () => setEditing(true))}
       />
@@ -427,7 +428,7 @@ function PendingSave({
             Runs on this computer as you, outside the sandbox.
           </p>
         )}
-        {client && (
+        {client && view.canConfigureLocalClients && (
           <SignInFileField
             client={client}
             file={signInFileOf(view, send)}
@@ -437,7 +438,10 @@ function PendingSave({
         {client &&
           !needsFile &&
           (isN8nOnlyClient(client, view.localClients) ? (
-            <N8nOnlyNotice client={client} />
+            <N8nOnlyNotice
+              client={client}
+              canConfigureLocalClients={view.canConfigureLocalClients}
+            />
           ) : (
             <p className="type-caption text-muted-ink">
               {signInNote(
@@ -805,7 +809,7 @@ function PendingSignIn({
             {server.error}
           </pre>
         )}
-        {client && needsFile && (
+        {client && needsFile && view.canConfigureLocalClients && (
           <SignInFileField
             client={client}
             file={signInFileOf(view, send)}
@@ -814,7 +818,12 @@ function PendingSignIn({
         )}
         {isN8nOnlyClient(client, view.localClients) &&
           !needsFile &&
-          !connected && <N8nOnlyNotice client={client} />}
+          !connected && (
+            <N8nOnlyNotice
+              client={client}
+              canConfigureLocalClients={view.canConfigureLocalClients}
+            />
+          )}
         {asks.length > 0 && (
           <SecretFields
             asks={asks}

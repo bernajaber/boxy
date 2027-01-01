@@ -1782,6 +1782,7 @@ export function BotEditPage({
                     server={s}
                     actions={serverRowActions(s, run, () => {})}
                     canSaveSecrets={mcp?.canSaveSecrets}
+                    localClients={mcp?.localClients}
                     idleHint="Connects when the bot needs it"
                     trailing={
                       <AccessPicker

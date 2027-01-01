@@ -7,7 +7,13 @@ import type {N8nOnlyClient} from './sign-in-clients';
 
 const COPY: Record<
   N8nOnlyClient,
-  {title: string; bodyInline: string; bodyElsewhere: string; tip: string}
+  {
+    title: string;
+    bodyInline: string;
+    bodyElsewhere: string;
+    bodyCloud: string;
+    tip: string;
+  }
 > = {
   google: {
     title: 'Shared Google app is @n8n.io only',
@@ -15,7 +21,9 @@ const COPY: Record<
       'To sign in with any personal or external Google account, add your own Google OAuth client in OAuth clients below.',
     bodyElsewhere:
       'To sign in with any personal or external Google account, configure your own Google OAuth client in Settings → MCP → OAuth clients.',
-    tip: 'Shared app is @n8n.io only. Configure your own Google OAuth client in Settings → MCP for external accounts.',
+    bodyCloud:
+      'Public Google access is on the way. Right now, the shared app only works with @n8n.io accounts; own-client OAuth configuration is available in the desktop app.',
+    tip: 'Shared app is @n8n.io only. Configure your own Google OAuth client on desktop for external accounts.',
   },
   slack: {
     title: 'Shared Slack app is n8n workspace only',
@@ -23,7 +31,9 @@ const COPY: Record<
       'To sign in with your own Slack workspace, add your own Slack OAuth client in OAuth clients below.',
     bodyElsewhere:
       'To sign in with your own Slack workspace, configure your own Slack OAuth client in Settings → MCP → OAuth clients.',
-    tip: 'Shared app is n8n workspace only. Configure your own Slack OAuth client in Settings → MCP for external workspaces.',
+    bodyCloud:
+      'Public Slack access is on the way. Right now, the shared app only works in the n8n workspace; own-client OAuth configuration is available in the desktop app.',
+    tip: 'Shared app is n8n workspace only. Configure your own Slack OAuth client on desktop for external workspaces.',
   },
 };
 
@@ -48,6 +58,7 @@ export function N8nOnlyNotice({
   onAction,
   disabled,
   inlineConfig = false,
+  canConfigureLocalClients = true,
 }: {
   client: N8nOnlyClient;
   actionLabel?: string;
@@ -55,9 +66,15 @@ export function N8nOnlyNotice({
   disabled?: boolean;
   /** True when rendered on Settings → MCP where OAuth clients sits directly below. */
   inlineConfig?: boolean;
+  /** False on cloud-only hosts where local OAuth configuration is unavailable. */
+  canConfigureLocalClients?: boolean;
 }) {
-  const {title, bodyInline, bodyElsewhere} = COPY[client];
-  const body = inlineConfig ? bodyInline : bodyElsewhere;
+  const {title, bodyInline, bodyElsewhere, bodyCloud} = COPY[client];
+  const body = !canConfigureLocalClients
+    ? bodyCloud
+    : inlineConfig
+      ? bodyInline
+      : bodyElsewhere;
 
   return (
     <div

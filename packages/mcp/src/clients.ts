@@ -113,7 +113,7 @@ function effectiveClientId(
 
 /**
  * Unified replacement path for local OAuth clients: compares the effective `client_id` before and after
- * (including broker <-> local switches) and clears any mismatched grant from both local and shared stores.
+ * and clears mismatched local grants without touching an independently owned synced broker grant.
  */
 function replaceLocalClient(
   localStore: AuthStore,
@@ -135,15 +135,45 @@ function replaceLocalClient(
 
   if (changed) {
     localStore.set(localClientAuthKey(name), null);
-    localStore.set(clientAuthKey(name), null);
 
-    if (authStore !== localStore) {
-      authStore.set(localClientAuthKey(name), null);
-      authStore.set(clientAuthKey(name), null);
+    if (authStore === localStore) {
+      localStore.set(clientAuthKey(name), null);
     }
   }
 
   return changed;
+}
+
+/**
+ * One-time idempotent migration for legacy desktop setups that stored imported `client:<provider>`
+ * credentials (and their `signin:<provider>` grants) inside `auth.json` before `local-mcp-auth.json` existed.
+ * Preserves local ownership when unambiguous and drops ambiguous legacy grants so they never cross into the broker.
+ */
+export function migrateLegacyLocalClients(
+  syncedStore: AuthStore,
+  localStore: AuthStore,
+): void {
+  if (syncedStore === localStore) return;
+
+  for (const name of ALL_CLIENTS) {
+    const legacyClient = importedClient(syncedStore, name);
+    if (!legacyClient) continue;
+
+    const existingLocal = importedClient(localStore, name);
+    const legacyGrant = syncedStore.get(clientAuthKey(name));
+
+    if (!existingLocal) {
+      localStore.set(clientKey(name), JSON.stringify(legacyClient));
+
+      if (legacyGrant && !localStore.get(localClientAuthKey(name))) {
+        localStore.set(localClientAuthKey(name), legacyGrant);
+      }
+    }
+
+    // Clear the legacy client and grant from synced auth so it can never be rebound to the shared broker.
+    syncedStore.set(clientKey(name), null);
+    if (legacyGrant) syncedStore.set(clientAuthKey(name), null);
+  }
 }
 
 /**

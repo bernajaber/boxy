@@ -10,6 +10,8 @@ export interface SignInFile {
   imported: McpSignInClient[];
   /** Preset clients configured locally with the user's own `client_id` / `client_secret`. */
   localClients: McpLocalClientInfo[];
+  /** False on cloud-only hosts where local OAuth client configuration is unavailable. */
+  canConfigureLocalClients?: boolean;
   /** Sends the file's contents to the host; throws when it isn't a sign-in file. */
   import: (file: string) => Promise<void>;
 }
@@ -22,6 +24,7 @@ export function signInFileOf(
   return {
     imported: view.clients,
     localClients: view.localClients ?? [],
+    canConfigureLocalClients: view.canConfigureLocalClients,
     import: file => send({type: 'mcp.importClients', file}),
   };
 }

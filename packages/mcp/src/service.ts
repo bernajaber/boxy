@@ -48,6 +48,7 @@ import {
   importSignInFile,
   listLocalClients,
   localClientAuthKey,
+  migrateLegacyLocalClients,
   oauthBrokerUrl,
   oauthClientMetadataUrlWithSource,
   presetClient,
@@ -196,6 +197,11 @@ interface SignIn {
   client?: McpSignInClient;
 }
 
+const EMPTY_AUTH_STORE: AuthStore = {
+  get: () => undefined,
+  set: () => {},
+};
+
 /** A server and how it would launch; without a launch, `blocked` says why it can't start. */
 type Plan = {server: ResolvedServer; key: string} & (
   | {launch: Launch; launchHash: string; blocked?: undefined}
@@ -264,6 +270,11 @@ export class McpService {
     this.configuredClientMetadataUrl = opts.oauthClientMetadataUrl;
 
     this.allowLocal = opts.allowLocal ?? true;
+
+    if (this.allowLocal && this.localAuth !== this.auth) {
+      migrateLegacyLocalClients(this.auth, this.localAuth);
+    }
+
     this.manager = new McpManager(this.onChange, opts.events);
     this.icons = opts.findIcons ? new IconFinder(this.onChange) : undefined;
     this.catalogSource = new McpCatalogSource({
@@ -372,11 +383,22 @@ export class McpService {
       ),
       globalFile: this.globalFile,
       canSaveSecrets: Boolean(this.secrets.set),
-      clients: availableClients(this.localAuth, this.brokerUrl),
+      clients: availableClients(
+        this.allowLocal ? this.localAuth : EMPTY_AUTH_STORE,
+        this.brokerUrl,
+      ),
       canConfigureLocalClients: this.allowLocal,
       localClients: this.allowLocal ? listLocalClients(this.localAuth) : [],
       ...this.effectiveClientMetadata(),
     };
+  }
+
+  private presetFor(client: McpSignInClient) {
+    return presetClient(
+      this.allowLocal ? this.localAuth : EMPTY_AUTH_STORE,
+      client,
+      this.brokerUrl,
+    );
   }
 
   private authTargetFor(url: string): {
@@ -401,21 +423,13 @@ export class McpService {
     return this.providerEpoch.get(client) ?? 0;
   }
 
-  /** Prevents an in-flight OAuth attempt or refresh from writing back tokens after the provider's client changed. */
-  private guardedStore(
-    store: AuthStore,
+  private staleCheckFor(
     client: McpSignInClient | undefined,
-  ): AuthStore {
-    if (!client) return store;
+  ): (() => boolean) | undefined {
+    if (!client) return undefined;
     const expected = this.epochFor(client);
 
-    return {
-      get: key => store.get(key),
-      set: (key, value) => {
-        if (this.epochFor(client) !== expected) return;
-        store.set(key, value);
-      },
-    };
+    return () => this.epochFor(client) !== expected;
   }
 
   private async invalidateProviderAuth(
@@ -697,7 +711,7 @@ export class McpService {
 
         const proxy =
           url && tokens && signInClientFor(url) === 'github'
-            ? presetClient(this.localAuth, 'github', this.brokerUrl)?.tokenProxy
+            ? this.presetFor('github')?.tokenProxy
             : undefined;
 
         if (proxy && tokens && !(await revokeGithubSignIn(proxy, tokens))) {
@@ -1278,20 +1292,17 @@ export class McpService {
     let reservation: OAuthCallbackReservation | undefined;
 
     try {
-      const preset = client
-        ? presetClient(this.localAuth, client, this.brokerUrl)
-        : undefined;
+      const preset = client ? this.presetFor(client) : undefined;
 
       if (client && !preset)
         throw new Error(
           `Import the n8n sign-in file first (or enable the OAuth broker): ${name} signs in with n8n's own ${CLIENT_LABELS[client]} app.`,
         );
       const target = this.authTargetFor(url);
-      const guarded = this.guardedStore(target.store, client);
       reservation = await this.callback.reserve();
       signal.throwIfAborted();
       const provider = new OAuthProvider(
-        guarded,
+        target.store,
         target.key,
         reservation.redirectUrl,
         authorizationUrl => {
@@ -1304,6 +1315,7 @@ export class McpService {
         preset,
         signal,
         this.effectiveClientMetadataUrl(),
+        this.staleCheckFor(client),
       );
 
       const fetchFn = abortableFetch(
@@ -1486,21 +1498,20 @@ export class McpService {
     const target = this.authTargetFor(url);
     const redirect = savedRedirect(target.store, target.key);
     const client = target.client;
-    const preset = client
-      ? presetClient(this.localAuth, client, this.brokerUrl)
-      : undefined;
+    const preset = client ? this.presetFor(client) : undefined;
 
     if (client && !preset) return undefined;
 
     return redirect && isSignedIn(target.store, target.key)
       ? new OAuthProvider(
-          this.guardedStore(target.store, client),
+          target.store,
           target.key,
           redirect,
           undefined,
           preset,
           undefined,
           this.effectiveClientMetadataUrl(),
+          this.staleCheckFor(client),
         )
       : undefined;
   }

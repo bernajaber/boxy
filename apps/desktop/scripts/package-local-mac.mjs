@@ -2,6 +2,7 @@
 // The resulting app uses ~/Library/Application Support/Boxy, disables release auto-updates,
 // and bundles Resources/bin/boxy + Resources/cli.
 import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {
   accessSync,
   constants,
@@ -28,6 +29,8 @@ const APPLE_SIGNING_ENV_KEYS = [
   'CSC_LINK',
   'CSC_KEY_PASSWORD',
   'CSC_NAME',
+  'N8N_WERK_RELEASE_BUILD',
+  'N8N_LOOP_RELEASE_BUILD',
 ];
 
 export function parseLocalMacArgs(
@@ -97,6 +100,61 @@ export function localMacAppPath(desktopRoot, arch) {
   const outFolder = arch === 'x64' ? 'mac' : `mac-${arch}`;
 
   return join(desktopRoot, 'dist-local', outFolder, 'Boxy.app');
+}
+
+function fileSha256(filePath) {
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+}
+
+/** Records SHA-256 provenance of the local build inputs so `--no-build` never packages stale or release artifacts. */
+export function recordLocalInputProvenance(desktopRoot) {
+  const mainEntry = join(desktopRoot, 'out', 'main', 'index.js');
+  const cliEntry = join(desktopRoot, '..', 'cli', 'dist', 'werk.mjs');
+  const provenancePath = join(desktopRoot, 'dist-local', '.local-inputs.json');
+  mkdirSync(dirname(provenancePath), {recursive: true});
+
+  const record = {
+    mode: 'local-mac',
+    mainSha256: fileSha256(mainEntry),
+    cliSha256: fileSha256(cliEntry),
+  };
+
+  writeFileSync(provenancePath, `${JSON.stringify(record, null, 2)}\n`);
+
+  return record;
+}
+
+/** Verifies `--no-build` inputs match the last local build provenance (rejecting missing or release-overwritten artifacts). */
+export function verifyLocalInputProvenance(desktopRoot) {
+  const mainEntry = join(desktopRoot, 'out', 'main', 'index.js');
+  const cliEntry = join(desktopRoot, '..', 'cli', 'dist', 'werk.mjs');
+  const provenancePath = join(desktopRoot, 'dist-local', '.local-inputs.json');
+
+  if (!existsSync(provenancePath)) {
+    throw new Error(
+      `--no-build requires local build provenance (${provenancePath}); run without --no-build first.`,
+    );
+  }
+
+  for (const required of [mainEntry, cliEntry]) {
+    if (!existsSync(required)) {
+      throw new Error(
+        `--no-build requires existing local build output (${required}); run without --no-build first.`,
+      );
+    }
+  }
+
+  const saved = JSON.parse(readFileSync(provenancePath, 'utf8'));
+
+  if (
+    saved.mode !== 'local-mac' ||
+    saved.mainSha256 !== fileSha256(mainEntry) ||
+    saved.cliSha256 !== fileSha256(cliEntry)
+  ) {
+    throw new Error(
+      'Build inputs changed since the last local macOS build (for example, by a release build). Re-run without --no-build.',
+    );
+  }
 }
 
 /** Marks the packaged bundle as a local ad-hoc build so release auto-update checks stay disabled. */
@@ -248,19 +306,11 @@ function main() {
   };
 
   if (options.skipBuild) {
-    for (const required of [
-      join(DESKTOP_ROOT, 'out', 'main', 'index.js'),
-      join(DESKTOP_ROOT, '..', 'cli', 'dist', 'werk.mjs'),
-    ]) {
-      if (!existsSync(required)) {
-        throw new Error(
-          `--no-build requires existing build output (${required}); run without --no-build first.`,
-        );
-      }
-    }
+    verifyLocalInputProvenance(DESKTOP_ROOT);
   } else {
     run('pnpm', ['--filter', '@n8n-werk/cli', 'build']);
     run('pnpm', ['exec', 'electron-vite', 'build']);
+    recordLocalInputProvenance(DESKTOP_ROOT);
   }
 
   run('pnpm', [

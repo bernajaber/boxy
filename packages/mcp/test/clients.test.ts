@@ -20,7 +20,12 @@ import {
 } from '../src/clients.ts';
 import {McpService} from '../src/index.ts';
 import {describeRefusal} from '../src/manager.ts';
-import {FileAuthStore, OAuthProvider, tokenProxyFetch} from '../src/oauth.ts';
+import {
+  FileAuthStore,
+  OAuthProvider,
+  singleFlightRefreshFetch,
+  tokenProxyFetch,
+} from '../src/oauth.ts';
 import {startOAuthServer} from './oauth-server.ts';
 
 const SIGN_IN_FILE = JSON.stringify({
@@ -787,7 +792,7 @@ test('own-client secrets and grants stay in localAuth (never synced auth) and cl
 
   assert.equal(service.server('gmail')?.signedIn, true);
 
-  // Adding a first own client drops the broker grant and stores credentials only in localAuth.
+  // Adding a first own client switches desktop to localAuth without deleting the synced broker grant.
   await service.handle({
     type: 'mcp.setClient',
     client: 'google',
@@ -795,12 +800,12 @@ test('own-client secrets and grants stay in localAuth (never synced auth) and cl
     clientSecret: 'own-google-secret',
   });
 
-  assert.equal(syncedAuth.get(clientAuthKey('google')), undefined);
+  assert.ok(syncedAuth.get(clientAuthKey('google')));
   assert.equal(syncedAuth.get('client:google'), undefined);
   assert.ok(localAuth.get('client:google'));
   assert.equal(service.server('gmail')?.signedIn, false);
 
-  // Cloud-only hosts cannot configure local OAuth clients or metadata URLs.
+  // Cloud-only hosts cannot configure local OAuth clients and never read localAuth presets.
   const cloudService = new McpService({
     globalFile,
     auth: syncedAuth,
@@ -812,6 +817,7 @@ test('own-client secrets and grants stay in localAuth (never synced auth) and cl
   services.push(cloudService);
   assert.equal(cloudService.view().canConfigureLocalClients, false);
   assert.deepEqual(cloudService.view().localClients, []);
+  assert.equal(cloudService.server('gmail')?.signedIn, true);
 
   await assert.rejects(
     cloudService.handle({
@@ -919,5 +925,132 @@ test('mcp.setClientMetadataUrl rejects root URLs, tracks metadata source, and pr
       BOXY_OAUTH_BROKER_URL: 'https://my-boxy.example/oauth/mcp/',
     }),
     'https://my-boxy.example/oauth/mcp',
+  );
+});
+
+test('legacy imported client and grant in synced auth migrate cleanly to localAuth without rebinding to broker', () => {
+  const base = mkdtempSync(path.join(tmpdir(), 'loop-legacy-migrate-'));
+  const globalFile = path.join(base, 'home', 'mcp.json');
+  mkdirSync(path.dirname(globalFile), {recursive: true});
+  writeFileSync(
+    globalFile,
+    JSON.stringify({
+      mcpServers: {
+        gmail: {url: 'https://gmailmcp.googleapis.com/mcp/v1'},
+      },
+    }),
+  );
+
+  const syncedAuth = new FileAuthStore(path.join(base, 'synced.json'));
+  const localAuth = new FileAuthStore(path.join(base, 'local.json'));
+
+  // Simulate pre-upgrade auth.json with imported Google client + grant.
+  syncedAuth.set(
+    'client:google',
+    JSON.stringify({client_id: 'legacy-own-id', client_secret: 'legacy-sec'}),
+  );
+
+  syncedAuth.set(
+    clientAuthKey('google'),
+    JSON.stringify({
+      tokens: {access_token: 'legacy-tok', token_type: 'Bearer'},
+      redirectUrl: 'http://127.0.0.1:33418/oauth/callback',
+    }),
+  );
+
+  const service = new McpService({
+    globalFile,
+    auth: syncedAuth,
+    localAuth,
+    oauthBrokerUrl: 'https://broker.example/oauth/mcp',
+  });
+
+  services.push(service);
+
+  assert.equal(syncedAuth.get('client:google'), undefined);
+  assert.equal(syncedAuth.get(clientAuthKey('google')), undefined);
+  assert.deepEqual(service.view().localClients, [
+    {client: 'google', clientId: 'legacy-own-id', hasSecret: true},
+  ]);
+
+  assert.equal(service.server('gmail')?.signedIn, true);
+});
+
+test('stale OAuthProvider retires reads, writes, refreshes, and 401 retries while live providers coalesce refreshes', async () => {
+  const {auth} = setup();
+  let stale = false;
+  const key = localClientAuthKey('google');
+  auth.set(
+    key,
+    JSON.stringify({
+      tokens: {
+        access_token: 'tok-1',
+        refresh_token: 'ref-1',
+        token_type: 'Bearer',
+      },
+      redirectUrl: 'http://127.0.0.1:33418/oauth/callback',
+    }),
+  );
+
+  const p1 = new OAuthProvider(
+    auth,
+    key,
+    'http://127.0.0.1:33418/oauth/callback',
+    undefined,
+    {client: {client_id: 'own-id', client_secret: 'own-sec'}},
+    undefined,
+    null,
+    () => stale,
+  );
+
+  const p2 = new OAuthProvider(
+    auth,
+    key,
+    'http://127.0.0.1:33418/oauth/callback',
+    undefined,
+    {client: {client_id: 'own-id', client_secret: 'own-sec'}},
+    undefined,
+    null,
+    () => stale,
+  );
+
+  let refreshCalls = 0;
+
+  const baseFetch: typeof fetch = async () => {
+    refreshCalls += 1;
+    await new Promise(r => setTimeout(r, 15));
+
+    return Response.json({
+      access_token: 'tok-2',
+      refresh_token: 'ref-2',
+      token_type: 'Bearer',
+    });
+  };
+
+  const f1 = singleFlightRefreshFetch(p1, baseFetch);
+  const f2 = singleFlightRefreshFetch(p2, baseFetch);
+  const body = new URLSearchParams({
+    grant_type: 'refresh_token',
+    refresh_token: 'ref-1',
+  });
+
+  const [r1, r2] = await Promise.all([
+    f1('https://oauth2.googleapis.com/token', {method: 'POST', body}),
+    f2('https://oauth2.googleapis.com/token', {method: 'POST', body}),
+  ]);
+
+  assert.equal(r1.status, 200);
+  assert.equal(r2.status, 200);
+  assert.equal(refreshCalls, 1, 'two preset providers must coalesce refreshes');
+
+  // Once marked stale, reads return undefined, writes are ignored, and refreshes reject.
+  stale = true;
+  assert.equal(p1.tokens(), undefined);
+  p1.saveTokens({access_token: 'stale-write', token_type: 'Bearer'});
+  assert.equal(JSON.parse(auth.get(key) ?? '{}').tokens?.access_token, 'tok-1');
+
+  await assert.rejects(
+    f1('https://oauth2.googleapis.com/token', {method: 'POST', body}),
+    /OAuth client configuration changed/,
   );
 });

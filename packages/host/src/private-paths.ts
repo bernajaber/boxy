@@ -14,6 +14,7 @@ import {DATABASE_DIR} from './data/pg/open-storage';
 export const privatePaths = (dataDir: string): string[] => [
   ...[
     'auth.json',
+    'local-mcp-auth.json',
     'account-session.json',
     'cli-session.json',
     DATABASE_DIR,

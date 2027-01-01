@@ -18,6 +18,8 @@ import {
   localMacEnv,
   markLocalMacBundle,
   parseLocalMacArgs,
+  recordLocalInputProvenance,
+  verifyLocalInputProvenance,
   verifyLocalMacBundle,
   // @ts-expect-error -- Node ESM script without declaration file
 } from '../scripts/package-local-mac.mjs';
@@ -228,5 +230,31 @@ test('installLocalMacApp rejects same source and destination, stages before swap
   assert.match(
     readFileSync(join(dest, 'Contents', 'MacOS', 'Boxy'), 'utf8'),
     /new-v2/,
+  );
+});
+
+test('verifyLocalInputProvenance rejects missing provenance and release-modified inputs on --no-build', () => {
+  const root = mkdtempSync(join(tmpdir(), 'boxy-prov-'));
+  const desktopRoot = join(root, 'apps', 'desktop');
+  const cliDist = join(root, 'apps', 'cli', 'dist');
+  mkdirSync(join(desktopRoot, 'out', 'main'), {recursive: true});
+  mkdirSync(cliDist, {recursive: true});
+
+  writeFileSync(join(desktopRoot, 'out', 'main', 'index.js'), 'local-main');
+  writeFileSync(join(cliDist, 'werk.mjs'), 'local-cli');
+
+  assert.throws(
+    () => verifyLocalInputProvenance(desktopRoot),
+    /requires local build provenance/,
+  );
+
+  recordLocalInputProvenance(desktopRoot);
+  verifyLocalInputProvenance(desktopRoot);
+
+  // Overwriting an input (e.g. from a release build) invalidates `--no-build`.
+  writeFileSync(join(desktopRoot, 'out', 'main', 'index.js'), 'release-main');
+  assert.throws(
+    () => verifyLocalInputProvenance(desktopRoot),
+    /Build inputs changed since the last local macOS build/,
   );
 });

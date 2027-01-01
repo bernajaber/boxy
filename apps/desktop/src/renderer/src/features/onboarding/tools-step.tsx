@@ -523,6 +523,7 @@ export function ToolsStep({
   const makeSignInFile = (entry: McpCatalogEntry): SignInFile => ({
     imported: view?.clients ?? [],
     localClients: view?.localClients ?? [],
+    canConfigureLocalClients: view?.canConfigureLocalClients,
     import: async (raw: string) => {
       await onImportSignInFile(raw);
 
@@ -627,15 +628,18 @@ export function ToolsStep({
           </p>
         )}
 
-        {isExpanded && missingClient && entry.client && (
-          <div className="mt-2.5 rounded-lg border border-hairline-soft bg-surface-card/60 p-3 sm:ml-10">
-            <SignInFileField
-              client={entry.client}
-              file={makeSignInFile(entry)}
-              disabled={Boolean(pendingId)}
-            />
-          </div>
-        )}
+        {isExpanded &&
+          missingClient &&
+          entry.client &&
+          view?.canConfigureLocalClients !== false && (
+            <div className="mt-2.5 rounded-lg border border-hairline-soft bg-surface-card/60 p-3 sm:ml-10">
+              <SignInFileField
+                client={entry.client}
+                file={makeSignInFile(entry)}
+                disabled={Boolean(pendingId)}
+              />
+            </div>
+          )}
 
         {isExpanded &&
           !missingClient &&
@@ -643,6 +647,9 @@ export function ToolsStep({
             <div className="mt-2.5 sm:ml-10">
               <N8nOnlyNotice
                 client={entry.client}
+                canConfigureLocalClients={
+                  view?.canConfigureLocalClients !== false
+                }
                 actionLabel="Continue to sign in"
                 disabled={isPending || Boolean(pendingId)}
                 onAction={() => {

@@ -436,6 +436,7 @@ export function ServerDialog({
               )}
               {fromEntry.client &&
                 signInFile &&
+                signInFile.canConfigureLocalClients !== false &&
                 needsFile &&
                 !hasLocalClient(fromEntry.client, signInFile.localClients) && (
                   <SignInFileField

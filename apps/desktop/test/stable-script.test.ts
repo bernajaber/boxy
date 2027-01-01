@@ -1,11 +1,19 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {readFileSync} from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 
 import {
   parseStableArgs,
+  runStable,
   stablePackageJson,
   stableSpawnOptions,
   // @ts-expect-error -- Node ESM script without declaration file
@@ -77,34 +85,91 @@ test('stable.mjs never mutates the shared node_modules Electron bundle Info.plis
   assert.doesNotMatch(src, /plutil|Info\.plist/);
 });
 
-test('detached and foreground spawn options produce working child lifecycles', async () => {
-  const detachedOpts = stableSpawnOptions({
-    cwd: process.cwd(),
-    env: process.env,
-    foreground: false,
+test('runStable detaches by default, refuses rebuilding an active snapshot, and supports --foreground', async () => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'boxy-stable-'));
+  const stableDir = join(rootDir, '.stable');
+  const pkg = {
+    name: '@n8n-werk/desktop',
+    productName: 'Boxy',
+    version: '0.1.96',
+  };
+
+  let unrefCalled = false;
+  let spawnCount = 0;
+
+  runStable({
+    argv: [],
+    rootDir,
+    stableDir,
+    pkg,
+    electronBinary: process.execPath,
+    buildFn: (outDir: string) => {
+      mkdirSync(join(outDir, 'main'), {recursive: true});
+      writeFileSync(join(outDir, 'main', 'index.js'), 'export {};\n');
+    },
+    spawnFn: () => {
+      spawnCount += 1;
+
+      return {
+        pid: 424242,
+        unref() {
+          unrefCalled = true;
+        },
+        on() {},
+      };
+    },
+    isAlive: () => false,
   });
 
-  const detachedChild = spawn(
-    process.execPath,
-    ['-e', 'process.exit(0)'],
-    detachedOpts,
+  assert.equal(spawnCount, 1);
+  assert.equal(unrefCalled, true);
+  assert.equal(readFileSync(join(stableDir, 'pid'), 'utf8').trim(), '424242');
+  assert.deepEqual(
+    JSON.parse(readFileSync(join(stableDir, 'package.json'), 'utf8')),
+    {
+      name: 'Boxy',
+      productName: 'Boxy',
+      version: '0.1.96',
+      main: './out/main/index.js',
+    },
   );
 
-  detachedChild.unref();
-  assert.ok(detachedChild.pid);
+  // Relaunching while the snapshot PID is alive refuses to delete `.stable/`.
+  assert.throws(
+    () =>
+      runStable({
+        argv: [],
+        rootDir,
+        stableDir,
+        pkg,
+        electronBinary: process.execPath,
+        buildFn: () => {
+          throw new Error('should not rebuild');
+        },
+        isAlive: (pid: number) => pid === 424242,
+      }),
+    /already running \(pid 424242\)/,
+  );
 
-  const fgOpts = stableSpawnOptions({
-    cwd: process.cwd(),
-    env: process.env,
-    foreground: true,
+  assert.ok(existsSync(join(stableDir, 'out', 'main', 'index.js')));
+
+  // Foreground mode runs a real child, cleans up the pid file, and reports its exit code.
+  const fgCode = await new Promise<number>(resolve => {
+    runStable({
+      argv: ['--no-build', '--foreground'],
+      rootDir,
+      stableDir,
+      pkg,
+      electronBinary: process.execPath,
+      spawnFn: (_bin: string, _args: string[], opts: Record<string, unknown>) =>
+        spawn(process.execPath, ['-e', 'process.exit(0)'], {
+          ...opts,
+          stdio: 'ignore',
+        }),
+      onForegroundExit: resolve,
+    });
   });
 
-  const exitCode = await new Promise<number | null>(resolve => {
-    spawn(process.execPath, ['-e', 'process.exit(0)'], {
-      ...fgOpts,
-      stdio: 'ignore',
-    }).on('exit', resolve);
-  });
-
-  assert.equal(exitCode, 0);
+  assert.equal(fgCode, 0);
+  assert.equal(existsSync(join(stableDir, 'pid')), false);
 });

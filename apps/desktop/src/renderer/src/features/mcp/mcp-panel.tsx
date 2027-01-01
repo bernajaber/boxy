@@ -277,21 +277,24 @@ export function McpPanel() {
           </Button>
         </div>
 
-        {isExpanded && missingClient && entry.client && (
-          <div className="ml-11">
-            <SignInFileField
-              client={entry.client}
-              file={{
-                ...signInFile,
-                import: async raw => {
-                  await signInFile.import(raw);
-                  void connect(entry, {skipClientCheck: true});
-                },
-              }}
-              disabled={Boolean(pendingId)}
-            />
-          </div>
-        )}
+        {isExpanded &&
+          missingClient &&
+          entry.client &&
+          view.canConfigureLocalClients && (
+            <div className="ml-11">
+              <SignInFileField
+                client={entry.client}
+                file={{
+                  ...signInFile,
+                  import: async raw => {
+                    await signInFile.import(raw);
+                    void connect(entry, {skipClientCheck: true});
+                  },
+                }}
+                disabled={Boolean(pendingId)}
+              />
+            </div>
+          )}
 
         {isExpanded &&
           !missingClient &&
@@ -299,7 +302,8 @@ export function McpPanel() {
             <div className="ml-11">
               <N8nOnlyNotice
                 client={entry.client}
-                inlineConfig
+                inlineConfig={view.canConfigureLocalClients}
+                canConfigureLocalClients={view.canConfigureLocalClients}
                 actionLabel="Continue to sign in"
                 disabled={Boolean(pendingId)}
                 onAction={() => void connect(entry, {acknowledgedNotice: true})}

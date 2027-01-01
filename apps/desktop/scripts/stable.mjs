@@ -2,7 +2,13 @@
 // while the terminal closes or the agent edits the source, unlike `dev`, which relaunches on changes.
 // Leaves the shared node_modules Electron bundle untouched; for a full macOS Boxy.app bundle, use `pnpm desktop:package:mac`.
 import {spawn, spawnSync} from 'node:child_process';
-import {mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import {createRequire} from 'node:module';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
@@ -45,43 +51,97 @@ export function stableSpawnOptions({cwd, env, foreground}) {
   };
 }
 
-function main() {
-  const {noBuild, foreground} = parseStableArgs();
-  const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-  const stablePkg = stablePackageJson(pkg);
+export function runningStablePid(
+  stableDir,
+  isAlive = pid => {
+    try {
+      process.kill(pid, 0);
 
-  if (!noBuild) {
-    rmSync(stable, {recursive: true, force: true});
-    mkdirSync(stable, {recursive: true});
+      return true;
+    } catch (err) {
+      return err && typeof err === 'object' && err.code === 'EPERM';
+    }
+  },
+) {
+  const pidFile = join(stableDir, 'pid');
+  if (!existsSync(pidFile)) return null;
+
+  const pid = Number(readFileSync(pidFile, 'utf8').trim());
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+
+  return isAlive(pid) ? pid : null;
+}
+
+export function runStable({
+  argv = process.argv.slice(2),
+  rootDir = root,
+  stableDir = stable,
+  env = process.env,
+  pkg = JSON.parse(readFileSync(join(rootDir, 'package.json'), 'utf8')),
+  electronBinary,
+  buildFn = outDir => {
     const build = spawnSync(
       'npx',
-      ['electron-vite', 'build', '--outDir', join(stable, 'out')],
+      ['electron-vite', 'build', '--outDir', outDir],
       {
-        cwd: root,
+        cwd: rootDir,
         stdio: 'inherit',
       },
     );
 
     if (build.status !== 0) process.exit(build.status ?? 1);
-    writeFileSync(join(stable, 'package.json'), JSON.stringify(stablePkg));
+  },
+  spawnFn = spawn,
+  isAlive,
+  onForegroundExit = code => process.exit(code ?? 0),
+} = {}) {
+  const {noBuild, foreground} = parseStableArgs(argv);
+  const stablePkg = stablePackageJson(pkg);
+
+  if (!noBuild) {
+    const activePid = runningStablePid(stableDir, isAlive);
+
+    if (activePid !== null) {
+      throw new Error(
+        `Boxy stable snapshot is already running (pid ${activePid}). Quit it first or pass --no-build.`,
+      );
+    }
+
+    rmSync(stableDir, {recursive: true, force: true});
+    mkdirSync(stableDir, {recursive: true});
+    buildFn(join(stableDir, 'out'));
+    writeFileSync(join(stableDir, 'package.json'), JSON.stringify(stablePkg));
   }
 
-  const electron = createRequire(import.meta.url)('electron');
-  const child = spawn(
+  const electron = electronBinary ?? createRequire(import.meta.url)('electron');
+  const child = spawnFn(
     electron,
-    [stable],
-    stableSpawnOptions({cwd: root, env: process.env, foreground}),
+    [stableDir],
+    stableSpawnOptions({cwd: rootDir, env, foreground}),
   );
 
+  if (child.pid) {
+    mkdirSync(stableDir, {recursive: true});
+    writeFileSync(join(stableDir, 'pid'), `${child.pid}\n`);
+  }
+
   if (foreground) {
-    child.on('exit', code => process.exit(code ?? 0));
+    child.on('exit', code => {
+      try {
+        rmSync(join(stableDir, 'pid'), {force: true});
+      } catch {}
+
+      onForegroundExit(code ?? 0);
+    });
   } else {
     child.unref();
   }
+
+  return child;
 }
 
 const isEntrypoint =
   process.argv[1] &&
   pathToFileURL(resolve(process.argv[1])).href === import.meta.url;
 
-if (isEntrypoint) main();
+if (isEntrypoint) runStable();
