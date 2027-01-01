@@ -16,7 +16,6 @@ import {commandEnv} from './env.ts';
 import {killTree} from './kill-tree.ts';
 import {
   CATALOG_LOAD_TIMEOUT_MS,
-  extractInlineLocaleDiscovery,
   loadLocalizedDenialCatalogBounded,
   type LocalizedDenialCatalog,
   matchesProtectedGitConfigLock,
@@ -558,10 +557,7 @@ export class LocalSandbox implements Sandbox {
           return;
         }
 
-        void loadLocalizedDenialCatalogBounded(
-          CATALOG_LOAD_TIMEOUT_MS,
-          extractInlineLocaleDiscovery(command),
-        )
+        void loadLocalizedDenialCatalogBounded(CATALOG_LOAD_TIMEOUT_MS)
           .then(catalog =>
             finish(
               isSandboxDenied(code, signal, text, catalog) ||

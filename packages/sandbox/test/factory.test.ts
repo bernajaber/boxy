@@ -18,6 +18,7 @@ import {
   isSandboxDenied,
 } from '../src/local-sandbox.ts';
 import {
+  discoverTrustedLocaleDirs,
   EMPTY_LOCALIZED_CATALOG,
   loadLocalizedDenialCatalog,
   loadLocalizedDenialCatalogBounded,
@@ -208,9 +209,7 @@ test('isSandboxDenied distinguishes localized git config lock failures from malf
 
     writeFileSync(path.join(bigDir, 'git.mo'), bigBuf);
 
-    const catalog = await loadLocalizedDenialCatalog({
-      localeDirs: [localeRoot],
-    });
+    const catalog = await loadLocalizedDenialCatalog([localeRoot]);
 
     assert.equal(
       isSandboxDenied(
@@ -350,7 +349,7 @@ test('isSandboxDenied distinguishes localized git config lock failures from malf
   }
 });
 
-test('production catalog discovery finds non-default git prefix and GIT_TEXTDOMAINDIR and honors timeout fallback', async () => {
+test('trusted runtime discovery finds configured git prefix and GIT_TEXTDOMAINDIR and honors timeout fallback', async () => {
   const customPrefix = realpathSync(
     mkdtempSync(path.join(tmpdir(), 'loop-custom-git-')),
   );
@@ -360,7 +359,7 @@ test('production catalog discovery finds non-default git prefix and GIT_TEXTDOMA
   );
 
   try {
-    // 1. Custom PATH git prefix discovery (<prefix>/bin/git -> <prefix>/share/locale).
+    // 1. Host PATH git prefix discovery (<prefix>/bin/git -> <prefix>/share/locale).
     const binDir = path.join(customPrefix, 'bin');
     const shareLocale = path.join(
       customPrefix,
@@ -382,7 +381,7 @@ test('production catalog discovery finds non-default git prefix and GIT_TEXTDOMA
       ]),
     );
 
-    // 2. Custom GIT_TEXTDOMAINDIR discovery.
+    // 2. Host GIT_TEXTDOMAINDIR discovery.
     const tdLocale = path.join(customDomain, 'pt_BR', 'LC_MESSAGES');
     mkdirSync(tdLocale, {recursive: true});
     writeFileSync(
@@ -392,10 +391,21 @@ test('production catalog discovery finds non-default git prefix and GIT_TEXTDOMA
       ]),
     );
 
-    const discovered = await loadLocalizedDenialCatalog({
-      pathEnv: binDir,
-      textdomainDir: customDomain,
+    const trustedDirs = await discoverTrustedLocaleDirs({
+      PATH: binDir,
+      GIT_TEXTDOMAINDIR: customDomain,
     });
+
+    assert.ok(trustedDirs.includes(customDomain));
+    assert.ok(trustedDirs.includes(path.join(customPrefix, 'share', 'locale')));
+
+    const discovered = await loadLocalizedDenialCatalog(
+      trustedDirs.filter(
+        d =>
+          d === customDomain ||
+          d === path.join(customPrefix, 'share', 'locale'),
+      ),
+    );
 
     assert.equal(
       isSandboxDenied(
@@ -420,7 +430,6 @@ test('production catalog discovery finds non-default git prefix and GIT_TEXTDOMA
     // 3. Bounded timeout fallback returns EMPTY_LOCALIZED_CATALOG without throwing or stalling.
     const slow = await loadLocalizedDenialCatalogBounded(
       15,
-      {},
       () => new Promise(() => {}),
     );
 
@@ -466,9 +475,7 @@ test('localized libc .mo catalog lookup detects non-English strerror messages in
     mkdirSync(moDir, {recursive: true});
     writeFileSync(path.join(moDir, 'libc.mo'), makeMoBuffer(entries));
 
-    const catalog = await loadLocalizedDenialCatalog({
-      localeDirs: [localeRoot],
-    });
+    const catalog = await loadLocalizedDenialCatalog([localeRoot]);
 
     // Detection must work regardless of the parent app's own locale (e.g. English parent, pt_BR child command).
     assert.equal(

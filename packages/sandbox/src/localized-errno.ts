@@ -1,5 +1,5 @@
 import {constants} from 'node:fs';
-import {access, open, readdir, realpath} from 'node:fs/promises';
+import {access, open, opendir, realpath} from 'node:fs/promises';
 import path from 'node:path';
 
 /** Base POSIX `strerror` strings that signal a sandbox-blocked write on macOS/Linux. */
@@ -36,11 +36,11 @@ const MO_MAGIC_BE = 0xde120495;
 export const MAX_MO_BYTES = 4 * 1024 * 1024;
 /** Upper bound on catalog entries to prevent pathological loops on malformed files. */
 export const MAX_MO_ENTRIES = 65_536;
-/** Upper bound on locale directories scanned per root. */
+/** Upper bound on locale directories streamed per root. */
 export const MAX_LOCALE_ENTRIES_PER_DIR = 256;
-/** Upper bound on total `.mo` files opened during one catalog scan. */
+/** Upper bound on total `.mo` files opened during the single shared catalog scan. */
 export const MAX_TOTAL_MO_FILES = 512;
-/** Default max time `LocalSandbox.exec` waits for async catalog loading before falling back cleanly. */
+/** Default max time `LocalSandbox.exec` waits for the shared catalog load before falling back cleanly. */
 export const CATALOG_LOAD_TIMEOUT_MS = 250;
 
 /** Protected `.git` config paths where an errno-less lock refusal indicates a sandbox block. */
@@ -58,27 +58,18 @@ export interface LocalizedDenialCatalog {
   readonly gitConfigLock: readonly FormatTemplate[];
 }
 
-export interface CatalogDiscoveryOptions {
-  /** Override `PATH` (e.g. from an inline shell assignment) when resolving the active `git` binary. */
-  readonly pathEnv?: string;
-  /** Override `GIT_TEXTDOMAINDIR` (e.g. from an inline shell assignment or child env). */
-  readonly textdomainDir?: string;
-  /** Explicit catalog roots (for unit tests); bypasses discovery and caching. */
-  readonly localeDirs?: readonly string[];
-}
-
 export const EMPTY_LOCALIZED_CATALOG: LocalizedDenialCatalog = {
   base: [],
   linux: [],
   gitConfigLock: [],
 };
 
-const MAX_CACHE_ENTRIES = 8;
-const catalogCache = new Map<string, Promise<LocalizedDenialCatalog>>();
+/** Single process-wide shared index of trusted system + host-Git locale catalogs (no per-command reloads). */
+let sharedCatalogPromise: Promise<LocalizedDenialCatalog> | undefined;
 
 /**
  * Parses a GNU gettext `.mo` binary catalog and returns translations for the requested English `msgids`.
- * Returns an empty map on invalid, oversized, or truncated buffers so a corrupt catalog never breaks execution.
+ * Checks byte length before decoding strings so non-matching entries are skipped cheaply.
  */
 export function parseMoCatalog(
   buf: Buffer,
@@ -111,9 +102,12 @@ export function parseMoCatalog(
   }
 
   const wanted = new Set(msgids);
+  const wantedLengths = new Set(msgids.map(m => Buffer.byteLength(m, 'utf8')));
 
   for (let i = 0; i < count && result.size < wanted.size; i++) {
     const origLen = readU32(origTable + i * 8);
+    if (!wantedLengths.has(origLen)) continue;
+
     const origOff = readU32(origTable + i * 8 + 4);
     if (origOff + origLen > buf.length) continue;
 
@@ -222,44 +216,21 @@ async function readBoundedRegularMo(filePath: string): Promise<Buffer | null> {
   }
 }
 
-/** Extracts inline `PATH=...` and `GIT_TEXTDOMAINDIR=...` overrides from a shell command string when present. */
-export function extractInlineLocaleDiscovery(command: string): {
-  pathEnv?: string;
-  textdomainDir?: string;
-} {
-  const readVar = (name: string): string | undefined => {
-    const match = new RegExp(
-      `(?:^|[\\s;&|])${name}=(?:"([^"\\r\\n]+)"|'([^'\\r\\n]+)'|([^\\s;&|]+))`,
-    ).exec(command);
-
-    return match?.[1] ?? match?.[2] ?? match?.[3];
-  };
-
-  const pathEnv = readVar('PATH');
-  const textdomainDir = readVar('GIT_TEXTDOMAINDIR');
-
-  return {
-    ...(pathEnv && {pathEnv}),
-    ...(textdomainDir && {textdomainDir}),
-  };
-}
-
-/** Discovers locale roots for the active `git` binary, `GIT_TEXTDOMAINDIR`, and standard OS prefixes. */
-async function discoverLocaleDirs(
-  opts: CatalogDiscoveryOptions = {},
+/**
+ * Discovers trusted runtime locale roots from the host's configured `GIT_TEXTDOMAINDIR`, the host `PATH`'s
+ * `git` installation prefix, and standard OS locale prefixes. Never inspects untrusted shell command text.
+ */
+export async function discoverTrustedLocaleDirs(
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<string[]> {
   const dirs = new Set<string>();
 
-  for (const rawDir of [opts.textdomainDir, process.env.GIT_TEXTDOMAINDIR]) {
-    const trimmed = rawDir?.trim();
-    if (trimmed && path.isAbsolute(trimmed)) dirs.add(trimmed);
-  }
+  const textdomainDir = env.GIT_TEXTDOMAINDIR?.trim();
+  if (textdomainDir && path.isAbsolute(textdomainDir)) dirs.add(textdomainDir);
 
-  const combinedPath = [opts.pathEnv, process.env.PATH]
-    .filter(Boolean)
-    .join(path.delimiter);
+  const pathEnv = env.PATH ?? '';
 
-  for (const entry of combinedPath.split(path.delimiter)) {
+  for (const entry of pathEnv.split(path.delimiter)) {
     if (!entry || !path.isAbsolute(entry)) continue;
     const candidate = path.join(entry, 'git');
 
@@ -269,13 +240,49 @@ async function discoverLocaleDirs(
       dirs.add(path.resolve(path.dirname(resolved), '..', 'share', 'locale'));
       break;
     } catch {
-      // Not executable here; continue scanning PATH.
+      // Not executable here; continue scanning host PATH.
     }
   }
 
   for (const dir of STATIC_LOCALE_DIRS) dirs.add(dir);
 
   return [...dirs];
+}
+
+/** Streams at most `MAX_LOCALE_ENTRIES_PER_DIR` directory entries without materializing an entire directory. */
+async function readBoundedLocales(dir: string): Promise<string[]> {
+  let handle;
+
+  try {
+    handle = await opendir(dir);
+  } catch {
+    return [];
+  }
+
+  const out: string[] = [];
+
+  try {
+    for await (const entry of handle) {
+      if (out.length >= MAX_LOCALE_ENTRIES_PER_DIR) break;
+      const name = entry.name;
+
+      if (
+        !name ||
+        name === 'C' ||
+        name === 'POSIX' ||
+        name === 'en' ||
+        name.startsWith('en_')
+      ) {
+        continue;
+      }
+
+      out.push(name);
+    }
+  } catch {
+    // Return entries collected before any read error.
+  }
+
+  return out;
 }
 
 async function scanLocaleDirs(
@@ -288,28 +295,10 @@ async function scanLocaleDirs(
 
   for (const dir of dirs) {
     if (filesOpened >= MAX_TOTAL_MO_FILES) break;
-    let locales: string[];
+    const locales = await readBoundedLocales(dir);
 
-    try {
-      locales = await readdir(dir);
-    } catch {
-      continue;
-    }
-
-    const boundedLocales = locales.slice(0, MAX_LOCALE_ENTRIES_PER_DIR);
-
-    for (const locale of boundedLocales) {
+    for (const locale of locales) {
       if (filesOpened >= MAX_TOTAL_MO_FILES) break;
-
-      if (
-        !locale ||
-        locale === 'C' ||
-        locale === 'POSIX' ||
-        locale === 'en' ||
-        locale.startsWith('en_')
-      ) {
-        continue;
-      }
 
       const messagesDir = path.join(dir, locale, 'LC_MESSAGES');
       filesOpened += 2;
@@ -356,41 +345,28 @@ async function scanLocaleDirs(
 }
 
 /**
- * Asynchronously loads localized `libc.mo` (`strerror`) and `git.mo` (config lock refusal) catalogs across
- * installed locales using bounded non-blocking regular-file reads so child-selected locales are recognized
- * without blocking the host event loop.
+ * Loads the single shared bounded index of localized `libc.mo` (`strerror`) and `git.mo` (config lock refusal)
+ * translations from trusted runtime locations (or explicit `localeDirs` in tests). No per-command reloads.
  */
 export function loadLocalizedDenialCatalog(
-  opts: CatalogDiscoveryOptions = {},
+  localeDirs?: readonly string[],
 ): Promise<LocalizedDenialCatalog> {
-  if (opts.localeDirs) return scanLocaleDirs(opts.localeDirs);
+  if (localeDirs) return scanLocaleDirs(localeDirs);
 
-  const key = `${opts.pathEnv ?? ''}\0${opts.textdomainDir ?? ''}\0${process.env.PATH ?? ''}\0${process.env.GIT_TEXTDOMAINDIR ?? ''}`;
-  let pending = catalogCache.get(key);
-
-  if (!pending) {
-    if (catalogCache.size >= MAX_CACHE_ENTRIES) {
-      const oldest = catalogCache.keys().next().value;
-      if (oldest !== undefined) catalogCache.delete(oldest);
-    }
-
-    pending = discoverLocaleDirs(opts).then(scanLocaleDirs);
-    catalogCache.set(key, pending);
+  if (!sharedCatalogPromise) {
+    sharedCatalogPromise = discoverTrustedLocaleDirs().then(scanLocaleDirs);
   }
 
-  return pending;
+  return sharedCatalogPromise;
 }
 
 /**
- * Races `load` against `timeoutMs` (unref'd timer) so a slow filesystem never stalls command completion;
- * falls back cleanly to `EMPTY_LOCALIZED_CATALOG` on timeout without altering command output.
+ * Races the shared catalog load against `timeoutMs` (unref'd timer) so a slow cold scan never stalls command
+ * completion; falls back cleanly to `EMPTY_LOCALIZED_CATALOG` on timeout without altering command output.
  */
 export async function loadLocalizedDenialCatalogBounded(
   timeoutMs = CATALOG_LOAD_TIMEOUT_MS,
-  opts: CatalogDiscoveryOptions = {},
-  loader: (
-    o: CatalogDiscoveryOptions,
-  ) => Promise<LocalizedDenialCatalog> = loadLocalizedDenialCatalog,
+  loader: () => Promise<LocalizedDenialCatalog> = loadLocalizedDenialCatalog,
 ): Promise<LocalizedDenialCatalog> {
   if (timeoutMs <= 0) return EMPTY_LOCALIZED_CATALOG;
 
@@ -398,7 +374,7 @@ export async function loadLocalizedDenialCatalogBounded(
 
   try {
     return await Promise.race([
-      loader(opts),
+      loader(),
       new Promise<LocalizedDenialCatalog>(resolve => {
         timer = setTimeout(() => resolve(EMPTY_LOCALIZED_CATALOG), timeoutMs);
         timer.unref?.();
