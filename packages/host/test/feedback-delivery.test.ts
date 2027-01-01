@@ -9,6 +9,7 @@ import {
   buildFeedbackEnvelope,
   createFeedbackDelivery,
   createInterviewDelivery,
+  isInterviewDeliveryEnabled,
   createN8nFeedback,
   DEFAULT_FEEDBACK_URL,
   DEFAULT_INTERVIEW_URL,
@@ -309,6 +310,24 @@ describe('user interview sign-ups', () => {
       });
 
     assert.deepEqual(tokens, [null, 'interview-token']);
+  });
+
+  it('isInterviewDeliveryEnabled requires WERK_INTERVIEW_URL and feedback not disabled', () => {
+    assert.equal(isInterviewDeliveryEnabled({}), false);
+    assert.equal(isInterviewDeliveryEnabled({WERK_INTERVIEW_URL: ''}), false);
+
+    assert.equal(
+      isInterviewDeliveryEnabled({
+        WERK_INTERVIEW_URL: DEFAULT_INTERVIEW_URL,
+        WERK_FEEDBACK_ENABLED: 'false',
+      }),
+      false,
+    );
+
+    assert.equal(
+      isInterviewDeliveryEnabled({WERK_INTERVIEW_URL: DEFAULT_INTERVIEW_URL}),
+      true,
+    );
   });
 
   it('trims details and rejects an invalid email', () => {

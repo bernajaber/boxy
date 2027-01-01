@@ -76,7 +76,7 @@ const PERMISSION_META: Record<
   'threads.create': {
     icon: MessageSquareIcon,
     title: 'Embedded threads',
-    detail: 'Create and embed native Werk threads owned by this mod',
+    detail: 'Create and embed native Boxy threads owned by this mod',
     shortLabel: 'create mod threads',
   },
   'threads.prompt': {
@@ -135,7 +135,7 @@ const PERMISSION_META: Record<
   },
   'browser.open': {
     icon: ExternalLinkIcon,
-    title: 'Werk browser',
+    title: 'Boxy browser',
     detail: 'Open local URLs in your signed-in browser',
     shortLabel: 'open local URLs in the browser',
   },

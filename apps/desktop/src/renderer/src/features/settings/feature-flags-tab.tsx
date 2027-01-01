@@ -15,7 +15,7 @@ const IDS = (Object.keys(FEATURE_FLAGS) as FeatureFlagId[]).filter(
   id => id !== 'cloud',
 );
 
-/** Features still being built. Each is off until turned on here (the dev build starts with them on). */
+/** Features still being built. Defaults follow `HOST_FLAG_DEFAULTS` (with `cloud` off by default). */
 export function FeatureFlagsTab({blurb}: {blurb: string}) {
   const flags = useFeatureFlags();
 

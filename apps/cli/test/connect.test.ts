@@ -12,10 +12,12 @@ import {
 import {createServer} from 'node:net';
 import {tmpdir, uptime} from 'node:os';
 import {join} from 'node:path';
+import {PassThrough} from 'node:stream';
 import {test} from 'node:test';
 
-import {cliTelemetry, connectHost} from '../src/host/connect.ts';
+import {cliEdge, cliTelemetry, connectHost} from '../src/host/connect.ts';
 import {resolveDataDir, signedInAccount} from '../src/host/data-dir.ts';
+import {main} from '../src/main.ts';
 
 // Hosts booted here must not read the user's home: MCP servers, themes, the Personal folder.
 const home = realpathSync(mkdtempSync(join(tmpdir(), 'loop-cli-home-')));
@@ -289,4 +291,74 @@ test('telemetry-disabled marker survives a full connectHost boot and keeps telem
   } finally {
     await conn.close();
   }
+});
+
+test('cliEdge reports unauthorized account sessions with the boxy: prefix', () => {
+  const dir = tempDir();
+  writeFileSync(
+    join(dir, 'cli-session.json'),
+    JSON.stringify({serverUrl: 'https://account.example', token: 'tok'}),
+  );
+
+  const edge = cliEdge(dir, {} as never, {local: false, env});
+  assert.ok(edge.account?.onUnauthorized);
+
+  const chunks: string[] = [];
+  const originalWrite = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    chunks.push(
+      typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'),
+    );
+
+    return true;
+  }) as typeof process.stderr.write;
+
+  try {
+    edge.account.onUnauthorized();
+  } finally {
+    process.stderr.write = originalWrite;
+  }
+
+  assert.equal(
+    chunks.join(''),
+    'boxy: the account server refused the saved session. Sign in again.\n',
+  );
+});
+
+test('CLI ignores legacy ~/.n8n-loop/cli/sessions without warning or marker file', async () => {
+  const dataDir = tempDir();
+  const legacySessionsDir = join(home, '.n8n-loop', 'cli', 'sessions');
+  mkdirSync(legacySessionsDir, {recursive: true});
+
+  let stdout = '';
+  let stderr = '';
+  const outStream = new PassThrough();
+  const errStream = new PassThrough();
+  outStream.on('data', chunk => {
+    stdout += chunk.toString('utf8');
+  });
+
+  errStream.on('data', chunk => {
+    stderr += chunk.toString('utf8');
+  });
+
+  const code = await main(['threads', '--data-dir', dataDir], {
+    stdin: new PassThrough(),
+    stdout: outStream,
+    stderr: errStream,
+    env,
+    cwd: dataDir,
+    connect: async () => ({
+      client: {
+        invoke: async () => ({workspaces: [], threads: []}),
+      } as never,
+      mode: 'booted',
+      close: async () => {},
+    }),
+  });
+
+  assert.equal(code, 0);
+  assert.equal(stderr, '');
+  assert.ok(stdout.length >= 0);
+  assert.equal(existsSync(join(dataDir, 'cli-old-sessions-noticed')), false);
 });

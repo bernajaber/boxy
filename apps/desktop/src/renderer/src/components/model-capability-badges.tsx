@@ -60,7 +60,7 @@ export function ModelCapabilityBadges({
               }
             />
             <TooltipContent side="top" className="max-w-xs">
-              This model did not report tool-calling support. Werk&apos;s agent
+              This model did not report tool-calling support. Boxy&apos;s agent
               workflows rely on tool calls to read files, run commands, and use
               integrations.
             </TooltipContent>

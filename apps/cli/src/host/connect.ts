@@ -298,7 +298,7 @@ export function cliEdge(
         token: account.token,
         onUnauthorized: () =>
           process.stderr.write(
-            'werk: the account server refused the saved session. Sign in again.\n',
+            'boxy: the account server refused the saved session. Sign in again.\n',
           ),
       },
     }),
@@ -356,7 +356,7 @@ async function boot(
   if (process.platform === 'linux' && !toldNoIsolation) {
     toldNoIsolation = true;
     process.stderr.write(
-      'werk: on Linux, commands run without OS isolation.\n',
+      'boxy: on Linux, commands run without OS isolation.\n',
     );
   }
 

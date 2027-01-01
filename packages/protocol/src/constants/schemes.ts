@@ -11,6 +11,9 @@ export const PREVIEW_SCHEME = 'werk-preview';
 /** Legacy preview scheme kept so pages saved before the rename still load and export cleanly. */
 export const LEGACY_PREVIEW_SCHEME = 'rokura-preview';
 
+/** Prefix for internal `boxy://` links naming a thread, bot, app, or project. */
+export const BOXY_SCHEME_PREFIX = 'boxy://';
+
 /** Prefix for internal `werk://` links naming a thread, bot, app, or project. */
 export const WERK_SCHEME_PREFIX = 'werk://';
 

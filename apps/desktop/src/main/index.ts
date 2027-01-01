@@ -15,6 +15,7 @@ import {
   HOST_FLAG_DEFAULTS,
   HostEvents,
   hostId,
+  isInterviewDeliveryEnabled,
   type Place,
   stagedDir,
   type TerminalHandlers,
@@ -28,6 +29,7 @@ import {app, BrowserWindow, dialog, ipcMain, powerMonitor} from 'electron';
 import {
   DISTRIBUTION_ARG_PREFIX,
   HOST_PORT_REQUEST,
+  INTERVIEW_ENABLED_ARG,
   type MainCall,
   MOVING_DATA_ARG,
   OS_DISTRO_ARG_PREFIX,
@@ -102,12 +104,9 @@ const explicitUserData = Boolean(
   app.commandLine.getSwitchValue('user-data-dir').trim(),
 );
 
-// The dev build has its own data folder ("n8n Werk Dev", or existing "n8n Loop Dev" so its Postgres schema hash and
-// saved dev profiles stay reachable), or the saved or fresh one last picked from the DEV pill; the stable app's folder
-// only after a manual takeover from there. A test's --user-data-dir is used as given.
-const appDataDir = app.getPath('appData');
+// The dev build has its own data folder ("Boxy Dev"), or the saved or fresh one last picked from the DEV pill; the
+// stable app's folder only after a manual takeover from there. A test's --user-data-dir is used as given.
 const devDataDirs = resolveDevDataDirs({
-  appDataDir,
   userDataDir: app.getPath('userData'),
   explicitUserData,
 });
@@ -215,6 +214,7 @@ const osInfo = detectNodeOsInfo({isPackaged: app.isPackaged});
 const window = new MainWindow([
   ...(app.isPackaged ? [PACKAGED_ARG] : []),
   ...(isTelemetryDisabledByEnv() ? [TELEMETRY_DISABLED_ARG] : []),
+  ...(isInterviewDeliveryEnabled(process.env) ? [INTERVIEW_ENABLED_ARG] : []),
   ...(osInfo.os_version
     ? [`${OS_VERSION_ARG_PREFIX}${osInfo.os_version}`]
     : []),

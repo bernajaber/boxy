@@ -8,6 +8,21 @@ type Track = <E extends InterviewEvent>(
   flowId: string,
 ) => void;
 
+/** Whether the one-time user interview notice should be scheduled. */
+export function shouldPromptInterview({
+  enabled,
+  ready,
+  wasOnboarding,
+  asked,
+}: {
+  enabled: boolean;
+  ready: boolean;
+  wasOnboarding: boolean;
+  asked: boolean;
+}): boolean {
+  return enabled && ready && !wasOnboarding && !asked;
+}
+
 /** Where the form was opened from: the one-time notice, or Send feedback. */
 export type InterviewSource = 'prompt' | 'feedback';
 

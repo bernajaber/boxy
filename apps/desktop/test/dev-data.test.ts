@@ -190,19 +190,21 @@ test('explicit --user-data-dir is pinned and ignores active dev profiles in appD
   }
 });
 
-test('default dev startup resolves legacy dev profiles and applies active profile', async () => {
+test('default dev startup uses Boxy Dev and ignores existing n8n Loop Dev folders', async () => {
   const {DevData, resolveDevDataDirs} = await load();
   const root = makeDir('loop-default-devdata-');
 
   try {
     const appDataDir = join(root, 'Application Support');
     const userDataDir = join(appDataDir, 'Boxy');
+    const expectedDevDir = join(appDataDir, 'Boxy Dev');
+    const expectedProfilesDir = join(appDataDir, 'Boxy Dev Profiles');
     const legacyDevDir = join(appDataDir, 'n8n Loop Dev');
     const legacyProfilesDir = join(appDataDir, 'n8n Loop Dev Profiles');
-    const activeProfileDir = join(legacyProfilesDir, 'fresh-2026-01-01');
+    const legacyActiveProfileDir = join(legacyProfilesDir, 'fresh-2026-01-01');
 
     mkdirSync(legacyDevDir, {recursive: true});
-    mkdirSync(activeProfileDir, {recursive: true});
+    mkdirSync(legacyActiveProfileDir, {recursive: true});
     writeFileSync(
       join(legacyProfilesDir, 'active.json'),
       JSON.stringify({id: 'fresh-2026-01-01'}),
@@ -217,19 +219,19 @@ test('default dev startup resolves legacy dev profiles and applies active profil
       explicitUserData: false,
     });
 
-    assert.equal(dirs.own, legacyDevDir);
-    assert.equal(dirs.root, legacyProfilesDir);
+    assert.equal(dirs.own, expectedDevDir);
+    assert.equal(dirs.root, expectedProfilesDir);
     assert.equal(dirs.pinned, false);
 
     const dev = new DevData(dirs.own, dirs.stable, dirs.root, {
       pinned: dirs.pinned,
     });
 
-    assert.equal(dev.active, 'fresh-2026-01-01');
-    assert.equal(dev.target(), activeProfileDir);
+    assert.equal(dev.active, null);
+    assert.equal(dev.target(), expectedDevDir);
     dev.apply();
-    assert.deepEqual(setPathCalls, [['userData', activeProfileDir]]);
-    assert.equal(mockedUserData, activeProfileDir);
+    assert.deepEqual(setPathCalls, [['userData', expectedDevDir]]);
+    assert.equal(mockedUserData, expectedDevDir);
   } finally {
     rmSync(root, {recursive: true, force: true});
   }

@@ -24,6 +24,7 @@ import {
   DISTRIBUTION_ARG_PREFIX,
   HOST_PORT_CHANNEL,
   HOST_PORT_REQUEST,
+  INTERVIEW_ENABLED_ARG,
   MAIN_CALLS,
   MOVING_DATA_ARG,
   OS_DISTRO_ARG_PREFIX,
@@ -50,6 +51,7 @@ const api: Record<string, unknown> = {
   movingData: process.argv.includes(MOVING_DATA_ARG),
   isPackaged: process.argv.includes(PACKAGED_ARG),
   telemetryDisabled: process.argv.includes(TELEMETRY_DISABLED_ARG),
+  interviewEnabled: process.argv.includes(INTERVIEW_ENABLED_ARG),
 };
 
 type Listener = (payload: unknown) => void;

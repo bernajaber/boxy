@@ -1,7 +1,3 @@
-import {existsSync, mkdirSync, writeFileSync} from 'node:fs';
-import {homedir} from 'node:os';
-import {join} from 'node:path';
-
 import {type CliOptions, HELP_TEXT, parseCliArgs} from './args.ts';
 import {chat} from './commands/chat.ts';
 import {bots, mcp, settings, threads} from './commands/info.ts';
@@ -42,25 +38,6 @@ const notifierFor = (options: CliOptions, io: MainIo) =>
 /** Boots or attaches to the host; loaded only when needed, so `--help` and `login` don't load the host. */
 const connectHost = async (options: ConnectOptions) =>
   (await import('./host/connect.ts')).connectHost(options);
-
-/**
- * Points once per data folder to the JSONL sessions `loop` kept before it ran on the host
- * (`~/.n8n-loop/cli/sessions`): they aren't threads, so `boxy threads` and the app don't list them.
- */
-function noticeOldSessions(dataDir: string, err: (text: string) => void): void {
-  const old = join(homedir(), '.n8n-loop', 'cli', 'sessions');
-  const told = join(dataDir, 'cli-old-sessions-noticed');
-  if (!existsSync(old) || existsSync(told)) return;
-
-  err(`boxy: older CLI sessions are in ${old}; they weren't imported.\n`);
-
-  try {
-    mkdirSync(dataDir, {recursive: true});
-    writeFileSync(told, '');
-  } catch {
-    // Told again next time.
-  }
-}
 
 declare const __WERK_VERSION__: string | undefined;
 
@@ -152,7 +129,6 @@ export async function main(
       'Run options require -p or a piped prompt.',
     );
 
-  if (!options.ephemeral) noticeOldSessions(dataDir(), err);
   const notify = notifierFor(options, io);
   let connection: HostConnection | undefined;
 

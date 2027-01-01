@@ -441,6 +441,15 @@ export function createFeedbackDelivery(
   });
 }
 
+/** Whether user-interview sign-ups have a configured webhook and feedback isn't explicitly disabled. */
+export function isInterviewDeliveryEnabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return (
+    Boolean(env.WERK_INTERVIEW_URL) && env.WERK_FEEDBACK_ENABLED !== 'false'
+  );
+}
+
 /**
  * Creates delivery for user interview sign-ups; `WERK_INTERVIEW_URL` points it at another webhook. It has a token of its
  * own, so a private feedback webhook's token is never sent to it.
@@ -450,8 +459,7 @@ export function createInterviewDelivery(
   request?: typeof fetch,
 ): FeedbackDelivery<InterviewEnvelope> {
   return createN8nFeedback<InterviewEnvelope>({
-    enabled:
-      Boolean(env.WERK_INTERVIEW_URL) && env.WERK_FEEDBACK_ENABLED !== 'false',
+    enabled: isInterviewDeliveryEnabled(env),
     url: env.WERK_INTERVIEW_URL,
     token: env.WERK_INTERVIEW_TOKEN,
     request,

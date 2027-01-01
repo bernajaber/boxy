@@ -1,5 +1,6 @@
 import {useEffect, useRef} from 'react';
 
+import {host} from '@/lib/host';
 import {dismissNotice, showNotice} from '@/lib/notify';
 
 import {openFeedback} from './feedback-store';
@@ -9,26 +10,39 @@ import {
   interviewFlow,
   markInterviewAsked,
 } from './interview';
+import {shouldPromptInterview} from './interview-flow';
+
+export {shouldPromptInterview};
 
 /** Lets the app settle first, and setup show after a factory reset, which is only known a moment after loading. */
 const DELAY_MS = 3000;
 
 /**
- * Asks once, ever, whether the user would do an interview. Someone who has just been through setup has nothing to say
- * about the app yet, so they're asked the next time they open it.
+ * Asks once, ever, whether the user would do an interview when an interview webhook is configured. Someone who has
+ * just been through setup has nothing to say about the app yet, so they're asked the next time they open it.
  */
 export function useInterviewPrompt({
   ready,
   onboarding,
+  enabled = Boolean(host.interviewEnabled),
 }: {
   ready: boolean;
   onboarding: boolean;
+  enabled?: boolean;
 }): void {
   const wasOnboarding = useRef(false);
 
   useEffect(() => {
     if (onboarding) wasOnboarding.current = true;
-    if (!ready || wasOnboarding.current || interviewAsked()) return;
+    if (
+      !shouldPromptInterview({
+        enabled,
+        ready,
+        wasOnboarding: wasOnboarding.current,
+        asked: interviewAsked(),
+      })
+    )
+      return;
 
     const timer = setTimeout(() => {
       // Another window may have asked meanwhile.
@@ -63,5 +77,5 @@ export function useInterviewPrompt({
     }, DELAY_MS);
 
     return () => clearTimeout(timer);
-  }, [ready, onboarding]);
+  }, [ready, onboarding, enabled]);
 }

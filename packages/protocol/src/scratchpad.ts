@@ -1,6 +1,10 @@
 import {z} from 'zod';
 
-import {LOOP_SCHEME_PREFIX, WERK_SCHEME_PREFIX} from './constants/index.ts';
+import {
+  BOXY_SCHEME_PREFIX,
+  LOOP_SCHEME_PREFIX,
+  WERK_SCHEME_PREFIX,
+} from './constants/index.ts';
 
 /** Maximum allowed TTL for scratchpad pads and entries: 7 days in milliseconds. */
 export const MAX_SCRATCHPAD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -216,6 +220,7 @@ export interface ScratchpadLinkTarget {
 }
 
 const SCRATCHPAD_LINK_PREFIXES = [
+  `${BOXY_SCHEME_PREFIX}scratchpad/`,
   `${WERK_SCHEME_PREFIX}scratchpad/`,
   `${LOOP_SCHEME_PREFIX}scratchpad/`,
 ] as const;
@@ -269,9 +274,9 @@ export function scratchpadDeepLink(padId: string, key?: string): string | null {
 }
 
 /**
- * Parses and validates a `werk://scratchpad/<padId>`, `werk://scratchpad/<padId>/<key>`,
- * or `werk://scratchpad/<padId>?key=<key>` (or legacy `loop://scratchpad/...`) deep link.
- * Invalid or malformed URLs return `null`.
+ * Parses and validates a `boxy://scratchpad/<padId>`, `werk://scratchpad/<padId>`,
+ * `werk://scratchpad/<padId>/<key>`, or `werk://scratchpad/<padId>?key=<key>` (or legacy
+ * `loop://scratchpad/...`) deep link. Invalid or malformed URLs return `null`.
  */
 export function parseScratchpadDeepLink(
   link: string | undefined,
@@ -293,7 +298,12 @@ export function parseScratchpadDeepLink(
     return null;
   }
 
-  if (parsed.protocol !== 'werk:' && parsed.protocol !== 'loop:') return null;
+  if (
+    parsed.protocol !== 'boxy:' &&
+    parsed.protocol !== 'werk:' &&
+    parsed.protocol !== 'loop:'
+  )
+    return null;
   if (parsed.hostname.toLowerCase() !== 'scratchpad') return null;
 
   const rawPath = parsed.pathname.replace(/^\/+/, '');

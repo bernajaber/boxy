@@ -54,5 +54,6 @@ export {
   writeSyncBlob,
 } from './data/sync.ts';
 export {EAGER_BLOB_PREFIXES} from './data/blob-sync.ts';
+export {isInterviewDeliveryEnabled} from './feedback/feedback-delivery.ts';
 export {parseJsonc} from './jsonc.ts';
 export {parse as parseToml} from 'smol-toml';
