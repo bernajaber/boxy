@@ -8,14 +8,14 @@ import type {N8nOnlyClient} from './sign-in-clients';
 const COPY: Record<N8nOnlyClient, {title: string; body: string; tip: string}> =
   {
     google: {
-      title: 'Coming soon for external accounts',
-      body: 'Public Google access is on the way. Right now, sign-in only works with @n8n.io accounts.',
-      tip: 'Coming soon for external accounts. Currently @n8n.io only.',
+      title: 'Shared Google app is @n8n.io only',
+      body: 'To sign in with any personal or external Google account, add your own Google OAuth client in OAuth clients below.',
+      tip: 'Shared app is @n8n.io only. Configure your own Google OAuth client below for external accounts.',
     },
     slack: {
-      title: 'Coming soon for external workspaces',
-      body: 'Public Slack access is on the way. Right now, sign-in only works in the n8n Slack workspace.',
-      tip: 'Coming soon for external workspaces. Currently n8n workspace only.',
+      title: 'Shared Slack app is n8n workspace only',
+      body: 'To sign in with your own Slack workspace, add your own Slack OAuth client in OAuth clients below.',
+      tip: 'Shared app is n8n workspace only. Configure your own Slack OAuth client below for external workspaces.',
     },
   };
 

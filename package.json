@@ -7,6 +7,7 @@
   "scripts": {
     "desktop": "pnpm --filter @n8n-werk/desktop dev",
     "desktop:stable": "pnpm --filter @n8n-werk/desktop stable",
+    "desktop:package:mac": "pnpm --filter @n8n-werk/desktop dist:mac:local",
     "desktop:build": "turbo run build --filter=@n8n-werk/desktop",
     "cli:package": "pnpm --filter @n8n-werk/cli package",
     "bench:cli": "pnpm --filter @n8n-werk/cli build && node --import tsx scripts/bench-one-shot.mjs",

@@ -447,7 +447,8 @@ export function ToolsStep({
       Boolean(entry.client && !importedClients.has(entry.client));
 
     const missingSecrets = missingSecretsFor(entry);
-    const needsNotice = !acknowledgedNotice && isN8nOnlyClient(entry.client);
+    const needsNotice =
+      !acknowledgedNotice && isN8nOnlyClient(entry.client, view?.localClients);
 
     if (
       missingClient ||
@@ -498,7 +499,7 @@ export function ToolsStep({
     if (
       missingClient ||
       (!acknowledgedNotice &&
-        isN8nOnlyClient(entry.client) &&
+        isN8nOnlyClient(entry.client, view?.localClients) &&
         expandedId !== entry.id)
     ) {
       expand(entry.id);
@@ -520,6 +521,7 @@ export function ToolsStep({
 
   const makeSignInFile = (entry: McpCatalogEntry): SignInFile => ({
     imported: view?.clients ?? [],
+    localClients: view?.localClients ?? [],
     import: async (raw: string) => {
       await onImportSignInFile(raw);
 
@@ -567,7 +569,7 @@ export function ToolsStep({
                 <span className="truncate text-[13px] font-medium text-ink">
                   {entry.name}
                 </span>
-                {isN8nOnlyClient(entry.client) && (
+                {isN8nOnlyClient(entry.client, view?.localClients) && (
                   <N8nOnlyBadge client={entry.client} />
                 )}
               </div>
@@ -630,22 +632,24 @@ export function ToolsStep({
           </div>
         )}
 
-        {isExpanded && !missingClient && isN8nOnlyClient(entry.client) && (
-          <div className="mt-2.5 sm:ml-10">
-            <N8nOnlyNotice
-              client={entry.client}
-              actionLabel="Continue to sign in"
-              disabled={isPending || Boolean(pendingId)}
-              onAction={() => {
-                if (status?.state === 'needs-auth') {
-                  void signInEntry(entry, {acknowledgedNotice: true});
-                } else {
-                  void connectEntry(entry, {acknowledgedNotice: true});
-                }
-              }}
-            />
-          </div>
-        )}
+        {isExpanded &&
+          !missingClient &&
+          isN8nOnlyClient(entry.client, view?.localClients) && (
+            <div className="mt-2.5 sm:ml-10">
+              <N8nOnlyNotice
+                client={entry.client}
+                actionLabel="Continue to sign in"
+                disabled={isPending || Boolean(pendingId)}
+                onAction={() => {
+                  if (status?.state === 'needs-auth') {
+                    void signInEntry(entry, {acknowledgedNotice: true});
+                  } else {
+                    void connectEntry(entry, {acknowledgedNotice: true});
+                  }
+                }}
+              />
+            </div>
+          )}
 
         {isExpanded && !missingClient && needsForm && (
           <div className="mt-2.5 space-y-2.5 rounded-lg border border-hairline-soft bg-surface-card/60 p-3 sm:ml-10">

@@ -384,7 +384,9 @@ function PendingSave({
         </span>
         <McpBadge />
         {info?.source === 'registry' && <CommunityBadge />}
-        {isN8nOnlyClient(client) && <N8nOnlyBadge client={client} />}
+        {isN8nOnlyClient(client, view.localClients) && (
+          <N8nOnlyBadge client={client} />
+        )}
         <Button
           size="sm"
           variant="ghost"
@@ -434,11 +436,15 @@ function PendingSave({
         )}
         {client &&
           !needsFile &&
-          (isN8nOnlyClient(client) ? (
+          (isN8nOnlyClient(client, view.localClients) ? (
             <N8nOnlyNotice client={client} />
           ) : (
             <p className="type-caption text-muted-ink">
-              {signInNote(client, info?.name ?? draft.name)}
+              {signInNote(
+                client,
+                info?.name ?? draft.name,
+                view.localClients.some(c => c.client === client),
+              )}
             </p>
           ))}
 
@@ -750,7 +756,9 @@ function PendingSignIn({
           )}
         </span>
         <McpBadge />
-        {isN8nOnlyClient(client) && <N8nOnlyBadge client={client} />}
+        {isN8nOnlyClient(client, view.localClients) && (
+          <N8nOnlyBadge client={client} />
+        )}
         {aside && (
           <span
             className={cn(
@@ -804,9 +812,9 @@ function PendingSignIn({
             disabled={busy || starting}
           />
         )}
-        {isN8nOnlyClient(client) && !needsFile && !connected && (
-          <N8nOnlyNotice client={client} />
-        )}
+        {isN8nOnlyClient(client, view.localClients) &&
+          !needsFile &&
+          !connected && <N8nOnlyNotice client={client} />}
         {asks.length > 0 && (
           <SecretFields
             asks={asks}

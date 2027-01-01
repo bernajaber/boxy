@@ -10,6 +10,7 @@
     "build": "electron-vite build",
     "dist": "pnpm --filter @n8n-werk/cli build && electron-vite build && electron-builder",
     "dist:mac": "pnpm --filter @n8n-werk/cli build && electron-vite build && electron-builder --mac",
+    "dist:mac:local": "node scripts/package-local-mac.mjs",
     "release:mac": "node ../../scripts/release.mjs --desktop-only",
     "e2e:update": "node ../../scripts/e2e-update.mjs",
     "dist:win": "electron-vite build && electron-builder --win nsis --x64 --publish never --config.npmRebuild=false",

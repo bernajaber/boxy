@@ -1,0 +1,10 @@
+# Local ad-hoc macOS packaging for personal daily use without Apple Developer ID or notarization.
+extends: ./electron-builder.yml
+mac:
+  target:
+    - target: dir
+  hardenedRuntime: false
+  notarize: false
+  identity: null
+dmg:
+  sign: false

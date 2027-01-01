@@ -1,5 +1,8 @@
-import {McpSignInClient} from '@n8n-werk/protocol';
-import {DEFAULT_OAUTH_BROKER_URL} from '@n8n-werk/protocol/constants';
+import {type McpLocalClientInfo, McpSignInClient} from '@n8n-werk/protocol';
+import {
+  DEFAULT_OAUTH_BROKER_URL,
+  MCP_CLIENT_METADATA_PATH,
+} from '@n8n-werk/protocol/constants';
 import {z} from 'zod';
 
 import type {AuthStore, PresetClient} from './oauth.ts';
@@ -109,6 +112,113 @@ export function importSignInFile(
   return Object.keys(clients) as McpSignInClient[];
 }
 
+/**
+ * Saves or removes a single local OAuth client. Changing `client_id` or removing the client clears any
+ * saved sign-in tokens made with the previous client.
+ */
+export function setLocalClient(
+  store: AuthStore,
+  name: McpSignInClient,
+  clientId: string | null,
+  clientSecret?: string,
+): void {
+  const before = importedClient(store, name);
+
+  if (clientId === null) {
+    store.set(clientKey(name), null);
+    store.set(clientAuthKey(name), null);
+
+    return;
+  }
+
+  const trimmedId = clientId.trim();
+  if (!trimmedId) throw new Error('Client ID cannot be empty.');
+
+  const resolvedSecret =
+    clientSecret === undefined
+      ? before?.client_id === trimmedId
+        ? before.client_secret
+        : undefined
+      : clientSecret.trim() || undefined;
+
+  const next: ImportedClient = {
+    client_id: trimmedId,
+    ...(resolvedSecret ? {client_secret: resolvedSecret} : {}),
+  };
+
+  store.set(clientKey(name), JSON.stringify(next));
+  if (before && before.client_id !== next.client_id)
+    store.set(clientAuthKey(name), null);
+}
+
+/** Local OAuth clients configured directly on this machine (without exposing secrets). */
+export function listLocalClients(store: AuthStore): McpLocalClientInfo[] {
+  const out: McpLocalClientInfo[] = [];
+
+  for (const client of ALL_CLIENTS) {
+    const saved = importedClient(store, client);
+    if (!saved) continue;
+    out.push({
+      client,
+      clientId: saved.client_id,
+      hasSecret: Boolean(saved.client_secret),
+    });
+  }
+
+  return out;
+}
+
+const CLIENT_METADATA_URL_KEY = 'oauth:client-metadata-url';
+
+function validateHttpsUrl(raw: string): string {
+  let parsed: URL;
+
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error('Client metadata URL must be a valid HTTPS URL.');
+  }
+
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Client metadata URL must use https://.');
+  }
+
+  if (parsed.username || parsed.password) {
+    throw new Error('Client metadata URL must not contain credentials.');
+  }
+
+  return parsed.toString();
+}
+
+export function savedClientMetadataUrl(store: AuthStore): string | null {
+  const raw = store.get(CLIENT_METADATA_URL_KEY)?.trim();
+  if (!raw) return null;
+
+  try {
+    return validateHttpsUrl(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function setSavedClientMetadataUrl(
+  store: AuthStore,
+  url: string | null,
+): string | null {
+  const trimmed = url?.trim() ?? '';
+
+  if (!trimmed) {
+    store.set(CLIENT_METADATA_URL_KEY, null);
+
+    return null;
+  }
+
+  const normalized = validateHttpsUrl(trimmed);
+  store.set(CLIENT_METADATA_URL_KEY, normalized);
+
+  return normalized;
+}
+
 const ALL_CLIENTS: readonly McpSignInClient[] = McpSignInClient.options;
 
 /** Public OAuth client IDs and upstream token endpoints for n8n's built-in apps (no secrets). */
@@ -143,12 +253,15 @@ export const BUILTIN_CLIENTS: Record<McpSignInClient, BuiltinClient> = {
 
 /**
  * Resolves the OAuth token-exchange broker URL from the environment, or `undefined` when explicitly disabled
- * (`N8N_LOOP_OAUTH_BROKER_URL=off` / `none` / empty string).
+ * (`BOXY_OAUTH_BROKER_URL=off` / `N8N_WERK_OAUTH_BROKER_URL=off` / `N8N_LOOP_OAUTH_BROKER_URL=off` / `none` / empty).
  */
 export function oauthBrokerUrl(
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
-  const raw = env.N8N_WERK_OAUTH_BROKER_URL ?? env.N8N_LOOP_OAUTH_BROKER_URL;
+  const raw =
+    env.BOXY_OAUTH_BROKER_URL ??
+    env.N8N_WERK_OAUTH_BROKER_URL ??
+    env.N8N_LOOP_OAUTH_BROKER_URL;
 
   if (raw !== undefined) {
     const trimmed = raw.trim();
@@ -158,6 +271,50 @@ export function oauthBrokerUrl(
   }
 
   return DEFAULT_OAUTH_BROKER_URL;
+}
+
+const LEGACY_N8N_LOOP_HOST_RE = /^n8n-loop-[^.]+\.[^.]+\.run\.app$/i;
+
+/**
+ * Resolves an optional HTTPS OAuth Client ID Metadata Document (CIMD) URL without depending on `n8n-loop-*.run.app`.
+ * Returns `undefined` by default so local desktop sign-ins use dynamic client registration with Boxy's own metadata.
+ */
+export function oauthClientMetadataUrl(
+  env: NodeJS.ProcessEnv = process.env,
+  brokerUrl: string | null = null,
+): string | undefined {
+  const raw =
+    env.BOXY_OAUTH_CLIENT_METADATA_URL ??
+    env.N8N_WERK_OAUTH_CLIENT_METADATA_URL ??
+    env.N8N_LOOP_OAUTH_CLIENT_METADATA_URL;
+
+  if (raw !== undefined) {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === 'off' || trimmed === 'none') return undefined;
+
+    try {
+      return validateHttpsUrl(trimmed);
+    } catch {
+      return undefined;
+    }
+  }
+
+  if (brokerUrl) {
+    try {
+      const parsed = new URL(brokerUrl);
+
+      if (
+        parsed.protocol === 'https:' &&
+        !LEGACY_N8N_LOOP_HOST_RE.test(parsed.hostname)
+      ) {
+        return `${parsed.origin}${MCP_CLIENT_METADATA_PATH}`;
+      }
+    } catch {
+      return undefined;
+    }
+  }
+
+  return undefined;
 }
 
 function importedClients(store: AuthStore): McpSignInClient[] {

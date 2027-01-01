@@ -44,8 +44,13 @@ import {
   availableClients,
   clientAuthKey,
   importSignInFile,
+  listLocalClients,
   oauthBrokerUrl,
+  oauthClientMetadataUrl,
   presetClient,
+  savedClientMetadataUrl,
+  setLocalClient,
+  setSavedClientMetadataUrl,
   signInClientFor,
 } from './clients.ts';
 import {FileMcpConfig, type McpConfigStore} from './config-store.ts';
@@ -129,6 +134,8 @@ export interface McpServiceOptions {
   oauthCallback?: OAuthCallback;
   /** Server-side OAuth token-exchange broker URL; defaults to Boxy's cloud broker, or `null` to disable. */
   oauthBrokerUrl?: string | null;
+  /** Optional HTTPS OAuth Client ID Metadata Document URL; defaults to null (dynamic client registration, independent of n8n-loop-*.run.app). */
+  oauthClientMetadataUrl?: string | null;
   /**
    * Whether to allow local stdio (`command`) MCP servers and fall back to `process.env` for `${NAME}` secrets.
    * Defaults to true; cloud-only hosts set this to false so accounts cannot spawn server commands or read server env.
@@ -212,6 +219,7 @@ export class McpService {
   private readonly callback: OAuthCallback;
   private readonly ownsCallback: boolean;
   private readonly brokerUrl: string | null;
+  private readonly configuredClientMetadataUrl: string | null | undefined;
   private readonly allowLocal: boolean;
   private readonly icons?: IconFinder;
   private readonly catalogSource: McpCatalogSource;
@@ -239,6 +247,8 @@ export class McpService {
       opts.oauthBrokerUrl === undefined
         ? (oauthBrokerUrl() ?? null)
         : opts.oauthBrokerUrl;
+
+    this.configuredClientMetadataUrl = opts.oauthClientMetadataUrl;
 
     this.allowLocal = opts.allowLocal ?? true;
     this.manager = new McpManager(this.onChange, opts.events);
@@ -350,7 +360,18 @@ export class McpService {
       globalFile: this.globalFile,
       canSaveSecrets: Boolean(this.secrets.set),
       clients: availableClients(this.auth, this.brokerUrl),
+      localClients: listLocalClients(this.auth),
+      clientMetadataUrl: this.effectiveClientMetadataUrl(),
     };
+  }
+
+  private effectiveClientMetadataUrl(): string | null {
+    const saved = savedClientMetadataUrl(this.auth);
+    if (saved) return saved;
+    if (this.configuredClientMetadataUrl !== undefined)
+      return this.configuredClientMetadataUrl;
+
+    return oauthClientMetadataUrl(process.env, this.brokerUrl) ?? null;
   }
 
   /** Names of all enabled MCP servers. */
@@ -583,6 +604,22 @@ export class McpService {
         for (const p of this.plan(workspace, this.files(workspace)))
           if (p.launch?.config.url && signInClientFor(p.launch.config.url))
             await this.manager.close(p.key);
+        break;
+      }
+
+      case 'mcp.setClient': {
+        setLocalClient(this.auth, req.client, req.clientId, req.clientSecret);
+        for (const p of this.plan(workspace, this.files(workspace)))
+          if (
+            p.launch?.config.url &&
+            signInClientFor(p.launch.config.url) === req.client
+          )
+            await this.manager.close(p.key);
+        break;
+      }
+
+      case 'mcp.setClientMetadataUrl': {
+        setSavedClientMetadataUrl(this.auth, req.url);
         break;
       }
 
@@ -1133,6 +1170,7 @@ export class McpService {
         },
         preset,
         signal,
+        this.effectiveClientMetadataUrl(),
       );
 
       const fetchFn = abortableFetch(
@@ -1319,7 +1357,15 @@ export class McpService {
     if (client && !preset) return undefined;
 
     return redirect && isSignedIn(this.auth, key)
-      ? new OAuthProvider(this.auth, key, redirect, undefined, preset)
+      ? new OAuthProvider(
+          this.auth,
+          key,
+          redirect,
+          undefined,
+          preset,
+          undefined,
+          this.effectiveClientMetadataUrl(),
+        )
       : undefined;
   }
 

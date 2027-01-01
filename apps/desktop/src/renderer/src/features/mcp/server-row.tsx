@@ -205,7 +205,7 @@ export function ServerRow({
             label: open === 'sign-in-file' ? 'Cancel' : 'Sign in',
             run: () => toggleOpen('sign-in-file'),
           }
-        : isN8nOnlyClient(s.client)
+        : isN8nOnlyClient(s.client, signInFile?.localClients)
           ? {
               label: open === 'n8n-only' ? 'Cancel' : 'Sign in',
               run: () => toggleOpen('n8n-only'),
@@ -226,7 +226,9 @@ export function ServerRow({
             <ItemName className={cn('font-medium', off && 'text-muted-ink')}>
               {title ?? s.name}
             </ItemName>
-            {isN8nOnlyClient(s.client) && <N8nOnlyBadge client={s.client} />}
+            {isN8nOnlyClient(s.client, signInFile?.localClients) && (
+              <N8nOnlyBadge client={s.client} />
+            )}
           </div>
           <span className="flex min-w-0 items-center gap-1.5 type-caption text-muted-ink [--text-caption-size:11px]">
             {subtitle && <span className="truncate">{subtitle}</span>}
@@ -434,7 +436,7 @@ export function ServerRow({
 
       {open === 'n8n-only' &&
         !missingClient &&
-        isN8nOnlyClient(s.client) &&
+        isN8nOnlyClient(s.client, signInFile?.localClients) &&
         !readOnly && (
           <div className="ml-11">
             <N8nOnlyNotice

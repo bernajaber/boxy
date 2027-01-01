@@ -12,6 +12,7 @@ import {
   clientAuthKey,
   importSignInFile,
   oauthBrokerUrl,
+  oauthClientMetadataUrl,
   parseSignInFile,
   presetClient,
   signInClientFor,
@@ -243,15 +244,39 @@ test('a sign-in file with a new client drops the sign-in made with the old one',
   assert.ok(auth.get(clientAuthKey('slack')));
 });
 
-test('CIMD covers the cloud callback and changes of loopback port, not arbitrary redirects', () => {
+test('desktop loopback CIMD is independent of n8n-loop-*.run.app by default and honors an explicit clientMetadataUrl', () => {
   const {auth} = setup();
-  const origin = 'https://n8n-loop-804240560056.europe-west1.run.app';
-  const id = `${origin}/oauth/mcp/client-metadata.json`;
-  const clientId = (redirect: string) =>
-    new OAuthProvider(auth, 'server', redirect).clientMetadataUrl;
 
-  assert.equal(clientId(`${origin}/oauth/mcp/callback`), id);
-  assert.equal(clientId('http://127.0.0.1:48123/oauth/callback'), id);
+  // Default desktop loopback sign-in never depends on n8n-loop-*.run.app.
+  assert.equal(
+    new OAuthProvider(auth, 'server', 'http://127.0.0.1:33418/oauth/callback')
+      .clientMetadataUrl,
+    undefined,
+  );
+
+  assert.equal(
+    new OAuthProvider(auth, 'server', 'http://127.0.0.1:48123/oauth/callback')
+      .clientMetadataUrl,
+    undefined,
+  );
+
+  // An explicit custom HTTPS client metadata URL covers its own callback and desktop loopback ports, not arbitrary redirects.
+  const customOrigin = 'https://boxy.example';
+  const customId = `${customOrigin}/oauth/mcp/client-metadata.json`;
+  const clientId = (redirect: string) =>
+    new OAuthProvider(
+      auth,
+      'server',
+      redirect,
+      undefined,
+      undefined,
+      undefined,
+      customId,
+    ).clientMetadataUrl;
+
+  assert.equal(clientId(`${customOrigin}/oauth/mcp/callback`), customId);
+  assert.equal(clientId('http://127.0.0.1:33418/oauth/callback'), customId);
+  assert.equal(clientId('http://127.0.0.1:48123/oauth/callback'), customId);
   assert.equal(clientId('http://127.0.0.1:33418/other'), undefined);
   assert.equal(clientId('https://other.example/oauth/mcp/callback'), undefined);
 });
@@ -660,4 +685,124 @@ test('signing out of Google revokes the access at Google too, and says so when i
   );
 
   assert.equal(signedIn(service).gmail, false);
+});
+
+test('mcp.setClient saves, updates, and removes individual local OAuth clients without exposing secrets', async () => {
+  const {auth, service} = setup({oauthBrokerUrl: null});
+  assert.deepEqual(service.view().localClients, []);
+
+  await service.handle({
+    type: 'mcp.setClient',
+    client: 'google',
+    clientId: 'my-google-id.apps.googleusercontent.com',
+    clientSecret: 'my-google-secret',
+  });
+
+  assert.deepEqual(service.view().localClients, [
+    {
+      client: 'google',
+      clientId: 'my-google-id.apps.googleusercontent.com',
+      hasSecret: true,
+    },
+  ]);
+
+  assert.deepEqual(service.view().clients, ['google']);
+
+  // Updating the same client_id without clientSecret preserves the saved secret.
+  await service.handle({
+    type: 'mcp.setClient',
+    client: 'google',
+    clientId: 'my-google-id.apps.googleusercontent.com',
+  });
+
+  assert.equal(
+    presetClient(auth, 'google', null)?.client.client_secret,
+    'my-google-secret',
+  );
+
+  // Changing client_id drops old sign-in tokens.
+  auth.set(
+    clientAuthKey('google'),
+    JSON.stringify({tokens: {access_token: 'old-token'}}),
+  );
+
+  await service.handle({
+    type: 'mcp.setClient',
+    client: 'google',
+    clientId: 'new-google-id.apps.googleusercontent.com',
+    clientSecret: 'new-secret',
+  });
+
+  assert.equal(auth.get(clientAuthKey('google')), undefined);
+
+  // Removing a local client clears both the client and its tokens.
+  auth.set(
+    clientAuthKey('google'),
+    JSON.stringify({tokens: {access_token: 't2'}}),
+  );
+
+  await service.handle({
+    type: 'mcp.setClient',
+    client: 'google',
+    clientId: null,
+  });
+
+  assert.deepEqual(service.view().localClients, []);
+  assert.equal(auth.get(clientAuthKey('google')), undefined);
+});
+
+test('mcp.setClientMetadataUrl and oauthClientMetadataUrl stay independent of n8n-loop-*.run.app', async () => {
+  const {service} = setup({oauthBrokerUrl: null});
+  assert.equal(service.view().clientMetadataUrl, null);
+
+  await assert.rejects(
+    service.handle({
+      type: 'mcp.setClientMetadataUrl',
+      url: 'http://insecure.example/client-metadata.json',
+    }),
+    /https:\/\//,
+  );
+
+  const customUrl = 'https://boxy.example/oauth/mcp/client-metadata.json';
+  await service.handle({
+    type: 'mcp.setClientMetadataUrl',
+    url: customUrl,
+  });
+
+  assert.equal(service.view().clientMetadataUrl, customUrl);
+
+  await service.handle({
+    type: 'mcp.setClientMetadataUrl',
+    url: null,
+  });
+
+  assert.equal(service.view().clientMetadataUrl, null);
+
+  // Env and custom broker derivation ignore legacy n8n-loop-*.run.app hosts.
+  assert.equal(
+    oauthClientMetadataUrl(
+      {},
+      'https://n8n-loop-804240560056.europe-west1.run.app/oauth/mcp',
+    ),
+    undefined,
+  );
+
+  assert.equal(
+    oauthClientMetadataUrl({}, 'https://my-boxy.example/oauth/mcp'),
+    'https://my-boxy.example/oauth/mcp/client-metadata.json',
+  );
+
+  assert.equal(
+    oauthClientMetadataUrl({
+      BOXY_OAUTH_CLIENT_METADATA_URL: customUrl,
+    }),
+    customUrl,
+  );
+
+  assert.equal(
+    oauthBrokerUrl({
+      BOXY_OAUTH_BROKER_URL: 'https://my-boxy.example/oauth/mcp/',
+    }),
+    'https://my-boxy.example/oauth/mcp',
+  );
 });

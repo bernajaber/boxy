@@ -14,10 +14,11 @@ import {writeFileAtomic} from '@n8n-werk/core';
 import {
   CLOUD_OAUTH_ORIGINS,
   DESKTOP_OAUTH_REDIRECT_URI,
-  MCP_CLIENT_METADATA,
+  MCP_OAUTH_CALLBACK_PATH,
   mcpClientMetadataForOrigin,
 } from '@n8n-werk/protocol/constants';
 
+import {oauthClientMetadataUrl} from './clients.ts';
 import {hash, loopHome} from './config.ts';
 import {oauthCallbackPage} from './oauth-page.ts';
 
@@ -145,6 +146,7 @@ export class OAuthProvider implements OAuthClientProvider {
     private readonly onAuthorize?: (url: URL) => void,
     private readonly preset?: PresetClient,
     private readonly signal?: AbortSignal,
+    private readonly configuredClientMetadataUrl?: string | null,
   ) {
     if (preset?.anyResource) this.validateResourceURL = async () => undefined;
   }
@@ -159,29 +161,46 @@ export class OAuthProvider implements OAuthClientProvider {
     return this.preset?.tokenProxy;
   }
 
-  /** The SDK prefers an existing client, then CIMD if advertised, then dynamic registration. */
-  get clientMetadataUrl(): string | undefined {
-    if (this.preset) return undefined;
-
-    for (const origin of CLOUD_OAUTH_ORIGINS) {
-      const {client_id, redirect_uris} = mcpClientMetadataForOrigin(origin);
-
-      if (redirect_uris.includes(this.redirect)) {
-        // Keep desktop loopback redirects pinned to the stable MCP_CLIENT_METADATA.client_id.
-        return this.redirect === DESKTOP_OAUTH_REDIRECT_URI
-          ? MCP_CLIENT_METADATA.client_id
-          : client_id;
-      }
-    }
-
+  private isDesktopLoopbackRedirect(): boolean {
+    if (!URL.canParse(this.redirect)) return false;
     // RFC 8252 §7.3: only the loopback port may vary when the preferred one is busy.
-    if (!URL.canParse(this.redirect)) return undefined;
     const local = new URL(DESKTOP_OAUTH_REDIRECT_URI);
     local.port = new URL(this.redirect).port;
 
-    return local.href === this.redirect
-      ? MCP_CLIENT_METADATA.client_id
-      : undefined;
+    return local.href === this.redirect;
+  }
+
+  /**
+   * The SDK prefers an existing client, then CIMD if advertised, then dynamic registration.
+   * Desktop loopback sign-ins are independent of `n8n-loop-*.run.app` by default and only advertise
+   * CIMD when an explicit HTTPS `clientMetadataUrl` is configured (or when running on a cloud callback).
+   */
+  get clientMetadataUrl(): string | undefined {
+    if (this.preset) return undefined;
+    if (this.configuredClientMetadataUrl === null) return undefined;
+
+    const configured =
+      this.configuredClientMetadataUrl ?? oauthClientMetadataUrl();
+
+    if (configured) {
+      if (this.isDesktopLoopbackRedirect()) return configured;
+
+      try {
+        const origin = new URL(configured).origin;
+        if (this.redirect === `${origin}${MCP_OAUTH_CALLBACK_PATH}`)
+          return configured;
+      } catch {
+        return undefined;
+      }
+    }
+
+    for (const origin of CLOUD_OAUTH_ORIGINS) {
+      const {client_id} = mcpClientMetadataForOrigin(origin);
+      if (this.redirect === `${origin}${MCP_OAUTH_CALLBACK_PATH}`)
+        return client_id;
+    }
+
+    return undefined;
   }
 
   get clientMetadata(): OAuthClientMetadata {
