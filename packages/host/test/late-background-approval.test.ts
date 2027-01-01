@@ -629,11 +629,8 @@ test('an approval sent from another worker at the same place reaches the owning 
   // Intercept runs.append so we can hold the approval.resolved commit and prove
   // the approved command does NOT execute until the durable append commits.
   let holdResolvedAppend = false;
+  let appendHeld = false;
   let releaseResolvedAppend: (() => void) | undefined;
-  let resolvedAppendBlocked!: () => void;
-  const resolvedBlocked = new Promise<void>(resolve => {
-    resolvedAppendBlocked = resolve;
-  });
 
   const baseRuns = shared.threadLog.runs;
   const origAppend = baseRuns.append.bind(baseRuns);
@@ -645,7 +642,7 @@ test('an approval sent from another worker at the same place reaches the owning 
 
     if (holdResolvedAppend && hasResolved) {
       holdResolvedAppend = false;
-      resolvedAppendBlocked();
+      appendHeld = true;
       await new Promise<void>(resolve => {
         releaseResolvedAppend = resolve;
       });
@@ -853,7 +850,7 @@ test('an approval sent from another worker at the same place reaches the owning 
   });
 
   // Wait until Host A has received the answer and is blocked committing approval.resolved.
-  await resolvedBlocked;
+  await waitFor(() => appendHeld, 'approval.resolved append blocked');
   // While the durable append is uncommitted, the approved command must NOT have executed yet.
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(existsSync(join(folder, 'shared.txt')), false);
