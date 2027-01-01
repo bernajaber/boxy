@@ -93,7 +93,7 @@ function githubFixture(sha, cwd, previous) {
     'verify',
   ].map(name => ({name, conclusion: 'success'}));
 
-  const ci = {...run, path: '.github/workflows/ci.yml', id: 42};
+  const ci = {...run, path: '.github/workflows/boxy-ci.yml', id: 42};
   const build = {
     ...run,
     event: 'workflow_dispatch',
@@ -104,7 +104,7 @@ function githubFixture(sha, cwd, previous) {
   const api = {
     get: async path => {
       if (path === '') return {permissions: {push: true}};
-      if (path.startsWith('/actions/workflows/ci.yml/runs?'))
+      if (path.startsWith('/actions/workflows/boxy-ci.yml/runs?'))
         return {workflow_runs: [ci]};
       if (path === '/actions/runs/7') return build;
       if (path === '/git/ref/heads/main') return {object: {sha}};
@@ -332,11 +332,16 @@ test('CI must be a green main push with all required jobs for the selected SHA',
   await assert.rejects(requireCI(api, sha), /unsuccessful/);
   jobs.shift();
   await assert.rejects(requireCI(api, sha), /Missing/);
+
+  // The disabled upstream ci.yml must be rejected even if returned by the API.
+  const disabledUpstream = githubFixture(sha);
+  disabledUpstream.ci.path = '.github/workflows/ci.yml';
+  await assert.rejects(requireCI(disabledUpstream.api, sha), /boxy-ci\.yml/);
 });
 
 test('requireCI selects legacy six-job requirements for commits before the CI split', async t => {
   const checkout = repo(t);
-  const wf = join(checkout.cwd, '.github/workflows/ci.yml');
+  const wf = join(checkout.cwd, '.github/workflows/boxy-ci.yml');
   mkdirSync(join(checkout.cwd, '.github/workflows'), {recursive: true});
   writeFileSync(
     wf,
@@ -381,7 +386,7 @@ test('recovery only accepts original completed builds from the release workflow'
 
   for (const patch of [
     {run_attempt: 2},
-    {path: '.github/workflows/ci.yml'},
+    {path: '.github/workflows/boxy-ci.yml'},
     {event: 'push'},
     {status: 'in_progress'},
   ]) {
@@ -573,6 +578,124 @@ test('only the schedule and an explicit dispatch can run the release workflow', 
   );
 
   assert.doesNotMatch(delivery.jobs.downloads.if, /n8n-io\/werk/);
+
+  // Independently evaluate the actual workflow if-expressions across key guard cases.
+  const evalExpr = (expr, ctx) => {
+    const jsExpr = expr
+      .replace(/\s+/g, ' ')
+      .replace(/\bneeds\.([A-Za-z0-9_-]+)/g, "needs['$1']");
+
+    const fn = new Function(
+      'github',
+      'vars',
+      'inputs',
+      'needs',
+      'always',
+      'cancelled',
+      `return Boolean(${jsExpr});`,
+    );
+
+    return fn(
+      ctx.github ?? {},
+      ctx.vars ?? {},
+      ctx.inputs ?? {},
+      ctx.needs ?? {},
+      () => true,
+      () => Boolean(ctx.cancelled),
+    );
+  };
+
+  const mainBoxy = {
+    repository: 'bernajaber/boxy',
+    ref: 'refs/heads/main',
+    event_name: 'workflow_dispatch',
+  };
+
+  // Wrong repository or wrong ref never runs drafts, plan, or delivery downloads.
+  for (const badGithub of [
+    {...mainBoxy, repository: 'n8n-io/werk'},
+    {...mainBoxy, ref: 'refs/heads/feature'},
+  ]) {
+    const ctx = {
+      github: badGithub,
+      inputs: {operation: 'release'},
+      needs: {drafts: {result: 'skipped'}},
+    };
+
+    assert.equal(evalExpr(workflow.jobs.drafts.if, ctx), false);
+    assert.equal(evalExpr(workflow.jobs.plan.if, ctx), false);
+    assert.equal(evalExpr(delivery.jobs.downloads.if, ctx), false);
+  }
+
+  // Disabled nightly schedule skips drafts; enabled nightly runs drafts.
+  assert.equal(
+    evalExpr(workflow.jobs.drafts.if, {
+      github: {...mainBoxy, event_name: 'schedule'},
+      vars: {WERK_NIGHTLY_RELEASES: ''},
+      inputs: {},
+    }),
+    false,
+  );
+
+  assert.equal(
+    evalExpr(workflow.jobs.drafts.if, {
+      github: {...mainBoxy, event_name: 'schedule'},
+      vars: {WERK_NIGHTLY_RELEASES: 'true'},
+      inputs: {},
+    }),
+    true,
+  );
+
+  // Desktop release with cloud skipped still publishes without requiring Cloud Run.
+  const desktopBuild = {
+    github: mainBoxy,
+    inputs: {operation: 'release'},
+    needs: {
+      plan: {
+        result: 'success',
+        outputs: {
+          operation: 'build',
+          target: 'desktop',
+          autopublish: 'true',
+        },
+      },
+      draft: {result: 'success', outputs: {live: 'false'}},
+      'cloud-build': {result: 'skipped'},
+      cloud: {result: 'skipped'},
+    },
+  };
+
+  assert.equal(evalExpr(workflow.jobs['cloud-build'].if, desktopBuild), false);
+  assert.equal(evalExpr(workflow.jobs.cloud.if, desktopBuild), false);
+  assert.equal(evalExpr(workflow.jobs.publish.if, desktopBuild), true);
+
+  // Rehearsal runs mac/linux/windows/cli and skips draft/cloud/publish.
+  const rehearse = {
+    github: mainBoxy,
+    inputs: {operation: 'rehearse'},
+    needs: {
+      drafts: {result: 'skipped'},
+      plan: {
+        result: 'success',
+        outputs: {
+          operation: 'rehearse',
+          target: 'desktop',
+          autopublish: 'false',
+        },
+      },
+      verify: {result: 'success'},
+      draft: {result: 'skipped', outputs: {live: 'false'}},
+      'cloud-build': {result: 'skipped'},
+      cloud: {result: 'skipped'},
+    },
+  };
+
+  assert.equal(evalExpr(workflow.jobs.drafts.if, rehearse), false);
+  assert.equal(evalExpr(workflow.jobs.plan.if, rehearse), true);
+  assert.equal(evalExpr(workflow.jobs.mac.if, rehearse), true);
+  assert.equal(evalExpr(workflow.jobs.draft.if, rehearse), false);
+  assert.equal(evalExpr(workflow.jobs['cloud-build'].if, rehearse), false);
+  assert.equal(evalExpr(workflow.jobs.publish.if, rehearse), false);
 });
 
 test('a skipped drafts job does not skip the rest of the release workflow', () => {
@@ -808,7 +931,7 @@ test('no duplicate release or nightly for changes limited to docs, server, CI an
     'apps/desktop/test/x.ts',
     'apps/desktop/inline.test.ts',
     'apps/server/server.ts',
-    '.github/workflows/ci.yml',
+    '.github/workflows/boxy-ci.yml',
   ])
     writeFileSync(join(cwd, path), 'only non-product changes');
 

@@ -14,7 +14,12 @@ import {
   releaseAt,
 } from './prepare-release.mjs';
 import {selectCandidate} from './release-candidate.mjs';
-import {github, legacyRepository, repository} from './release-github.mjs';
+import {
+  ciWorkflow,
+  github,
+  legacyRepository,
+  repository,
+} from './release-github.mjs';
 import {history, proposedVersion, versionOf} from './release-version.mjs';
 
 const legacyCiJobs = [
@@ -62,7 +67,7 @@ function requiredCiJobs(cwd, source) {
   let raw;
 
   try {
-    raw = git(cwd, 'show', `${source}:.github/workflows/ci.yml`);
+    raw = git(cwd, 'show', `${source}:.github/workflows/${ciWorkflow}.yml`);
   } catch {
     return ciJobs;
   }
@@ -101,14 +106,14 @@ async function checkJobs(api, run, required) {
 }
 
 export async function requireCI(api, source, attempts = 180, cwd) {
-  const runs = `/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=${source}&per_page=1`;
+  const runs = `/actions/workflows/${ciWorkflow}.yml/runs?branch=main&event=push&head_sha=${source}&per_page=1`;
   const required = requiredCiJobs(cwd, source);
 
   for (let i = 0; i < attempts; i++) {
     if (i) await sleep(10_000);
     const [run] = (await api.get(runs)).workflow_runs;
     if (!run) continue;
-    checkRun(run, 'ci');
+    checkRun(run, ciWorkflow);
     assert.equal(run.event, 'push');
     assert.equal(run.head_sha, source);
     if (run.status !== 'completed') continue;

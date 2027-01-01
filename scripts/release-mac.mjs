@@ -9,6 +9,7 @@ import {parseEnv} from 'node:util';
 import {verifyPackagedFeed} from './release-assets.mjs';
 import {
   finalizeMacMetadata,
+  macSigningRequirement,
   signedMacVersion,
 } from './release-mac-metadata.mjs';
 import {resolveVersion} from './release-version.mjs';
@@ -54,6 +55,9 @@ for (const envPath of [
     }
   }
 }
+
+// Validate APPLE_TEAM_ID before building, signing or submitting to Apple.
+macSigningRequirement();
 
 const hasAppleIdNotary = Boolean(
   process.env.APPLE_ID &&

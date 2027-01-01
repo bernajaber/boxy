@@ -8,8 +8,8 @@ import {parseDocument} from 'yaml';
 
 const APPLE_TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/;
 
-export function macSigningRequirement(teamId = process.env.APPLE_TEAM_ID) {
-  const resolved = typeof teamId === 'string' ? teamId.trim() : '';
+export function macSigningRequirement() {
+  const resolved = (process.env.APPLE_TEAM_ID ?? '').trim();
 
   if (!resolved) {
     throw new Error(
@@ -28,11 +28,8 @@ export function macSigningRequirement(teamId = process.env.APPLE_TEAM_ID) {
 
 // Squirrel.Mac requires the bundle identity and Developer ID team of the
 // installed copy. Check these before testing or shipping.
-export function signedMacVersion(app, options = {}) {
-  const {teamId = process.env.APPLE_TEAM_ID, exec = execFileSync} =
-    typeof options === 'string' ? {teamId: options} : options;
-
-  const requirement = macSigningRequirement(teamId);
+export function signedMacVersion(app, exec = execFileSync) {
+  const requirement = macSigningRequirement();
 
   exec('codesign', [
     '--verify',

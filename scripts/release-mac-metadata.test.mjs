@@ -9,7 +9,6 @@ import {parse, stringify} from 'yaml';
 
 import {
   finalizeMacMetadata,
-  macSigningRequirement,
   signedMacVersion,
 } from './release-mac-metadata.mjs';
 
@@ -99,7 +98,7 @@ test('signedMacVersion parameterizes the Apple Developer Team ID via APPLE_TEAM_
     return cmd === 'plutil' ? '1.2.3\n' : '';
   };
 
-  assert.equal(signedMacVersion('/tmp/Boxy.app', {exec}), '1.2.3');
+  assert.equal(signedMacVersion('/tmp/Boxy.app', exec), '1.2.3');
   assert.equal(calls.length, 2);
   assert.equal(calls[0].cmd, 'codesign');
   assert.deepEqual(calls[0].args, [
@@ -112,25 +111,28 @@ test('signedMacVersion parameterizes the Apple Developer Team ID via APPLE_TEAM_
 
   assert.equal(calls[1].cmd, 'plutil');
 
-  // Explicit teamId overrides environment variable.
+  process.env.APPLE_TEAM_ID = ' ZYXWV98765 ';
   calls.length = 0;
-  assert.equal(
-    signedMacVersion('/tmp/Boxy.app', {teamId: 'ZYXWV98765', exec}),
-    '1.2.3',
-  );
-
+  assert.equal(signedMacVersion('/tmp/Boxy.app', exec), '1.2.3');
   assert.match(calls[0].args[3], /subject\.OU] = "ZYXWV98765"/);
 });
 
-test('macSigningRequirement rejects missing or invalid APPLE_TEAM_ID', t => {
+test('signedMacVersion rejects missing or invalid APPLE_TEAM_ID before invoking codesign', t => {
   const previousTeamId = process.env.APPLE_TEAM_ID;
   t.after(() => {
     if (previousTeamId === undefined) delete process.env.APPLE_TEAM_ID;
     else process.env.APPLE_TEAM_ID = previousTeamId;
   });
 
+  const exec = () => {
+    assert.fail('codesign must not run when APPLE_TEAM_ID is invalid');
+  };
+
   delete process.env.APPLE_TEAM_ID;
-  assert.throws(() => macSigningRequirement(), /APPLE_TEAM_ID is required/);
+  assert.throws(
+    () => signedMacVersion('/tmp/Boxy.app', exec),
+    /APPLE_TEAM_ID is required/,
+  );
 
   for (const invalid of [
     '',
@@ -141,8 +143,9 @@ test('macSigningRequirement rejects missing or invalid APPLE_TEAM_ID', t => {
     'ABCDE1234"',
     'ABCDE" or true',
   ]) {
+    process.env.APPLE_TEAM_ID = invalid;
     assert.throws(
-      () => macSigningRequirement(invalid),
+      () => signedMacVersion('/tmp/Boxy.app', exec),
       /APPLE_TEAM_ID/,
       `expected ${JSON.stringify(invalid)} to fail`,
     );

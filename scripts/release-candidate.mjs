@@ -12,7 +12,7 @@ import {
   packageAt,
   releaseAt,
 } from './prepare-release.mjs';
-import {legacyRepository, repository} from './release-github.mjs';
+import {ciWorkflow, legacyRepository, repository} from './release-github.mjs';
 import {generateReleaseNotes} from './release-notes.mjs';
 import {
   assertAvailable,
@@ -55,8 +55,7 @@ async function latestGreen(api, cwd, from, head) {
     .trim()
     .split('\n');
 
-  const filter =
-    '/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=100';
+  const filter = `/actions/workflows/${ciWorkflow}.yml/runs?branch=main&event=push&status=success&per_page=100`;
 
   for (let page = 1; page <= 10; page++) {
     const {workflow_runs: runs} = await api.get(`${filter}&page=${page}`);
