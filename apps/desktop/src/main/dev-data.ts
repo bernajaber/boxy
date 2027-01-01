@@ -120,7 +120,6 @@ export function resolveDevDataDirs({
   userDataDir,
   explicitUserData,
 }: {
-  appDataDir?: string;
   userDataDir: string;
   explicitUserData: boolean;
 }): {own: string; stable: string; root: string; pinned: boolean} {

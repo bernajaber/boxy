@@ -158,7 +158,6 @@ test('explicit --user-data-dir is pinned and ignores active dev profiles in appD
     mockedUserData = explicitDir;
 
     const dirs = resolveDevDataDirs({
-      appDataDir,
       userDataDir: explicitDir,
       explicitUserData: true,
     });
@@ -214,7 +213,6 @@ test('default dev startup uses Boxy Dev and ignores existing n8n Loop Dev folder
     mockedUserData = userDataDir;
 
     const dirs = resolveDevDataDirs({
-      appDataDir,
       userDataDir,
       explicitUserData: false,
     });

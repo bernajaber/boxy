@@ -312,9 +312,30 @@ describe('user interview sign-ups', () => {
     assert.deepEqual(tokens, [null, 'interview-token']);
   });
 
-  it('isInterviewDeliveryEnabled requires WERK_INTERVIEW_URL and feedback not disabled', () => {
+  it('isInterviewDeliveryEnabled requires a valid HTTPS WERK_INTERVIEW_URL and feedback not disabled', () => {
     assert.equal(isInterviewDeliveryEnabled({}), false);
     assert.equal(isInterviewDeliveryEnabled({WERK_INTERVIEW_URL: ''}), false);
+
+    assert.equal(
+      isInterviewDeliveryEnabled({
+        WERK_INTERVIEW_URL: 'http://insecure.example/interview',
+      }),
+      false,
+    );
+
+    assert.equal(
+      isInterviewDeliveryEnabled({
+        WERK_INTERVIEW_URL: 'not-a-url',
+      }),
+      false,
+    );
+
+    assert.equal(
+      isInterviewDeliveryEnabled({
+        WERK_INTERVIEW_URL: `${DEFAULT_INTERVIEW_URL}?token=1`,
+      }),
+      false,
+    );
 
     assert.equal(
       isInterviewDeliveryEnabled({

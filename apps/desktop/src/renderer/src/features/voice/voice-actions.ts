@@ -1329,14 +1329,17 @@ export async function executeVoiceTool(
       if (view === 'settings' && settingsTab) {
         if (availableTabs && !availableTabs.includes(settingsTab)) {
           const tabLabel = SETTINGS_TAB_LABELS[settingsTab] ?? settingsTab;
-          const isFlagTab = settingsTab === 'mods' || settingsTab === 'cloud';
+          const detail =
+            settingsTab === 'mods'
+              ? `Enable ${tabLabel} under Settings → Feature flags to use it.`
+              : settingsTab === 'cloud'
+                ? `${tabLabel} is currently disabled.`
+                : `${tabLabel} is only available in the desktop app.`;
 
           return {
             ok: false,
             summary: `${tabLabel} settings unavailable`,
-            detail: isFlagTab
-              ? `Enable ${tabLabel} under Settings → Feature flags to use it.`
-              : `${tabLabel} is only available in the desktop app.`,
+            detail,
             data: {availableTabs},
           };
         }

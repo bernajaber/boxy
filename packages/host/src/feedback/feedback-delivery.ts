@@ -441,13 +441,21 @@ export function createFeedbackDelivery(
   });
 }
 
-/** Whether user-interview sign-ups have a configured webhook and feedback isn't explicitly disabled. */
+/** Whether user-interview sign-ups have a valid, usable HTTPS webhook and feedback isn't explicitly disabled. */
 export function isInterviewDeliveryEnabled(
   env: Record<string, string | undefined> = process.env,
 ): boolean {
-  return (
-    Boolean(env.WERK_INTERVIEW_URL) && env.WERK_FEEDBACK_ENABLED !== 'false'
-  );
+  if (!env.WERK_INTERVIEW_URL || env.WERK_FEEDBACK_ENABLED === 'false') {
+    return false;
+  }
+
+  try {
+    parseFeedbackUrl(env.WERK_INTERVIEW_URL);
+
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

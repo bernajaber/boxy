@@ -350,7 +350,7 @@ function ContextualMarkdownImage(
   return <MarkdownImage {...props} base={base} />;
 }
 
-/** react-markdown drops links of schemes it doesn't know; thread and scratchpad `werk://` links are kept so they can be opened. */
+/** react-markdown drops links of schemes it doesn't know; thread links and `boxy://`/`werk://`/`loop://` scratchpad links are kept so they can be opened. */
 const urlTransform = (url: string) =>
   kindOf(url) === 'thread' || parseScratchpadDeepLink(url) !== null
     ? url

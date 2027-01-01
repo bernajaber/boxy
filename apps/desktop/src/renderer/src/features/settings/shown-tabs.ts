@@ -22,8 +22,8 @@ export function shownTabs<T extends {id: string}>(
 }
 
 /**
- * The tab to open: the saved one while it's offered, else `fallback`. A tab whose flag is off (e.g. Cloud, opened from
- * an old error) opens Feature flags instead, where it's turned on.
+ * The tab to open: the saved one while it's offered, else `fallback`. A tab whose flag is off (e.g. Mods) falls back
+ * to Feature flags.
  */
 export function tabToOpen<Id extends string>(
   saved: Id,

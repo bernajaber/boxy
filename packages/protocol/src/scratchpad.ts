@@ -213,7 +213,7 @@ export function defaultPadTitle(id: string): string {
     .join(' ');
 }
 
-/** A parsed `werk://scratchpad/<padId>` or `werk://scratchpad/<padId>/<key>` deep link target. */
+/** A parsed `boxy://`, `werk://`, or `loop://` scratchpad deep link target (`<scheme>://scratchpad/<padId>[/<key>]`). */
 export interface ScratchpadLinkTarget {
   padId: string;
   key?: string;
@@ -224,6 +224,45 @@ const SCRATCHPAD_LINK_PREFIXES = [
   `${WERK_SCHEME_PREFIX}scratchpad/`,
   `${LOOP_SCHEME_PREFIX}scratchpad/`,
 ] as const;
+
+function extractRawQueryKey(
+  rawSearch: string,
+):
+  | {present: false}
+  | {present: true; valid: false}
+  | {present: true; valid: true; value: string} {
+  if (!rawSearch.startsWith('?')) return {present: false};
+  const pairs = rawSearch.slice(1).split('&');
+
+  for (const pair of pairs) {
+    if (!pair) continue;
+    const eq = pair.indexOf('=');
+    const rawName = eq === -1 ? pair : pair.slice(0, eq);
+
+    let name: string;
+
+    try {
+      name = decodeURIComponent(rawName.replace(/\+/g, '%20'));
+    } catch {
+      continue;
+    }
+
+    if (name !== 'key') continue;
+    const rawValue = eq === -1 ? '' : pair.slice(eq + 1);
+
+    try {
+      return {
+        present: true,
+        valid: true,
+        value: decodeURIComponent(rawValue.replace(/\+/g, '%20')),
+      };
+    } catch {
+      return {present: true, valid: false};
+    }
+  }
+
+  return {present: false};
+}
 
 function hasControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
@@ -285,10 +324,19 @@ export function parseScratchpadDeepLink(
   if (!trimmed || hasControlChar(trimmed)) return null;
 
   const lower = trimmed.toLowerCase();
+  const matchedPrefix = SCRATCHPAD_LINK_PREFIXES.find(prefix =>
+    lower.startsWith(prefix),
+  );
 
-  if (!SCRATCHPAD_LINK_PREFIXES.some(prefix => lower.startsWith(prefix))) {
-    return null;
-  }
+  if (!matchedPrefix) return null;
+
+  // Validate raw path before URL dot-segment normalization can redirect to another pad.
+  const afterPrefix = trimmed.slice(matchedPrefix.length);
+  const queryOrHashIdx = afterPrefix.search(/[?#]/);
+  const rawAfterPrefix =
+    queryOrHashIdx === -1 ? afterPrefix : afterPrefix.slice(0, queryOrHashIdx);
+
+  if (/(?:^|\/)\.{1,2}(?:\/|$)/.test(rawAfterPrefix)) return null;
 
   let parsed: URL;
 
@@ -298,21 +346,14 @@ export function parseScratchpadDeepLink(
     return null;
   }
 
-  if (
-    parsed.protocol !== 'boxy:' &&
-    parsed.protocol !== 'werk:' &&
-    parsed.protocol !== 'loop:'
-  )
-    return null;
   if (parsed.hostname.toLowerCase() !== 'scratchpad') return null;
 
-  const rawPath = parsed.pathname.replace(/^\/+/, '');
+  const rawPath = rawAfterPrefix.replace(/^\/+/, '');
   if (!rawPath) return null;
 
   const slashIdx = rawPath.indexOf('/');
   const rawPadId = slashIdx === -1 ? rawPath : rawPath.slice(0, slashIdx);
   const rawPathKey = slashIdx === -1 ? '' : rawPath.slice(slashIdx + 1);
-  const queryKey = parsed.searchParams.get('key');
 
   let padId: string;
 
@@ -333,8 +374,13 @@ export function parseScratchpadDeepLink(
     } catch {
       return null;
     }
-  } else if (queryKey !== null) {
-    key = queryKey;
+  } else {
+    const queryKey = extractRawQueryKey(parsed.search);
+
+    if (queryKey.present) {
+      if (!queryKey.valid) return null;
+      key = queryKey.value;
+    }
   }
 
   if (key === null) return {padId: validPad.data};

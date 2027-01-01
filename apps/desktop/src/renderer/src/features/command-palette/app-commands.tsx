@@ -103,6 +103,8 @@ type ModelInfo = AppSettings['models'][number];
 
 export interface AppCommandsInput {
   settings: AppSettings | null | undefined;
+  /** Settings tabs currently available in Settings (including signed-in Account & Cloud access). */
+  availableSettingsTabs?: readonly (typeof SETTINGS_TABS)[number][];
   modelId: string | null | undefined;
   /** The effort the open thread runs at when it has its own, in place of its model's. */
   threadEffort?: string | null;
@@ -809,13 +811,13 @@ export function appCommands(a: AppCommandsInput): PaletteCommand[] {
   ];
 
   // Each settings tab, found by what someone wants to change ("slack", "dark mode", "api key") once they type.
-  // A tab behind a feature flag that's off isn't offered.
+  // A tab behind a feature flag that's off isn't offered unless it is in the caller's available tabs list.
   const flags = a.settings?.featureFlags;
-  const settingsTabs = shownTabs(
-    SETTINGS_TABS,
-    id => flags?.[id] ?? false,
-    Boolean(local()),
-  ).map((tab): PaletteCommand => ({
+  const visibleSettingsTabs =
+    a.availableSettingsTabs ??
+    shownTabs(SETTINGS_TABS, id => flags?.[id] ?? false, Boolean(local()));
+
+  const settingsTabs = visibleSettingsTabs.map((tab): PaletteCommand => ({
     id: `settings:${tab.id}`,
     group: 'Settings',
     label: tab.label,

@@ -12,8 +12,6 @@ import {
 } from './interview';
 import {shouldPromptInterview} from './interview-flow';
 
-export {shouldPromptInterview};
-
 /** Lets the app settle first, and setup show after a factory reset, which is only known a moment after loading. */
 const DELAY_MS = 3000;
 
@@ -24,13 +22,12 @@ const DELAY_MS = 3000;
 export function useInterviewPrompt({
   ready,
   onboarding,
-  enabled = Boolean(host.interviewEnabled),
 }: {
   ready: boolean;
   onboarding: boolean;
-  enabled?: boolean;
 }): void {
   const wasOnboarding = useRef(false);
+  const enabled = Boolean(host.interviewEnabled);
 
   useEffect(() => {
     if (onboarding) wasOnboarding.current = true;
