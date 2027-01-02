@@ -177,8 +177,6 @@ jobs:
   windows-terminal-link:
     runs-on: windows-2025
     timeout-minutes: 15
-    env:
-      LOOPCTL_STATE_ROOT: ${{ runner.temp }}/boxy-link
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -189,6 +187,8 @@ jobs:
           workspace: '@n8n-werk/desktop'
       - name: Reproduce the diagnostic before the fix
         shell: bash
+        env:
+          LOOPCTL_STATE_ROOT: ${{ runner.temp }}/boxy-link
         run: |
           git show origin/main:apps/desktop/src/renderer/src/features/terminal/terminal-links.ts > apps/desktop/src/renderer/src/features/terminal/terminal-links.ts
           node --import tsx --test apps/desktop/e2e/windows-terminal-link.e2e.ts
