@@ -289,7 +289,7 @@ export class Session {
       signal: () => this.abort?.signal,
       steered: () => this.steers.length > 0,
       expireAfterMs: () => this.opts.approvalTimeout?.(this.turnIntent),
-      saved: requestId => this.savedApproval(requestId),
+      saved: requestId => this.opts.saved?.(requestId),
     });
 
     this.runner = new ToolRunner({
@@ -356,23 +356,6 @@ export class Session {
   /** What was reported so far is saved, or the turn was stopped: a stop doesn't wait for storage that hangs. */
   private saved(): Promise<void> {
     return untilAborted(this.opts.saved?.(), this.abort?.signal);
-  }
-
-  /** Waits until `requestId`'s approval (or general progress when omitted) is saved; returns `false` if discarded or aborted. */
-  private async savedApproval(requestId?: string): Promise<boolean | void> {
-    if (requestId === undefined) {
-      return untilAborted(this.opts.saved?.(), this.abort?.signal);
-    }
-
-    let committed: boolean | void = true;
-    await untilAborted(
-      this.opts.saved?.(requestId)?.then(ok => {
-        committed = ok;
-      }),
-      this.abort?.signal,
-    );
-
-    return this.abort?.signal.aborted ? false : committed;
   }
 
   /**
