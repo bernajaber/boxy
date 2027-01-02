@@ -185,6 +185,8 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           workspace: '@n8n-werk/desktop'
+      - name: Install the pinned Electron runtime
+        run: pnpm --filter @n8n-werk/desktop exec install-electron
       - name: Reproduce the diagnostic before the fix
         shell: pwsh
         env:
