@@ -505,6 +505,55 @@ function uniqueBoardBotName(
   return candidate;
 }
 
+/**
+ * Links a newly started task or ticket thread onto the workspace's Board first stage when Board is enabled.
+ * Leaves the caller's contextual task prompt as the single initial turn instead of queueing a duplicate stage prompt.
+ */
+export function attachThreadToBoard(
+  ctx: Pick<AppContext, 'store' | 'settings'> &
+    Partial<Pick<AppContext, 'bots' | 'loopEvents'>>,
+  workspaceId: string,
+  threadId: string,
+  worktreeId?: string | null,
+): BoardStage | undefined {
+  if (!ctx.settings?.featureFlag?.('board')) return undefined;
+  if (ctx.bots?.ofWorkspace?.(workspaceId)) return undefined;
+  const project = ctx.store.workspace(workspaceId);
+  if (!project) return undefined;
+  const stages = workspaceBoardStages(project.board);
+  const firstStage = stages[0];
+  if (!firstStage) return undefined;
+
+  if (worktreeId && typeof ctx.store.markWorktreeBoardManaged === 'function') {
+    ctx.store.markWorktreeBoardManaged(workspaceId, worktreeId);
+  }
+
+  const boardState: ThreadBoardState = {
+    stageId: firstStage.id,
+    status: 'working',
+    updatedAt: Date.now(),
+  };
+
+  if (typeof ctx.store.setThreadBoard === 'function') {
+    ctx.store.setThreadBoard(threadId, boardState);
+  }
+
+  const worktree = worktreeId
+    ? project.worktrees?.find(w => w.id === worktreeId)
+    : undefined;
+
+  const branch = branchOfWorktree(worktree);
+
+  ctx.loopEvents?.boardStageEntered?.({
+    threadId,
+    stageId: firstStage.id,
+    stageName: firstStage.name,
+    branch,
+  });
+
+  return firstStage;
+}
+
 export function boardService(ctx: AppContext) {
   const {store} = ctx;
 
@@ -919,6 +968,16 @@ export function boardService(ctx: AppContext) {
       updatedAt: Date.now(),
     };
 
+    const matchedGroup = input.workspaceGroupId
+      ? liveProject.groups?.find(g => g.id === input.workspaceGroupId)
+      : undefined;
+
+    if (worktree && matchedGroup) {
+      store.moveWorktreesToGroup(liveProject.id, matchedGroup.id, [
+        worktree.id,
+      ]);
+    }
+
     const thread = store.createThread(
       liveProject.id,
       input.title,
@@ -929,6 +988,9 @@ export function boardService(ctx: AppContext) {
         ...own,
         ...(boardEffort && {effort: boardEffort}),
         ...(input.originThreadId && {startedBy: input.originThreadId}),
+        ...(!worktree &&
+          matchedGroup &&
+          matchedGroup.id !== 'default' && {workspaceGroupId: matchedGroup.id}),
         board: boardState,
         source: 'board',
       },

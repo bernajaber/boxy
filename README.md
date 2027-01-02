@@ -25,7 +25,7 @@ Boxy is a personal fork of [n8n Werk](https://github.com/n8n-io/werk), by n8n La
 - **Keep context.** Save preferences and project facts, and search past threads.
 - **Extend it.** Connect tools through MCP, write reusable skills, or add your own panels with mods.
 
-Some features are still experimental and off by default, such as tasks, the board and voice control. Turn them on in **Settings > Feature flags**.
+Tasks, Projects, Board and Mods are on by default. Optional features such as Cloud and Voice control stay off by default and can be toggled in **Settings > Feature flags**.
 
 ## Run it
 

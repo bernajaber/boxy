@@ -17,12 +17,32 @@ import type {
 } from '@n8n-werk/protocol/host-api/todos';
 
 import type {AppContext} from '../app-context';
+import {attachThreadToBoard} from '../board/board-service';
 import {JsonDoc} from '../data/json-doc';
 import {parseIssueRef} from '../issues/issue-link';
 import {sandboxMounts} from '../sources';
 import {threadOwnSettings} from '../threads/thread-defaults';
+import {worktreeService} from '../worktrees/worktree-service';
 import {type RemoteTodoRecord, TODO_ADAPTERS} from './adapters';
 import {ALL_SOURCE_IDS, SOURCE_META} from './capabilities';
+
+export function buildTodoPrompt(
+  item: Pick<TodoItem, 'key' | 'title' | 'url' | 'notes' | 'checklist'>,
+  group?: {name?: string; description?: string} | null,
+): string {
+  const promptParts = [
+    group?.name ? `Project: ${group.name}` : null,
+    group?.description ? `Project goal: ${group.description}` : null,
+    `Work on this task: ${item.key ? `[${item.key}] ` : ''}${item.title}`,
+    item.url ? `Source link: ${item.url}` : null,
+    item.notes ? `\nDetails:\n${item.notes}` : null,
+    item.checklist.length > 0
+      ? `\nChecklist:\n${item.checklist.map(c => `- [${c.done ? 'x' : ' '}] ${c.text}`).join('\n')}`
+      : null,
+  ].filter(Boolean);
+
+  return promptParts.join('\n');
+}
 
 interface LocalTodoRecord {
   id: string;
@@ -110,12 +130,39 @@ export class TodoService {
   private readonly sourceRevisions = new Map<TodoSourceId, number>();
   private syncTimer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(private readonly ctx: AppContext) {
+  private readonly createTaskWorktree: (
+    workspaceId: string,
+    placement: 'local' | 'cloud',
+    title: string,
+    suggestedSlug?: string | null,
+  ) => Promise<string | null>;
+
+  constructor(
+    private readonly ctx: AppContext,
+    opts?: {
+      createTaskWorktree?: (
+        workspaceId: string,
+        placement: 'local' | 'cloud',
+        title: string,
+        suggestedSlug?: string | null,
+      ) => Promise<string | null>;
+    },
+  ) {
     this.doc = new JsonDoc<TodosDoc>(
       ctx.storage.documents,
       'todos.json',
       defaultDoc,
     );
+
+    this.createTaskWorktree =
+      opts?.createTaskWorktree ??
+      ((workspaceId, placement, title, suggestedSlug) =>
+        worktreeService(this.ctx).createForNewThread(
+          workspaceId,
+          placement,
+          title,
+          suggestedSlug,
+        ));
   }
 
   async open(): Promise<void> {
@@ -1288,37 +1335,75 @@ export class TodoService {
       requestedWorkspaceId ?? item.workspaceId,
     );
 
+    const workspace = this.ctx.store.workspace(workspaceId);
+    const matchedGroup = workspace?.groups?.find(
+      g =>
+        g.taskIds?.includes(id) ||
+        (item.source === 'linear' &&
+          item.key != null &&
+          g.issueIds?.some(
+            issueId => issueId.toUpperCase() === item.key!.toUpperCase(),
+          )),
+    );
+
+    const placement = this.ctx.effectivePlacement('local');
     const modelId = this.ctx.settings.modelFor(null)?.id;
     const threadTitle = item.key ? `${item.key}: ${item.title}` : item.title;
+
+    let worktreeId: string | undefined;
+
+    if (
+      this.ctx.settings.autoWorktrees &&
+      !this.ctx.bots?.ofWorkspace?.(workspaceId)
+    ) {
+      const created = await this.createTaskWorktree(
+        workspaceId,
+        placement,
+        threadTitle,
+        item.key ? item.key.toLowerCase() : item.title,
+      );
+
+      if (created) worktreeId = created;
+    }
+
+    if (
+      worktreeId &&
+      matchedGroup &&
+      typeof this.ctx.store.moveWorktreesToGroup === 'function'
+    ) {
+      this.ctx.store.moveWorktreesToGroup(workspaceId, matchedGroup.id, [
+        worktreeId,
+      ]);
+    }
+
     const thread = this.ctx.store.createThread(
       workspaceId,
       threadTitle.slice(0, 120),
       modelId,
-      undefined,
-      this.ctx.effectivePlacement('local'),
-      threadOwnSettings(this.ctx.settings, modelId),
+      worktreeId,
+      placement,
+      {
+        ...threadOwnSettings(this.ctx.settings, modelId),
+        ...(!worktreeId &&
+          matchedGroup &&
+          matchedGroup.id !== 'default' && {
+            workspaceGroupId: matchedGroup.id,
+          }),
+      },
     );
 
     // Record the link on the thread (and mirror Linear issues to ThreadMeta.issue for compatibility).
     this.attachLinkToThread(thread.id, item, 'start');
+    attachThreadToBoard(this.ctx, workspaceId, thread.id, worktreeId);
 
     this.setLinkedThread(id, thread.id);
     await this.save();
     this.ctx.broadcastWorkspace();
 
-    const promptParts = [
-      `Work on this task: ${item.key ? `[${item.key}] ` : ''}${item.title}`,
-      item.url ? `Source link: ${item.url}` : null,
-      item.notes ? `\nDetails:\n${item.notes}` : null,
-      item.checklist.length > 0
-        ? `\nChecklist:\n${item.checklist.map(c => `- [${c.done ? 'x' : ' '}] ${c.text}`).join('\n')}`
-        : null,
-    ].filter(Boolean);
-
     const queuedId = this.ctx.queue.add(
       thread.id,
       {
-        text: promptParts.join('\n'),
+        text: buildTodoPrompt(item, matchedGroup),
         attachments: [],
         telemetryIsNewThread: true,
       },

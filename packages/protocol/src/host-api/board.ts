@@ -226,6 +226,8 @@ export const SendToBoardInput = z.union([
     prompt: z.string().max(20_000).optional(),
     stageId: z.string().trim().min(1).max(60).optional(),
     placement: Placement.optional(),
+    /** Optional workspace group to link the created worktree or thread to. */
+    workspaceGroupId: Id.optional(),
     /** Origin thread/card id when created as a continuation from another thread. */
     originThreadId: Id.optional(),
   }),
