@@ -9186,6 +9186,17 @@ test('in-turn and across-turn background script folder approvals keep Always all
       'lease released after across-turn script',
     );
 
+    const storedAcross = await s.ctx.store.loadThread(thread.id);
+    assert.ok(
+      storedAcross.events.some(
+        e =>
+          e.type === 'approval.resolved' &&
+          e.requestId === reqAcross.requestId &&
+          e.approved === true,
+      ),
+      'across-turn approval.resolved must be persisted in stored thread events',
+    );
+
     // 3. Newly late (post-turn): S2 asks AFTER Turn 3 finishes -> one-time Allow/Reject only.
     s.model.call = {
       toolName: 'run_script',
