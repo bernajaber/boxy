@@ -1910,7 +1910,7 @@ export class ThreadRegistry {
       harness.modelId,
     );
 
-    const created = new Session({
+    const created: Session = new Session({
       ...harness,
       ...(this.deps.ephemeral && {ephemeral: true}),
       ...(this.deps.reviewProfile && {reviewProfile: REVIEW_PROFILE}),
@@ -1983,6 +1983,14 @@ export class ThreadRegistry {
       onBgScript: (state, stop) =>
         this.onBgScript(threadId, t, created, state, stop),
       onJoinApproval: requestId => this.onJoinApproval(threadId, t, requestId),
+      waitForFolder: (directory, signal, noRemember) =>
+        this.waitForOtherSessionFolder(
+          t,
+          created,
+          directory,
+          signal,
+          noRemember,
+        ),
       onCheckpoint: checkpoint =>
         this.append(threadId, t, kindOf(checkpoint), {checkpoint}),
       saved: requestId => this.saved(threadId, t, requestId),
@@ -2699,6 +2707,46 @@ export class ThreadRegistry {
         parked ? 'wait' : 'finish',
       );
     }
+  }
+
+  private waitForOtherSessionFolder(
+    t: LiveThread,
+    caller: Session,
+    directory: string,
+    signal?: AbortSignal,
+    noRemember?: boolean,
+  ): Promise<{summary: string; reason: string} | null> | null {
+    const others = new Set<Session>();
+    if (t.session && t.session !== caller) others.add(t.session);
+    for (const s of t.approvalSessions.values())
+      if (s !== caller) others.add(s);
+    for (const info of t.activeBgScripts.values())
+      if (info.session !== caller) others.add(info.session);
+
+    for (const other of others) {
+      const wait = other.waitForFolderLocal(
+        directory,
+        signal,
+        noRemember,
+        true,
+      );
+
+      if (wait) {
+        return wait.then(refused => {
+          if (refused) return refused;
+
+          return this.waitForOtherSessionFolder(
+            t,
+            caller,
+            directory,
+            signal,
+            noRemember,
+          );
+        });
+      }
+    }
+
+    return null;
   }
 
   private onJoinApproval(

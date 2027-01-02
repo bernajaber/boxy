@@ -435,25 +435,15 @@ export class ToolRunner {
         }
       : undefined;
 
-    const wrapWait = (
-      inner?: <T>(wait: () => Promise<T>) => Promise<T>,
-    ): (<T>(wait: () => Promise<T>) => Promise<T>) | undefined => {
-      if (!activeBgStop && !inner) return undefined;
+    const admitBg = <T>(fn: () => T): T => {
+      if (!activeBgStop) return fn();
+      this.host.onBgScript?.('ask', activeBgStop);
 
-      return wait => {
-        const run = () => {
-          if (!activeBgStop) return wait();
-          this.host.onBgScript?.('ask', activeBgStop);
-
-          try {
-            return wait();
-          } finally {
-            this.host.onBgScript?.('askEnd', activeBgStop);
-          }
-        };
-
-        return inner ? inner(run) : run();
-      };
+      try {
+        return fn();
+      } finally {
+        this.host.onBgScript?.('askEnd', activeBgStop);
+      }
     };
 
     const isLateBg = () =>
@@ -473,8 +463,13 @@ export class ToolRunner {
       ...(onBgScript && {onBgScript}),
       ...(this.host.approvals.parentPolicy && {subagent: true}),
       askApproval: async (gate, opts) => {
+        const resolveNoRemember =
+          gate.action.kind === 'external'
+            ? () => Boolean(gate.noRemember) || isLateBg()
+            : undefined;
+
         const effectiveGate =
-          isLateBg() && gate.action.kind === 'external'
+          resolveNoRemember?.() && !gate.noRemember
             ? {...gate, noRemember: true}
             : gate;
 
@@ -483,7 +478,10 @@ export class ToolRunner {
           toolCallId,
           opts?.signal ?? signal,
           false,
-          wrapWait(opts?.onWait),
+          opts?.onWait,
+          activeBgStop ? admitBg : undefined,
+          Boolean(activeBgStop),
+          resolveNoRemember,
         );
 
         if (!decision.approved) midRunDenied = true;
@@ -502,8 +500,10 @@ export class ToolRunner {
             signal: opts?.signal ?? signal,
           },
           true,
-          wrapWait(opts?.onWait),
-          isLateBg(),
+          opts?.onWait,
+          isLateBg,
+          activeBgStop ? admitBg : undefined,
+          Boolean(activeBgStop),
         ),
       approvalScope: this.host.opts.approvalScope ?? this.host.id,
       steered: () => this.host.steered(),

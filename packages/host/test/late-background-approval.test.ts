@@ -9759,3 +9759,719 @@ test('incompatible folder permission choices wait for the active card to settle 
     'lease released after B2',
   );
 });
+
+test('a background script delayed past its launching turn by an existing folder card re-evaluates late one-time status at admission', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
+
+  const outsideDir = realpathSync(
+    mkdtempSync(join(tmpdir(), 'boxy-delayed-late-')),
+  );
+
+  t.after(() => rmSync(outsideDir, {recursive: true, force: true}));
+  const outsideFile = join(outsideDir, 'delayed.txt');
+  writeFileSync(outsideFile, 'delayed-secret');
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Delayed first prompt past launching turn re-evaluates late boundary',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.ctx.events.subscribe((name, payload) => {
+    if (name === 'event') {
+      const ev = payload as CoreEvent;
+      if (ev.sessionId === thread.id) events.push(ev);
+    }
+  });
+
+  t.after(unsub);
+
+  const approvals = () =>
+    events.filter(
+      (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+        e.type === 'approval.request',
+    );
+
+  // Turn 1: S1 asks after Turn 1 finishes -> opens one-time card1.
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Late bg S1 opener',
+      background: true,
+      code:
+        'for (let i = 0; i < 400; i++) {\n' +
+        '  try { await fs.read(".go-del-s1"); break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        `const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
+        'await fs.write("del-s1.txt", text.trim());\n' +
+        'return "s1-done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 1,
+    'turn 1 finished',
+  );
+
+  writeFileSync(join(s.folder, '.go-del-s1'), '1');
+  await waitFor(() => approvals().length === 1, 'S1 opened one-time card1');
+  const card1 = approvals()[0]!;
+  assert.equal(card1.suggest, undefined, 'S1 late card1 must be one-time');
+
+  // Observe waitForFolder on the live session so we know S2 reached authorization during Turn 2.
+  const liveMap = (
+    s.ctx.threads as unknown as {
+      live: Map<
+        string,
+        {
+          session: {
+            approvals: {
+              waitForFolder: (
+                dir: string,
+                sig?: AbortSignal,
+                noRemember?: boolean,
+              ) => Promise<unknown> | null;
+            };
+          };
+        }
+      >;
+    }
+  ).live;
+
+  const flow = liveMap.get(thread.id)!.session.approvals;
+  const origWait = flow.waitForFolder.bind(flow);
+  let s2EnteredWaitDuringTurn2 = false;
+
+  flow.waitForFolder = (
+    dir: string,
+    sig?: AbortSignal,
+    noRemember?: boolean,
+  ) => {
+    const res = origWait(dir, sig, noRemember);
+
+    if (dir === outsideDir && res && noRemember === false) {
+      s2EnteredWaitDuringTurn2 = true;
+    }
+
+    return res;
+  };
+
+  // Hold Turn 2 open until S2 enters the incompatible wait, then let Turn 2 finish while card1 stays open.
+  let releaseTurn2!: () => void;
+  const turn2Hold = new Promise<void>(resolve => {
+    releaseTurn2 = resolve;
+  });
+
+  const origStream = s.model.doStream.bind(s.model);
+  let streamCount = 0;
+
+  s.model.doStream = async (options: Parameters<typeof origStream>[0]) => {
+    if (++streamCount === 2) await turn2Hold;
+
+    return origStream(options);
+  };
+
+  try {
+    s.model.call = {
+      toolName: 'run_script',
+      input: {
+        title: 'Delayed bg S2',
+        background: true,
+        code:
+          `const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
+          'await fs.write("del-s2.txt", text.trim());\n' +
+          'return "s2-done";',
+      },
+    };
+
+    const turn2 = s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
+
+    await waitFor(
+      () => s2EnteredWaitDuringTurn2,
+      'S2 reached incompatible wait while Turn 2 was still running',
+    );
+
+    releaseTurn2();
+    await turn2;
+    await waitFor(
+      () => events.filter(e => e.type === 'turn.finished').length === 2,
+      'Turn 2 finished while S2 waited on card1',
+    );
+
+    assert.equal(
+      approvals().length,
+      1,
+      'S2 must not open a second prompt while card1 is open',
+    );
+
+    // Approve card1 -> S2 wakes up AFTER Turn 2 ended, so its first card MUST be one-time (no suggest).
+    await s.client.invoke('sendToThread', thread.id, {
+      type: 'approval.respond',
+      requestId: card1.requestId,
+      decision: 'approve',
+    });
+
+    await waitForFileContent(
+      join(s.folder, 'del-s1.txt'),
+      'delayed-secret',
+      'S1 completed',
+    );
+
+    await waitFor(
+      () => approvals().length === 2,
+      'S2 opened its first card after Turn 2 ended',
+    );
+
+    const card2 = approvals()[1]!;
+    assert.equal(
+      card2.suggest,
+      undefined,
+      'S2 first card admitted after Turn 2 ended must omit suggest (one-time only)',
+    );
+
+    await s.client.invoke('sendToThread', thread.id, {
+      type: 'approval.respond',
+      requestId: card2.requestId,
+      decision: 'approve',
+      remember: [
+        {decision: 'allow', match: {kind: 'external', directory: outsideDir}},
+      ],
+    });
+
+    await waitForFileContent(
+      join(s.folder, 'del-s2.txt'),
+      'delayed-secret',
+      'S2 completed one-time Allow',
+    );
+
+    assert.equal(
+      s.ctx.settings.rules.some(
+        r => r.match.kind === 'external' && r.match.directory === outsideDir,
+      ),
+      false,
+      'delayed post-turn S2 Allow must not save a standing rule',
+    );
+
+    await waitFor(
+      () => s.ctx.threads.runs.owner(thread.id) === undefined,
+      'lease released',
+    );
+  } finally {
+    releaseTurn2();
+    flow.waitForFolder = origWait;
+  }
+});
+
+test('a benign settings rebuild serializes folder prompts across session generations through the held save', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
+
+  const outsideDir = realpathSync(
+    mkdtempSync(join(tmpdir(), 'boxy-cross-gen-')),
+  );
+
+  t.after(() => rmSync(outsideDir, {recursive: true, force: true}));
+  const outsideFile = join(outsideDir, 'gen.txt');
+  writeFileSync(outsideFile, 'gen-secret');
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Cross-session folder admission after settings rebuild',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.ctx.events.subscribe((name, payload) => {
+    if (name === 'event') {
+      const ev = payload as CoreEvent;
+      if (ev.sessionId === thread.id) events.push(ev);
+    }
+  });
+
+  t.after(unsub);
+
+  const approvals = () =>
+    events.filter(
+      (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+        e.type === 'approval.request',
+    );
+
+  // Turn 1 (Session 1): late bg S1 opens one-time card1.
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Session 1 late bg S1',
+      background: true,
+      code:
+        'for (let i = 0; i < 400; i++) {\n' +
+        '  try { await fs.read(".go-gen-s1"); break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        `const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
+        'await fs.write("gen-s1.txt", text.trim());\n' +
+        'return "s1-done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 1,
+    'turn 1 finished',
+  );
+
+  writeFileSync(join(s.folder, '.go-gen-s1'), '1');
+  await waitFor(() => approvals().length === 1, 'Session 1 S1 opened card1');
+  const card1 = approvals()[0]!;
+  assert.equal(card1.suggest, undefined, 'Session 1 card1 must be one-time');
+
+  const liveMap = (
+    s.ctx.threads as unknown as {
+      live: Map<string, {session: unknown}>;
+    }
+  ).live;
+
+  const session1 = liveMap.get(thread.id)!.session;
+
+  // Benign settings rebuild (keeps S1 alive and card1 open on Session 1, forces Turn 2 onto Session 2).
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
+
+  // Gate card1's approval.resolved append so we prove Session 2 waits through the held save too.
+  let holdRes = false;
+  let resHeld = false;
+  let releaseRes: (() => void) | undefined;
+  const origAppend = s.ctx.threads.runs.append.bind(s.ctx.threads.runs);
+
+  s.ctx.threads.runs.append = async (id, step) => {
+    if (
+      holdRes &&
+      id === thread.id &&
+      step.entries.some(en =>
+        en.events?.some(
+          e =>
+            e.type === 'approval.resolved' && e.requestId === card1.requestId,
+        ),
+      )
+    ) {
+      holdRes = false;
+      resHeld = true;
+      await new Promise<void>(resolve => {
+        releaseRes = resolve;
+      });
+    }
+
+    return origAppend(id, step);
+  };
+
+  try {
+    s.model.call = {
+      toolName: 'run_script',
+      input: {
+        title: 'Session 2 foreground script',
+        code:
+          `const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
+          'await fs.write("gen-s2.txt", text.trim());\n' +
+          'return "s2-done";',
+      },
+    };
+
+    const turn2 = s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
+
+    await waitFor(
+      () =>
+        liveMap.get(thread.id)?.session !== undefined &&
+        liveMap.get(thread.id)?.session !== session1,
+      'Turn 2 rebuilt a distinct Session 2',
+    );
+
+    await waitFor(
+      () => events.filter(e => e.type === 'tool.started').length === 2,
+      'Session 2 foreground script started',
+    );
+
+    // Give Session 2 time to hit authorization; it must wait behind Session 1's open card1.
+    await new Promise(r => setTimeout(r, 80));
+    assert.equal(
+      approvals().length,
+      1,
+      'Session 2 must not open a competing folder card while Session 1 card1 is open',
+    );
+
+    holdRes = true;
+    const send1 = s.client.invoke('sendToThread', thread.id, {
+      type: 'approval.respond',
+      requestId: card1.requestId,
+      decision: 'approve',
+    });
+
+    await waitFor(() => resHeld, 'card1 approval.resolved save held');
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(
+      approvals().length,
+      1,
+      'Session 2 must stay waiting while Session 1 card1 save is held',
+    );
+
+    releaseRes?.();
+    await send1;
+    await waitForFileContent(
+      join(s.folder, 'gen-s1.txt'),
+      'gen-secret',
+      'Session 1 S1 completed',
+    );
+
+    await waitFor(
+      () => approvals().length === 2,
+      'Session 2 opened its own rememberable card after Session 1 card1 saved',
+    );
+
+    const card2 = approvals()[1]!;
+    assert.ok(
+      card2.suggest?.length,
+      'Session 2 foreground card must keep suggest (Always allow)',
+    );
+
+    await s.client.invoke('sendToThread', thread.id, {
+      type: 'approval.respond',
+      requestId: card2.requestId,
+      decision: 'approve',
+      remember: card2.suggest,
+    });
+
+    await turn2;
+    await waitForFileContent(
+      join(s.folder, 'gen-s2.txt'),
+      'gen-secret',
+      'Session 2 completed',
+    );
+
+    await waitFor(
+      () => s.ctx.threads.runs.owner(thread.id) === undefined,
+      'lease released',
+    );
+  } finally {
+    releaseRes?.();
+    s.ctx.threads.runs.append = origAppend;
+  }
+});
+
+test('foreground Stop cancels a newer incompatible waiter without closing an older already-open background card on the same session', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
+
+  const outsideDir = realpathSync(
+    mkdtempSync(join(tmpdir(), 'boxy-fgstop-open-')),
+  );
+
+  t.after(() => rmSync(outsideDir, {recursive: true, force: true}));
+  const outsideFile = join(outsideDir, 'open.txt');
+  writeFileSync(outsideFile, 'open-secret');
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Foreground Stop preserves older open background card',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.ctx.events.subscribe((name, payload) => {
+    if (name === 'event') {
+      const ev = payload as CoreEvent;
+      if (ev.sessionId === thread.id) events.push(ev);
+    }
+  });
+
+  t.after(unsub);
+
+  const approvals = () =>
+    events.filter(
+      (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+        e.type === 'approval.request',
+    );
+
+  // Turn 1: S1 opens a late one-time card1 on the thread's Session.
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Late bg S1 open card',
+      background: true,
+      code:
+        'for (let i = 0; i < 400; i++) {\n' +
+        '  try { await fs.read(".go-fgo-s1"); break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        `const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
+        'await fs.write("fgo-s1.txt", text.trim());\n' +
+        'return "s1-done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 1,
+    'turn 1 finished',
+  );
+
+  writeFileSync(join(s.folder, '.go-fgo-s1'), '1');
+  await waitFor(() => approvals().length === 1, 'S1 opened card1');
+  const card1 = approvals()[0]!;
+
+  // Turn 2 on the SAME Session: foreground script enters incompatible wait on card1.
+  const liveMap = (
+    s.ctx.threads as unknown as {
+      live: Map<
+        string,
+        {
+          session: {
+            approvals: {
+              waitForFolder: (
+                dir: string,
+                sig?: AbortSignal,
+                noRemember?: boolean,
+              ) => Promise<unknown> | null;
+            };
+          };
+        }
+      >;
+    }
+  ).live;
+
+  const flow = liveMap.get(thread.id)!.session.approvals;
+  const origWait = flow.waitForFolder.bind(flow);
+  let fgWaiting = false;
+
+  flow.waitForFolder = (
+    dir: string,
+    sig?: AbortSignal,
+    noRemember?: boolean,
+  ) => {
+    const res = origWait(dir, sig, noRemember);
+    if (dir === outsideDir && res && noRemember === false) fgWaiting = true;
+
+    return res;
+  };
+
+  try {
+    s.model.call = {
+      toolName: 'run_script',
+      input: {
+        title: 'Foreground incompatible waiter',
+        code:
+          `const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
+          'await fs.write("fgo-fg.txt", text.trim());\n' +
+          'return "fg-done";',
+      },
+    };
+
+    const turn2 = s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
+    await waitFor(() => fgWaiting, 'foreground waiter entered waitForFolder');
+
+    // Foreground Stop must cancel Turn 2's waiter WITHOUT closing S1's already-open card1.
+    await s.client.invoke('sendToThread', thread.id, {type: 'session.cancel'});
+    await turn2;
+    await waitFor(
+      () => events.filter(e => e.type === 'turn.finished').length === 2,
+      'Turn 2 stopped cleanly',
+    );
+
+    assert.equal(
+      events.some(
+        e => e.type === 'approval.resolved' && e.requestId === card1.requestId,
+      ),
+      false,
+      'foreground Stop must not close older already-open background card1',
+    );
+
+    // Approving card1 afterward must still complete S1.
+    await s.client.invoke('sendToThread', thread.id, {
+      type: 'approval.respond',
+      requestId: card1.requestId,
+      decision: 'approve',
+    });
+
+    await waitForFileContent(
+      join(s.folder, 'fgo-s1.txt'),
+      'open-secret',
+      'S1 completed after foreground Stop left card1 answerable',
+    );
+
+    await waitFor(
+      () => s.ctx.threads.runs.owner(thread.id) === undefined,
+      'lease released',
+    );
+  } finally {
+    flow.waitForFolder = origWait;
+  }
+});
+
+test('waiting behind an incompatible folder card pauses script execution timeout without arming background provenance', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
+
+  const outsideDir = realpathSync(
+    mkdtempSync(join(tmpdir(), 'boxy-wait-timeout-')),
+  );
+
+  t.after(() => rmSync(outsideDir, {recursive: true, force: true}));
+  const outsideFile = join(outsideDir, 'timeout.txt');
+  writeFileSync(outsideFile, 'timeout-secret');
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Incompatible folder wait pauses script timeout',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.ctx.events.subscribe((name, payload) => {
+    if (name === 'event') {
+      const ev = payload as CoreEvent;
+      if (ev.sessionId === thread.id) events.push(ev);
+    }
+  });
+
+  t.after(unsub);
+
+  const approvals = () =>
+    events.filter(
+      (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+        e.type === 'approval.request',
+    );
+
+  // Turn 1: late bg S1 opens one-time card1.
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Late bg S1 holding card1',
+      background: true,
+      code:
+        'for (let i = 0; i < 400; i++) {\n' +
+        '  try { await fs.read(".go-wt-s1"); break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        `const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
+        'await fs.write("wt-s1.txt", text.trim());\n' +
+        'return "s1-done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 1,
+    'turn 1 finished',
+  );
+
+  writeFileSync(join(s.folder, '.go-wt-s1'), '1');
+  await waitFor(() => approvals().length === 1, 'S1 opened card1');
+  const card1 = approvals()[0]!;
+
+  // Turn 2: foreground script with a 1000ms execution timeout waits > 1200ms behind card1.
+  const liveMap = (
+    s.ctx.threads as unknown as {
+      live: Map<
+        string,
+        {
+          session: {
+            approvals: {
+              waitForFolder: (
+                dir: string,
+                sig?: AbortSignal,
+                noRemember?: boolean,
+              ) => Promise<unknown> | null;
+            };
+          };
+        }
+      >;
+    }
+  ).live;
+
+  const flow = liveMap.get(thread.id)!.session.approvals;
+  const origWait = flow.waitForFolder.bind(flow);
+  let fgWaiting = false;
+
+  flow.waitForFolder = (
+    dir: string,
+    sig?: AbortSignal,
+    noRemember?: boolean,
+  ) => {
+    const res = origWait(dir, sig, noRemember);
+    if (dir === outsideDir && res && noRemember === false) fgWaiting = true;
+
+    return res;
+  };
+
+  try {
+    s.model.call = {
+      toolName: 'run_script',
+      input: {
+        title: 'Short-timeout foreground script',
+        timeout_ms: 1000,
+        code:
+          `const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
+          'await fs.write("wt-fg.txt", text.trim());\n' +
+          'return "fg-done";',
+      },
+    };
+
+    const turn2 = s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
+    await waitFor(() => fgWaiting, 'foreground script entered waitForFolder');
+
+    // Wait longer than timeout_ms (1000ms) while card1 is still open; timeout must stay paused!
+    await new Promise(r => setTimeout(r, 1200));
+
+    await s.client.invoke('sendToThread', thread.id, {
+      type: 'approval.respond',
+      requestId: card1.requestId,
+      decision: 'approve',
+    });
+
+    await waitForFileContent(
+      join(s.folder, 'wt-s1.txt'),
+      'timeout-secret',
+      'S1 completed',
+    );
+
+    await waitFor(
+      () => approvals().length === 2,
+      'short-timeout foreground script survived 1200ms wait and opened card2',
+    );
+
+    const card2 = approvals()[1]!;
+    assert.ok(card2.suggest?.length, 'card2 must keep suggest');
+
+    await s.client.invoke('sendToThread', thread.id, {
+      type: 'approval.respond',
+      requestId: card2.requestId,
+      decision: 'approve',
+    });
+
+    await turn2;
+    await waitForFileContent(
+      join(s.folder, 'wt-fg.txt'),
+      'timeout-secret',
+      'short-timeout foreground script completed without timing out',
+    );
+
+    await waitFor(
+      () => s.ctx.threads.runs.owner(thread.id) === undefined,
+      'lease released',
+    );
+  } finally {
+    flow.waitForFolder = origWait;
+  }
+});

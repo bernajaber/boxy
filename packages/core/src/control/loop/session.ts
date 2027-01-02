@@ -733,6 +733,21 @@ export class Session {
     this.approvals.cancelAll();
   }
 
+  /** Checks only this session's local folder approval cards so sibling sessions on the same thread can serialize. */
+  waitForFolderLocal(
+    directory: string,
+    signal?: AbortSignal,
+    noRemember?: boolean,
+    crossSession = false,
+  ): Promise<{summary: string; reason: string} | null> | null {
+    return this.approvals.waitForFolderLocal(
+      directory,
+      signal,
+      noRemember,
+      crossSession,
+    );
+  }
+
   /** Reserves a place in the transcript for a host event without adding to the model's messages. */
   reserveEventSeq(): number {
     return this.seq++;
