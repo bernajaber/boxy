@@ -42,16 +42,10 @@ const GIT_PORTS = [22, 80, 443, 9418];
 
 function networkRules(network: NetworkMode): string[] {
   if (network === 'full') return [];
-  // macOS Seatbelt SBPL only accepts `*` or `localhost` as host matchers (literal
-  // `127.0.0.1`/`::1` fails with exit 65), so `localhost:*` is the narrowest rule
-  // that permits IPv4/IPv6 loopback while denying all remote destinations.
   const rules = [
     '(deny network*)',
     '(allow network* (local unix-socket))',
     '(allow network* (remote unix-socket))',
-    '(allow network-bind (local ip "localhost:*"))',
-    '(allow network-inbound (local ip "localhost:*"))',
-    '(allow network-outbound (remote ip "localhost:*"))',
   ];
 
   if (network === 'git') {
