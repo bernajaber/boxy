@@ -1928,6 +1928,7 @@ export class ThreadRegistry {
       onEvent: event => this.onSessionEvent(threadId, t, event, created),
       onBgScript: (state, stop) =>
         this.onBgScript(threadId, t, created, state, stop),
+      onJoinApproval: requestId => this.onJoinApproval(threadId, t, requestId),
       onCheckpoint: checkpoint =>
         this.append(threadId, t, kindOf(checkpoint), {checkpoint}),
       saved: () => this.saved(threadId, t),
@@ -2644,6 +2645,34 @@ export class ThreadRegistry {
         parked ? 'wait' : 'finish',
       );
     }
+  }
+
+  private onJoinApproval(
+    threadId: string,
+    t: LiveThread,
+    requestId: string,
+  ): void {
+    if (this.quitting || this.live.get(threadId) !== t) return;
+    const bgStop = t.askingBgStop;
+    const bgInfo = bgStop ? t.activeBgScripts.get(bgStop) : undefined;
+    if (!bgInfo) return;
+
+    const ev = t.events.find(
+      (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+        e.type === 'approval.request' && e.requestId === requestId,
+    );
+
+    if (!ev) return;
+
+    // A retained earlier-turn background script now relies on this shared folder card too; record the earliest
+    // relying launch sequence so a rewind that cuts the opener still preserves the shared decision for this script.
+    ev.background = true;
+    ev.backgroundLaunchSeq =
+      ev.backgroundLaunchSeq === undefined
+        ? bgInfo.seq
+        : Math.min(ev.backgroundLaunchSeq, bgInfo.seq);
+
+    t.turnQuestions.delete(requestId);
   }
 
   private onSessionEvent(

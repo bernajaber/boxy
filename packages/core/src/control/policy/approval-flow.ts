@@ -107,6 +107,8 @@ interface ApprovalOptions {
   middleware?: Middleware[];
   permissions?: Permissions;
   askApproval?: AskApproval;
+  /** Notifies the host when another waiter joins an already-open shared folder approval card. */
+  onJoinApproval?: (requestId: string) => void;
   /** Stops the turn at a question about one of its own calls, for `resume` to go on with once it's answered. */
   pauses?: boolean;
 }
@@ -138,6 +140,7 @@ export type Authorization = {refused: Refusal} | {approved?: PendingAction};
 
 /** An open card asking to reach a folder outside the workspace, shared by every call that needs the folder. */
 interface FolderCard {
+  requestId: string;
   outcome: Promise<ApprovalOutcome>;
   /** Calls waiting for the answer; the last one to stop closes the card. */
   waiting: number;
@@ -590,9 +593,9 @@ export class ApprovalFlow {
     callId: string,
     signal: AbortSignal | undefined,
   ): Promise<ApprovalOutcome> {
-    const card =
-      this.folderCards.get(directory) ??
-      this.openFolderCard(gate, directory, callId);
+    const existing = this.folderCards.get(directory);
+    const card = existing ?? this.openFolderCard(gate, directory, callId);
+    if (existing) this.host.opts.onJoinApproval?.(existing.requestId);
 
     card.waiting++;
 
@@ -616,11 +619,16 @@ export class ApprovalFlow {
     callId: string,
   ): FolderCard {
     const close = new AbortController();
-    const outcome = this.showCard(gate, callId, close.signal).finally(() =>
-      this.folderCards.delete(directory),
-    );
+    const requestId = randomUUID();
+    const outcome = this.showCard(
+      gate,
+      callId,
+      close.signal,
+      false,
+      requestId,
+    ).finally(() => this.folderCards.delete(directory));
 
-    const card = {outcome, waiting: 0, close};
+    const card = {requestId, outcome, waiting: 0, close};
     this.folderCards.set(directory, card);
 
     return card;
@@ -632,12 +640,12 @@ export class ApprovalFlow {
     callId: string,
     signal: AbortSignal | undefined,
     own = false,
+    requestId = randomUUID(),
   ): Promise<ApprovalOutcome> {
     const {opts} = this.host;
     // The user already wrote to the agent, which hasn't read it yet: that comes before anything it would ask.
     if (own && this.host.steered?.())
       return Promise.resolve({approved: false, replied: true});
-    const requestId = randomUUID();
     const suggest =
       opts.permissions?.remember && !gate.noRemember
         ? suggestRules(gate.action)

@@ -1430,8 +1430,9 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
         if (item.kind === 'approval' && item.status === 'pending') {
           if (item.background === true) return item;
 
-          // Legacy fallback for approvals emitted without `background`: inspect the most recent tool row before
-          // this approval with the same callId so a reused callId from an earlier turn does not misclassify it.
+          // Legacy fallback for pre-flag background script approvals: only preserve when the matching tool row is a
+          // background `run_script` (never via `tool.job.state`, which can be inherited across a reused provider
+          // callId when a later foreground tool updates that row in place).
           let tool: Item | undefined;
 
           if (item.callId) {
@@ -1447,10 +1448,9 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
 
           const isBgScript =
             tool?.kind === 'tool' &&
-            (tool.job?.state === 'running' ||
-              (tool.tool === 'run_script' &&
-                (tool.input as {background?: boolean} | undefined)
-                  ?.background === true));
+            tool.tool === 'run_script' &&
+            (tool.input as {background?: boolean} | undefined)?.background ===
+              true;
 
           if (isBgScript) return item;
 
