@@ -238,7 +238,6 @@ export class Session {
     this.tools = opts.tools ?? {
       run_script: runScriptTool({
         state: this.scriptState,
-        bgScripts: this.bgScripts,
         bgSignal: this.bgAbort.signal,
       }),
     };
@@ -1612,7 +1611,6 @@ export class Session {
                 liveNamespaces: this.extra.liveDeferred,
               }),
               state: this.scriptState,
-              bgScripts: this.bgScripts,
               bgSignal: this.bgAbort.signal,
             }),
           };

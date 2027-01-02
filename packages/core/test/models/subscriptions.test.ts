@@ -2986,6 +2986,22 @@ test('chatgptRefresh retries transient network and 5xx failures and fails fast o
 
     await assert.rejects(() => chatgptRefresh(base), /reconnect/i);
     assert.equal(authAttempts, 1);
+
+    // Permanent TLS errors must fail fast without retrying.
+    let tlsAttempts = 0;
+    globalThis.fetch = (async () => {
+      tlsAttempts++;
+      const err = new TypeError('fetch failed');
+      (err as {cause?: unknown}).cause = Object.assign(
+        new Error('unable to verify leaf signature'),
+        {code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE'},
+      );
+
+      throw err;
+    }) as typeof fetch;
+
+    await assert.rejects(() => chatgptRefresh(base), /fetch failed/i);
+    assert.equal(tlsAttempts, 1);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -3008,6 +3024,10 @@ test('claudeCliRefresh retries transient auth status failures and fails fast on 
       '  writeFileSync(file, String(n));',
       '  if (process.env.CLAUDE_TEST_MODE === "wrong-account") {',
       '    console.log(JSON.stringify({loggedIn: true, authMethod: "claude.ai", email: "other@example.com", orgId: "other-org", subscriptionType: "max"}));',
+      '    process.exit(0);',
+      '  }',
+      '  if (process.env.CLAUDE_TEST_MODE === "malformed") {',
+      '    console.log("not-json-output");',
       '    process.exit(0);',
       '  }',
       '  if (n < 3) { console.error("ECONNRESET"); process.exit(1); }',
@@ -3044,6 +3064,16 @@ test('claudeCliRefresh retries transient auth status failures and fails fast on 
       await assert.rejects(
         () => claudeCliRefresh(base, undefined, script),
         /different account/i,
+      );
+
+      assert.equal(Number(readFileSync(counterFile, 'utf8')), 1);
+
+      // Permanent malformed output on exit 0 must fail fast without retrying.
+      writeFileSync(counterFile, '0');
+      process.env.CLAUDE_TEST_MODE = 'malformed';
+      await assert.rejects(
+        () => claudeCliRefresh(base, undefined, script),
+        /did not report its sign-in status/i,
       );
 
       assert.equal(Number(readFileSync(counterFile, 'utf8')), 1);

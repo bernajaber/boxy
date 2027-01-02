@@ -444,10 +444,17 @@ export function startCredentialCheck(
         | undefined;
 
       try {
-        await settings.refresh();
+        await settings.refreshAuthOnly();
+        const target = settings.credentialDiscoveryTarget(id);
         const stored = claudeCliAuthSchema.safeParse(
           settings.subscriptionSecret(id),
         ).data;
+
+        if (!target || target.authKind !== 'claude-subscription') {
+          return;
+        }
+
+        fingerprint = target.fingerprint;
 
         if (stored) {
           const refreshed = await claudeCliRefresh(stored);

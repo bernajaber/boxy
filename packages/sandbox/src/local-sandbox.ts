@@ -151,9 +151,9 @@ export class LocalSandbox implements Sandbox {
         off: 'blocked',
       }[this.network];
 
-      this.description = `Linux Bubblewrap required: workspace and approved folders writable (except .git), private home and temp dirs, network ${network}`;
+      this.description = `Linux Bubblewrap required: workspace and approved folders writable (except .git, aside from safe active-worktree staging/commit metadata), private home and temp dirs, network ${network}`;
     } else if (this.backend === 'seatbelt') {
-      this.description = `macOS seatbelt: writes limited to workspace (except git config and hooks) and temp dirs, network ${{off: 'blocked', git: 'limited to SSH, HTTP(S) and git ports', full: 'allowed'}[this.network]}`;
+      this.description = `macOS seatbelt: writes limited to workspace (except git config and hooks) and temp dirs, network ${{off: 'loopback only (127.0.0.1, ::1)', git: 'loopback plus SSH, HTTP(S) and git ports', full: 'allowed'}[this.network]}`;
     } else if (this.backend === 'windows') {
       this.description =
         'Windows restricted sandbox: privileges dropped, job-object process containment, low-integrity read-only mode (writable mode does not isolate filesystem or network)';

@@ -8,6 +8,7 @@ import {
 } from 'node:crypto';
 import {createServer} from 'node:http';
 import type {AddressInfo} from 'node:net';
+import {setTimeout as delay} from 'node:timers/promises';
 
 import {z} from 'zod';
 
@@ -1159,10 +1160,6 @@ function isTransientRefreshError(
     return true;
   }
 
-  if (error instanceof TypeError && /fetch/i.test(error.message)) {
-    return true;
-  }
-
   let current: unknown = error;
 
   for (let depth = 0; depth < 5 && current instanceof Error; depth++) {
@@ -1178,46 +1175,15 @@ function isTransientRefreshError(
   return false;
 }
 
-function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
-  if (ms <= 0) return Promise.resolve();
-
-  if (signal?.aborted) {
-    return Promise.reject(
-      signal.reason instanceof Error
-        ? signal.reason
-        : new DOMException('Aborted', 'AbortError'),
-    );
-  }
-
-  return new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-
-    timer.unref();
-
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(
-        signal?.reason instanceof Error
-          ? signal.reason
-          : new DOMException('Aborted', 'AbortError'),
-      );
-    };
-
-    signal?.addEventListener('abort', onAbort, {once: true});
-  });
-}
-
 export async function chatgptRefresh(
   current: ChatGptOAuth,
   signal?: AbortSignal,
-  options?: {retryDelaysMs?: readonly number[]},
 ): Promise<ChatGptOAuth> {
-  const retryDelays = options?.retryDelaysMs ?? DEFAULT_REFRESH_RETRY_DELAYS_MS;
-
-  for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+  for (
+    let attempt = 0;
+    attempt <= DEFAULT_REFRESH_RETRY_DELAYS_MS.length;
+    attempt++
+  ) {
     try {
       const timeout = AbortSignal.timeout(15_000);
       const token = await exchangeTokens(
@@ -1247,10 +1213,10 @@ export async function chatgptRefresh(
         );
       }
 
-      const delay = retryDelays[attempt];
+      const backoffMs = DEFAULT_REFRESH_RETRY_DELAYS_MS[attempt];
 
-      if (delay !== undefined && isTransientRefreshError(error, signal)) {
-        await sleepWithAbort(delay, signal);
+      if (backoffMs !== undefined && isTransientRefreshError(error, signal)) {
+        await delay(backoffMs, undefined, {signal});
         continue;
       }
 

@@ -3152,9 +3152,9 @@ test('chatgpt-subscription getAccessToken re-reads storage before concurrent ref
       });
     }) as typeof fetch;
 
-    const conn = storeA.connection(modelId);
-    assert.equal(conn?.keys.subscription?.kind, 'chatgpt-oauth');
-    const token = await conn.keys.subscription.getAccessToken(false);
+    const sub = storeA.connection(modelId)?.keys.subscription;
+    assert.equal(sub?.kind, 'chatgpt-oauth');
+    const token = await sub.getAccessToken(false);
     assert.equal(token, 'fresh-from-disk-access');
     assert.equal(networkCalls, 0);
 
@@ -3177,9 +3177,164 @@ test('chatgpt-subscription getAccessToken re-reads storage before concurrent ref
 
     await storeB.flush();
 
-    const forced = await conn.keys.subscription.getAccessToken(true);
+    const forced = await sub.getAccessToken(true);
     assert.equal(forced, 'fresh-after-401-access');
     assert.equal(networkCalls, 0);
+
+    // Refreshing auth must NOT consume a pending settings.json policy change before syncFromDisk().
+    storeB.update({policy: 'ask'});
+    await storeB.flush();
+    await storeA.refreshAuthOnly();
+    assert.equal(storeA.toPublic(catalog).policy, 'auto');
+    assert.equal(await storeA.refresh(), true);
+    assert.equal(storeA.toPublic(catalog).policy, 'ask');
+
+    // A token saved under the same credential id for a DIFFERENT account must not be reused.
+    storeB.saveSubscriptionCredential({
+      providerId: 'openai',
+      authKind: 'chatgpt-subscription',
+      accountEmail: 'other@example.com',
+      secretJson: JSON.stringify({
+        type: 'chatgpt_oauth',
+        access: 'other-account-access',
+        refresh: 'other-account-refresh',
+        expires: Date.now() + 3_600_000,
+        accountId: 'sub-DIFFERENT',
+        clientId: 'client-1',
+        idToken: 'eyJ.id.other',
+      }),
+      credentialId: credId,
+    });
+
+    await storeB.flush();
+
+    await assert.rejects(() => sub.getAccessToken(true), /reconnect/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+    rmSync(tmp, {recursive: true, force: true});
+  }
+});
+
+test('overlapping concurrent ChatGPT refreshes recover the winner token after disk flush, and Claude refreshAuthOnly preserves pending settings changes', async () => {
+  const {SettingsStore, catalog} = await load();
+  const tmp = mkdtempSync(path.join(tmpdir(), 'loop-sub-overlap-'));
+  const originalFetch = globalThis.fetch;
+
+  try {
+    const storeA = await SettingsStore.open(testEnv(tmp));
+    const chatId = storeA.saveSubscriptionCredential({
+      providerId: 'openai',
+      authKind: 'chatgpt-subscription',
+      accountEmail: 'chat@example.com',
+      secretJson: JSON.stringify({
+        type: 'chatgpt_oauth',
+        access: 'expired-access',
+        refresh: 'shared-refresh',
+        expires: Date.now() - 5_000,
+        accountId: 'sub-1',
+        clientId: 'client-1',
+        idToken: 'eyJ.id.0',
+      }),
+    });
+
+    const chatModel = storeA.addModels(
+      [
+        {
+          kind: 'custom',
+          name: 'ChatGPT Overlap',
+          modelId: 'gpt-5',
+          credentialId: chatId,
+          contextWindow: 128_000,
+          reasoning: [],
+        },
+      ],
+      catalog,
+    )[0]!;
+
+    const claudeId = storeA.saveSubscriptionCredential({
+      providerId: 'anthropic',
+      authKind: 'claude-subscription',
+      accountEmail: 'claude@example.com',
+      accountPlan: 'pro',
+      secretJson: JSON.stringify({
+        type: 'claude_cli',
+        accountId: 'acc-1',
+        email: 'claude@example.com',
+        plan: 'pro',
+        configDir: '/tmp/claude-a',
+      }),
+    });
+
+    await storeA.flush();
+    const storeB = await SettingsStore.open(testEnv(tmp));
+
+    // Synchronized overlapping refresh: call 1 (storeA) wins after 40ms delay;
+    // call 2 (storeB) immediately gets 401 invalid_grant and recovers storeA's persisted token.
+    let callNum = 0;
+    globalThis.fetch = (async () => {
+      callNum++;
+
+      if (callNum === 1) {
+        await new Promise(r => setTimeout(r, 40));
+
+        return new Response(
+          JSON.stringify({
+            access_token: 'winner-access',
+            refresh_token: 'winner-refresh',
+            expires_in: 3600,
+          }),
+          {status: 200, headers: {'content-type': 'application/json'}},
+        );
+      }
+
+      return new Response(JSON.stringify({error: 'invalid_grant'}), {
+        status: 401,
+        headers: {'content-type': 'application/json'},
+      });
+    }) as typeof fetch;
+
+    const subA = storeA.connection(chatModel)?.keys.subscription;
+    const subB = storeB.connection(chatModel)?.keys.subscription;
+    assert.equal(subA?.kind, 'chatgpt-oauth');
+    assert.equal(subB?.kind, 'chatgpt-oauth');
+
+    const [tokA, tokB] = await Promise.all([
+      subA.getAccessToken(false),
+      subB.getAccessToken(false),
+    ]);
+
+    assert.equal(tokA, 'winner-access');
+    assert.equal(tokB, 'winner-access');
+
+    // Two-store Claude storage handoff: storeB updates Claude secret and policy on disk;
+    // storeA.refreshAuthOnly() reads the new Claude secret without consuming the policy change.
+    storeB.saveSubscriptionCredential({
+      providerId: 'anthropic',
+      authKind: 'claude-subscription',
+      accountEmail: 'claude@example.com',
+      accountPlan: 'max',
+      secretJson: JSON.stringify({
+        type: 'claude_cli',
+        accountId: 'acc-1',
+        email: 'claude@example.com',
+        plan: 'max',
+        configDir: '/tmp/claude-b',
+      }),
+      credentialId: claudeId,
+    });
+
+    storeB.update({policy: 'read-only'});
+    await storeB.flush();
+
+    assert.equal(await storeA.refreshAuthOnly(), true);
+    const updatedClaude = storeA.subscriptionSecret(claudeId) as {
+      configDir?: string;
+    };
+
+    assert.equal(updatedClaude?.configDir, '/tmp/claude-b');
+    assert.equal(storeA.toPublic(catalog).policy, 'auto');
+    assert.equal(await storeA.refresh(), true);
+    assert.equal(storeA.toPublic(catalog).policy, 'read-only');
   } finally {
     globalThis.fetch = originalFetch;
     rmSync(tmp, {recursive: true, force: true});

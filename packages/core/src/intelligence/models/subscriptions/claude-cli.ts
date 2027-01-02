@@ -29,6 +29,7 @@ import {tmpdir, userInfo} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {PassThrough, Readable} from 'node:stream';
+import {setTimeout as delay} from 'node:timers/promises';
 
 import {
   type ClaudeCliProblem,
@@ -668,15 +669,22 @@ function runClaude(
   });
 }
 
-async function readAuthStatus(
+const TRANSIENT_CLAUDE_STATUS_ERROR =
+  /\b(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|socket hang up|network|temporarily unavailable|timed out|429|500|502|503|504)\b/i;
+
+type ReadAuthStatusResult =
+  | {ok: true; status: AuthStatus}
+  | {ok: false; transient: boolean};
+
+async function readAuthStatusDetailed(
   command: string,
   configDir?: string,
   signal?: AbortSignal,
-): Promise<AuthStatus | undefined> {
-  if (signal?.aborted) return undefined;
+): Promise<ReadAuthStatusResult> {
+  if (signal?.aborted) return {ok: false, transient: false};
 
   try {
-    const {stdout} = await runClaude(
+    const {stdout, stderr, code} = await runClaude(
       command,
       ['auth', 'status'],
       claudeChildEnv(configDir),
@@ -684,12 +692,50 @@ async function readAuthStatus(
       signal,
     );
 
-    if (!stdout.trim().startsWith('{')) return undefined;
+    if (stdout.trim().startsWith('{')) {
+      try {
+        return {ok: true, status: authStatusSchema.parse(JSON.parse(stdout))};
+      } catch {
+        return {ok: false, transient: false};
+      }
+    }
 
-    return authStatusSchema.parse(JSON.parse(stdout));
-  } catch {
-    return undefined;
+    if (code === 0) return {ok: false, transient: false};
+    const combined = `${stderr}\n${stdout}`;
+
+    if (AUTH_FAILURE_TEXT.test(combined)) {
+      return {ok: false, transient: false};
+    }
+
+    return {ok: false, transient: TRANSIENT_CLAUDE_STATUS_ERROR.test(combined)};
+  } catch (err) {
+    if (signal?.aborted) return {ok: false, transient: false};
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+
+    if (code === 'ENOENT' || code === 'EACCES') {
+      return {ok: false, transient: false};
+    }
+
+    const message = err instanceof Error ? err.message : String(err);
+
+    return {
+      ok: false,
+      transient:
+        code === 'ETIMEDOUT' ||
+        code === 'ECONNRESET' ||
+        TRANSIENT_CLAUDE_STATUS_ERROR.test(message),
+    };
   }
+}
+
+async function readAuthStatus(
+  command: string,
+  configDir?: string,
+  signal?: AbortSignal,
+): Promise<AuthStatus | undefined> {
+  const result = await readAuthStatusDetailed(command, configDir, signal);
+
+  return result.ok ? result.status : undefined;
 }
 
 interface VerifyJsonResult {
@@ -1236,35 +1282,10 @@ async function assertMinimumVersion(
 
 const DEFAULT_CLAUDE_REFRESH_RETRY_DELAYS_MS = [250, 750] as const;
 
-function waitBeforeRetry(ms: number, signal?: AbortSignal): Promise<void> {
-  if (ms <= 0) return Promise.resolve();
-
-  if (signal?.aborted) {
-    return Promise.reject(new Error('Claude refresh was canceled.'));
-  }
-
-  return new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-
-    timer.unref();
-
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(new Error('Claude refresh was canceled.'));
-    };
-
-    signal?.addEventListener('abort', onAbort, {once: true});
-  });
-}
-
 export async function claudeCliRefresh(
   credential: ClaudeCliAuth,
   signal?: AbortSignal,
   commandOverride?: string,
-  options?: {retryDelaysMs?: readonly number[]},
 ): Promise<ClaudeCliAuth> {
   const command =
     commandOverride ??
@@ -1273,18 +1294,29 @@ export async function claudeCliRefresh(
   if (!command) throw new ClaudeCliError('missing', claudeInstallHint());
   await assertMinimumVersion(command, signal);
 
-  const retryDelays =
-    options?.retryDelaysMs ?? DEFAULT_CLAUDE_REFRESH_RETRY_DELAYS_MS;
-
   let status: AuthStatus | undefined;
 
-  for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
-    status = await readAuthStatus(command, credential.configDir, signal);
-    if (status || signal?.aborted) break;
+  for (
+    let attempt = 0;
+    attempt <= DEFAULT_CLAUDE_REFRESH_RETRY_DELAYS_MS.length;
+    attempt++
+  ) {
+    const result = await readAuthStatusDetailed(
+      command,
+      credential.configDir,
+      signal,
+    );
 
-    const delay = retryDelays[attempt];
-    if (delay === undefined) break;
-    await waitBeforeRetry(delay, signal);
+    if (result.ok) {
+      status = result.status;
+      break;
+    }
+
+    if (!result.transient || signal?.aborted) break;
+
+    const backoffMs = DEFAULT_CLAUDE_REFRESH_RETRY_DELAYS_MS[attempt];
+    if (backoffMs === undefined) break;
+    await delay(backoffMs, undefined, {signal});
   }
 
   if (!status) {
