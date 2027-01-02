@@ -64,12 +64,22 @@ test('the leader falls back to a pinned thread of the same project', async () =>
 test('project collection filters by search and scope and switches to the status board', async t => {
   const {createElement} = await import('react');
   const {answerHost, load, render, settle, type} = await import('./page.ts');
-  answerHost({});
-  const {ProjectCollection} = await load<{
-    ProjectCollection: import('react').ComponentType<Record<string, unknown>>;
+  const originalCustomEvent = globalThis.CustomEvent;
+  Object.assign(globalThis, {CustomEvent: window.CustomEvent});
+  t.after(() => Object.assign(globalThis, {CustomEvent: originalCustomEvent}));
+  answerHost({
+    openOverview: async () => {},
+    getWorktreeStatus: async () => ({git: false}),
+  });
+
+  const {GroupPage} = await load<{
+    GroupPage: import('react').ComponentType<Record<string, unknown>>;
   }>('features/workspace-groups/page.tsx');
 
-  assert.ok(ProjectCollection);
+  const {openGroupPage} = await load<{
+    openGroupPage: (w: string, create?: boolean, tab?: string) => void;
+  }>('features/workspace-groups/state.ts');
+
   const group = (id: string, status?: string, archivedAt?: number) => ({
     id,
     name: id,
@@ -82,18 +92,25 @@ test('project collection filters by search and scope and switches to the status 
     linearProjectIds: [],
   });
 
-  const project = {id: 'w', worktrees: [], groups: [], sources: []};
+  const project = {
+    id: 'collection-w',
+    name: 'Workspace',
+    worktrees: [],
+    sources: [],
+    groups: [
+      {...group('Alpha'), taskIds: ['missing']},
+      group('Beta', 'completed'),
+      group('Gamma', 'paused', 1),
+    ],
+  };
+
+  openGroupPage(project.id, false, 'All projects');
   const ui = await render(
-    createElement(ProjectCollection, {
+    createElement(GroupPage, {
       project,
-      workspace: {threads: []},
-      groups: [
-        {...group('Alpha'), taskIds: ['missing']},
-        group('Beta', 'completed'),
-        group('Gamma', 'paused', 1),
-      ],
+      workspace: {threads: [], workspaces: [project], placements: ['local']},
       todos: {snapshot: {tasks: []}, loading: false},
-      onOpen: () => {},
+      create: false,
     }),
   );
 

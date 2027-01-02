@@ -105,7 +105,7 @@ const projectStatuses = {
   canceled: 'Canceled',
 } as const;
 
-export function ProjectCollection({
+function ProjectCollection({
   project,
   workspace,
   groups,
