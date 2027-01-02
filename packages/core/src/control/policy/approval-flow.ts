@@ -130,8 +130,8 @@ export interface ApprovalHost {
    * it takes. Read when the card is shown.
    */
   expireAfterMs?(): number | undefined;
-  /** Resolves once what was reported so far is saved, and rejects when it can't be. */
-  saved?(): Promise<void> | undefined;
+  /** Resolves once what was reported so far is saved (or `false` if `requestId`'s approval was discarded before commit), and rejects when it can't be. */
+  saved?(requestId?: string): Promise<boolean | void> | undefined;
 }
 
 /** Why a call may not run: a one-line summary for UIs and the reason the model is given. */
@@ -739,11 +739,18 @@ export class ApprovalFlow {
     const seal = (remembered?: PermissionRule[]) => {
       if (card.sealed) return;
       card.sealed = true;
-      Promise.resolve(this.host.saved?.()).then(
-        () => {
-          if (remembered?.length) {
-            this.host.opts.permissions?.remember?.(remembered);
-            this.cascadeRememberedRules(remembered);
+      const checkId = remembered?.length ? requestId : undefined;
+
+      Promise.resolve(this.host.saved?.(checkId)).then(
+        committed => {
+          if (committed !== false && remembered?.length) {
+            const current = this.host.opts.permissions?.rules() ?? [];
+
+            // Do not overwrite a newer matching Deny rule added while this approval was saving.
+            if (checkRules(current, gate.action) !== 'deny') {
+              this.host.opts.permissions?.remember?.(remembered);
+              this.cascadeRememberedRules(remembered);
+            }
           }
 
           if (this.folderCards.get(directory) === card)
@@ -878,7 +885,7 @@ export class ApprovalFlow {
 
           onSeal?.(remembered);
           if (outcome.approved)
-            this.onceSaved(outcome, signal).then(resolve, reject);
+            this.onceSaved(outcome, signal, requestId).then(resolve, reject);
           else resolve(outcome);
         },
       });
@@ -977,10 +984,19 @@ export class ApprovalFlow {
   private async onceSaved(
     outcome: ApprovalOutcome,
     signal: AbortSignal | undefined,
+    requestId?: string,
   ): Promise<ApprovalOutcome> {
-    await untilAborted(this.host.saved?.(), signal);
+    let discarded = false;
+    await untilAborted(
+      this.host.saved?.(requestId)?.then(ok => {
+        if (ok === false) discarded = true;
+      }),
+      signal,
+    );
 
-    return signal?.aborted ? {approved: false, note: 'Cancelled'} : outcome;
+    return signal?.aborted || discarded
+      ? {approved: false, note: 'Cancelled'}
+      : outcome;
   }
 
   private decided(

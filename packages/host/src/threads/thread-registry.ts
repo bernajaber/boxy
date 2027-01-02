@@ -1985,7 +1985,7 @@ export class ThreadRegistry {
       onJoinApproval: requestId => this.onJoinApproval(threadId, t, requestId),
       onCheckpoint: checkpoint =>
         this.append(threadId, t, kindOf(checkpoint), {checkpoint}),
-      saved: () => this.saved(threadId, t),
+      saved: requestId => this.saved(threadId, t, requestId),
       memory: {
         ...(typeof harness.memory === 'object' && harness.memory),
         ...(this.deps.longTerm && {
@@ -3176,14 +3176,29 @@ export class ThreadRegistry {
     this.deps.onWaiting?.(threadId);
   }
 
-  /** Waits until the turn's steps so far are saved; rejects when they can't be, which stops the turn. */
-  private async saved(threadId: string, t: LiveThread): Promise<void> {
+  /** Waits until the turn's steps so far are saved; rejects when they can't be, which stops the turn. When `requestId` is passed, returns `false` if that approved decision was discarded (e.g. by `rewind`) instead of committed. */
+  private async saved(
+    threadId: string,
+    t: LiveThread,
+    requestId?: string,
+  ): Promise<boolean> {
     await t.writeQueue;
     if (t.unsaved !== undefined)
       throw new Error("Couldn't save this thread's progress.", {
         cause: t.unsaved,
       });
     if (this.live.get(threadId) !== t) throw new ThreadMovedError(threadId);
+
+    if (requestId !== undefined) {
+      return t.events.some(
+        e =>
+          e.type === 'approval.resolved' &&
+          e.requestId === requestId &&
+          e.approved === true,
+      );
+    }
+
+    return true;
   }
 
   /** A turn that didn't come through `begin` gets a run of its own. */

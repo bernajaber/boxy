@@ -181,7 +181,7 @@ export interface SessionOptions {
    * Resolves once everything reported so far is saved, and rejects when it can't be. The next model call or tool waits
    * for it, so no step builds on one that a crash could still lose.
    */
-  saved?: () => Promise<void>;
+  saved?: (requestId?: string) => Promise<boolean | void>;
   /**
    * Takes in what was sent to the running turn from anywhere (`steer`, `handle`), asked before each model call, so a
    * message, an answer or a stop from another device reaches the turn at its next step.
