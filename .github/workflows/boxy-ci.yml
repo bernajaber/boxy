@@ -187,13 +187,11 @@ jobs:
           workspace: '@n8n-werk/desktop'
       - name: Install the pinned Electron runtime
         run: pnpm --filter @n8n-werk/desktop exec install-electron
-      - name: Reproduce the diagnostic before the fix
+      - name: Verify Windows terminal links
         shell: pwsh
         env:
           LOOPCTL_STATE_ROOT: ${{ runner.temp }}/boxy-link
         run: |
-          git show origin/main:apps/desktop/src/renderer/src/features/terminal/terminal-links.ts | Set-Content -Encoding utf8 apps/desktop/src/renderer/src/features/terminal/terminal-links.ts
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $script = Join-Path $env:RUNNER_TEMP 'boxy-link-test.ps1'
           $log = Join-Path $env:RUNNER_TEMP 'boxy-link-test.log'
           $pidFile = Join-Path $env:RUNNER_TEMP 'boxy-link-test.pid'
