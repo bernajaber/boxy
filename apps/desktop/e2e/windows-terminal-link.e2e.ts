@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
-import {execFile} from 'node:child_process';
-import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {execFile, execFileSync, spawn} from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -41,6 +48,81 @@ async function until(check: () => Promise<unknown>, what: string) {
   }
 }
 
+async function diagnoseDatabase() {
+  const {paths, freePort} = (await import(
+    pathToFileURL(join(SKILL, 'lib/state.mjs')).href
+  )) as {paths: {data: string}; freePort: (start: number) => Promise<number>};
+
+  const databaseDir = join(paths.data, 'embedded-pg');
+
+  if (!existsSync(join(databaseDir, 'PG_VERSION'))) {
+    console.error('Database startup diagnostic: no initialized cluster');
+
+    return;
+  }
+
+  const require = createRequire(import.meta.url);
+  const embeddedRequire = createRequire(require.resolve('embedded-postgres'));
+  const {postgres} = (await import(
+    pathToFileURL(embeddedRequire.resolve('@embedded-postgres/windows-x64'))
+      .href
+  )) as {postgres: string};
+
+  const port = await freePort(15432);
+
+  await new Promise<void>(resolve => {
+    const child = spawn(
+      postgres,
+      [
+        '-D',
+        databaseDir,
+        '-p',
+        String(port),
+        '-c',
+        'listen_addresses=127.0.0.1',
+      ],
+      {windowsHide: true, env: {...process.env, LC_MESSAGES: 'C'}},
+    );
+
+    let output = '';
+
+    const collect = (data: Buffer) => {
+      output = (output + data.toString()).slice(-16_000);
+    };
+
+    child.stdout.on('data', collect);
+    child.stderr.on('data', collect);
+    const timer = setTimeout(() => {
+      if (!child.pid) return;
+
+      try {
+        execFileSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], {
+          stdio: 'ignore',
+          timeout: 5000,
+        });
+      } catch (error) {
+        console.error('Database diagnostic cleanup:', error);
+        child.kill();
+      }
+    }, 10_000);
+
+    child.on('error', error => {
+      clearTimeout(timer);
+      console.error('Database diagnostic could not launch:', error);
+      resolve();
+    });
+
+    child.on('close', (code, signal) => {
+      clearTimeout(timer);
+      console.error(
+        `Database diagnostic exit=${code} signal=${signal}:\n${output}`,
+      );
+
+      resolve();
+    });
+  });
+}
+
 test(
   'Control-click opens a Windows diagnostic at the requested file line',
   {skip: process.platform !== 'win32', timeout: 240_000},
@@ -63,6 +145,7 @@ test(
 
     try {
       await werkctl('launch', '--fresh');
+      console.log('Disposable app passed the readiness and isolation checks.');
       const {path} = await werkctl<{path: string}>(
         'seed',
         'project',
@@ -175,6 +258,12 @@ test(
       await werkctl('screenshot', 'after-control-click');
       await werkctl('snapshot', '--root', 'main');
     } catch (error) {
+      if (String(error).includes('werkctl launch')) {
+        await diagnoseDatabase().catch(diagnostic =>
+          console.error('Database startup diagnostic failed:', diagnostic),
+        );
+      }
+
       await werkctl('screenshot', 'failure').catch(() => {});
       await werkctl('logs', '--tail', '100')
         .then(console.error)
