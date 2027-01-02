@@ -39,7 +39,10 @@ import {cn} from '@/lib/utils';
 import {ComposerInput, type ComposerInputHandle} from './composer-input';
 import {keptDrafts, onFillDraft, onResetDraft} from './kept-drafts';
 import {keepSentPast, shownPromptSuggestion} from './prompt-suggestion';
-import {imageTokensToSegments, type Segment, segmentsToText} from './segments';
+import {type Segment, segmentsToText, takeRestoredSegments} from './segments';
+
+/** Restored payloads already merged into a composer so StrictMode/remount/draftKey transitions apply each once. */
+const appliedRestores = new WeakSet<object>();
 import type {Attachments, PendingAttachment} from './use-attachments';
 import {parseBtw} from './use-btw';
 
@@ -456,16 +459,14 @@ export function Composer({
   // Put a stopped message back, ahead of anything typed since, its `[Image n]` as chips again.
   const {add} = attachments;
   useEffect(() => {
-    if (!restored) return;
+    if (!restored || appliedRestores.has(restored)) return;
     const addedImages = add(restored.files.map(a => a.file)).filter(isImage);
     const keys = addedImages.map(a => a.key);
 
     for (const key of keys) placedImages.add(key);
     const current = input.current?.get() ?? keptDrafts.get(draftKey) ?? [];
-    const message = imageTokensToSegments(restored.text, keys);
-    const next = segmentsToText(current).trim()
-      ? [...message, '\n', ...current]
-      : message;
+    const next = takeRestoredSegments(restored, appliedRestores, current, keys);
+    if (!next) return;
 
     if (input.current) {
       input.current.set(next, addedImages);

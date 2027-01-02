@@ -101,3 +101,23 @@ export function appendText(segments: Segment[], text: string): Segment[] {
 
   return hasDraftContent(segments) ? [...segments, '\n\n', text] : [text];
 }
+
+/**
+ * Merges a given-back message ahead of any edits already in `current`, claiming `payload` in `applied` so
+ * React StrictMode re-invocation, remount, or a `draftKey` transition before `onRestored` commits cannot
+ * apply the same restored payload twice. Returns `null` when `payload` was already applied.
+ */
+export function takeRestoredSegments(
+  payload: {text: string},
+  applied: WeakSet<object>,
+  current: Segment[],
+  imageKeys: readonly string[],
+): Segment[] | null {
+  if (applied.has(payload)) return null;
+  applied.add(payload);
+  const message = imageTokensToSegments(payload.text, imageKeys);
+
+  return segmentsToText(current).trim()
+    ? [...message, '\n', ...current]
+    : message;
+}
