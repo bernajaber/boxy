@@ -4764,13 +4764,11 @@ test('a retained script approved through the inbox while a queued rewind waits c
       releaseEnd();
     }
 
-    await rewindPromise;
-
-    // S0's approval.resolved append MUST still reach storage (not be dropped by rewind), and S0 must NOT execute
-    // before that approval commit finishes.
+    // S0's approval.resolved (persisted atomically in the rewind entry) MUST reach storage (not be dropped by
+    // rewind), and S0 must NOT execute before that approval commit finishes.
     await waitFor(
       () => resHeld,
-      'retained S0 approval.resolved append reached storage after rewind',
+      'retained S0 approval.resolved append reached storage',
       2_000,
     );
 
@@ -4780,6 +4778,9 @@ test('a retained script approved through the inbox while a queued rewind waits c
       false,
       'retained script must not execute before its approval.resolved commits',
     );
+
+    releaseRes();
+    await rewindPromise;
   } finally {
     releaseEnd();
     releaseRes();
@@ -5659,13 +5660,12 @@ test('rewind preserves a shared folder Allow opened by a discarded-turn script w
       'approval.resolved emitted',
     );
 
-    // Release Turn 2's save so rewind(1) runs, followed by the held approval.resolved save.
+    // Release Turn 2's save so rewind(1) runs and atomically persists approval.resolved (held by our interceptor).
     releaseTurn2End?.();
-    await rewindPromise;
 
     await waitFor(
       () => approvalResHeld,
-      'approval.resolved save held after rewind',
+      'approval.resolved save held during rewind',
     );
 
     assert.equal(
@@ -5681,6 +5681,7 @@ test('rewind preserves a shared folder Allow opened by a discarded-turn script w
     );
 
     releaseApprovalRes?.();
+    await rewindPromise;
     await sendPromise;
 
     await waitForFileContent(
@@ -6151,7 +6152,7 @@ test('shared folder card seals recipients at the answer so a script arriving dur
               waitForFolder: (
                 dir: string,
                 sig?: AbortSignal,
-              ) => Promise<unknown>;
+              ) => Promise<unknown> | null;
             };
           } | null;
         }
@@ -6172,7 +6173,7 @@ test('shared folder card seals recipients at the answer so a script arriving dur
     sealSession.approvals,
   );
 
-  sealSession.approvals.waitForFolder = async (dir, sig) => {
+  sealSession.approvals.waitForFolder = (dir, sig) => {
     if (dir === outsideDir) waitForFolderEntered++;
 
     return origSealWait(dir, sig);
@@ -6722,7 +6723,7 @@ test('late caller waits for a sealed shared folder card save before using a just
               waitForFolder: (
                 dir: string,
                 sig?: AbortSignal,
-              ) => Promise<unknown>;
+              ) => Promise<unknown> | null;
             };
           } | null;
         }
@@ -6748,7 +6749,7 @@ test('late caller waits for a sealed shared folder card save before using a just
     remSession.approvals,
   );
 
-  remSession.approvals.waitForFolder = async (dir, sig) => {
+  remSession.approvals.waitForFolder = (dir, sig) => {
     if (dir === outsideDir) remWaitEntered++;
 
     return origRemWait(dir, sig);
@@ -6860,7 +6861,6 @@ test('late caller waits for a sealed shared folder card save before using a just
       'lease released',
     );
   } finally {
-    writeFileSync(join(s.folder, '.go-ch1-exit'), '1');
     releaseRes?.();
   }
 });
@@ -6912,6 +6912,19 @@ test('a failed approval save on a sealed shared folder card refuses waiting late
         '  await fs.write("sf0-result.txt", text.trim());\n' +
         '} catch {\n' +
         '  await fs.write("sf0-refused.txt", "refused");\n' +
+        '}\n' +
+        'for (let i = 0; i < 400; i++) {\n' +
+        '  try { await fs.read(".go-sf0-retry"); break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        'try {\n' +
+        `  const text2 = await fs.read(${JSON.stringify(outsideFile)});\n` +
+        '  await fs.write("sf0-retry-result.txt", text2.trim());\n' +
+        '} catch {\n' +
+        '  await fs.write("sf0-retry-blocked.txt", "blocked");\n' +
         '}\n' +
         'return "sf0-done";',
     },
@@ -6969,7 +6982,7 @@ test('a failed approval save on a sealed shared folder card refuses waiting late
               waitForFolder: (
                 dir: string,
                 sig?: AbortSignal,
-              ) => Promise<unknown>;
+              ) => Promise<unknown> | null;
             };
           } | null;
         }
@@ -6992,7 +7005,7 @@ test('a failed approval save on a sealed shared folder card refuses waiting late
     sfSession.approvals,
   );
 
-  sfSession.approvals.waitForFolder = async (dir, sig) => {
+  sfSession.approvals.waitForFolder = (dir, sig) => {
     if (dir === outsideDir) waitEntered++;
 
     return origSfWait(dir, sig);
@@ -7082,7 +7095,46 @@ test('a failed approval save on a sealed shared folder card refuses waiting late
       0,
       'failed sealed card must be removed from folderCards rather than pinned',
     );
+
+    // Retry AFTER cleanup: because the failed approval save must NOT have published the remembered grant,
+    // S0's retry cannot authorize from saved rules — it must open a fresh approval card instead of reading.
+    writeFileSync(join(s.folder, '.go-sf0-retry'), '1');
+    await waitFor(
+      () => events.filter(e => e.type === 'approval.request').length === 2,
+      'retry after failed save must prompt instead of authorizing via a leftover remembered grant',
+    );
+
+    assert.equal(
+      targetReadEntered,
+      false,
+      'retry after failed save must still not read outsideFile',
+    );
+
+    assert.equal(
+      existsSync(join(s.folder, 'sf0-retry-result.txt')),
+      false,
+      'retry after failed save must not write retry result file',
+    );
+
+    const req2 = events.filter(
+      (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+        e.type === 'approval.request',
+    )[1]!;
+
+    // Reject the fresh retry card so S0 finishes cleanly.
+    await s.client.invoke('sendToThread', thread.id, {
+      type: 'approval.respond',
+      requestId: req2.requestId,
+      decision: 'reject',
+    });
+
+    await waitForFileContent(
+      join(s.folder, 'sf0-retry-blocked.txt'),
+      'blocked',
+      'S0 retry cleanly blocked after rejecting fresh card',
+    );
   } finally {
+    writeFileSync(join(s.folder, '.go-sf0-retry'), '1');
     releaseFail?.();
   }
 });
@@ -7199,7 +7251,7 @@ test('spawned child session waits for parent sealed folder card on both one-time
               waitForFolder: (
                 dir: string,
                 sig?: AbortSignal,
-              ) => Promise<unknown>;
+              ) => Promise<unknown> | null;
             };
             spawn: (opts: {
               id: string;
@@ -7222,7 +7274,7 @@ test('spawned child session waits for parent sealed folder card on both one-time
     liveSession.approvals,
   );
 
-  liveSession.approvals.waitForFolder = async (dir, sig) => {
+  liveSession.approvals.waitForFolder = (dir, sig) => {
     if (dir === outsideDir || dir === outsideDir2) parentWaits++;
 
     return origParentWait(dir, sig);
@@ -7376,7 +7428,10 @@ test('spawned child session waits for parent sealed folder card on both one-time
       toolName: 'run_script',
       input: {
         title: 'Child 2b reading outsideFile2 with remembered rule',
-        code: `await fs.read(${JSON.stringify(outsideFile2)}); return "child2b-ok";`,
+        code:
+          `const text = await fs.read(${JSON.stringify(outsideFile2)});\n` +
+          'await fs.write("child2b-result.txt", text.trim());\n' +
+          'return "child2b-ok";',
       },
     };
 
@@ -7421,6 +7476,12 @@ test('spawned child session waits for parent sealed folder card on both one-time
       events.filter(e => e.type === 'approval.request').length,
       3,
       'child-2b must use remembered rule after save without opening a 4th card',
+    );
+
+    await waitForFileContent(
+      join(s.folder, 'child2b-result.txt'),
+      'child2-secret',
+      'child-2b must actually read outsideFile2 after parent remembered Allow commits',
     );
   } finally {
     writeFileSync(join(s.folder, '.go-ch1-exit'), '1');
@@ -7570,10 +7631,13 @@ test('rewind closing a cancelled retained-prefix card while another retained app
       id === thread.id &&
       holdR2Res &&
       reqR2Id &&
-      step.entries.some(e =>
-        e.events?.some(
-          ev => ev.type === 'approval.resolved' && ev.requestId === reqR2Id,
-        ),
+      step.entries.some(
+        e =>
+          e.kind === 'answer' &&
+          (e.messageId !== undefined ||
+            e.events?.some(
+              ev => ev.type === 'approval.resolved' && ev.requestId === reqR2Id,
+            )),
       )
     ) {
       holdR2Res = false;
@@ -7693,19 +7757,72 @@ test('rewind closing a cancelled retained-prefix card while another retained app
       'R2 approval.resolved emitted',
     );
 
-    // Release Turn 3's save -> rewind(2) runs (closing R1 and deferring its closing rejection behind R2's write!).
+    // Release Turn 3's save -> rewind(2) runs and atomically persists BOTH retained R2 AND R1's closing rejection
+    // in the rewind LogEntry, while R2's queued inbox-ack append is still held behind rewind(2).
     releaseTurn3End?.();
     await rewindPromise;
     await waitFor(
       () => r2ResHeld,
-      'R2 approval.resolved write held after rewind',
+      'R2 post-rewind inbox-ack write held after rewind returned',
     );
 
-    // Before R2's write commits, S_keep must NOT have executed its command!
+    // Immediately when rewind(2) reports success (BEFORE flush and while R2's inbox-ack write is still held),
+    // an independent durable read must ALREADY see both R2 and R1's closing rejection in strictly ascending order!
+    const immediateDurable = await s.ctx.store.loadThread(thread.id);
+
+    for (let i = 1; i < immediateDurable.events.length; i++) {
+      assert.ok(
+        immediateDurable.events[i]!.seq > immediateDurable.events[i - 1]!.seq,
+        `immediate durable read after rewind must be strictly ascending (${immediateDurable.events[i - 1]!.seq} -> ${immediateDurable.events[i]!.seq})`,
+      );
+    }
+
+    assert.equal(
+      immediateDurable.events.some(
+        e => e.type === 'approval.request' && e.requestId === reqR2.requestId,
+      ),
+      true,
+      'immediate durable read after rewind must already include R2 approval.request',
+    );
+
+    assert.equal(
+      immediateDurable.events.some(
+        e =>
+          e.type === 'approval.resolved' &&
+          e.requestId === reqR2.requestId &&
+          e.approved === true,
+      ),
+      true,
+      'immediate durable read after rewind must already include R2 approval.resolved (approved: true)',
+    );
+
+    assert.equal(
+      immediateDurable.events.some(
+        e =>
+          e.type === 'approval.resolved' &&
+          e.requestId === reqR1.requestId &&
+          e.approved === false,
+      ),
+      true,
+      'immediate durable read after rewind must already include R1 closing rejection (no partial cut)',
+    );
+
+    assert.equal(
+      immediateDurable.events.some(
+        e =>
+          e.type === 'approval.resolved' &&
+          e.requestId === reqR1.requestId &&
+          e.approved === true,
+      ),
+      false,
+      'immediate durable read after rewind must discard R1 foreground-only approved: true',
+    );
+
+    // Before R2's inbox-ack write commits, S_keep must NOT have executed its command!
     assert.equal(
       existsSync(join(s.folder, 'keep-ok.txt')),
       false,
-      'retained S_keep must not execute before R2 Allow commits',
+      'retained S_keep must not execute before R2 Allow write queue settles',
     );
 
     releaseR2Res?.();
@@ -7902,4 +8019,202 @@ test('forking a thread with an open background approval closes the copied card i
     () => s.ctx.threads.runs.owner(thread.id) === undefined,
     'source lease released',
   );
+});
+
+test('synchronous waitForFolder and forwarded shareFolderCard prevent stale rule reads and redundant prompts across sealed saves', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
+
+  const outsideDir = realpathSync(
+    mkdtempSync(join(tmpdir(), 'boxy-shared-stale-')),
+  );
+
+  t.after(() => rmSync(outsideDir, {recursive: true, force: true}));
+  const outsideFile = join(outsideDir, 'stale.txt');
+  writeFileSync(outsideFile, 'stale-secret');
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Synchronous waitForFolder and forwarded rule recheck',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.ctx.events.subscribe((name, payload) => {
+    if (name === 'event') {
+      const ev = payload as CoreEvent;
+      if (ev.sessionId === thread.id) events.push(ev);
+    }
+  });
+
+  t.after(unsub);
+
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'S1 opening shared folder card',
+      background: true,
+      code:
+        `const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
+        'await fs.write("stale-s1.txt", text.trim());\n' +
+        'return "s1-done";',
+    },
+  };
+
+  let holdRes = false;
+  let releaseRes: (() => void) | undefined;
+  let resHeld = false;
+  let resCommitted = false;
+
+  const origAppend = s.ctx.threads.runs.append.bind(s.ctx.threads.runs);
+
+  s.ctx.threads.runs.append = async (id, step) => {
+    if (
+      id === thread.id &&
+      holdRes &&
+      step.entries.some(e =>
+        e.events?.some(ev => ev.type === 'approval.resolved'),
+      )
+    ) {
+      holdRes = false;
+      resHeld = true;
+      await new Promise<void>(resolve => {
+        releaseRes = resolve;
+      });
+
+      const out = await origAppend(id, step);
+      resCommitted = true;
+
+      return out;
+    }
+
+    return origAppend(id, step);
+  };
+
+  t.after(() => releaseRes?.());
+
+  try {
+    await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+    await waitFor(
+      () => events.some(e => e.type === 'approval.request'),
+      'S1 opened req1',
+    );
+
+    const req1 = events.find(
+      (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+        e.type === 'approval.request',
+    )!;
+
+    assert.ok(req1.suggest?.length, 'req1 has remember suggestion');
+
+    const liveSession = (
+      s.ctx.threads as unknown as {
+        live: Map<
+          string,
+          {
+            session: {
+              opts: {permissions?: {rules: () => readonly unknown[]}};
+              approvals: {
+                waitForFolder: (
+                  dir: string,
+                  sig?: AbortSignal,
+                ) => Promise<unknown> | null;
+                request: (
+                  gate: {
+                    decision: 'ask';
+                    action: {kind: 'external'; path: string; directory: string};
+                  },
+                  callId: string,
+                ) => Promise<{approved: boolean}>;
+              };
+            } | null;
+          }
+        >;
+      }
+    ).live.get(thread.id)!.session!;
+
+    // 1. While req1 is open (not yet sealed), waitForFolder returns synchronous null (no microtask yield).
+    assert.equal(
+      liveSession.approvals.waitForFolder(outsideDir),
+      null,
+      'waitForFolder must return synchronous null while card is open so no microtask gap precedes checkRules',
+    );
+
+    // 2. Answer req1 with remember while holding its durable save: permissions.rules() must NOT contain the
+    // remembered rule yet, and waitForFolder must return a Promise (blocking until save commits).
+    holdRes = true;
+    const send1 = s.client.invoke('sendToThread', thread.id, {
+      type: 'approval.respond',
+      requestId: req1.requestId,
+      decision: 'approve',
+      remember: req1.suggest,
+    });
+
+    await waitFor(() => resHeld, 'req1 remembered Allow save held');
+
+    assert.equal(
+      liveSession.opts.permissions?.rules().length ?? 0,
+      0,
+      'remembered folder grant must not be exposed in permissions.rules() before approval save commits',
+    );
+
+    // 3. Forwarded admission (as used by spawned child sessions via askApproval -> parent approvals.request ->
+    // shareFolderCard) arriving while the card is sealed must wait for the save, then recheck rules and grant
+    // without opening a redundant 2nd card.
+    let forwardedSettledBeforeCommit = false;
+    const forwardedPromise = liveSession.approvals
+      .request(
+        {
+          decision: 'ask',
+          action: {kind: 'external', path: outsideFile, directory: outsideDir},
+        },
+        'forwarded-child-call',
+      )
+      .then(outcome => {
+        if (!resCommitted) forwardedSettledBeforeCommit = true;
+
+        return outcome;
+      });
+
+    assert.equal(
+      events.filter(e => e.type === 'approval.request').length,
+      1,
+      'forwarded call while card is sealed must not open a 2nd card before save completes',
+    );
+
+    releaseRes?.();
+    await send1;
+    const forwardedOutcome = await forwardedPromise;
+
+    assert.equal(
+      forwardedSettledBeforeCommit,
+      false,
+      'forwarded call must not resolve before sealed card save commits',
+    );
+
+    assert.equal(
+      forwardedOutcome.approved,
+      true,
+      'forwarded call must be approved via the newly saved remembered rule',
+    );
+
+    assert.equal(
+      events.filter(e => e.type === 'approval.request').length,
+      1,
+      'forwarded call must recheck rules after save instead of opening a redundant 2nd card',
+    );
+
+    await waitForFileContent(
+      join(s.folder, 'stale-s1.txt'),
+      'stale-secret',
+      'S1 completed after save',
+    );
+
+    await waitFor(
+      () => s.ctx.threads.runs.owner(thread.id) === undefined,
+      'lease released',
+    );
+  } finally {
+    releaseRes?.();
+  }
 });

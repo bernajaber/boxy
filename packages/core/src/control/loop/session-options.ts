@@ -60,7 +60,7 @@ export interface SessionOptions {
   waitForFolder?: (
     directory: string,
     signal?: AbortSignal,
-  ) => Promise<{summary: string; reason: string} | null>;
+  ) => Promise<{summary: string; reason: string} | null> | null;
   /**
    * The thread's background commands, kept by the host across the sessions it builds for the thread. Without it (or on
    * a sandbox that isn't `longRunning`), commands end with their call. Read-only subagents never get it; full subagents

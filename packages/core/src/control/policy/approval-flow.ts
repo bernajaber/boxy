@@ -113,7 +113,7 @@ interface ApprovalOptions {
   waitForFolder?: (
     directory: string,
     signal?: AbortSignal,
-  ) => Promise<Refusal | null>;
+  ) => Promise<Refusal | null> | null;
   /** Stops the turn at a question about one of its own calls, for `resume` to go on with once it's answered. */
   pauses?: boolean;
 }
@@ -515,9 +515,14 @@ export class ApprovalFlow {
       }
 
       // If a prior card for this folder was already answered and its decision is still saving (on this flow or a
-      // parent flow), wait for that save to finish before reading permission rules or opening a fresh card.
-      const waited = await this.waitForFolder(directory, signal);
-      if (waited) return waited;
+      // parent flow), wait for that save to finish before reading permission rules or opening a fresh card. Only
+      // exit once `waitForFolder` returns synchronous `null` so no answer can slip between the check and `checkRules`.
+      for (;;) {
+        const pendingWait = this.waitForFolder(directory, signal);
+        if (!pendingWait) break;
+        const waited = await pendingWait;
+        if (waited) return waited;
+      }
 
       const action: PendingAction = {kind: 'external', path, directory};
       const asked = own ? this.folderAsked(directory) : undefined;
@@ -600,25 +605,34 @@ export class ApprovalFlow {
   /**
    * Waits for any sealed (answered-but-still-saving) folder card on this flow or its delegating parent flow so late
    * callers neither read just-remembered rules nor open a new card before persistence completes, and never proceed if
-   * that save fails.
+   * that save fails. Returns `null` synchronously when no sealed card is pending so callers do not yield before
+   * checking rules.
    */
-  async waitForFolder(
+  waitForFolder(
     directory: string,
     signal?: AbortSignal,
-  ): Promise<Refusal | null> {
-    if (this.host.opts.waitForFolder) {
-      const refused = await this.host.opts.waitForFolder(directory, signal);
-      if (refused) return refused;
+  ): Promise<Refusal | null> | null {
+    const parentWait = this.host.opts.waitForFolder?.(directory, signal);
+
+    if (parentWait) {
+      return parentWait.then(refused => {
+        if (refused) return refused;
+
+        return this.waitForFolder(directory, signal);
+      });
     }
 
-    while (true) {
-      const pending = this.folderCards.get(directory);
-      if (!pending?.sealed) return null;
+    const pending = this.folderCards.get(directory);
+    if (!pending?.sealed) return null;
 
-      if (signal?.aborted) {
-        return {summary: 'Cancelled', reason: 'The call was cancelled.'};
-      }
+    if (signal?.aborted) {
+      return Promise.resolve({
+        summary: 'Cancelled',
+        reason: 'The call was cancelled.',
+      });
+    }
 
+    return (async (): Promise<Refusal | null> => {
       let saved = true;
       await untilAborted(
         pending.settled.then(ok => {
@@ -638,7 +652,9 @@ export class ApprovalFlow {
             'The earlier folder approval could not be saved, so access was not granted.',
         };
       }
-    }
+
+      return this.waitForFolder(directory, signal);
+    })();
   }
 
   /**
@@ -654,12 +670,29 @@ export class ApprovalFlow {
     const existing = this.folderCards.get(directory);
 
     if (existing?.sealed) {
-      return this.waitForFolder(directory, signal).then(refused => {
-        if (refused) return {approved: false, note: refused.reason};
-        if (signal?.aborted) return {approved: false, note: 'Cancelled'};
+      const pendingWait = this.waitForFolder(directory, signal);
 
-        return this.shareFolderCard(gate, directory, callId, signal);
-      });
+      if (pendingWait) {
+        return pendingWait.then(refused => {
+          if (refused) return {approved: false, note: refused.reason};
+          if (signal?.aborted) return {approved: false, note: 'Cancelled'};
+
+          const ruled = this.host.opts.permissions
+            ? checkRules(this.host.opts.permissions.rules(), gate.action)
+            : null;
+
+          if (ruled === 'allow') return {approved: true, action: gate.action};
+
+          if (ruled === 'deny') {
+            return {
+              approved: false,
+              note: "The user's saved permission rules don't allow this action.",
+            };
+          }
+
+          return this.shareFolderCard(gate, directory, callId, signal);
+        });
+      }
     }
 
     const card = existing ?? this.openFolderCard(gate, directory, callId);
@@ -703,11 +736,16 @@ export class ApprovalFlow {
       close,
     };
 
-    const seal = () => {
+    const seal = (remembered?: PermissionRule[]) => {
       if (card.sealed) return;
       card.sealed = true;
       Promise.resolve(this.host.saved?.()).then(
         () => {
+          if (remembered?.length) {
+            this.host.opts.permissions?.remember?.(remembered);
+            this.cascadeRememberedRules(remembered);
+          }
+
           if (this.folderCards.get(directory) === card)
             this.folderCards.delete(directory);
           resolveSettled(true);
@@ -727,7 +765,7 @@ export class ApprovalFlow {
       false,
       requestId,
       seal,
-    ).finally(seal);
+    ).finally(() => seal());
 
     this.folderCards.set(directory, card);
 
@@ -741,7 +779,7 @@ export class ApprovalFlow {
     signal: AbortSignal | undefined,
     own = false,
     requestId = randomUUID(),
-    onSeal?: () => void,
+    onSeal?: (remembered?: PermissionRule[]) => void,
   ): Promise<ApprovalOutcome> {
     const {opts} = this.host;
     // The user already wrote to the agent, which hasn't read it yet: that comes before anything it would ask.
@@ -831,8 +869,14 @@ export class ApprovalFlow {
           clearTimeout(timer);
           signal?.removeEventListener('abort', onAbort);
           this.questions.delete(requestId);
-          const outcome = this.decided(gate, requestId, decision);
-          onSeal?.();
+          const {outcome, remembered} = this.decided(
+            gate,
+            requestId,
+            decision,
+            Boolean(onSeal),
+          );
+
+          onSeal?.(remembered);
           if (outcome.approved)
             this.onceSaved(outcome, signal).then(resolve, reject);
           else resolve(outcome);
@@ -910,7 +954,7 @@ export class ApprovalFlow {
           };
 
     if (answer) {
-      const outcome = this.decided(gate, requestId, answer);
+      const {outcome} = this.decided(gate, requestId, answer);
       known.resolved = {
         approved: outcome.approved,
         ...(outcome.approved
@@ -943,7 +987,8 @@ export class ApprovalFlow {
     gate: Gate,
     requestId: string,
     {approved, note, revised, remember, expired}: ApprovalDecision,
-  ): ApprovalOutcome {
+    deferRemember = false,
+  ): {outcome: ApprovalOutcome; remembered?: PermissionRule[]} {
     const resolved = (rest: {
       approved: boolean;
       action?: PendingAction;
@@ -953,7 +998,7 @@ export class ApprovalFlow {
     if (!approved) {
       resolved({approved, ...(expired && {expired})});
 
-      return {approved, note, ...(expired && {expired})};
+      return {outcome: {approved, note, ...(expired && {expired})}};
     }
 
     let action = gate.action;
@@ -965,8 +1010,10 @@ export class ApprovalFlow {
         resolved({approved: false});
 
         return {
-          approved: false,
-          note: `The changed request was invalid: ${errorMessage(err)}`,
+          outcome: {
+            approved: false,
+            note: `The changed request was invalid: ${errorMessage(err)}`,
+          },
         };
       }
     }
@@ -974,11 +1021,12 @@ export class ApprovalFlow {
     const remembered =
       !gate.noRemember && remember?.length ? remember : undefined;
 
-    if (remembered) this.host.opts.permissions?.remember?.(remembered);
+    if (remembered && !deferRemember)
+      this.host.opts.permissions?.remember?.(remembered);
     resolved({approved, ...(action !== gate.action && {action})});
-    if (remembered) this.cascadeRememberedRules(remembered);
+    if (remembered && !deferRemember) this.cascadeRememberedRules(remembered);
 
-    return {approved, action};
+    return {outcome: {approved, action}, remembered};
   }
 
   /**

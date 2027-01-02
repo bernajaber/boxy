@@ -176,10 +176,8 @@ interface LiveThread {
   pendingRelease?: 'finish' | 'wait';
   /** Incremented on every committed rewind cut so pre-rewind event snapshots filter out discarded events. */
   rewindEpoch: number;
-  /** Event sequence numbers discarded by `rewind()` so queued pre-rewind snapshots never replay them after the cut. */
+  /** Event sequence numbers discarded by `rewind()` or already persisted atomically in the rewind entry so queued pre-rewind snapshots never replay them after the cut. */
   discardedSeqs?: Set<number>;
-  /** Event sequence numbers currently queued in `append()` and not yet committed to storage. */
-  unsavedEventSeqs?: Set<number>;
   /** Set while a write is in flight so eviction waits for it to land. */
   writing: boolean;
   /** Just created empty on this host; avoids redundant DB reads before its first turn. */
@@ -1594,34 +1592,21 @@ export class ThreadRegistry {
             keptRequestIds.has(ev.requestId);
 
           if (isRetained) retainedFromDropped.push(ev);
-          else discardedSeqs.add(ev.seq);
+          // Omit every pre-rewind dropped event from queued pre-rewind `append()` writes: discarded events must not
+          // replay, and retained events are persisted atomically right here in the `rewind` LogEntry (ahead of any
+          // closing rejections) so queued pre-rewind writes cannot replay them out of order while still committing
+          // any inbox acknowledgement or release.
+          discardedSeqs.add(ev.seq);
         }
-
-        // Keep closing rejections AFTER ordinary retained events so both live memory and folded storage stay strictly
-        // monotonic. If any retained event is still waiting in a later queued `append()`, defer persisting the higher-
-        // seq closing rejections to a follow-up `append()` behind those queued writes so `foldThread` never drops the
-        // lower-seq retained events.
-        const retainedAlreadyCommitted = retainedFromDropped.filter(
-          e => !t.unsavedEventSeqs?.has(e.seq),
-        );
-
-        const hasUnsavedRetained =
-          retainedAlreadyCommitted.length < retainedFromDropped.length;
 
         const retainedLateEvents = [
           ...retainedFromDropped,
           ...closedRetainedRequests,
         ];
 
-        const entryEvents = hasUnsavedRetained
-          ? retainedAlreadyCommitted
-          : [...retainedAlreadyCommitted, ...closedRetainedRequests];
-
         t.events = [...cut.events, ...retainedLateEvents];
         t.history = cut.history;
-        t.saved = hasUnsavedRetained
-          ? t.events.length - closedRetainedRequests.length
-          : t.events.length;
+        t.saved = t.events.length;
 
         t.rewindEpoch++;
         this.lastStatus.delete(threadId);
@@ -1638,12 +1623,8 @@ export class ThreadRegistry {
           kind: 'rewind',
           toSeq: cutSeq,
           checkpoint: change(history, cut.history),
-          ...(entryEvents.length > 0 && {events: entryEvents}),
+          ...(retainedLateEvents.length > 0 && {events: retainedLateEvents}),
         };
-
-        if (hasUnsavedRetained && closedRetainedRequests.length > 0) {
-          this.append(threadId, t, 'notice');
-        }
 
         if (this.runs.owner(threadId)) {
           const step = {entries: [...t.deferred, entry]};
@@ -3007,12 +2988,6 @@ export class ThreadRegistry {
         : [...took, entry];
 
     const epoch = t.rewindEpoch;
-    const snapshottedSeqs = events.map(e => e.seq);
-
-    if (snapshottedSeqs.length > 0) {
-      const unsaved = (t.unsavedEventSeqs ??= new Set());
-      for (const seq of snapshottedSeqs) unsaved.add(seq);
-    }
 
     const hasPayload =
       events.length > 0 ||
@@ -3097,11 +3072,6 @@ export class ThreadRegistry {
       } catch (err) {
         t.unsaved = err;
         throw err;
-      } finally {
-        if (t.unsavedEventSeqs && snapshottedSeqs.length > 0) {
-          for (const seq of snapshottedSeqs) t.unsavedEventSeqs.delete(seq);
-          if (t.unsavedEventSeqs.size === 0) t.unsavedEventSeqs = undefined;
-        }
       }
     });
   }
