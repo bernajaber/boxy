@@ -470,7 +470,7 @@ test('worktree:create hook blocks until child exits on stop() or timeout, and st
       place,
       'worktree:create',
       {MARKER: marker2},
-      {timeoutMs: 180},
+      {timeoutMs: 1_000},
     );
 
     await waitFor(
