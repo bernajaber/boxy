@@ -40,7 +40,7 @@ async function projectsHost() {
 }
 
 test('a new named project starts with one empty pinned thread, which goes with the project while nobody wrote in it', async () => {
-  const {handlers, context: ctx, id} = await projectsHost();
+  const {handlers, context: ctx, id, dir, dataDir} = await projectsHost();
   const {store} = ctx;
   await handlers.saveWorkspaceGroup(id, group('g', 'Launch'), 'create');
   const made = store.threads.filter(t => t.workspaceGroupId === 'g');
@@ -48,6 +48,24 @@ test('a new named project starts with one empty pinned thread, which goes with t
   const [pinned] = made;
   assert.ok(pinned);
   assert.equal(pinned.pinned, true);
+  assert.equal(
+    store.workspace(id)?.groups?.find(g => g.id === 'g')?.leadThreadId,
+    pinned.id,
+  );
+
+  await store.flush();
+  const reopened = await WorkspaceStore.open(dir, dataDir);
+  assert.equal(
+    reopened.workspace(id)?.groups?.find(g => g.id === 'g')?.leadThreadId,
+    pinned.id,
+  );
+
+  await handlers.saveWorkspaceGroup(id, group('g', 'Launch'));
+  assert.equal(
+    store.workspace(id)?.groups?.find(g => g.id === 'g')?.leadThreadId,
+    pinned.id,
+  );
+
   assert.equal(pinned.worktreeId, null);
   assert.equal(pinned.title, 'New thread');
   assert.equal(pinned.policy, ctx.settings.policy);
@@ -73,6 +91,67 @@ test('a new named project starts with one empty pinned thread, which goes with t
   assert.equal(store.thread(pinned.id), undefined);
   assert.equal(store.thread(other.id)?.workspaceGroupId, undefined);
   assert.equal(store.thread(other.id)?.archivedAt, undefined);
+});
+
+test('project metadata can be cleared without older clients erasing other fields', async () => {
+  const {
+    handlers,
+    context: {store},
+    id,
+  } = await projectsHost();
+
+  const base = group('g', 'Launch');
+  await handlers.saveWorkspaceGroup(id, base, 'create');
+  await handlers.saveWorkspaceGroup(id, {
+    ...base,
+    icon: 'rocket',
+    status: 'paused',
+    priority: 'high',
+    targetDate: '2027-01-15',
+    archivedAt: 42,
+  });
+
+  await handlers.saveWorkspaceGroup(id, base);
+  assert.equal(
+    store.workspace(id)?.groups?.find(g => g.id === 'g')?.archivedAt,
+    42,
+  );
+
+  await handlers.saveWorkspaceGroup(id, {
+    ...base,
+    icon: null,
+    priority: null,
+    targetDate: null,
+    archivedAt: null,
+    leadThreadId: null,
+  } as never);
+
+  const saved = store.workspace(id)?.groups?.find(g => g.id === 'g');
+  assert.equal(saved?.status, 'paused');
+  await handlers.saveWorkspaceGroup(id, {...base, archivedAt: 99});
+  await handlers.saveWorkspaceGroup(
+    id,
+    {...base, archivedAt: null} as never,
+    'edit',
+  );
+
+  assert.equal(
+    store.workspace(id)?.groups?.find(g => g.id === 'g')?.archivedAt,
+    undefined,
+  );
+
+  for (const field of [
+    'icon',
+    'priority',
+    'targetDate',
+    'archivedAt',
+    'leadThreadId',
+  ])
+    assert.equal(
+      (saved as unknown as Record<string, unknown>)[field],
+      undefined,
+      field,
+    );
 });
 
 test('an empty thread is titled by the first message the user sends in it, unless they named it', async t => {

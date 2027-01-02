@@ -398,6 +398,12 @@ export interface ProjectLaunchResult {
 }
 
 export interface WorkspaceGroup {
+  icon?: string;
+  status?: 'planned' | 'in_progress' | 'paused' | 'completed' | 'canceled';
+  priority?: 'urgent' | 'high' | 'medium' | 'low' | 'none';
+  targetDate?: string;
+  archivedAt?: number;
+  leadThreadId?: string;
   id: string;
   name: string;
   description: string;
@@ -409,6 +415,60 @@ export interface WorkspaceGroup {
   notes: string;
   /** Off only when the user turned it off: Loop moves linked tickets in Linear as agents work. */
   autoLinearStatus?: boolean;
+}
+
+export function projectLeadThreadId(
+  workspaceId: string,
+  group: Pick<WorkspaceGroup, 'id' | 'leadThreadId'>,
+  threads: readonly Pick<
+    ThreadSummary,
+    'id' | 'workspaceId' | 'workspaceGroupId' | 'pinned' | 'archivedAt'
+  >[],
+): string | undefined {
+  const belongs = (thread: (typeof threads)[number]) =>
+    thread.workspaceId === workspaceId &&
+    thread.workspaceGroupId === group.id &&
+    thread.archivedAt == null;
+
+  return (
+    threads.find(thread => belongs(thread) && thread.id === group.leadThreadId)
+      ?.id ?? threads.find(thread => belongs(thread) && thread.pinned)?.id
+  );
+}
+
+export function projectScope(
+  group: Pick<WorkspaceGroup, 'status' | 'archivedAt'>,
+): 'active' | 'completed' | 'archived' {
+  if (group.archivedAt != null) return 'archived';
+
+  return group.status === 'completed' || group.status === 'canceled'
+    ? 'completed'
+    : 'active';
+}
+
+export function projectProgress(
+  tickets: readonly {state: string}[],
+  tasks: readonly {
+    completed: boolean;
+    dismissed?: boolean;
+    remoteStatus?: {type?: string};
+  }[],
+): {done: number; total: number} {
+  const states = [
+    ...tickets.map(ticket => ticket.state),
+    ...tasks.map(task =>
+      task.remoteStatus?.type === 'canceled'
+        ? 'canceled'
+        : task.completed || task.dismissed
+          ? 'done'
+          : 'active',
+    ),
+  ].filter(state => state !== 'canceled');
+
+  return {
+    done: states.filter(state => state === 'done').length,
+    total: states.length,
+  };
 }
 
 /** A folder without a Git checkout hosts project threads directly. */
