@@ -1,3 +1,6 @@
+import {existsSync} from 'node:fs';
+import {join} from 'node:path';
+
 import type {Handlers} from '@n8n-werk/host';
 import type {
   ReleaseInfo,
@@ -163,6 +166,15 @@ export class Updater {
 
   private static disabledReason(): UpdateState['disabledReason'] {
     if (!app.isPackaged) return 'dev';
+
+    if (
+      !(process.env.WERK_UPDATE_FEED || process.env.LOOP_UPDATE_FEED) &&
+      typeof process.resourcesPath === 'string' &&
+      process.resourcesPath &&
+      existsSync(join(process.resourcesPath, 'local-build.json'))
+    ) {
+      return 'local-build';
+    }
 
     // Running Squirrel.Mac from ~/Downloads or a mounted DMG (App Translocation) fails macOS's
     // same-bundle self-update check and can trigger App Management prompts. E2E update tests

@@ -2,6 +2,8 @@ import {createHash} from 'node:crypto';
 import {mkdir, readFile, stat, writeFile} from 'node:fs/promises';
 import {dirname, join} from 'node:path';
 
+import {BUILTIN_CLIENTS} from '@n8n-werk/mcp';
+
 import type {SecretCipher} from '../env';
 import {unwrapPlain} from '../key-cipher';
 import type {ThreadData} from '../stores/workspace/types';
@@ -17,6 +19,7 @@ import {
 import {DOCUMENT_NAMES, LOG_PREFIXES} from './copy-storage';
 import {
   DOC_SYNC_META,
+  type DocSyncMetaFile,
   type DocSyncPair,
   filterDocSyncMeta,
   followSyncKey,
@@ -29,6 +32,8 @@ import {
   shouldTakeIncomingField,
   withDocSyncLock,
 } from './doc-sync-meta';
+
+type DocSyncEntry = DocSyncMetaFile['docs'][string];
 import {mergeWorkspaceRecord, preserveWorkspacePaths} from './host-bindings';
 import {ThreadMovedError, type ThreadWriter} from './runs/thread-runs';
 import type {Storage} from './storage';
@@ -276,6 +281,8 @@ export function mergeAuthJson(
     }
 
     for (const k of allKeys) {
+      // Never sync legacy own-client credentials (`client:*`) across cloud accounts.
+      if (field === 'mcpAuth' && k.startsWith('client:')) continue;
       const unitKey = `${field}.${k}`;
 
       if (isTombstoned(unitKey, sync)) {
@@ -289,7 +296,22 @@ export function mergeAuthJson(
 
       const v = incomingMap?.[k];
       if (typeof v !== 'string' || v.length === 0) continue;
-      const prev = existingMap[k];
+      const rawPrev = existingMap[k];
+      const prevIsLegacyMarker =
+        field === 'mcpAuth' &&
+        k.startsWith('signin:') &&
+        typeof rawPrev === 'string' &&
+        isLegacyAmbiguousMarker(
+          decrypt ? (decrypt(rawPrev) ?? rawPrev) : rawPrev,
+        );
+
+      if (prevIsLegacyMarker) {
+        const provider = k.slice('signin:'.length);
+        const incomingDecoded = decrypt ? (decrypt(v) ?? v) : v;
+        if (!isKnownBrokerGrant(provider, incomingDecoded)) continue;
+      }
+
+      const prev = prevIsLegacyMarker ? undefined : rawPrev;
 
       const prevIsNewerChatGpt =
         field === 'credentials' &&
@@ -1191,6 +1213,188 @@ export function transformAuthJson(
   }
 }
 
+function parseMcpAuth(
+  text: string | undefined,
+): Record<string, string> | undefined {
+  if (!text) return undefined;
+
+  try {
+    const parsed = JSON.parse(text) as {mcpAuth?: unknown};
+
+    return isPlainObject(parsed?.mcpAuth)
+      ? (parsed.mcpAuth as Record<string, string>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isKnownBrokerGrant(provider: string, rawGrant: string): boolean {
+  const builtin = BUILTIN_CLIENTS[provider as keyof typeof BUILTIN_CLIENTS];
+  if (!builtin) return false;
+
+  try {
+    const decoded = JSON.parse(unwrapPlain(rawGrant)) as {
+      presetClientId?: unknown;
+    };
+
+    return decoded?.presetClientId === builtin.client_id;
+  } catch {
+    return false;
+  }
+}
+
+function isLegacyAmbiguousMarker(rawGrant: string): boolean {
+  try {
+    const decoded = JSON.parse(unwrapPlain(rawGrant)) as {
+      legacyAmbiguous?: unknown;
+    };
+
+    return decoded?.legacyAmbiguous === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Strips legacy own-client credentials (`client:*`), migration `{legacyAmbiguous: true}` placeholders,
+ * and ambiguous `signin:<provider>` grants sitting beside an un-migrated `client:<provider>` from decoded
+ * plaintext `auth.json` at the sync boundary, while preserving verified built-in broker grants.
+ */
+export function stripLegacyMcpClientsForSync(text: string): string {
+  try {
+    const parsed = JSON.parse(text) as {
+      mcpAuth?: Record<string, string>;
+      [key: string]: unknown;
+    };
+
+    if (!parsed.mcpAuth || typeof parsed.mcpAuth !== 'object') return text;
+
+    const legacyProviders = new Set(
+      Object.keys(parsed.mcpAuth)
+        .filter(k => k.startsWith('client:'))
+        .map(k => k.slice('client:'.length)),
+    );
+
+    let changed = false;
+    const filtered: Record<string, string> = {};
+
+    for (const [k, v] of Object.entries(parsed.mcpAuth)) {
+      if (k.startsWith('client:')) {
+        changed = true;
+        continue;
+      }
+
+      if (k.startsWith('signin:')) {
+        const provider = k.slice('signin:'.length);
+
+        if (
+          isLegacyAmbiguousMarker(v) ||
+          (legacyProviders.has(provider) && !isKnownBrokerGrant(provider, v))
+        ) {
+          changed = true;
+          continue;
+        }
+      }
+
+      filtered[k] = v;
+    }
+
+    if (!changed) return text;
+
+    return JSON.stringify({...parsed, mcpAuth: filtered}, null, 2) + '\n';
+  } catch {
+    return text;
+  }
+}
+
+/**
+ * Filters `doc-sync-meta.json` `auth.json` per-field timestamps and tombstones with the same
+ * ownership decision as `stripLegacyMcpClientsForSync`: never sync `mcpAuth.client:*` metadata,
+ * drop `mcpAuth.signin:<provider>` metadata for `{legacyAmbiguous: true}` placeholders or when an
+ * un-migrated `client:<provider>` is still present in `auth.json` without a verified built-in broker
+ * grant, and preserve genuine broker sign-outs on migrated profiles.
+ */
+function stripLegacyMcpDocSyncMeta(
+  meta: DocSyncMetaFile,
+  rawAuthPlainText: string | undefined,
+): DocSyncMetaFile {
+  const authEntry = meta.docs['auth.json'];
+  if (!authEntry) return meta;
+
+  const mcpAuth = parseMcpAuth(rawAuthPlainText);
+  const unmigratedLegacyProviders = new Set<string>();
+  const ambiguousMarkerProviders = new Set<string>();
+
+  if (mcpAuth) {
+    for (const [k, v] of Object.entries(mcpAuth)) {
+      if (k.startsWith('client:')) {
+        unmigratedLegacyProviders.add(k.slice('client:'.length));
+      } else if (
+        k.startsWith('signin:') &&
+        typeof v === 'string' &&
+        isLegacyAmbiguousMarker(v)
+      ) {
+        ambiguousMarkerProviders.add(k.slice('signin:'.length));
+      }
+    }
+  }
+
+  const verifiedBrokerProviders = new Set<string>();
+
+  if (mcpAuth) {
+    for (const provider of unmigratedLegacyProviders) {
+      const grant = mcpAuth[`signin:${provider}`];
+
+      if (typeof grant === 'string' && isKnownBrokerGrant(provider, grant)) {
+        verifiedBrokerProviders.add(provider);
+      }
+    }
+  }
+
+  const shouldDrop = (unitKey: string): boolean => {
+    if (unitKey.startsWith('mcpAuth.client:')) return true;
+
+    if (unitKey.startsWith('mcpAuth.signin:')) {
+      const provider = unitKey.slice('mcpAuth.signin:'.length);
+
+      return (
+        ambiguousMarkerProviders.has(provider) ||
+        (unmigratedLegacyProviders.has(provider) &&
+          !verifiedBrokerProviders.has(provider))
+      );
+    }
+
+    return false;
+  };
+
+  const filterRecord = (
+    rec: Record<string, number> | undefined,
+  ): Record<string, number> | undefined => {
+    if (!rec) return undefined;
+    const out: Record<string, number> = {};
+
+    for (const [k, v] of Object.entries(rec)) {
+      if (!shouldDrop(k)) out[k] = v;
+    }
+
+    return Object.keys(out).length > 0 ? out : undefined;
+  };
+
+  const nextEntry: DocSyncEntry = {};
+  const nextUpdated = filterRecord(authEntry.updatedAt);
+  const nextDeleted = filterRecord(authEntry.deletedAt);
+  if (nextUpdated) nextEntry.updatedAt = nextUpdated;
+  if (nextDeleted) nextEntry.deletedAt = nextDeleted;
+
+  const nextDocs = {...meta.docs};
+  if (nextEntry.updatedAt || nextEntry.deletedAt)
+    nextDocs['auth.json'] = nextEntry;
+  else delete nextDocs['auth.json'];
+
+  return {version: 1, docs: nextDocs};
+}
+
 function isNewerRecord(
   incoming: {id: string; updatedAt?: unknown},
   existing: {id: string; updatedAt?: unknown},
@@ -1631,6 +1835,7 @@ export async function exportSyncMeta(
   ]);
 
   const documents: Record<string, string> = {};
+  let rawDecodedAuth: string | undefined;
 
   for (const name of docNames) {
     if (
@@ -1642,14 +1847,30 @@ export async function exportSyncMeta(
       continue;
     const text = await source.documents.read(name);
     if (text === undefined) continue;
-    documents[name] =
-      name === 'auth.json' && decrypt
+
+    if (name === 'auth.json') {
+      rawDecodedAuth = decrypt
         ? transformAuthJson(text, v => unwrapPlain(decrypt.decrypt(v) ?? v))
-        : name === 'mod-secrets.json' && decrypt
+        : transformAuthJson(text, v => unwrapPlain(v));
+
+      documents[name] = stripLegacyMcpClientsForSync(rawDecodedAuth);
+    } else {
+      documents[name] =
+        name === 'mod-secrets.json' && decrypt
           ? transformModSecretsJson(text, v =>
               unwrapPlain(decrypt.decrypt(v) ?? v),
             )
           : text;
+    }
+  }
+
+  if (documents[DOC_SYNC_META] !== undefined) {
+    const cleanedMeta = stripLegacyMcpDocSyncMeta(
+      parseDocSyncMeta(documents[DOC_SYNC_META]),
+      rawDecodedAuth,
+    );
+
+    documents[DOC_SYNC_META] = serializeDocSyncMeta(cleanedMeta);
   }
 
   const logStreams = new Set<string>();
@@ -1833,7 +2054,10 @@ export async function importSyncMeta(
 
   if (docEntries.length > 0) {
     const incomingTracked = meta.documents[DOC_SYNC_META] !== undefined;
-    const incomingDocMeta = parseDocSyncMeta(meta.documents[DOC_SYNC_META]);
+    const incomingDocMeta = stripLegacyMcpDocSyncMeta(
+      parseDocSyncMeta(meta.documents[DOC_SYNC_META]),
+      meta.documents['auth.json'],
+    );
 
     await withDocSyncLock(target.documents, async rawDocs => {
       const existingDocMeta = parseDocSyncMeta(
@@ -1841,6 +2065,8 @@ export async function importSyncMeta(
       );
 
       const processedDocNames = new Set<string>();
+
+      let effectiveExistingDocMeta = existingDocMeta;
 
       for (const [name, rawText] of docEntries) {
         if (
@@ -1851,14 +2077,21 @@ export async function importSyncMeta(
         )
           continue;
         processedDocNames.add(name);
+        const cleanRawText =
+          name === 'auth.json'
+            ? stripLegacyMcpClientsForSync(rawText)
+            : rawText;
+
         const text =
           name === 'auth.json' && encrypt
-            ? transformAuthJson(rawText, v => encrypt.encrypt(unwrapPlain(v)))
+            ? transformAuthJson(cleanRawText, v =>
+                encrypt.encrypt(unwrapPlain(v)),
+              )
             : name === 'mod-secrets.json' && encrypt
-              ? transformModSecretsJson(rawText, v =>
+              ? transformModSecretsJson(cleanRawText, v =>
                   encrypt.encrypt(unwrapPlain(v)),
                 )
-              : rawText;
+              : cleanRawText;
 
         if (mode === 'merge') {
           const existing = await rawDocs.read(name);
@@ -1869,8 +2102,22 @@ export async function importSyncMeta(
               ? (v: string) => encrypt.decrypt?.(v) ?? v
               : undefined;
 
+            if (name === 'auth.json') {
+              const existingPlain = decryptFn
+                ? transformAuthJson(existing, v => unwrapPlain(decryptFn(v)))
+                : transformAuthJson(existing, v => unwrapPlain(v));
+
+              effectiveExistingDocMeta = stripLegacyMcpDocSyncMeta(
+                existingDocMeta,
+                existingPlain,
+              );
+            }
+
             const syncPair: DocSyncPair = {
-              existing: existingDocMeta.docs[name],
+              existing:
+                name === 'auth.json'
+                  ? effectiveExistingDocMeta.docs[name]
+                  : existingDocMeta.docs[name],
               incoming: incomingDocMeta.docs[name],
               incomingTracked,
             };
@@ -1916,6 +2163,21 @@ export async function importSyncMeta(
                           );
 
             if (merged === null) continue;
+
+            // Persist removal of any sanitized `{legacyAmbiguous: true}` synthetic timestamp BEFORE
+            // writing the replacement `auth.json` grant so a crash or failed write between the two
+            // files can never leave the new grant inheriting the old marker's timestamp.
+            if (
+              name === 'auth.json' &&
+              serializeDocSyncMeta(effectiveExistingDocMeta) !==
+                serializeDocSyncMeta(existingDocMeta)
+            ) {
+              await rawDocs.write(
+                DOC_SYNC_META,
+                serializeDocSyncMeta(effectiveExistingDocMeta),
+              );
+            }
+
             await rawDocs.write(name, merged);
             result.documents++;
             continue;
@@ -1928,7 +2190,10 @@ export async function importSyncMeta(
 
       if (mode === 'replace') {
         if (meta.documents[DOC_SYNC_META] !== undefined) {
-          await rawDocs.write(DOC_SYNC_META, meta.documents[DOC_SYNC_META]);
+          await rawDocs.write(
+            DOC_SYNC_META,
+            serializeDocSyncMeta(incomingDocMeta),
+          );
         }
       } else if (meta.documents[DOC_SYNC_META] !== undefined) {
         // Only merge metadata for documents that were actually part of this import pass.
@@ -1938,7 +2203,7 @@ export async function importSyncMeta(
         );
 
         const {merged: mergedMeta, changed: metaChanged} = mergeDocSyncMeta(
-          existingDocMeta,
+          effectiveExistingDocMeta,
           scopedIncoming,
         );
 

@@ -1,5 +1,8 @@
-import {McpSignInClient} from '@n8n-werk/protocol';
-import {DEFAULT_OAUTH_BROKER_URL} from '@n8n-werk/protocol/constants';
+import {type McpLocalClientInfo, McpSignInClient} from '@n8n-werk/protocol';
+import {
+  DEFAULT_OAUTH_BROKER_URL,
+  MCP_CLIENT_METADATA_PATH,
+} from '@n8n-werk/protocol/constants';
 import {z} from 'zod';
 
 import type {AuthStore, PresetClient} from './oauth.ts';
@@ -70,8 +73,12 @@ const pick = (c: z.infer<typeof Client>): ImportedClient => ({
 
 const clientKey = (client: McpSignInClient) => `client:${client}`;
 
-/** Where the tokens of every server signing in with `client` are kept: one sign-in covers them all. */
+/** Where the tokens of every server signing in with a shared/broker `client` are kept: one sign-in covers them all. */
 export const clientAuthKey = (client: McpSignInClient) => `signin:${client}`;
+
+/** Where the tokens of a locally configured own OAuth `client` are kept (separate from synced broker grants). */
+export const localClientAuthKey = (client: McpSignInClient) =>
+  `local-signin:${client}`;
 
 function importedClient(
   store: AuthStore,
@@ -86,13 +93,117 @@ function importedClient(
   }
 }
 
+export function hasLocalClient(
+  store: AuthStore,
+  client: McpSignInClient,
+): boolean {
+  return Boolean(importedClient(store, client));
+}
+
+function effectiveClientId(
+  localStore: AuthStore,
+  client: McpSignInClient,
+  brokerUrl: string | null,
+): string | undefined {
+  return (
+    importedClient(localStore, client)?.client_id ??
+    (brokerUrl ? BUILTIN_CLIENTS[client].client_id : undefined)
+  );
+}
+
 /**
- * Saves the clients of a sign-in file, replacing earlier ones. A replaced client's sign-in is dropped: its tokens
- * belong to the old client and can't be refreshed with the new one.
+ * Unified replacement path for local OAuth clients: compares the effective `client_id` before and after
+ * and clears mismatched local grants without touching an independently owned synced broker grant.
+ */
+function replaceLocalClient(
+  localStore: AuthStore,
+  name: McpSignInClient,
+  next: ImportedClient | null,
+  authStore: AuthStore = localStore,
+  brokerUrl: string | null = oauthBrokerUrl() ?? null,
+): boolean {
+  const beforeId = effectiveClientId(localStore, name, brokerUrl);
+
+  if (next === null) {
+    localStore.set(clientKey(name), null);
+  } else {
+    localStore.set(clientKey(name), JSON.stringify(next));
+  }
+
+  const afterId = effectiveClientId(localStore, name, brokerUrl);
+  const changed = beforeId !== afterId || next === null;
+
+  if (changed) {
+    localStore.set(localClientAuthKey(name), null);
+
+    if (authStore === localStore) {
+      localStore.set(clientAuthKey(name), null);
+    }
+  }
+
+  return changed;
+}
+
+function isBuiltinTaggedGrant(client: McpSignInClient, raw: string): boolean {
+  try {
+    const parsed = JSON.parse(raw) as {presetClientId?: unknown};
+
+    return parsed?.presetClientId === BUILTIN_CLIENTS[client].client_id;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Idempotent per-provider migration for legacy desktop setups that stored imported `client:<provider>`
+ * credentials inside `auth.json` before `local-mcp-auth.json` existed.
+ *
+ * Resolves value and deletion ownership together before removing `client:<provider>` from `syncedStore`:
+ * - Copies `client:<provider>` to `localStore` (if absent).
+ * - If `signin:<provider>` in `syncedStore` is absent (e.g. an older local sign-out) or not tagged with
+ *   the provider's built-in client ID, writes `{legacyAmbiguous: true}` at `signin:<provider>`. That wipes
+ *   any private tokens, clears any older local deletion tombstone in `doc-sync-meta.json`, and is ignored
+ *   by sync until a fresh verified broker sign-in replaces it.
+ * - Removes `client:<provider>` from `syncedStore`. Because completion depends solely on whether
+ *   `client:<provider>` still exists in `syncedStore`, an interrupted or failed queued auth save retries
+ *   automatically on the next launch.
+ */
+export function migrateLegacyLocalClients(
+  syncedStore: AuthStore,
+  localStore: AuthStore,
+): void {
+  if (syncedStore === localStore) return;
+
+  for (const name of ALL_CLIENTS) {
+    const legacyClient = importedClient(syncedStore, name);
+    if (!legacyClient) continue;
+
+    if (!importedClient(localStore, name)) {
+      localStore.set(clientKey(name), JSON.stringify(legacyClient));
+    }
+
+    const rawGrant = syncedStore.get(clientAuthKey(name));
+
+    if (!rawGrant || !isBuiltinTaggedGrant(name, rawGrant)) {
+      syncedStore.set(
+        clientAuthKey(name),
+        JSON.stringify({legacyAmbiguous: true}),
+      );
+    }
+
+    syncedStore.set(clientKey(name), null);
+  }
+}
+
+/**
+ * Saves the clients of a sign-in file into `localStore`, replacing earlier ones. Mismatched local grants
+ * are cleared without modifying independently owned synced broker grants.
  */
 export function importSignInFile(
-  store: AuthStore,
+  localStore: AuthStore,
   text: string,
+  authStore: AuthStore = localStore,
+  brokerUrl: string | null = oauthBrokerUrl() ?? null,
 ): McpSignInClient[] {
   const clients = parseSignInFile(text);
 
@@ -100,13 +211,121 @@ export function importSignInFile(
     McpSignInClient,
     ImportedClient,
   ][]) {
-    const before = importedClient(store, name);
-    store.set(clientKey(name), JSON.stringify(client));
-    if (before && before.client_id !== client.client_id)
-      store.set(clientAuthKey(name), null);
+    replaceLocalClient(localStore, name, client, authStore, brokerUrl);
   }
 
   return Object.keys(clients) as McpSignInClient[];
+}
+
+/**
+ * Saves or removes a single local OAuth client. Switching between the shared broker and a local client,
+ * changing `client_id`, or removing the client clears any saved sign-in tokens made with the previous client.
+ */
+export function setLocalClient(
+  localStore: AuthStore,
+  name: McpSignInClient,
+  clientId: string | null,
+  clientSecret?: string,
+  authStore: AuthStore = localStore,
+  brokerUrl: string | null = oauthBrokerUrl() ?? null,
+): void {
+  if (clientId === null) {
+    replaceLocalClient(localStore, name, null, authStore, brokerUrl);
+
+    return;
+  }
+
+  const before = importedClient(localStore, name);
+  const trimmedId = clientId.trim();
+  if (!trimmedId) throw new Error('Client ID cannot be empty.');
+
+  const resolvedSecret =
+    clientSecret === undefined
+      ? before?.client_id === trimmedId
+        ? before.client_secret
+        : undefined
+      : clientSecret.trim() || undefined;
+
+  const next: ImportedClient = {
+    client_id: trimmedId,
+    ...(resolvedSecret ? {client_secret: resolvedSecret} : {}),
+  };
+
+  replaceLocalClient(localStore, name, next, authStore, brokerUrl);
+}
+
+/** Local OAuth clients configured directly on this machine (without exposing secrets). */
+export function listLocalClients(store: AuthStore): McpLocalClientInfo[] {
+  const out: McpLocalClientInfo[] = [];
+
+  for (const client of ALL_CLIENTS) {
+    const saved = importedClient(store, client);
+    if (!saved) continue;
+    out.push({
+      client,
+      clientId: saved.client_id,
+      hasSecret: Boolean(saved.client_secret),
+    });
+  }
+
+  return out;
+}
+
+const CLIENT_METADATA_URL_KEY = 'oauth:client-metadata-url';
+
+function validateHttpsUrl(raw: string): string {
+  let parsed: URL;
+
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error('Client metadata URL must be a valid HTTPS URL.');
+  }
+
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Client metadata URL must use https://.');
+  }
+
+  if (parsed.username || parsed.password) {
+    throw new Error('Client metadata URL must not contain credentials.');
+  }
+
+  if (!parsed.pathname || parsed.pathname === '/') {
+    throw new Error(
+      'Client metadata URL must include a document path (for example, /oauth/mcp/client-metadata.json).',
+    );
+  }
+
+  return parsed.toString();
+}
+
+export function savedClientMetadataUrl(store: AuthStore): string | null {
+  try {
+    const raw = store.get(CLIENT_METADATA_URL_KEY)?.trim();
+    if (!raw) return null;
+
+    return validateHttpsUrl(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function setSavedClientMetadataUrl(
+  store: AuthStore,
+  url: string | null,
+): string | null {
+  const trimmed = url?.trim() ?? '';
+
+  if (!trimmed) {
+    store.set(CLIENT_METADATA_URL_KEY, null);
+
+    return null;
+  }
+
+  const normalized = validateHttpsUrl(trimmed);
+  store.set(CLIENT_METADATA_URL_KEY, normalized);
+
+  return normalized;
 }
 
 const ALL_CLIENTS: readonly McpSignInClient[] = McpSignInClient.options;
@@ -143,12 +362,15 @@ export const BUILTIN_CLIENTS: Record<McpSignInClient, BuiltinClient> = {
 
 /**
  * Resolves the OAuth token-exchange broker URL from the environment, or `undefined` when explicitly disabled
- * (`N8N_LOOP_OAUTH_BROKER_URL=off` / `none` / empty string).
+ * (`BOXY_OAUTH_BROKER_URL=off` / `N8N_WERK_OAUTH_BROKER_URL=off` / `N8N_LOOP_OAUTH_BROKER_URL=off` / `none` / empty).
  */
 export function oauthBrokerUrl(
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
-  const raw = env.N8N_WERK_OAUTH_BROKER_URL ?? env.N8N_LOOP_OAUTH_BROKER_URL;
+  const raw =
+    env.BOXY_OAUTH_BROKER_URL ??
+    env.N8N_WERK_OAUTH_BROKER_URL ??
+    env.N8N_LOOP_OAUTH_BROKER_URL;
 
   if (raw !== undefined) {
     const trimmed = raw.trim();
@@ -158,6 +380,65 @@ export function oauthBrokerUrl(
   }
 
   return DEFAULT_OAUTH_BROKER_URL;
+}
+
+const LEGACY_N8N_LOOP_HOST_RE = /^n8n-loop-[^.]+\.[^.]+\.run\.app$/i;
+
+/**
+ * Resolves an optional HTTPS OAuth Client ID Metadata Document (CIMD) URL without depending on `n8n-loop-*.run.app`,
+ * along with its source (`env`, `broker`, or `none`).
+ */
+export function oauthClientMetadataUrlWithSource(
+  env: NodeJS.ProcessEnv = process.env,
+  brokerUrl: string | null = null,
+): {url: string | null; source: 'env' | 'broker' | 'none'} {
+  const raw =
+    env.BOXY_OAUTH_CLIENT_METADATA_URL ??
+    env.N8N_WERK_OAUTH_CLIENT_METADATA_URL ??
+    env.N8N_LOOP_OAUTH_CLIENT_METADATA_URL;
+
+  if (raw !== undefined) {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === 'off' || trimmed === 'none')
+      return {url: null, source: 'none'};
+
+    try {
+      return {url: validateHttpsUrl(trimmed), source: 'env'};
+    } catch {
+      return {url: null, source: 'none'};
+    }
+  }
+
+  if (brokerUrl) {
+    try {
+      const parsed = new URL(brokerUrl);
+
+      if (
+        parsed.protocol === 'https:' &&
+        !LEGACY_N8N_LOOP_HOST_RE.test(parsed.hostname)
+      ) {
+        return {
+          url: `${parsed.origin}${MCP_CLIENT_METADATA_PATH}`,
+          source: 'broker',
+        };
+      }
+    } catch {
+      return {url: null, source: 'none'};
+    }
+  }
+
+  return {url: null, source: 'none'};
+}
+
+/**
+ * Resolves an optional HTTPS OAuth Client ID Metadata Document (CIMD) URL without depending on `n8n-loop-*.run.app`.
+ * Returns `undefined` by default so local desktop sign-ins use dynamic client registration with Boxy's own metadata.
+ */
+export function oauthClientMetadataUrl(
+  env: NodeJS.ProcessEnv = process.env,
+  brokerUrl: string | null = null,
+): string | undefined {
+  return oauthClientMetadataUrlWithSource(env, brokerUrl).url ?? undefined;
 }
 
 function importedClients(store: AuthStore): McpSignInClient[] {

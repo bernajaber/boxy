@@ -1,4 +1,8 @@
-import type {McpServerConfig, McpServerStatus} from '@n8n-werk/protocol';
+import type {
+  McpLocalClientInfo,
+  McpServerConfig,
+  McpServerStatus,
+} from '@n8n-werk/protocol';
 import {
   EllipsisIcon,
   GlobeIcon,
@@ -27,7 +31,11 @@ import {
 import {Tooltip, TooltipContent, TooltipTrigger} from '@/components/ui/tooltip';
 import {cn} from '@/lib/utils';
 
-import {N8nOnlyBadge, N8nOnlyNotice} from './n8n-only';
+import {
+  CloudClientUnavailableNotice,
+  N8nOnlyBadge,
+  N8nOnlyNotice,
+} from './n8n-only';
 import {SecretFields} from './secret-fields';
 import {saveSecrets} from './secrets';
 import {
@@ -38,6 +46,7 @@ import {
 } from './server-status';
 import {
   GITHUB_INSTALL_URL,
+  hasLocalClient,
   isN8nOnlyClient,
   type SignInFile,
 } from './sign-in-clients';
@@ -122,6 +131,7 @@ export function ServerRow({
   actions,
   canSaveSecrets = false,
   signInFile,
+  localClients,
   readOnly = false,
   trailing,
   idleHint,
@@ -137,6 +147,8 @@ export function ServerRow({
   canSaveSecrets?: boolean;
   /** The n8n sign-in file, so servers needing it can prompt inline instead of failing. */
   signInFile?: SignInFile;
+  /** Local OAuth clients for rows that don't expose inline import controls (e.g. bots, proposals). */
+  localClients?: readonly McpLocalClientInfo[];
   /** Show the state only, with no buttons: another card is the place to act. */
   readOnly?: boolean;
   /** Replaces the on/off switch and the More menu, for a page that uses the server rather than manages it. */
@@ -157,6 +169,8 @@ export function ServerRow({
       : [];
 
   const needsSecrets = asks.length > 0;
+  const resolvedLocalClients = localClients ?? signInFile?.localClients;
+  const canImportLocal = signInFile?.canConfigureLocalClients !== false;
   const missingClient = Boolean(
     s.client && signInFile && !signInFile.imported.includes(s.client),
   );
@@ -202,10 +216,15 @@ export function ServerRow({
     s.state === 'needs-auth'
       ? missingClient
         ? {
-            label: open === 'sign-in-file' ? 'Cancel' : 'Sign in',
+            label:
+              open === 'sign-in-file'
+                ? 'Cancel'
+                : canImportLocal
+                  ? 'Sign in'
+                  : 'Desktop only',
             run: () => toggleOpen('sign-in-file'),
           }
-        : isN8nOnlyClient(s.client)
+        : isN8nOnlyClient(s.client, resolvedLocalClients)
           ? {
               label: open === 'n8n-only' ? 'Cancel' : 'Sign in',
               run: () => toggleOpen('n8n-only'),
@@ -226,7 +245,9 @@ export function ServerRow({
             <ItemName className={cn('font-medium', off && 'text-muted-ink')}>
               {title ?? s.name}
             </ItemName>
-            {isN8nOnlyClient(s.client) && <N8nOnlyBadge client={s.client} />}
+            {isN8nOnlyClient(s.client, resolvedLocalClients) && (
+              <N8nOnlyBadge client={s.client} />
+            )}
           </div>
           <span className="flex min-w-0 items-center gap-1.5 type-caption text-muted-ink [--text-caption-size:11px]">
             {subtitle && <span className="truncate">{subtitle}</span>}
@@ -262,14 +283,20 @@ export function ServerRow({
               !readOnly && (
                 <>
                   <span aria-hidden>·</span>
-                  <a
-                    href={GITHUB_INSTALL_URL}
-                    target="_blank"
-                    rel="noreferrer"
-                    className={cn('shrink-0', LINK)}
-                  >
-                    Choose repositories
-                  </a>
+                  {hasLocalClient('github', resolvedLocalClients) ? (
+                    <span className="shrink-0">
+                      Manage repositories in your GitHub App settings
+                    </span>
+                  ) : (
+                    <a
+                      href={GITHUB_INSTALL_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      className={cn('shrink-0', LINK)}
+                    >
+                      Choose repositories
+                    </a>
+                  )}
                 </>
               )}
             {s.state === 'authorizing' && !readOnly && (
@@ -418,27 +445,32 @@ export function ServerRow({
         signInFile &&
         !readOnly && (
           <div className="ml-11">
-            <SignInFileField
-              client={s.client}
-              file={{
-                ...signInFile,
-                import: async content => {
-                  await signInFile.import(content);
-                  setOpen(null);
-                  actions.signIn();
-                },
-              }}
-            />
+            {canImportLocal ? (
+              <SignInFileField
+                client={s.client}
+                file={{
+                  ...signInFile,
+                  import: async content => {
+                    await signInFile.import(content);
+                    setOpen(null);
+                    actions.signIn();
+                  },
+                }}
+              />
+            ) : (
+              <CloudClientUnavailableNotice />
+            )}
           </div>
         )}
 
       {open === 'n8n-only' &&
         !missingClient &&
-        isN8nOnlyClient(s.client) &&
+        isN8nOnlyClient(s.client, resolvedLocalClients) &&
         !readOnly && (
           <div className="ml-11">
             <N8nOnlyNotice
               client={s.client}
+              canConfigureLocalClients={canImportLocal}
               actionLabel="Continue to sign in"
               onAction={() => {
                 setOpen(null);

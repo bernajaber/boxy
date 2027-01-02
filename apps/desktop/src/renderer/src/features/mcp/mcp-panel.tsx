@@ -27,7 +27,12 @@ import {
   resolveMcpServerDialog,
   usePendingMcpInstall,
 } from './mcp-install-store';
-import {N8nOnlyBadge, N8nOnlyNotice} from './n8n-only';
+import {
+  CloudClientUnavailableNotice,
+  N8nOnlyBadge,
+  N8nOnlyNotice,
+} from './n8n-only';
+import {OAuthClientsSection} from './oauth-clients-section';
 import {saveSecrets} from './secrets';
 import {ServerDialog, type ServerEntry} from './server-dialog';
 import {ServerRow, ServerTile} from './server-row';
@@ -176,7 +181,7 @@ export function McpPanel() {
 
     if (
       !opts?.acknowledgedNotice &&
-      isN8nOnlyClient(entry.client) &&
+      isN8nOnlyClient(entry.client, signInFile.localClients) &&
       expandedId !== entry.id
     ) {
       expand(entry.id);
@@ -245,6 +250,8 @@ export function McpPanel() {
     let buttonLabel = 'Connect';
     if (isPending) buttonLabel = 'Connecting…';
     else if (isExpanded) buttonLabel = 'Cancel';
+    else if (missingClient && !view.canConfigureLocalClients)
+      buttonLabel = 'Desktop only';
 
     return (
       <div
@@ -258,7 +265,7 @@ export function McpPanel() {
               <span className="truncate type-small font-medium text-ink">
                 {entry.name}
               </span>
-              {isN8nOnlyClient(entry.client) && (
+              {isN8nOnlyClient(entry.client, signInFile.localClients) && (
                 <N8nOnlyBadge client={entry.client} />
               )}
             </div>
@@ -278,30 +285,38 @@ export function McpPanel() {
 
         {isExpanded && missingClient && entry.client && (
           <div className="ml-11">
-            <SignInFileField
-              client={entry.client}
-              file={{
-                ...signInFile,
-                import: async raw => {
-                  await signInFile.import(raw);
-                  void connect(entry, {skipClientCheck: true});
-                },
-              }}
-              disabled={Boolean(pendingId)}
-            />
+            {view.canConfigureLocalClients ? (
+              <SignInFileField
+                client={entry.client}
+                file={{
+                  ...signInFile,
+                  import: async raw => {
+                    await signInFile.import(raw);
+                    void connect(entry, {skipClientCheck: true});
+                  },
+                }}
+                disabled={Boolean(pendingId)}
+              />
+            ) : (
+              <CloudClientUnavailableNotice />
+            )}
           </div>
         )}
 
-        {isExpanded && !missingClient && isN8nOnlyClient(entry.client) && (
-          <div className="ml-11">
-            <N8nOnlyNotice
-              client={entry.client}
-              actionLabel="Continue to sign in"
-              disabled={Boolean(pendingId)}
-              onAction={() => void connect(entry, {acknowledgedNotice: true})}
-            />
-          </div>
-        )}
+        {isExpanded &&
+          !missingClient &&
+          isN8nOnlyClient(entry.client, signInFile.localClients) && (
+            <div className="ml-11">
+              <N8nOnlyNotice
+                client={entry.client}
+                inlineConfig={view.canConfigureLocalClients}
+                canConfigureLocalClients={view.canConfigureLocalClients}
+                actionLabel="Continue to sign in"
+                disabled={Boolean(pendingId)}
+                onAction={() => void connect(entry, {acknowledgedNotice: true})}
+              />
+            </div>
+          )}
 
         {isExpanded &&
           !missingClient &&
@@ -442,6 +457,8 @@ export function McpPanel() {
           </>
         )}
       </SettingsSection>
+
+      <OAuthClientsSection view={view} send={send} />
 
       <Secrets view={view} run={run} />
 

@@ -59,9 +59,12 @@ function describe(s: UpdateState, work: RunningWork | null): string {
 
   switch (s.status) {
     case 'disabled':
-      return s.disabledReason === 'not-in-applications'
-        ? 'Move Boxy to Applications to enable automatic updates.'
-        : 'The dev build doesn’t update itself.';
+      if (s.disabledReason === 'not-in-applications')
+        return 'Move Boxy to Applications to enable automatic updates.';
+      if (s.disabledReason === 'local-build')
+        return 'Local ad-hoc builds don’t check for automatic updates.';
+
+      return 'The dev build doesn’t update itself.';
     case 'checking':
       return 'Checking for updates…';
     case 'latest':
@@ -163,17 +166,23 @@ export function UpdatesTab({
   const offered = state?.status === 'ready' && !state.restart;
   const work = useRunningWork(offered);
   const {canWait, nowDetail} = restartOffer(offered ? work : null);
-  const [checking, setChecking] = useState(() => Boolean(local));
+  const isLocalBuild =
+    state?.status === 'disabled' && state.disabledReason === 'local-build';
+
+  const [checking, setChecking] = useState(
+    () => Boolean(local) && !isLocalBuild,
+  );
 
   const checkForUpdates = () => {
-    if (!local || checking) return;
+    if (!local || checking || isLocalBuild) return;
     setChecking(true);
     void local.updateCheck().finally(() => setChecking(false));
   };
 
   // Opening Settings > Updates checks right away so a newly published release doesn't wait for the 30-minute timer.
   useEffect(() => {
-    if (!local) return;
+    if (!local || isLocalBuild) return;
+
     let cancelled = false;
     void local.updateCheck().finally(() => {
       if (!cancelled) setChecking(false);
@@ -182,7 +191,7 @@ export function UpdatesTab({
     return () => {
       cancelled = true;
     };
-  }, [local]);
+  }, [local, isLocalBuild]);
 
   const checkDisabled =
     !state ||
@@ -193,10 +202,21 @@ export function UpdatesTab({
 
   return (
     <>
-      <SettingsHeader title="Updates" description={blurb} />
+      <SettingsHeader
+        title="Updates"
+        description={
+          isLocalBuild
+            ? 'This local ad-hoc build is updated manually by rebuilding from source.'
+            : blurb
+        }
+      />
       <SettingsSection
         title="This version"
-        hint="Updates download on their own and install when you restart."
+        hint={
+          isLocalBuild
+            ? 'Rebuild from source to update this local ad-hoc bundle.'
+            : 'Updates download on their own and install when you restart.'
+        }
       >
         <SettingsCard>
           <SettingsRow
@@ -207,7 +227,7 @@ export function UpdatesTab({
                 : 'Only the desktop app updates itself.'
             }
           >
-            {!state?.restart && !canWait && (
+            {!isLocalBuild && !state?.restart && !canWait && (
               <Button
                 variant="outline"
                 disabled={checkDisabled}

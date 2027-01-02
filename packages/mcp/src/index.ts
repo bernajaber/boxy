@@ -1,3 +1,4 @@
+export {BUILTIN_CLIENTS} from './clients.ts';
 export {
   CURATED_MCP_SERVERS,
   McpRegistry,

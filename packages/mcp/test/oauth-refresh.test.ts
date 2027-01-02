@@ -46,7 +46,9 @@ async function finishAuthorization(
   assert.equal((await fetch(callback)).status, 200);
 }
 
-async function setupSignedIn(opts: OAuthTestServerOptions = {}) {
+async function setupSignedIn(
+  opts: OAuthTestServerOptions & {oauthClientMetadataUrl?: string | null} = {},
+) {
   const oauth = await startOAuthServer(opts);
   const base = mkdtempSync(path.join(tmpdir(), 'loop-mcp-refresh-'));
   const globalFile = path.join(base, 'home', 'mcp.json');
@@ -58,6 +60,7 @@ async function setupSignedIn(opts: OAuthTestServerOptions = {}) {
     globalFile,
     auth,
     oauthBrokerUrl: null,
+    oauthClientMetadataUrl: opts.oauthClientMetadataUrl,
     openUrl: url => void opened.push(url),
   });
 
@@ -97,14 +100,13 @@ async function setupSignedIn(opts: OAuthTestServerOptions = {}) {
   return {oauth, auth, service, base, callPing, authorization, opened};
 }
 
-test('CIMD-only sign-in uses the document URL through PKCE exchange and refresh without registering', async () => {
+test('CIMD-only sign-in uses the configured document URL through PKCE exchange and refresh without registering', async () => {
+  const id = 'https://boxy.example/oauth/mcp/client-metadata.json';
   const {oauth, auth, authorization, callPing, service} = await setupSignedIn({
     cimdOnly: true,
     rotateRefreshTokens: true,
+    oauthClientMetadataUrl: id,
   });
-
-  const id =
-    'https://n8n-loop-804240560056.europe-west1.run.app/oauth/mcp/client-metadata.json';
 
   assert.equal(authorization.get('client_id'), id);
   assert.equal(authorization.get('resource'), oauth.url);

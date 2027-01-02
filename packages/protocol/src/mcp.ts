@@ -215,6 +215,14 @@ export const McpSignInClient = z.enum([
 ]);
 export type McpSignInClient = z.infer<typeof McpSignInClient>;
 
+/** Summary of a locally configured OAuth client (`client_secret` never leaves the host). */
+export const McpLocalClientInfo = z.object({
+  client: McpSignInClient,
+  clientId: z.string().min(1),
+  hasSecret: z.boolean(),
+});
+export type McpLocalClientInfo = z.infer<typeof McpLocalClientInfo>;
+
 export const McpServerStatus = z.object({
   scope: McpScope,
   /** The global or repository file that defines this server. */
@@ -280,6 +288,16 @@ export const McpView = z.object({
   canSaveSecrets: z.boolean(),
   /** Preset OAuth clients ready for sign-in (locally imported clients take precedence over the OAuth broker fallback). */
   clients: z.array(McpSignInClient).default([]),
+  /** Whether this host supports configuring local own-client OAuth credentials (desktop only; false on cloud-only hosts). */
+  canConfigureLocalClients: z.boolean().default(true),
+  /** Preset OAuth clients configured locally with the user's own `client_id` / `client_secret`. */
+  localClients: z.array(McpLocalClientInfo).default([]),
+  /** Custom HTTPS OAuth Client ID Metadata Document URL, or null when using dynamic client registration. */
+  clientMetadataUrl: z.string().nullable().default(null),
+  /** Where `clientMetadataUrl` comes from: a saved local override, environment variable, custom broker, or none (dynamic registration). */
+  clientMetadataSource: z
+    .enum(['saved', 'env', 'broker', 'none'])
+    .default('none'),
 });
 export type McpView = z.infer<typeof McpView>;
 
@@ -354,11 +372,26 @@ export const McpRequest = z.discriminatedUnion('type', [
     name: McpSecretName,
     value: z.string().max(10_000).nullable(),
   }),
-  /** Imports the n8n sign-in file: its contents, as the user chose it. */
+  /** Imports a local OAuth clients JSON file (Google, Slack, GitHub, HubSpot, Asana). */
   z.object({
     type: z.literal('mcp.importClients'),
     ...checkout,
     file: z.string().max(100_000),
+  }),
+  /** Saves or removes a local OAuth client (`client_id` / optional `client_secret`) for one preset service. */
+  z.object({
+    type: z.literal('mcp.setClient'),
+    ...checkout,
+    client: McpSignInClient,
+    clientId: z.string().trim().min(1).max(500).nullable(),
+    /** Omit to keep an existing secret when updating the same client_id; pass empty string to clear. */
+    clientSecret: z.string().trim().max(500).optional(),
+  }),
+  /** Sets or clears a custom HTTPS OAuth Client ID Metadata Document URL (independent of n8n-loop-*.run.app). */
+  z.object({
+    type: z.literal('mcp.setClientMetadataUrl'),
+    ...checkout,
+    url: z.string().trim().max(2048).nullable(),
   }),
 ]);
 export type McpRequest = z.infer<typeof McpRequest>;
@@ -379,7 +412,15 @@ export type McpProposalRequest = z.infer<typeof McpProposalRequest>;
 /** A request about one configured server. */
 export type McpServerRequest = Exclude<
   McpRequest,
-  {type: 'mcp.list' | 'mcp.trust' | 'mcp.setSecret' | 'mcp.importClients'}
+  {
+    type:
+      | 'mcp.list'
+      | 'mcp.trust'
+      | 'mcp.setSecret'
+      | 'mcp.importClients'
+      | 'mcp.setClient'
+      | 'mcp.setClientMetadataUrl';
+  }
 >;
 
 export function isMcpServerRequest(
@@ -391,7 +432,9 @@ export function isMcpServerRequest(
     r.type !== 'mcp.list' &&
     r.type !== 'mcp.trust' &&
     r.type !== 'mcp.setSecret' &&
-    r.type !== 'mcp.importClients'
+    r.type !== 'mcp.importClients' &&
+    r.type !== 'mcp.setClient' &&
+    r.type !== 'mcp.setClientMetadataUrl'
   );
 }
 

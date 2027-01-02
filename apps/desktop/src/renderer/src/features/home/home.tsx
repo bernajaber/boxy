@@ -323,7 +323,7 @@ function Tools({onOpenMcpSettings}: {onOpenMcpSettings: () => void}) {
                 <span className="truncate font-medium text-ink">
                   {formatToolName(s.name)}
                 </span>
-                {isN8nOnlyClient(s.client) && (
+                {isN8nOnlyClient(s.client, view?.localClients) && (
                   <N8nOnlyBadge client={s.client} />
                 )}
               </div>
@@ -379,7 +379,9 @@ function Tools({onOpenMcpSettings}: {onOpenMcpSettings: () => void}) {
               <div className="truncate text-[13px] font-medium text-ink">
                 {e.name}
               </div>
-              {isN8nOnlyClient(e.client) && <N8nOnlyBadge client={e.client} />}
+              {isN8nOnlyClient(e.client, view?.localClients) && (
+                <N8nOnlyBadge client={e.client} />
+              )}
             </div>
             <div className="truncate text-[12px] text-muted-soft">
               {e.description}

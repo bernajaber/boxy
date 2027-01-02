@@ -1,5 +1,11 @@
 import {randomUUID} from 'node:crypto';
-import {existsSync, rmSync, writeFileSync} from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import {join} from 'node:path';
 
 import {
@@ -40,6 +46,7 @@ import {
   snapshotCatalog,
   validateCustomHeaders,
   validEffort,
+  writeFileAtomic,
 } from '@n8n-werk/core';
 import type {AuthStore, SecretStore} from '@n8n-werk/mcp';
 import {
@@ -2498,6 +2505,64 @@ export class SettingsStore {
       this.save();
     },
   };
+
+  /**
+   * Local-only MCP OAuth store (`local-mcp-auth.json` inside `dataDir`, mode 0600, protected by `privatePaths`).
+   * Values pass through the host's cipher (plaintext on desktop via `plainCipher`, encrypted on headless hosts)
+   * and stay outside `auth.json` so own-client credentials, custom clientMetadataUrl, and own-client grants
+   * never enter cloud account sync.
+   */
+  readonly localMcpAuth: AuthStore = {
+    get: key => {
+      const saved = this.readLocalMcpAuth(false);
+
+      return Object.hasOwn(saved, key) ? this.decrypt(saved[key]) : undefined;
+    },
+    set: (key, value) => {
+      const saved = this.readLocalMcpAuth(true);
+      if (value) saved[key] = this.encrypt(value)!;
+      else delete saved[key];
+      this.writeLocalMcpAuth(saved);
+    },
+  };
+
+  private localMcpAuthPath(): string {
+    return join(this.dataDir, 'local-mcp-auth.json');
+  }
+
+  private readLocalMcpAuth(strict: boolean): Record<string, string> {
+    const file = this.localMcpAuthPath();
+    if (!existsSync(file)) return {};
+
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as unknown;
+
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, string>;
+      }
+
+      if (strict)
+        throw new Error(
+          `Refusing to overwrite malformed local OAuth store at ${file}.`,
+        );
+
+      return {};
+    } catch (err) {
+      if (strict) {
+        throw new Error(
+          `Refusing to overwrite unreadable local OAuth store at ${file}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+
+      return {};
+    }
+  }
+
+  private writeLocalMcpAuth(data: Record<string, string>): void {
+    const file = this.localMcpAuthPath();
+    mkdirSync(this.dataDir, {recursive: true});
+    writeFileAtomic(file, `${JSON.stringify(data, null, 2)}\n`);
+  }
 
   toPublic(catalog: Catalog): AppSettings {
     const available = this.models;

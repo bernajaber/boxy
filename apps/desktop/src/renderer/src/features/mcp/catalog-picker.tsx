@@ -1,4 +1,4 @@
-import type {McpCatalogEntry} from '@n8n-werk/protocol';
+import type {McpCatalogEntry, McpLocalClientInfo} from '@n8n-werk/protocol';
 import {SearchIcon} from 'lucide-react';
 import {useState} from 'react';
 
@@ -19,6 +19,7 @@ export function CatalogPicker({
   onCustom,
   disabled,
   allowCommand = true,
+  localClients,
 }: {
   onPick: (entry: McpCatalogEntry) => void;
   /** Leaves the list to set a server up by hand. */
@@ -26,6 +27,8 @@ export function CatalogPicker({
   disabled?: boolean;
   /** Whether command-based (local desktop) MCP servers can be added. */
   allowCommand?: boolean;
+  /** Locally configured OAuth clients so Google/Slack badges reflect local overrides. */
+  localClients?: readonly McpLocalClientInfo[];
 }) {
   const [query, setQuery] = useState('');
   const catalog = useMcpCatalog({query: query.trim()});
@@ -59,6 +62,7 @@ export function CatalogPicker({
               entry={e}
               onPick={onPick}
               disabled={disabled}
+              localClients={localClients}
             />
           ))}
           {registry.length > 0 && (
@@ -77,6 +81,7 @@ export function CatalogPicker({
                     entry={e}
                     onPick={onPick}
                     disabled={disabled}
+                    localClients={localClients}
                   />
                 ))}
               </div>
@@ -115,10 +120,12 @@ function CatalogItem({
   entry: e,
   onPick,
   disabled,
+  localClients,
 }: {
   entry: McpCatalogEntry;
   onPick: (entry: McpCatalogEntry) => void;
   disabled?: boolean;
+  localClients?: readonly McpLocalClientInfo[];
 }) {
   return (
     <button
@@ -131,7 +138,9 @@ function CatalogItem({
       <ItemText className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-1.5">
           <ItemName>{e.name}</ItemName>
-          {isN8nOnlyClient(e.client) && <N8nOnlyBadge client={e.client} />}
+          {isN8nOnlyClient(e.client, localClients) && (
+            <N8nOnlyBadge client={e.client} />
+          )}
         </div>
         <ItemDetail title={e.description}>
           {e.description || e.config.url || e.config.command}

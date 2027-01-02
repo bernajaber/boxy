@@ -23,11 +23,16 @@ import {
 } from '@/components/ui/dropdown-menu';
 import {CatalogAuth} from '@/features/mcp/catalog-auth';
 import {CommunitySectionHeader} from '@/features/mcp/community-section';
-import {N8nOnlyBadge, N8nOnlyNotice} from '@/features/mcp/n8n-only';
+import {
+  CloudClientUnavailableNotice,
+  N8nOnlyBadge,
+  N8nOnlyNotice,
+} from '@/features/mcp/n8n-only';
 import {saveSecrets} from '@/features/mcp/secrets';
 import {ServerTile} from '@/features/mcp/server-row';
 import {
   GITHUB_INSTALL_URL,
+  hasLocalClient,
   isN8nOnlyClient,
   type SignInFile,
 } from '@/features/mcp/sign-in-clients';
@@ -157,6 +162,7 @@ function EntryTrailing({
   busy,
   hasPending,
   canRestart,
+  desktopOnly,
   onConnect,
   onSignIn,
   onCancel,
@@ -172,6 +178,7 @@ function EntryTrailing({
   busy: boolean;
   hasPending: boolean;
   canRestart: boolean;
+  desktopOnly?: boolean;
   onConnect: () => void;
   onSignIn: () => void;
   onCancel: () => void;
@@ -246,7 +253,7 @@ function EntryTrailing({
           {label}
         </span>
         <ActionButton
-          label="Sign in"
+          label={desktopOnly ? 'Desktop only' : 'Sign in'}
           isExpanded={isExpanded}
           disabled={busy || hasPending}
           onClick={isExpanded ? onCancel : onSignIn}
@@ -297,7 +304,7 @@ function EntryTrailing({
 
   return (
     <ActionButton
-      label="Connect"
+      label={desktopOnly ? 'Desktop only' : 'Connect'}
       isExpanded={isExpanded}
       disabled={busy || hasPending}
       onClick={isExpanded ? onCancel : onConnect}
@@ -447,7 +454,8 @@ export function ToolsStep({
       Boolean(entry.client && !importedClients.has(entry.client));
 
     const missingSecrets = missingSecretsFor(entry);
-    const needsNotice = !acknowledgedNotice && isN8nOnlyClient(entry.client);
+    const needsNotice =
+      !acknowledgedNotice && isN8nOnlyClient(entry.client, view?.localClients);
 
     if (
       missingClient ||
@@ -498,7 +506,7 @@ export function ToolsStep({
     if (
       missingClient ||
       (!acknowledgedNotice &&
-        isN8nOnlyClient(entry.client) &&
+        isN8nOnlyClient(entry.client, view?.localClients) &&
         expandedId !== entry.id)
     ) {
       expand(entry.id);
@@ -520,6 +528,8 @@ export function ToolsStep({
 
   const makeSignInFile = (entry: McpCatalogEntry): SignInFile => ({
     imported: view?.clients ?? [],
+    localClients: view?.localClients ?? [],
+    canConfigureLocalClients: view?.canConfigureLocalClients,
     import: async (raw: string) => {
       await onImportSignInFile(raw);
 
@@ -567,7 +577,7 @@ export function ToolsStep({
                 <span className="truncate text-[13px] font-medium text-ink">
                   {entry.name}
                 </span>
-                {isN8nOnlyClient(entry.client) && (
+                {isN8nOnlyClient(entry.client, view?.localClients) && (
                   <N8nOnlyBadge client={entry.client} />
                 )}
               </div>
@@ -575,14 +585,18 @@ export function ToolsStep({
                 {entry.client === 'github' &&
                 status?.state === 'connected' &&
                 status.signedIn ? (
-                  <a
-                    href={GITHUB_INSTALL_URL}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="cursor-pointer underline decoration-dotted underline-offset-2 hover:text-ink"
-                  >
-                    Choose repositories
-                  </a>
+                  hasLocalClient('github', view?.localClients) ? (
+                    <span>Manage repositories in your GitHub App settings</span>
+                  ) : (
+                    <a
+                      href={GITHUB_INSTALL_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="cursor-pointer underline decoration-dotted underline-offset-2 hover:text-ink"
+                    >
+                      Choose repositories
+                    </a>
+                  )
                 ) : (
                   entry.description
                 )}
@@ -604,6 +618,9 @@ export function ToolsStep({
               ) &&
               !missingClient
             }
+            desktopOnly={
+              missingClient && view?.canConfigureLocalClients === false
+            }
             onConnect={() => void connectEntry(entry)}
             onSignIn={() => void signInEntry(entry)}
             onCancel={() => expand(null)}
@@ -622,30 +639,39 @@ export function ToolsStep({
 
         {isExpanded && missingClient && entry.client && (
           <div className="mt-2.5 rounded-lg border border-hairline-soft bg-surface-card/60 p-3 sm:ml-10">
-            <SignInFileField
-              client={entry.client}
-              file={makeSignInFile(entry)}
-              disabled={Boolean(pendingId)}
-            />
+            {view?.canConfigureLocalClients !== false ? (
+              <SignInFileField
+                client={entry.client}
+                file={makeSignInFile(entry)}
+                disabled={Boolean(pendingId)}
+              />
+            ) : (
+              <CloudClientUnavailableNotice />
+            )}
           </div>
         )}
 
-        {isExpanded && !missingClient && isN8nOnlyClient(entry.client) && (
-          <div className="mt-2.5 sm:ml-10">
-            <N8nOnlyNotice
-              client={entry.client}
-              actionLabel="Continue to sign in"
-              disabled={isPending || Boolean(pendingId)}
-              onAction={() => {
-                if (status?.state === 'needs-auth') {
-                  void signInEntry(entry, {acknowledgedNotice: true});
-                } else {
-                  void connectEntry(entry, {acknowledgedNotice: true});
+        {isExpanded &&
+          !missingClient &&
+          isN8nOnlyClient(entry.client, view?.localClients) && (
+            <div className="mt-2.5 sm:ml-10">
+              <N8nOnlyNotice
+                client={entry.client}
+                canConfigureLocalClients={
+                  view?.canConfigureLocalClients !== false
                 }
-              }}
-            />
-          </div>
-        )}
+                actionLabel="Continue to sign in"
+                disabled={isPending || Boolean(pendingId)}
+                onAction={() => {
+                  if (status?.state === 'needs-auth') {
+                    void signInEntry(entry, {acknowledgedNotice: true});
+                  } else {
+                    void connectEntry(entry, {acknowledgedNotice: true});
+                  }
+                }}
+              />
+            </div>
+          )}
 
         {isExpanded && !missingClient && needsForm && (
           <div className="mt-2.5 space-y-2.5 rounded-lg border border-hairline-soft bg-surface-card/60 p-3 sm:ml-10">

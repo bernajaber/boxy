@@ -24,7 +24,11 @@ import {cn} from '@/lib/utils';
 import {CatalogAuth} from './catalog-auth';
 import {COMMUNITY_TRUST_NOTE, CommunityBadge} from './community-section';
 import {FollowCard} from './follow-card';
-import {N8nOnlyBadge, N8nOnlyNotice} from './n8n-only';
+import {
+  CloudClientUnavailableNotice,
+  N8nOnlyBadge,
+  N8nOnlyNotice,
+} from './n8n-only';
 import {OpenMcpSettingsContext} from './open-mcp-settings';
 import {SecretFields} from './secret-fields';
 import {type SecretAsk, saveSecrets} from './secrets';
@@ -202,6 +206,7 @@ function Applied({
       <ServerRow
         server={server}
         canSaveSecrets={view.canSaveSecrets}
+        localClients={view.localClients}
         readOnly
         actions={serverRowActions(server, run, () => setEditing(true))}
       />
@@ -384,7 +389,9 @@ function PendingSave({
         </span>
         <McpBadge />
         {info?.source === 'registry' && <CommunityBadge />}
-        {isN8nOnlyClient(client) && <N8nOnlyBadge client={client} />}
+        {isN8nOnlyClient(client, view.localClients) && (
+          <N8nOnlyBadge client={client} />
+        )}
         <Button
           size="sm"
           variant="ghost"
@@ -425,20 +432,30 @@ function PendingSave({
             Runs on this computer as you, outside the sandbox.
           </p>
         )}
-        {client && (
-          <SignInFileField
-            client={client}
-            file={signInFileOf(view, send)}
-            disabled={busy}
-          />
-        )}
+        {client &&
+          (view.canConfigureLocalClients ? (
+            <SignInFileField
+              client={client}
+              file={signInFileOf(view, send)}
+              disabled={busy}
+            />
+          ) : (
+            needsFile && <CloudClientUnavailableNotice />
+          ))}
         {client &&
           !needsFile &&
-          (isN8nOnlyClient(client) ? (
-            <N8nOnlyNotice client={client} />
+          (isN8nOnlyClient(client, view.localClients) ? (
+            <N8nOnlyNotice
+              client={client}
+              canConfigureLocalClients={view.canConfigureLocalClients}
+            />
           ) : (
             <p className="type-caption text-muted-ink">
-              {signInNote(client, info?.name ?? draft.name)}
+              {signInNote(
+                client,
+                info?.name ?? draft.name,
+                view.localClients.some(c => c.client === client),
+              )}
             </p>
           ))}
 
@@ -666,7 +683,9 @@ function PendingSignIn({
     : connected
       ? 'The agent is using its tools now.'
       : needsFile
-        ? 'Choose the n8n sign-in file to sign in.'
+        ? view.canConfigureLocalClients
+          ? 'Choose the n8n sign-in file to sign in.'
+          : 'Sign-in isn’t available on this cloud host.'
         : authorizing
           ? 'Finish signing in in your browser…'
           : needsSecrets
@@ -750,7 +769,9 @@ function PendingSignIn({
           )}
         </span>
         <McpBadge />
-        {isN8nOnlyClient(client) && <N8nOnlyBadge client={client} />}
+        {isN8nOnlyClient(client, view.localClients) && (
+          <N8nOnlyBadge client={client} />
+        )}
         {aside && (
           <span
             className={cn(
@@ -797,16 +818,25 @@ function PendingSignIn({
             {server.error}
           </pre>
         )}
-        {client && needsFile && (
-          <SignInFileField
-            client={client}
-            file={signInFileOf(view, send)}
-            disabled={busy || starting}
-          />
-        )}
-        {isN8nOnlyClient(client) && !needsFile && !connected && (
-          <N8nOnlyNotice client={client} />
-        )}
+        {client &&
+          needsFile &&
+          (view.canConfigureLocalClients ? (
+            <SignInFileField
+              client={client}
+              file={signInFileOf(view, send)}
+              disabled={busy || starting}
+            />
+          ) : (
+            <CloudClientUnavailableNotice />
+          ))}
+        {isN8nOnlyClient(client, view.localClients) &&
+          !needsFile &&
+          !connected && (
+            <N8nOnlyNotice
+              client={client}
+              canConfigureLocalClients={view.canConfigureLocalClients}
+            />
+          )}
         {asks.length > 0 && (
           <SecretFields
             asks={asks}

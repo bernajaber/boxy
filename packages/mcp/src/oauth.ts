@@ -14,10 +14,11 @@ import {writeFileAtomic} from '@n8n-werk/core';
 import {
   CLOUD_OAUTH_ORIGINS,
   DESKTOP_OAUTH_REDIRECT_URI,
-  MCP_CLIENT_METADATA,
+  MCP_OAUTH_CALLBACK_PATH,
   mcpClientMetadataForOrigin,
 } from '@n8n-werk/protocol/constants';
 
+import {oauthClientMetadataUrl} from './clients.ts';
 import {hash, loopHome} from './config.ts';
 import {oauthCallbackPage} from './oauth-page.ts';
 
@@ -55,6 +56,10 @@ export class FileAuthStore implements AuthStore {
 
 interface Saved {
   client?: OAuthClientInformationMixed;
+  /** The preset client_id that minted `tokens`, making grants intrinsically bound to their client identity. */
+  presetClientId?: string;
+  /** Set during one-time legacy desktop migration to neutralize an ambiguous grant/deletion without syncing it. */
+  legacyAmbiguous?: true;
   /** The redirect the client was registered with; another one needs a new registration. */
   redirectUrl?: string;
   tokens?: OAuthTokens;
@@ -72,9 +77,41 @@ const loadSaved = (store: AuthStore, key: string): Saved => {
   }
 };
 
+/**
+ * Single ownership check shared across status, reconnection, grant identity, and revocation.
+ * - `expectedClientId === null`: preset provider with no active client (e.g. broker off, no local client) -> never owned.
+ * - `requireTaggedClient === true`: untagged grants are ambiguous and rejected.
+ * - `expectedClientId` string: any tagged grant must match it.
+ */
+function isOwnedGrant(
+  saved: Saved,
+  expectedClientId?: string | null,
+  requireTaggedClient = false,
+): boolean {
+  if (expectedClientId === null) return false;
+  if (requireTaggedClient && !saved.presetClientId) return false;
+
+  if (
+    expectedClientId !== undefined &&
+    saved.presetClientId &&
+    saved.presetClientId !== expectedClientId
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
 /** Older sign-ins have no grant id. Pin those to their original credentials until the next login. */
-export function grantId(store: AuthStore, key: string): string | undefined {
+export function grantId(
+  store: AuthStore,
+  key: string,
+  expectedClientId?: string | null,
+  requireTaggedClient = false,
+): string | undefined {
   const saved = loadSaved(store, key);
+  if (!isOwnedGrant(saved, expectedClientId, requireTaggedClient))
+    return undefined;
 
   return saved.tokens && (saved.grant ?? hash(saved.tokens));
 }
@@ -145,8 +182,15 @@ export class OAuthProvider implements OAuthClientProvider {
     private readonly onAuthorize?: (url: URL) => void,
     private readonly preset?: PresetClient,
     private readonly signal?: AbortSignal,
+    private readonly configuredClientMetadataUrl?: string | null,
+    private readonly isStale?: () => boolean,
+    private readonly requireTaggedClient = false,
   ) {
     if (preset?.anyResource) this.validateResourceURL = async () => undefined;
+  }
+
+  get isStaleProvider(): boolean {
+    return Boolean(this.isStale?.());
   }
 
   validateResourceURL?: OAuthClientProvider['validateResourceURL'];
@@ -159,29 +203,48 @@ export class OAuthProvider implements OAuthClientProvider {
     return this.preset?.tokenProxy;
   }
 
-  /** The SDK prefers an existing client, then CIMD if advertised, then dynamic registration. */
+  private isDesktopLoopbackRedirect(): boolean {
+    if (!URL.canParse(this.redirect)) return false;
+    // RFC 8252 §7.3: only the loopback port may vary when the preferred one is busy.
+    const local = new URL(DESKTOP_OAUTH_REDIRECT_URI);
+    local.port = new URL(this.redirect).port;
+
+    return local.href === this.redirect;
+  }
+
+  /**
+   * The SDK prefers an existing client, then CIMD if advertised, then dynamic registration.
+   * Cloud callbacks always keep their known cloud CIMD fallback, while desktop loopback sign-ins are
+   * independent of `n8n-loop-*.run.app` by default and only advertise CIMD when an explicit HTTPS
+   * `clientMetadataUrl` is configured.
+   */
   get clientMetadataUrl(): string | undefined {
     if (this.preset) return undefined;
 
     for (const origin of CLOUD_OAUTH_ORIGINS) {
-      const {client_id, redirect_uris} = mcpClientMetadataForOrigin(origin);
+      const {client_id} = mcpClientMetadataForOrigin(origin);
+      if (this.redirect === `${origin}${MCP_OAUTH_CALLBACK_PATH}`)
+        return client_id;
+    }
 
-      if (redirect_uris.includes(this.redirect)) {
-        // Keep desktop loopback redirects pinned to the stable MCP_CLIENT_METADATA.client_id.
-        return this.redirect === DESKTOP_OAUTH_REDIRECT_URI
-          ? MCP_CLIENT_METADATA.client_id
-          : client_id;
+    if (this.configuredClientMetadataUrl === null) return undefined;
+
+    const configured =
+      this.configuredClientMetadataUrl ?? oauthClientMetadataUrl();
+
+    if (configured) {
+      if (this.isDesktopLoopbackRedirect()) return configured;
+
+      try {
+        const origin = new URL(configured).origin;
+        if (this.redirect === `${origin}${MCP_OAUTH_CALLBACK_PATH}`)
+          return configured;
+      } catch {
+        return undefined;
       }
     }
 
-    // RFC 8252 §7.3: only the loopback port may vary when the preferred one is busy.
-    if (!URL.canParse(this.redirect)) return undefined;
-    const local = new URL(DESKTOP_OAUTH_REDIRECT_URI);
-    local.port = new URL(this.redirect).port;
-
-    return local.href === this.redirect
-      ? MCP_CLIENT_METADATA.client_id
-      : undefined;
+    return undefined;
   }
 
   get clientMetadata(): OAuthClientMetadata {
@@ -216,26 +279,49 @@ export class OAuthProvider implements OAuthClientProvider {
 
   saveClientInformation(client: OAuthClientInformationMixed): void {
     this.signal?.throwIfAborted();
+    if (this.isStaleProvider) return;
     // A preset client is never registered; the SDK only stamps it with its server, which it doesn't need kept.
     if (this.preset) return;
     this.save({...this.load(), client, redirectUrl: this.redirect});
   }
 
   tokens(): OAuthTokens | undefined {
-    return this.load().tokens;
+    if (this.isStaleProvider) return undefined;
+    const saved = this.load();
+
+    if (
+      this.preset &&
+      !isOwnedGrant(
+        saved,
+        this.preset.client.client_id,
+        this.requireTaggedClient,
+      )
+    ) {
+      return undefined;
+    }
+
+    return saved.tokens;
   }
 
   saveTokens(tokens: OAuthTokens): void {
     // A cancel during the token exchange must leave nothing stored.
     this.signal?.throwIfAborted();
+    if (this.isStaleProvider) return;
+    const {legacyAmbiguous: _cleared, ...rest} = this.load();
     this.save({
-      ...this.load(),
+      ...rest,
       grant: this.exchangingCode
         ? this.stateValue
-        : (grantId(this.store, this.key) ?? this.stateValue),
+        : (grantId(this.store, this.key, this.preset?.client.client_id) ??
+          this.stateValue),
       tokens,
-      // A preset client registers nothing, so the tokens mark where its sign-ins land.
-      ...(this.preset ? {redirectUrl: this.redirect} : {}),
+      // A preset client registers nothing, so the tokens mark where its sign-ins land and which client_id minted them.
+      ...(this.preset
+        ? {
+            redirectUrl: this.redirect,
+            presetClientId: this.preset.client.client_id,
+          }
+        : {}),
     });
 
     this.exchangingCode = false;
@@ -271,10 +357,14 @@ export class OAuthProvider implements OAuthClientProvider {
   invalidateCredentials(
     scope: 'all' | 'client' | 'tokens' | 'verifier' | 'discovery',
   ): void {
+    if (this.isStaleProvider) return;
     const saved = this.load();
 
     if (scope === 'all') {
-      this.store.set(this.key, null);
+      if (!saved.legacyAmbiguous) {
+        this.store.set(this.key, null);
+      }
+
       clearRefreshCache(this.store, this.key);
     }
 
@@ -304,6 +394,12 @@ export class OAuthProvider implements OAuthClientProvider {
   }
 }
 
+/** True when `key` holds a local-only `{legacyAmbiguous: true}` migration placeholder (must not be deleted into a synced tombstone). */
+export const isLegacyAmbiguousRecord = (
+  store: AuthStore,
+  key: string,
+): boolean => loadSaved(store, key).legacyAmbiguous === true;
+
 /** The redirect URI registered with servers: a page on this computer that receives the sign-in result. */
 export function savedRedirect(
   store: AuthStore,
@@ -316,11 +412,18 @@ export function savedRedirect(
   }
 }
 
-export const isSignedIn = (store: AuthStore, key: string) => {
+export const isSignedIn = (
+  store: AuthStore,
+  key: string,
+  expectedClientId?: string | null,
+  requireTaggedClient = false,
+) => {
   try {
-    return Boolean(
-      (JSON.parse(store.get(key) ?? '{}') as Saved).tokens?.access_token,
-    );
+    const saved = JSON.parse(store.get(key) ?? '{}') as Saved;
+    if (!isOwnedGrant(saved, expectedClientId, requireTaggedClient))
+      return false;
+
+    return Boolean(saved.tokens?.access_token);
   } catch {
     return false;
   }
@@ -329,7 +432,15 @@ export const isSignedIn = (store: AuthStore, key: string) => {
 export const savedTokens = (
   store: AuthStore,
   key: string,
-): OAuthTokens | undefined => loadSaved(store, key).tokens;
+  expectedClientId?: string | null,
+  requireTaggedClient = false,
+): OAuthTokens | undefined => {
+  const saved = loadSaved(store, key);
+  if (!isOwnedGrant(saved, expectedClientId, requireTaggedClient))
+    return undefined;
+
+  return saved.tokens;
+};
 
 const REVOKE_TIMEOUT_MS = 15_000;
 
@@ -490,9 +601,9 @@ function slotFor(store: AuthStore, key: string): RefreshSlot {
   return slot;
 }
 
-function clearRefreshCache(store: AuthStore, key: string): void {
-  const slot = refreshSlots.get(store)?.get(key);
-  if (slot) slot.last = undefined;
+export function clearRefreshCache(store: AuthStore, key: string): void {
+  // Delete the entire slot (including any retired in-flight promise) so a new generation gets a fresh slot.
+  refreshSlots.get(store)?.delete(key);
 }
 
 function cloneSnapshot(snapshot: ResponseSnapshot): Response {
@@ -622,6 +733,10 @@ export function singleFlightRefreshFetch(
     const slot = slotFor(provider.store, provider.key);
 
     while (true) {
+      if (provider.isStaleProvider) {
+        throw new Error('OAuth client configuration changed.');
+      }
+
       if (
         slot.last &&
         slot.last.refreshToken === refreshToken &&
@@ -636,11 +751,20 @@ export function singleFlightRefreshFetch(
         if (pending.refreshToken === refreshToken) {
           const snapshot = await raceAbort(pending.promise, init?.signal);
 
+          if (provider.isStaleProvider) {
+            throw new Error('OAuth client configuration changed.');
+          }
+
           return cloneSnapshot(snapshot);
         }
 
         // Another refresh for this key is in flight; wait for it before deciding.
         await raceAbort(pending.promise, init?.signal).catch(() => {});
+
+        if (provider.isStaleProvider) {
+          throw new Error('OAuth client configuration changed.');
+        }
+
         continue;
       }
 
@@ -692,11 +816,18 @@ export function singleFlightRefreshFetch(
 
   return async (input, init) => {
     const refreshToken = extractRefreshToken(input, init);
-    if (refreshToken) return runRefresh(input, init, refreshToken);
+
+    if (refreshToken) {
+      if (provider.isStaleProvider)
+        throw new Error('OAuth client configuration changed.');
+
+      return runRefresh(input, init, refreshToken);
+    }
 
     const sentToken = bearerToken(input, init);
     const res = await baseFetch(input, init);
-    if (res.status !== 401 || !sentToken) return res;
+    if (res.status !== 401 || !sentToken || provider.isStaleProvider)
+      return res;
 
     const slot = slotFor(provider.store, provider.key);
     // If the server just rejected the cached refreshed access token, drop the cache so a
@@ -714,10 +845,13 @@ export function singleFlightRefreshFetch(
       if (snapshot?.ok) refreshedToken = snapshot.accessToken;
     }
 
+    if (provider.isStaleProvider) return res;
+
     const latestToken = refreshedToken ?? provider.tokens()?.access_token;
 
     if (latestToken && latestToken !== sentToken) {
       await res.body?.cancel().catch(() => {});
+      if (provider.isStaleProvider) return res;
       const [retryInput, retryInit] = withBearerToken(input, init, latestToken);
 
       return baseFetch(retryInput, retryInit);

@@ -17,6 +17,7 @@ import type {
   McpRequest,
   McpScope,
   McpServerStatus,
+  McpSignInClient,
   McpTrustRequest,
   McpView,
 } from '@n8n-werk/protocol';
@@ -43,9 +44,18 @@ import {
 import {
   availableClients,
   clientAuthKey,
+  hasLocalClient,
   importSignInFile,
+  listLocalClients,
+  localClientAuthKey,
+  migrateLegacyLocalClients,
   oauthBrokerUrl,
+  oauthClientMetadataUrlWithSource,
+  parseSignInFile,
   presetClient,
+  savedClientMetadataUrl,
+  setLocalClient,
+  setSavedClientMetadataUrl,
   signInClientFor,
 } from './clients.ts';
 import {FileMcpConfig, type McpConfigStore} from './config-store.ts';
@@ -75,8 +85,10 @@ import {
   abortableFetch,
   type AuthStore,
   authKey,
+  clearRefreshCache,
   FileAuthStore,
   grantId,
+  isLegacyAmbiguousRecord,
   isSignedIn,
   markNeedsSignIn,
   needsSignIn,
@@ -123,12 +135,16 @@ export interface McpServiceOptions {
   events?: boolean;
   /** A server's state changed; clients should fetch their view again. */
   onChange?: () => void;
-  /** Where OAuth registrations and tokens are kept. */
+  /** Where OAuth registrations and tokens are kept (may sync to cloud accounts on desktop). */
   auth?: AuthStore;
+  /** Local-only store for own-client OAuth credentials, custom clientMetadataUrl, and own-client grants; never synced to cloud. */
+  localAuth?: AuthStore;
   /** Where OAuth sign-in callbacks return; a local loopback server on 127.0.0.1 when absent. */
   oauthCallback?: OAuthCallback;
   /** Server-side OAuth token-exchange broker URL; defaults to Boxy's cloud broker, or `null` to disable. */
   oauthBrokerUrl?: string | null;
+  /** Optional HTTPS OAuth Client ID Metadata Document URL; defaults to null (dynamic client registration, independent of n8n-loop-*.run.app). */
+  oauthClientMetadataUrl?: string | null;
   /**
    * Whether to allow local stdio (`command`) MCP servers and fall back to `process.env` for `${NAME}` secrets.
    * Defaults to true; cloud-only hosts set this to false so accounts cannot spawn server commands or read server env.
@@ -180,7 +196,13 @@ interface SignIn {
   pending: boolean;
   error?: string;
   abort?: AbortController;
+  client?: McpSignInClient;
 }
+
+const EMPTY_AUTH_STORE: AuthStore = {
+  get: () => undefined,
+  set: () => {},
+};
 
 /** A server and how it would launch; without a launch, `blocked` says why it can't start. */
 type Plan = {server: ResolvedServer; key: string} & (
@@ -207,19 +229,26 @@ export class McpService {
   private readonly manager: McpManager;
   private readonly autoStart: boolean;
   private readonly auth: AuthStore;
+  private readonly localAuth: AuthStore;
   private readonly openUrl?: (url: string) => void;
   private readonly onChange: () => void;
   private readonly callback: OAuthCallback;
   private readonly ownsCallback: boolean;
   private readonly brokerUrl: string | null;
+  private readonly configuredClientMetadataUrl: string | null | undefined;
   private readonly allowLocal: boolean;
   private readonly icons?: IconFinder;
   private readonly catalogSource: McpCatalogSource;
   /** Sign-ins in progress or that failed, by connection key. */
   private readonly signIns = new Map<string, SignIn>();
+  /** Monotonic generation per preset OAuth provider so stale OAuth attempts/refreshes cannot write back old grants. */
+  private readonly providerEpoch = new Map<McpSignInClient, number>();
+  /** Connection keys configured with an explicit Authorization header (never closed on preset OAuth client changes). */
+  private readonly explicitAuthKeys = new Set<string>();
   /** Non-preview workspace checkouts that have been opened, so global removal preserves their secrets. */
   private readonly openWorkspaces = new Map<string, McpWorkspace>();
   private readonly connectBudgetMs: number;
+  private readonly startupProblems: {file: string; error: string}[] = [];
 
   constructor(opts: McpServiceOptions = {}) {
     this.connectBudgetMs = opts.connectBudgetMs ?? CONNECT_BUDGET_MS;
@@ -231,6 +260,7 @@ export class McpService {
     this.secrets = opts.secrets ?? noSecrets;
     this.autoStart = opts.autoStart ?? false;
     this.auth = opts.auth ?? new FileAuthStore();
+    this.localAuth = opts.localAuth ?? this.auth;
     this.openUrl = opts.openUrl;
     this.onChange = opts.onChange ?? (() => {});
     this.ownsCallback = !opts.oauthCallback;
@@ -240,7 +270,21 @@ export class McpService {
         ? (oauthBrokerUrl() ?? null)
         : opts.oauthBrokerUrl;
 
+    this.configuredClientMetadataUrl = opts.oauthClientMetadataUrl;
+
     this.allowLocal = opts.allowLocal ?? true;
+
+    if (this.allowLocal && this.localAuth !== this.auth) {
+      try {
+        migrateLegacyLocalClients(this.auth, this.localAuth);
+      } catch (err) {
+        this.startupProblems.push({
+          file: 'local-mcp-auth.json',
+          error: `Could not migrate legacy OAuth clients: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+    }
+
     this.manager = new McpManager(this.onChange, opts.events);
     this.icons = opts.findIcons ? new IconFinder(this.onChange) : undefined;
     this.catalogSource = new McpCatalogSource({
@@ -344,13 +388,149 @@ export class McpService {
       })),
       servers,
       secrets: this.secrets.names(),
-      problems: [files.global, ...files.workspace].flatMap(f =>
-        f.error ? [{file: f.file, error: f.error}] : [],
-      ),
+      problems: [
+        ...this.startupProblems,
+        ...[files.global, ...files.workspace].flatMap(f =>
+          f.error ? [{file: f.file, error: f.error}] : [],
+        ),
+      ],
       globalFile: this.globalFile,
       canSaveSecrets: Boolean(this.secrets.set),
-      clients: availableClients(this.auth, this.brokerUrl),
+      clients: availableClients(
+        this.allowLocal ? this.localAuth : EMPTY_AUTH_STORE,
+        this.brokerUrl,
+      ),
+      canConfigureLocalClients: this.allowLocal,
+      localClients: this.allowLocal ? listLocalClients(this.localAuth) : [],
+      ...this.effectiveClientMetadata(),
     };
+  }
+
+  private presetFor(client: McpSignInClient) {
+    return presetClient(
+      this.allowLocal ? this.localAuth : EMPTY_AUTH_STORE,
+      client,
+      this.brokerUrl,
+    );
+  }
+
+  private authTargetFor(url: string): {
+    store: AuthStore;
+    key: string;
+    client?: McpSignInClient;
+    expectedClientId?: string | null;
+    requireTaggedClient: boolean;
+  } {
+    const client = signInClientFor(url);
+    const preset = client ? this.presetFor(client) : undefined;
+    // `null` distinguishes a preset provider with no active client (e.g. broker off, no local client)
+    // from a generic non-preset server (`undefined`).
+    const expectedClientId = client
+      ? (preset?.client.client_id ?? null)
+      : undefined;
+
+    if (client && this.allowLocal && hasLocalClient(this.localAuth, client)) {
+      return {
+        store: this.localAuth,
+        key: localClientAuthKey(client),
+        client,
+        expectedClientId,
+        requireTaggedClient: false,
+      };
+    }
+
+    // Reject untagged grants when an un-migrated `client:<provider>` still sits in synced auth
+    // (migrated desktop profiles have already neutralized ambiguous grants to `{legacyAmbiguous: true}`).
+    const key = signInKey(url);
+    const requireTaggedClient = Boolean(
+      client && hasLocalClient(this.auth, client),
+    );
+
+    return {
+      store: this.auth,
+      key,
+      client,
+      expectedClientId,
+      requireTaggedClient,
+    };
+  }
+
+  private epochFor(client: McpSignInClient): number {
+    return this.providerEpoch.get(client) ?? 0;
+  }
+
+  private staleCheckFor(
+    client: McpSignInClient | undefined,
+  ): (() => boolean) | undefined {
+    if (!client) return undefined;
+    const expected = this.epochFor(client);
+
+    return () => this.epochFor(client) !== expected;
+  }
+
+  private async invalidateProviderAuth(
+    clients: readonly McpSignInClient[],
+  ): Promise<void> {
+    const changed = new Set(clients);
+
+    for (const client of changed) {
+      this.providerEpoch.set(client, this.epochFor(client) + 1);
+      clearRefreshCache(this.localAuth, localClientAuthKey(client));
+      clearRefreshCache(this.localAuth, clientAuthKey(client));
+      clearRefreshCache(this.auth, localClientAuthKey(client));
+      clearRefreshCache(this.auth, clientAuthKey(client));
+    }
+
+    for (const [key, state] of this.signIns.entries()) {
+      if (state.client && changed.has(state.client)) {
+        this.signIns.delete(key);
+        state.abort?.abort(new Error('OAuth client configuration changed.'));
+      }
+    }
+
+    await Promise.all(
+      this.manager.keys().flatMap(connectionKey => {
+        if (this.explicitAuthKeys.has(connectionKey)) return [];
+        const otherUrl = this.manager.get(connectionKey)?.url;
+        const client = otherUrl ? signInClientFor(otherUrl) : undefined;
+
+        return client && changed.has(client)
+          ? [this.manager.close(connectionKey)]
+          : [];
+      }),
+    );
+  }
+
+  private effectiveClientMetadata(): {
+    clientMetadataUrl: string | null;
+    clientMetadataSource: 'saved' | 'env' | 'broker' | 'none';
+  } {
+    const saved = this.allowLocal
+      ? savedClientMetadataUrl(this.localAuth)
+      : null;
+
+    if (saved) return {clientMetadataUrl: saved, clientMetadataSource: 'saved'};
+
+    if (this.configuredClientMetadataUrl !== undefined) {
+      return {
+        clientMetadataUrl: this.configuredClientMetadataUrl,
+        clientMetadataSource: this.configuredClientMetadataUrl ? 'env' : 'none',
+      };
+    }
+
+    const derived = oauthClientMetadataUrlWithSource(
+      process.env,
+      this.brokerUrl,
+    );
+
+    return {
+      clientMetadataUrl: derived.url,
+      clientMetadataSource: derived.source,
+    };
+  }
+
+  private effectiveClientMetadataUrl(): string | null {
+    return this.effectiveClientMetadata().clientMetadataUrl;
   }
 
   /** Names of all enabled MCP servers. */
@@ -506,7 +686,8 @@ export class McpService {
         const pending = this.signIns.get(key);
         this.signIns.delete(key);
         pending?.abort?.abort(new Error('Sign-in cancelled.'));
-        if (grant) this.auth.set(grant, null);
+        if (grant && !isLegacyAmbiguousRecord(this.auth, grant))
+          this.auth.set(grant, null);
         for (const name of forget) this.secrets.set?.(name, null);
 
         break;
@@ -541,10 +722,30 @@ export class McpService {
       case 'mcp.signOut': {
         const plan = this.planFor(req.name, workspace);
         const url = plan.launch?.config.url;
-        const tokens = url ? savedTokens(this.auth, signInKey(url)) : undefined;
+        const target = url ? this.authTargetFor(url) : undefined;
+        const tokens = target
+          ? savedTokens(
+              target.store,
+              target.key,
+              target.expectedClientId,
+              target.requireTaggedClient,
+            )
+          : undefined;
 
-        if (url) {
-          this.auth.set(signInKey(url), null);
+        // Capture the revocation route with the grant before any await so concurrent local-client removal
+        // can never route a local GitHub token to the shared broker.
+        const githubProxy =
+          url && tokens && signInClientFor(url) === 'github'
+            ? this.presetFor('github')?.tokenProxy
+            : undefined;
+
+        if (url && target) {
+          // Preserve a local-only `{legacyAmbiguous: true}` migration placeholder so a stale sign-out
+          // before a verified broker sign-in never publishes a shared deletion tombstone.
+          if (!isLegacyAmbiguousRecord(target.store, target.key)) {
+            target.store.set(target.key, null);
+          }
+
           await this.closeSharing(url);
         }
 
@@ -562,12 +763,11 @@ export class McpService {
           );
         }
 
-        const proxy =
-          url && tokens && signInClientFor(url) === 'github'
-            ? presetClient(this.auth, 'github', this.brokerUrl)?.tokenProxy
-            : undefined;
-
-        if (proxy && tokens && !(await revokeGithubSignIn(proxy, tokens))) {
+        if (
+          githubProxy &&
+          tokens &&
+          !(await revokeGithubSignIn(githubProxy, tokens))
+        ) {
           await this.sync(workspace, this.autoStart);
           throw new Error(
             "Signed out here, but GitHub access couldn't be revoked. Remove Boxy at https://github.com/settings/apps/authorizations.",
@@ -578,11 +778,51 @@ export class McpService {
       }
 
       case 'mcp.importClients': {
-        importSignInFile(this.auth, req.file);
-        // Servers that failed for want of the client, or signed in with an old one, start over.
-        for (const p of this.plan(workspace, this.files(workspace)))
-          if (p.launch?.config.url && signInClientFor(p.launch.config.url))
-            await this.manager.close(p.key);
+        if (!this.allowLocal)
+          throw new Error(
+            'Local OAuth client configuration is only available on desktop hosts.',
+          );
+        // Validate JSON before touching any store or retiring active connections.
+        const parsed = parseSignInFile(req.file);
+        const affected = Object.keys(parsed) as McpSignInClient[];
+
+        try {
+          importSignInFile(this.localAuth, req.file, this.auth, this.brokerUrl);
+        } finally {
+          await this.invalidateProviderAuth(affected);
+        }
+
+        break;
+      }
+
+      case 'mcp.setClient': {
+        if (!this.allowLocal)
+          throw new Error(
+            'Local OAuth client configuration is only available on desktop hosts.',
+          );
+
+        try {
+          setLocalClient(
+            this.localAuth,
+            req.client,
+            req.clientId,
+            req.clientSecret,
+            this.auth,
+            this.brokerUrl,
+          );
+        } finally {
+          await this.invalidateProviderAuth([req.client]);
+        }
+
+        break;
+      }
+
+      case 'mcp.setClientMetadataUrl': {
+        if (!this.allowLocal)
+          throw new Error(
+            'Local OAuth client configuration is only available on desktop hosts.',
+          );
+        setSavedClientMetadataUrl(this.localAuth, req.url);
         break;
       }
 
@@ -636,11 +876,17 @@ export class McpService {
   private accountFor(plan?: Plan): string | undefined {
     const url = plan?.launch?.config.url;
     if (!plan?.launch || !url) return;
+    const target = this.authTargetFor(url);
     const grant = hasAuthHeader(plan.launch.config)
       ? undefined
-      : grantId(this.auth, signInKey(url));
+      : grantId(
+          target.store,
+          target.key,
+          target.expectedClientId,
+          target.requireTaggedClient,
+        );
 
-    if (!grant && wantsSignIn(this.auth, plan)) return;
+    if (!grant && wantsSignIn(target.store, plan, target.key)) return;
 
     return hash([plan.launchHash, grant]);
   }
@@ -1101,7 +1347,8 @@ export class McpService {
     if (!url) throw new Error(`"${name}" isn't a server you sign in to.`);
     const abort = new AbortController();
     const {signal} = abort;
-    const state: SignIn = {pending: true, abort};
+    const client = signInClientFor(url);
+    const state: SignIn = {pending: true, abort, ...(client ? {client} : {})};
     const previous = this.signIns.get(plan.key);
     this.signIns.set(plan.key, state);
     previous?.abort?.abort(new Error('Sign-in cancelled.'));
@@ -1109,20 +1356,18 @@ export class McpService {
     let reservation: OAuthCallbackReservation | undefined;
 
     try {
-      const client = signInClientFor(url);
-      const preset = client
-        ? presetClient(this.auth, client, this.brokerUrl)
-        : undefined;
+      const preset = client ? this.presetFor(client) : undefined;
 
       if (client && !preset)
         throw new Error(
           `Import the n8n sign-in file first (or enable the OAuth broker): ${name} signs in with n8n's own ${CLIENT_LABELS[client]} app.`,
         );
+      const target = this.authTargetFor(url);
       reservation = await this.callback.reserve();
       signal.throwIfAborted();
       const provider = new OAuthProvider(
-        this.auth,
-        signInKey(url),
+        target.store,
+        target.key,
         reservation.redirectUrl,
         authorizationUrl => {
           // The SDK swallows a failed token refresh and still redirects, so a cancel during the refresh is caught here.
@@ -1133,6 +1378,9 @@ export class McpService {
         },
         preset,
         signal,
+        this.effectiveClientMetadataUrl(),
+        this.staleCheckFor(client),
+        target.requireTaggedClient,
       );
 
       const fetchFn = abortableFetch(
@@ -1203,8 +1451,18 @@ export class McpService {
     state.abort?.abort(new Error('Sign-in cancelled.'));
     const url = plan.launch?.config.url;
 
-    if (url && !isSignedIn(this.auth, signInKey(url)))
-      markNeedsSignIn(this.auth, signInKey(url));
+    if (url) {
+      const target = this.authTargetFor(url);
+      if (
+        !isSignedIn(
+          target.store,
+          target.key,
+          target.expectedClientId,
+          target.requireTaggedClient,
+        )
+      )
+        markNeedsSignIn(target.store, target.key);
+    }
 
     this.onChange();
   }
@@ -1309,17 +1567,31 @@ export class McpService {
   private authProviderFor(launch: Launch): OAuthProvider | undefined {
     const url = launch.config.url;
     if (!url || hasAuthHeader(launch.config)) return undefined;
-    const key = signInKey(url);
-    const redirect = savedRedirect(this.auth, key);
-    const client = signInClientFor(url);
-    const preset = client
-      ? presetClient(this.auth, client, this.brokerUrl)
-      : undefined;
+    const target = this.authTargetFor(url);
+    const redirect = savedRedirect(target.store, target.key);
+    const client = target.client;
+    const preset = client ? this.presetFor(client) : undefined;
 
     if (client && !preset) return undefined;
 
-    return redirect && isSignedIn(this.auth, key)
-      ? new OAuthProvider(this.auth, key, redirect, undefined, preset)
+    return redirect &&
+      isSignedIn(
+        target.store,
+        target.key,
+        target.expectedClientId,
+        target.requireTaggedClient,
+      )
+      ? new OAuthProvider(
+          target.store,
+          target.key,
+          redirect,
+          undefined,
+          preset,
+          undefined,
+          this.effectiveClientMetadataUrl(),
+          this.staleCheckFor(client),
+          target.requireTaggedClient,
+        )
       : undefined;
   }
 
@@ -1362,6 +1634,8 @@ export class McpService {
         if (this.waitsForSignIn(p)) continue;
         if (retry && this.manager.get(p.key)?.state === 'error')
           await this.manager.close(p.key);
+        if (hasAuthHeader(p.launch.config)) this.explicitAuthKeys.add(p.key);
+        else this.explicitAuthKeys.delete(p.key);
         this.manager.connect(
           p.key,
           p.server.name,
@@ -1381,12 +1655,18 @@ export class McpService {
    */
   private waitsForSignIn(plan: Plan): boolean {
     const url = plan.launch?.config.url;
+    if (!url) return false;
+    const target = this.authTargetFor(url);
 
     return Boolean(
-      url &&
       (signInClientFor(url) || plan.server.config.url === N8N_MCP_URL) &&
-      !isSignedIn(this.auth, signInKey(url)) &&
-      wantsSignIn(this.auth, plan),
+      !isSignedIn(
+        target.store,
+        target.key,
+        target.expectedClientId,
+        target.requireTaggedClient,
+      ) &&
+      wantsSignIn(target.store, plan, target.key),
     );
   }
 
@@ -1595,25 +1875,32 @@ export class McpService {
     }
 
     const url = p.launch.config.url;
+    const target = url ? this.authTargetFor(url) : undefined;
     base.signedIn =
-      url && !hasAuthHeader(p.launch.config)
-        ? isSignedIn(this.auth, signInKey(url))
+      url && target && !hasAuthHeader(p.launch.config)
+        ? isSignedIn(
+            target.store,
+            target.key,
+            target.expectedClientId,
+            target.requireTaggedClient,
+          )
         : false;
 
     const signIn = this.signIns.get(p.key);
     if (signIn?.pending)
       return {...base, state: 'authorizing', authorizationUrl: signIn.url};
     const conn = this.manager.get(p.key);
-    if (url && conn?.state === 'needs-auth')
-      markNeedsSignIn(this.auth, signInKey(url));
+    if (url && target && conn?.state === 'needs-auth')
+      markNeedsSignIn(target.store, target.key);
     if (!conn || conn.hash !== p.launchHash)
       return {
         ...base,
         // A server known to want a sign-in says so up front, not after it fails.
         state:
           url &&
+          target &&
           !base.signedIn &&
-          (wantsSignIn(this.auth, p) || Boolean(signIn?.error))
+          (wantsSignIn(target.store, p, target.key) || Boolean(signIn?.error))
             ? 'needs-auth'
             : 'idle',
         error: signIn?.error,
@@ -1743,17 +2030,22 @@ function hasAuthHeader(config: {headers?: Record<string, string>}): boolean {
   );
 }
 
-function wantsSignIn(auth: AuthStore, plan: Plan): boolean {
+function wantsSignIn(
+  auth: AuthStore,
+  plan: Plan,
+  storageKey?: string,
+): boolean {
   const config = plan.launch?.config;
   if (!config?.url) return false;
   const hasToken = hasAuthHeader(config);
 
   if (hasToken) return false;
-  const key = signInKey(config.url);
+  const canonicalKey = signInKey(config.url);
+  const key = storageKey ?? canonicalKey;
 
   return (
     plan.server.config.url === N8N_MCP_URL ||
-    OAUTH_SERVERS.has(key) ||
+    OAUTH_SERVERS.has(canonicalKey) ||
     needsSignIn(auth, key)
   );
 }
