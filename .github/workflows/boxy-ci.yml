@@ -196,17 +196,23 @@ jobs:
           $log = Join-Path $env:RUNNER_TEMP 'boxy-link-test.log'
           $pidFile = Join-Path $env:RUNNER_TEMP 'boxy-link-test.pid'
           $result = Join-Path $env:RUNNER_TEMP 'boxy-link-test.exit'
+          $config = @{workspace = $env:GITHUB_WORKSPACE; temp = $env:RUNNER_TEMP; state = $env:LOOPCTL_STATE_ROOT; path = $env:PATH; node = (Get-Command node).Source}
+          $config | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'boxy-link-config.json')
           @'
-          Set-Location -LiteralPath $env:GITHUB_WORKSPACE
+          $config = Get-Content -Raw (Join-Path $PSScriptRoot 'boxy-link-config.json') | ConvertFrom-Json
+          $env:PATH = $config.path
+          $env:RUNNER_TEMP = $config.temp
+          $env:LOOPCTL_STATE_ROOT = $config.state
+          Set-Location -LiteralPath $config.workspace
           [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'boxy-link-test.pid'), "$PID")
-          node --import tsx --test apps/desktop/e2e/windows-terminal-link.e2e.ts *> (Join-Path $env:RUNNER_TEMP 'boxy-link-test.log')
+          & $config.node --import tsx --test apps/desktop/e2e/windows-terminal-link.e2e.ts *> (Join-Path $env:RUNNER_TEMP 'boxy-link-test.log')
           $code = $LASTEXITCODE
           $result = Join-Path $env:RUNNER_TEMP 'boxy-link-test.exit'
           [IO.File]::WriteAllText("$result.tmp", "$code")
           Move-Item -LiteralPath "$result.tmp" -Destination $result
           exit $code
           '@ | Set-Content -Encoding utf8 $script
-          $launcher = Start-Process -FilePath "$env:SystemRoot\System32\runas.exe" -ArgumentList "/trustlevel:0x20000 /env `"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script`"" -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\boxy-link-launcher.log" -RedirectStandardError "$env:RUNNER_TEMP\boxy-link-launcher-error.log"
+          $launcher = Start-Process -FilePath "$env:SystemRoot\System32\runas.exe" -ArgumentList "/trustlevel:0x20000 `"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script`"" -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\boxy-link-launcher.log" -RedirectStandardError "$env:RUNNER_TEMP\boxy-link-launcher-error.log"
           $deadline = (Get-Date).AddMinutes(6)
           while (!(Test-Path $result) -and (Get-Date) -lt $deadline) {
             if ($launcher.HasExited -and $launcher.ExitCode -ne 0) { break }
@@ -216,6 +222,7 @@ jobs:
           if (!(Test-Path $result)) {
             if (Test-Path $pidFile) { & taskkill /pid (Get-Content $pidFile) /t /f }
             Get-Content "$env:RUNNER_TEMP\boxy-link-launcher.log", "$env:RUNNER_TEMP\boxy-link-launcher-error.log" -ErrorAction SilentlyContinue
+            if ($launcher.HasExited) { throw "The restricted test launcher exited with code $($launcher.ExitCode)." }
             throw 'The restricted Windows test did not finish within six minutes.'
           }
           exit [int](Get-Content $result)
