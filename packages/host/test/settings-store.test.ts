@@ -3363,7 +3363,7 @@ test('overlapping concurrent ChatGPT refreshes recover the winner token after di
   }
 });
 
-test('startCredentialCheck preserves concurrent policy edits, leaves a mid-check replacement untouched, and cleans up on reread error', async t => {
+test('startCredentialCheck preserves concurrent policy during metadata writes, leaves mid-check replacements untouched, and cleans up on reread error', async t => {
   const {createHash} = await import('node:crypto');
   const {chmodSync} = await import('node:fs');
   const {SettingsStore, catalog} = await load();
@@ -3383,10 +3383,10 @@ test('startCredentialCheck preserves concurrent policy edits, leaves a mid-check
       'const args = process.argv.slice(2);',
       'if (args[0] === "--version") { console.log("2.1.300 (Claude Code)"); process.exit(0); }',
       'if (args[0] === "auth" && args[1] === "status") {',
-      '  console.log(JSON.stringify({loggedIn: true, authMethod: "claude.ai", email: "a@example.com", subscriptionType: "pro"}));',
+      '  console.log(JSON.stringify({loggedIn: true, authMethod: "claude.ai", email: "a@example.com", subscriptionType: "max"}));',
       '  process.exit(0);',
       '}',
-      'process.exit(0);',
+      'process.exit(1);',
     ].join('\n'),
   );
 
@@ -3417,21 +3417,62 @@ test('startCredentialCheck preserves concurrent policy edits, leaves a mid-check
     await storeA.flush();
     const storeB = await SettingsStore.open(testEnv(tmp));
 
+    // Same-credential metadata update ('pro' -> 'max') while storeB concurrently writes policy 'ask'.
+    let sameCredSettled!: () => void;
+    const waitSameCredSettled = new Promise<void>(resolve => {
+      sameCredSettled = resolve;
+    });
+
+    const originalRefresh = storeA.refresh.bind(storeA);
+    let sameCredRefreshCalls = 0;
+
+    storeA.refresh = async () => {
+      sameCredRefreshCalls++;
+
+      if (sameCredRefreshCalls === 2) {
+        storeB.update({policy: 'ask'});
+        await storeB.flush();
+      }
+
+      return originalRefresh();
+    };
+
+    startCredentialCheck(
+      {
+        settings: storeA,
+        catalog,
+        threads: {invalidateAll() {}},
+        broadcastSettings() {
+          sameCredSettled();
+        },
+      },
+      claudeId,
+    );
+
+    await waitSameCredSettled;
+    await storeA.flush();
+
+    const reopenedSame = await SettingsStore.open(testEnv(tmp));
+    const samePub = reopenedSame.toPublic(catalog);
+    assert.equal(samePub.policy, 'ask');
+    assert.equal(
+      samePub.credentials.find(c => c.id === claudeId)?.accountPlan,
+      'max',
+    );
+
+    // Mid-check credential replacement after fingerprint capture must preserve replacement's connected status.
     let invalidated = 0;
     let settled!: () => void;
     const waitSettled = new Promise<void>(resolve => {
       settled = resolve;
     });
 
-    // Replace the credential and update policy AFTER startCredentialCheck captures
-    // account A's fingerprint (during the 2nd refresh, right after claudeCliRefresh returns).
-    const originalRefresh = storeA.refresh.bind(storeA);
-    let refreshCalls = 0;
+    let replaceRefreshCalls = 0;
 
     storeA.refresh = async () => {
-      refreshCalls++;
+      replaceRefreshCalls++;
 
-      if (refreshCalls === 2) {
+      if (replaceRefreshCalls === 2) {
         storeB.update({policy: 'read-only'});
         storeB.saveSubscriptionCredential({
           providerId: 'anthropic',
@@ -3481,14 +3522,11 @@ test('startCredentialCheck preserves concurrent policy edits, leaves a mid-check
     assert.ok(invalidated >= 1);
     const cred = pub.credentials.find(c => c.id === claudeId);
     assert.equal(cred?.accountEmail, 'b@example.com');
-    // Replacement credential's prior connected check state must remain untouched (not overwritten with a failure).
     assert.equal(cred?.status, 'connected');
 
-    // Verify policy persisted on disk as well.
     const reopened = await SettingsStore.open(testEnv(tmp));
     assert.equal(reopened.toPublic(catalog).policy, 'read-only');
 
-    // Verify cleanup runs even when storeA.refresh() throws inside catch.
     let errSettled!: () => void;
     const waitErrSettled = new Promise<void>(resolve => {
       errSettled = resolve;

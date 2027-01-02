@@ -926,7 +926,7 @@ test('startChatGptSignIn / completeChatGptSignIn / cancelChatGptSignIn work on c
   await settings.flush();
 });
 
-test('discoverCredentialModels and updateClaudeCli reject stale results when the Claude credential is replaced mid-discovery', async t => {
+test('discoverCredentialModels and updateClaudeCli reject stale results and skip discovery when the Claude credential is replaced', async t => {
   const {createHash} = await import('node:crypto');
   const {SettingsStore} = await import('../src/stores/settings-store.ts');
   const {settingsHandlers} =
@@ -936,6 +936,7 @@ test('discoverCredentialModels and updateClaudeCli reject stale results when the
   dirs.push(dir);
   const env = testEnv(dir);
   const settings = await SettingsStore.open(env);
+  const pickerMarker = join(dir, 'picker-ran');
   const accountIdA = createHash('sha256')
     .update('a@example.com')
     .digest('hex')
@@ -958,7 +959,26 @@ test('discoverCredentialModels and updateClaudeCli reject stale results when the
   await settings.flush();
   const otherStore = await SettingsStore.open(env);
 
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+    const url = typeof input === 'string' ? input : input.toString();
+
+    if (url === 'https://registry.npmjs.org/@anthropic-ai/claude-code/latest') {
+      return new Response(JSON.stringify({version: '2.1.300'}), {
+        status: 200,
+        headers: {'content-type': 'application/json'},
+      });
+    }
+
+    throw new Error(`Unexpected fetch during isolated handler test: ${url}`);
+  }) as typeof fetch;
+
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
   const cli = fakeClaudeCli(`
+import {writeFileSync} from 'node:fs';
 if (args[0] === '--version') {
   console.log('2.1.300 (Claude Code)');
   process.exit(0);
@@ -971,11 +991,23 @@ if (args[0] === 'auth' && args[1] === 'status') {
   console.log(JSON.stringify({loggedIn: true, authMethod: 'claude.ai', email: 'a@example.com', subscriptionType: 'pro'}));
   process.exit(0);
 }
-if (args[0] === '-p') {
-  console.log(JSON.stringify({type: 'result', subtype: 'success', is_error: false, result: 'OK'}));
+let buf = '';
+process.stdin.on('data', chunk => {
+  buf += chunk.toString();
+  if (!buf.includes('\\n')) return;
+  writeFileSync(${JSON.stringify(pickerMarker)}, '1', 'utf8');
+  console.log(JSON.stringify({
+    type: 'control_response',
+    response: {
+      response: {
+        models: [
+          {value: 'sonnet', resolvedModel: 'claude-sonnet-4-6', displayName: 'Sonnet 4.6'},
+        ],
+      },
+    },
+  }));
   process.exit(0);
-}
-process.exit(0);
+});
 `);
 
   const previousCli = process.env.WERK_CLAUDE_PATH;
@@ -985,31 +1017,58 @@ process.exit(0);
     else process.env.WERK_CLAUDE_PATH = previousCli;
   });
 
+  const replaceWithB = async () => {
+    otherStore.saveSubscriptionCredential({
+      providerId: 'anthropic',
+      authKind: 'claude-subscription',
+      accountEmail: 'b@example.com',
+      accountPlan: 'max',
+      secretJson: JSON.stringify({
+        type: 'claude_cli',
+        accountId: 'acc-b',
+        email: 'b@example.com',
+        plan: 'max',
+        configDir: dir,
+      }),
+      credentialId: credId,
+    });
+
+    await otherStore.flush();
+  };
+
+  const resetToA = async () => {
+    settings.saveSubscriptionCredential({
+      providerId: 'anthropic',
+      authKind: 'claude-subscription',
+      accountEmail: 'a@example.com',
+      accountPlan: 'pro',
+      secretJson: JSON.stringify({
+        type: 'claude_cli',
+        accountId: accountIdA,
+        email: 'a@example.com',
+        plan: 'pro',
+        configDir: dir,
+      }),
+      credentialId: credId,
+    });
+
+    await settings.flush();
+    await otherStore.refresh();
+  };
+
   let replaceDuringCatalog = false;
+  let catalogCalls = 0;
+
   const ctx = {
     settings,
     catalog,
     env,
     threads: {invalidateAll: mock.fn()},
     refreshCatalog: async () => {
+      catalogCalls++;
       if (!replaceDuringCatalog) return;
       replaceDuringCatalog = false;
-      otherStore.saveSubscriptionCredential({
-        providerId: 'anthropic',
-        authKind: 'claude-subscription',
-        accountEmail: 'b@example.com',
-        accountPlan: 'max',
-        secretJson: JSON.stringify({
-          type: 'claude_cli',
-          accountId: 'acc-b',
-          email: 'b@example.com',
-          plan: 'max',
-          configDir: dir,
-        }),
-        credentialId: credId,
-      });
-
-      await otherStore.flush();
+      await replaceWithB();
     },
     broadcastSettings: mock.fn(),
     broadcastSession: mock.fn(),
@@ -1018,33 +1077,16 @@ process.exit(0);
 
   const handlers = settingsHandlers(ctx);
 
-  // 1. discoverCredentialModels must throw instead of returning models from the replaced credential.
   replaceDuringCatalog = true;
   await assert.rejects(
     async () => await handlers.discoverCredentialModels(credId),
     /Credential changed while refreshing/i,
   );
 
-  // Reset credential back to account A for the CLI update test.
-  settings.saveSubscriptionCredential({
-    providerId: 'anthropic',
-    authKind: 'claude-subscription',
-    accountEmail: 'a@example.com',
-    accountPlan: 'pro',
-    secretJson: JSON.stringify({
-      type: 'claude_cli',
-      accountId: accountIdA,
-      email: 'a@example.com',
-      plan: 'pro',
-      configDir: dir,
-    }),
-    credentialId: credId,
-  });
+  assert.equal(existsSync(pickerMarker), true);
+  assert.equal(settings.subscriptionModelIds(credId), undefined);
 
-  await settings.flush();
-  await otherStore.refresh();
-
-  // 2. updateClaudeCli must not report modelsRefreshed: true when the credential is replaced during discovery.
+  await resetToA();
   replaceDuringCatalog = true;
   const updateRes = await handlers.updateClaudeCli(credId);
   assert.equal(updateRes.modelsRefreshed, false);
@@ -1052,6 +1094,32 @@ process.exit(0);
     updateRes.refreshError ?? '',
     /Credential changed while refreshing/i,
   );
+
+  assert.equal(settings.subscriptionModelIds(credId), undefined);
+
+  await resetToA();
+  rmSync(pickerMarker, {force: true});
+  catalogCalls = 0;
+  const originalRefresh = settings.refresh.bind(settings);
+  let refreshCount = 0;
+
+  settings.refresh = async () => {
+    refreshCount++;
+    if (refreshCount === 2) await replaceWithB();
+
+    return originalRefresh();
+  };
+
+  const earlyRejectRes = await handlers.updateClaudeCli(credId);
+  settings.refresh = originalRefresh;
+  assert.equal(earlyRejectRes.modelsRefreshed, false);
+  assert.match(
+    earlyRejectRes.refreshError ?? '',
+    /Credential changed while refreshing/i,
+  );
+
+  assert.equal(catalogCalls, 0);
+  assert.equal(existsSync(pickerMarker), false);
 
   await settings.flush();
 });
