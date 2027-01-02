@@ -5444,7 +5444,7 @@ test('rewind preserves a shared folder Allow opened by a discarded-turn script w
   const outsideDir = mkdtempSync(join(tmpdir(), 'boxy-shared-rewind-'));
   t.after(() => rmSync(outsideDir, {recursive: true, force: true}));
   const outsideFile = join(outsideDir, 'secret.txt');
-  writeFileSync(outsideFile, 'before-commit');
+  writeFileSync(outsideFile, 'shared-secret');
 
   const thread = s.ctx.store.createThread(
     s.project.id,
@@ -5498,6 +5498,35 @@ test('rewind preserves a shared folder Allow opened by a discarded-turn script w
   let holdApprovalRes = false;
   let releaseApprovalRes: (() => void) | undefined;
   let approvalResHeld = false;
+  let approvalResCommitted = false;
+  let targetReadEntered = false;
+  let readEnteredBeforeCommit = false;
+
+  const liveSession = (
+    s.ctx.threads as unknown as {
+      live: Map<
+        string,
+        {
+          session: {
+            opts: {sandbox: {readFile: (path: string) => Promise<string>}};
+          } | null;
+        }
+      >;
+    }
+  ).live.get(thread.id)?.session;
+
+  assert.ok(liveSession, 'Turn 1 session is live');
+  const sandbox = liveSession.opts.sandbox;
+  const origReadFile = sandbox.readFile.bind(sandbox);
+
+  sandbox.readFile = async filePath => {
+    if (filePath === outsideFile) {
+      targetReadEntered = true;
+      if (!approvalResCommitted) readEnteredBeforeCommit = true;
+    }
+
+    return origReadFile(filePath);
+  };
 
   const origAppend = s.ctx.threads.runs.append.bind(s.ctx.threads.runs);
 
@@ -5518,13 +5547,13 @@ test('rewind preserves a shared folder Allow opened by a discarded-turn script w
       });
     }
 
-    if (
+    const isApprovalResWrite =
       id === thread.id &&
-      holdApprovalRes &&
       step.entries.some(e =>
         e.events?.some(ev => ev.type === 'approval.resolved'),
-      )
-    ) {
+      );
+
+    if (holdApprovalRes && isApprovalResWrite) {
       holdApprovalRes = false;
       approvalResHeld = true;
       await new Promise<void>(resolve => {
@@ -5532,7 +5561,10 @@ test('rewind preserves a shared folder Allow opened by a discarded-turn script w
       });
     }
 
-    return origAppend(id, step);
+    const result = await origAppend(id, step);
+    if (isApprovalResWrite) approvalResCommitted = true;
+
+    return result;
   };
 
   t.after(() => {
@@ -5635,24 +5667,37 @@ test('rewind preserves a shared folder Allow opened by a discarded-turn script w
       'approval.resolved save held after rewind',
     );
 
-    // While approval.resolved commit is held, settle briefly and overwrite outsideFile from 'before-commit' to
-    // 'after-commit': if S0 had executed fs.read(outsideFile) before commit, s0-result.txt would record 'before-commit'.
-    await new Promise(r => setTimeout(r, 80));
     assert.equal(
-      existsSync(join(s.folder, 's0-result.txt')),
+      approvalResCommitted,
       false,
-      'retained S0 must not finish the allowed folder action before the durable decision commits',
+      'approval.resolved persistence must still be incomplete while held',
     );
 
-    writeFileSync(outsideFile, 'after-commit');
+    assert.equal(
+      targetReadEntered,
+      false,
+      'retained S0 must not enter sandbox.readFile(outsideFile) before approval.resolved commits',
+    );
+
     releaseApprovalRes?.();
     await sendPromise;
 
-    // S0 must read the post-commit content ('after-commit'), proving fs.read waited on the durable commit.
     await waitForFileContent(
       join(s.folder, 's0-result.txt'),
-      'after-commit',
+      'shared-secret',
       'S0 read outside file only after durable Allow committed',
+    );
+
+    assert.equal(
+      targetReadEntered,
+      true,
+      'retained S0 must enter sandbox.readFile(outsideFile) after commit',
+    );
+
+    assert.equal(
+      readEnteredBeforeCommit,
+      false,
+      'sandbox.readFile(outsideFile) must not be entered before approval.resolved persistence completes',
     );
 
     await waitFor(
