@@ -447,8 +447,15 @@ export function settingsHandlers(
             );
 
             if (await settings.refresh()) ctx.threads.invalidateAll();
+            const postTarget = settings.credentialDiscoveryTarget(credentialId);
 
-            if (fingerprint && discovered && discovered.length > 0) {
+            if (
+              !fingerprint ||
+              !postTarget ||
+              postTarget.fingerprint !== fingerprint
+            ) {
+              refreshError = 'Credential changed while refreshing. Try again.';
+            } else if (discovered && discovered.length > 0) {
               settings.setSubscriptionModels(
                 credentialId,
                 discovered,
@@ -745,6 +752,11 @@ export function settingsHandlers(
         );
 
         if (await settings.refresh()) ctx.threads.invalidateAll();
+        const postTarget = settings.credentialDiscoveryTarget(credentialId);
+
+        if (!postTarget || postTarget.fingerprint !== fingerprint) {
+          throw new Error('Credential changed while refreshing. Try again.');
+        }
 
         if (discovered && discovered.length > 0) {
           settings.setSubscriptionModels(credentialId, discovered, fingerprint);

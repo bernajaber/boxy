@@ -450,6 +450,7 @@ export function startCredentialCheck(
         const target = settings.credentialDiscoveryTarget(id);
 
         if (!target || target.authKind !== 'claude-subscription') {
+          settings.setCredentialCheck(id, {ok: false, fingerprint});
           ctx.broadcastSettings();
 
           return;
@@ -523,6 +524,7 @@ export function startCredentialCheck(
         }
 
         if (refreshedProbe.fingerprint !== fingerprint) {
+          settings.setCredentialCheck(id, {ok: false, fingerprint});
           ctx.broadcastSettings();
 
           return;
@@ -566,7 +568,10 @@ export function startCredentialCheck(
           ...(discoveredModels ? {models: discoveredModels} : {}),
         });
       } catch (err: unknown) {
-        if (await settings.refresh()) ctx.threads?.invalidateAll();
+        try {
+          if (await settings.refresh()) ctx.threads?.invalidateAll();
+        } catch {}
+
         settings.setCredentialCheck(id, {
           ok: false,
           message: err instanceof Error ? err.message : 'The check failed.',

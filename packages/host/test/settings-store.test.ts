@@ -3268,9 +3268,9 @@ test('overlapping concurrent ChatGPT refreshes recover the winner token after di
     await storeA.flush();
     const storeB = await SettingsStore.open(testEnv(tmp));
 
-    // Pin storeA (the stale store) as the refresh winner and synchronize overlap with a barrier:
-    // storeB updates settings.json policy to 'ask' first, then storeA starts refreshing, enters fetch,
-    // and storeB starts overlapping refresh and gets 401 before storeA finishes saving auth.json.
+    // Deterministic two-way barrier: storeA (stale) enters fetch first and waits until
+    // storeB enters fetch and receives 401; only then does storeA return 200 and save auth.json,
+    // guaranteeing storeB actually executes its bounded reread recovery path.
     storeB.update({policy: 'ask'});
     await storeB.flush();
 
@@ -3279,13 +3279,18 @@ test('overlapping concurrent ChatGPT refreshes recover the winner token after di
       storeAInFlight = resolve;
     });
 
+    let storeBLost!: () => void;
+    const waitStoreBLost = new Promise<void>(resolve => {
+      storeBLost = resolve;
+    });
+
     let callNum = 0;
     globalThis.fetch = (async () => {
       callNum++;
 
       if (callNum === 1) {
         storeAInFlight();
-        await new Promise(r => setTimeout(r, 40));
+        await waitStoreBLost;
 
         return new Response(
           JSON.stringify({
@@ -3296,6 +3301,8 @@ test('overlapping concurrent ChatGPT refreshes recover the winner token after di
           {status: 200, headers: {'content-type': 'application/json'}},
         );
       }
+
+      storeBLost();
 
       return new Response(JSON.stringify({error: 'invalid_grant'}), {
         status: 401,
@@ -3313,6 +3320,7 @@ test('overlapping concurrent ChatGPT refreshes recover the winner token after di
     const promiseB = subB.getAccessToken(false);
     const [tokA, tokB] = await Promise.all([promiseA, promiseB]);
 
+    assert.equal(callNum, 2);
     assert.equal(tokA, 'winner-access');
     assert.equal(tokB, 'winner-access');
     await storeA.flush();
@@ -3351,6 +3359,97 @@ test('overlapping concurrent ChatGPT refreshes recover the winner token after di
     assert.equal(storeA.toPublic(catalog).policy, 'read-only');
   } finally {
     globalThis.fetch = originalFetch;
+    rmSync(tmp, {recursive: true, force: true});
+  }
+});
+
+test('startCredentialCheck preserves concurrent policy edits and settles checking without overwriting a mid-check replacement', async () => {
+  const {SettingsStore, catalog} = await load();
+  const {startCredentialCheck} = await import('../src/settings-apply.ts');
+  const tmp = mkdtempSync(path.join(tmpdir(), 'loop-claude-check-host-'));
+
+  try {
+    const storeA = await SettingsStore.open(testEnv(tmp));
+    const claudeId = storeA.saveSubscriptionCredential({
+      providerId: 'anthropic',
+      authKind: 'claude-subscription',
+      accountEmail: 'a@example.com',
+      accountPlan: 'pro',
+      secretJson: JSON.stringify({
+        type: 'claude_cli',
+        accountId: 'acc-a',
+        email: 'a@example.com',
+        plan: 'pro',
+        configDir: path.join(tmp, 'nonexistent-claude-a'),
+      }),
+    });
+
+    await storeA.flush();
+    const storeB = await SettingsStore.open(testEnv(tmp));
+
+    // While storeA's check runs, storeB saves a newer policy AND replaces the Claude credential.
+    let invalidated = 0;
+    let settled!: () => void;
+    const waitSettled = new Promise<void>(resolve => {
+      settled = resolve;
+    });
+
+    const originalRefresh = storeA.refresh.bind(storeA);
+    let refreshCalls = 0;
+
+    storeA.refresh = async () => {
+      refreshCalls++;
+
+      if (refreshCalls === 1) {
+        // Simulate another copy updating policy and replacing the credential while storeA is checking.
+        storeB.update({policy: 'read-only'});
+        storeB.saveSubscriptionCredential({
+          providerId: 'anthropic',
+          authKind: 'claude-subscription',
+          accountEmail: 'b@example.com',
+          accountPlan: 'max',
+          secretJson: JSON.stringify({
+            type: 'claude_cli',
+            accountId: 'acc-b',
+            email: 'b@example.com',
+            plan: 'max',
+            configDir: path.join(tmp, 'nonexistent-claude-b'),
+          }),
+          credentialId: claudeId,
+        });
+
+        await storeB.flush();
+      }
+
+      return originalRefresh();
+    };
+
+    startCredentialCheck(
+      {
+        settings: storeA,
+        catalog,
+        threads: {
+          invalidateAll() {
+            invalidated++;
+          },
+        },
+        broadcastSettings() {
+          settled();
+        },
+      },
+      claudeId,
+    );
+
+    await waitSettled;
+    await storeA.flush();
+
+    const pub = storeA.toPublic(catalog);
+    assert.equal(pub.policy, 'read-only');
+    assert.ok(invalidated >= 1);
+    const cred = pub.credentials.find(c => c.id === claudeId);
+    assert.equal(cred?.accountEmail, 'b@example.com');
+    assert.notEqual(cred?.status, 'checking');
+  } finally {
     rmSync(tmp, {recursive: true, force: true});
   }
 });
