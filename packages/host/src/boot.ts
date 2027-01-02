@@ -28,16 +28,16 @@ import {hostId} from './host-id';
 import {adoptLoginShellPath, appendBundledBinToPath} from './platform';
 
 /**
- * What a host starts with, released and dev builds alike, until the user changes a flag in Settings: Tasks and Mods
- * on, the rest off. A shell's `env.featureFlags` overrides them.
+ * What a host starts with, released and dev builds alike, until the user changes a flag in Settings: Tasks, Projects,
+ * Board, and Mods on, the rest off. A shell's `env.featureFlags` overrides them.
  */
 export const HOST_FLAG_DEFAULTS: Record<FeatureFlagId, boolean> = {
   cloud: false,
-  board: false,
+  board: true,
   todos: true,
   voiceControl: false,
   mods: true,
-  projects: false,
+  projects: true,
 };
 
 /** The signed-in cloud account attached to a local-first desktop host. */

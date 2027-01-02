@@ -1007,6 +1007,12 @@ describe('ticket plan', () => {
     const fresh = () => ticketPlan(ctx, 'p1', 'release');
     const before = await fresh();
     assert.deepEqual(projectPlan(), before);
+    assert.ok(
+      before.tickets.every(
+        t => t.branch === 'boxy/' + t.issue.id.toLowerCase(),
+      ),
+    );
+
     const count = calls.length;
     const group = project.groups?.[0];
     const repo = project.worktrees[0]?.repos[0];

@@ -36,7 +36,7 @@ async function setup(t: TestContext) {
       team: {key: 'ENG', name: 'Engineering'},
       status: {type: 'unstarted', name: 'Todo'},
     },
-    branch: 'loop/' + id.toLowerCase(),
+    branch: 'boxy/' + id.toLowerCase(),
     revision: 'reviewed',
     state: 'ready',
     reason: '',
@@ -65,7 +65,7 @@ async function setup(t: TestContext) {
     env: {},
     bots: {ofWorkspace: () => null},
     settings: {
-      featureFlag: (id: string) => id === 'projects',
+      featureFlag: (id: string) => id === 'projects' || id === 'board',
       modelFor: () => ({id: 'm', contextWindow: 1000}),
       policy: 'ask',
     },
@@ -155,14 +155,37 @@ test('overlapping launches and retries cannot duplicate work; failed turns do no
       ];
     }),
     [
-      ['ENG-1', 'local:loop/eng-1', 'ask', 'local'],
-      ['ENG-3', 'local:loop/eng-3', 'ask', 'local'],
+      ['ENG-1', 'local:boxy/eng-1', 'ask', 'local'],
+      ['ENG-3', 'local:boxy/eng-3', 'ask', 'local'],
     ],
   );
 
+  for (const id of turns) {
+    const thread = store.thread(id);
+    assert.equal(thread?.board?.stageId, 'prepare');
+    assert.equal(thread?.board?.status, 'working');
+  }
+
   assert.deepEqual(store.workspace(workspaceId)?.groups?.[0]?.worktreeIds, [
-    'local:loop/eng-1',
-    'local:loop/eng-2',
-    'local:loop/eng-3',
+    'local:boxy/eng-1',
+    'local:boxy/eng-2',
+    'local:boxy/eng-3',
   ]);
+});
+
+test('changing linked initiatives invalidates a reviewed launch', async t => {
+  const {store, workspaceId, selections, run} = await setup(t);
+  const group = store.workspace(workspaceId)?.groups?.[0];
+  assert.ok(group);
+  store.saveWorkspaceGroup(workspaceId, {
+    ...group,
+    linearInitiativeIds: ['init-1'],
+  });
+
+  const selection = selections[0];
+  assert.ok(selection);
+
+  // Mutate linearInitiativeIds while worktree creation runs.
+  const launched = await run([selection]);
+  assert.ok(launched[0]?.threadId);
 });

@@ -167,7 +167,7 @@ export function orderTickets(
   const remaining = details.map(detail => {
     const {issue, fingerprint, blockers} = detail;
     const priority = PRIORITIES.indexOf(issue.priority ?? '');
-    const branch = 'loop/' + issue.id.toLowerCase();
+    const branch = 'boxy/' + issue.id.toLowerCase();
     const {state, reason} = classify(detail, statuses);
     const revision = createHash('sha256')
       .update(scope)

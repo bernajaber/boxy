@@ -6,6 +6,7 @@ import type {
 } from '@n8n-werk/protocol/host-api/types';
 
 import type {AppContext} from '../app-context';
+import {attachThreadToBoard} from '../board/board-service';
 import type {Handlers} from '../dispatcher';
 import {threadOwnSettings} from '../threads/thread-defaults';
 import type {WorktreeService} from '../worktrees/worktree-service';
@@ -114,6 +115,10 @@ export function projectLauncher(
               !isDeepStrictEqual(
                 current.linearProjectIds,
                 before.linearProjectIds,
+              ) ||
+              !isDeepStrictEqual(
+                current.linearInitiativeIds ?? [],
+                before.linearInitiativeIds ?? [],
               )
             )
               throw new Error('Project changed. Refresh and review again.');
@@ -154,6 +159,8 @@ export function projectLauncher(
           store.updateThread(threadId, {
             issue: {id: issueId, provider: 'linear', source: 'start'},
           });
+
+          attachThreadToBoard(ctx, workspaceId, threadId, worktreeId);
 
           const text = [
             'Implement and test only the selected ticket in this worktree, using the project goals for context. Summarize changes, checks and remaining questions for review.',

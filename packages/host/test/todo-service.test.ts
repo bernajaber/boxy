@@ -219,6 +219,9 @@ function makeMockCtx() {
       updateThread(threadId: string, patch: Record<string, unknown>) {
         Object.assign(threads.get(threadId) ?? {}, patch);
       },
+      setThreadBoard(threadId: string, board: unknown) {
+        Object.assign(threads.get(threadId) ?? {}, {board});
+      },
       setThreadWorkspace(threadId: string, workspaceId: string) {
         const t = threads.get(threadId);
         if (t) t.workspaceId = workspaceId;
@@ -639,17 +642,27 @@ describe('TodoService', () => {
       other,
     );
 
-    assert.deepEqual(queued, []);
+    assert.equal(queued.length, 2);
+    assert.match(queued[0]!.text, /Draft notes/);
+    assert.match(queued[1]!.text, /Review me|Assigned issue|Team review/);
   });
 
-  it('rechecks a Linear ticket before creating its linked direct thread', async () => {
+  it('rechecks a Linear ticket before creating its linked direct or worktree thread and queues contextual work', async () => {
     const {ctx, queued, threads} = makeMockCtx();
     Object.assign(ctx, {bots: {ofWorkspace: () => false}});
     const issueId = 'ENG-412';
     const project = ctx.store.workspace('proj-a');
     assert.ok(project);
     Object.assign(project, {
-      groups: [{id: 'g', issueIds: [issueId], linearProjectIds: []}],
+      groups: [
+        {
+          id: 'g',
+          name: 'Q1 Launch',
+          description: 'Ship unified workflow',
+          issueIds: [issueId],
+          linearProjectIds: [],
+        },
+      ],
     });
 
     assert.ok(ctx.mcpService);
@@ -661,12 +674,18 @@ describe('TodoService', () => {
             id: issueId,
             url: 'https://linear.app/team/issue/ENG-412',
             title: 'Draft notes',
+            description: 'Include full context',
             status: 'Todo',
             statusType: 'unstarted',
             relations: {blockedBy: []},
           }),
         };
       },
+    });
+
+    const moves: unknown[] = [];
+    Object.assign(ctx.store, {
+      moveWorktreesToGroup: (...args: unknown[]) => moves.push(args),
     });
 
     let git = true;
@@ -677,7 +696,18 @@ describe('TodoService', () => {
 
         return checkoutStatus(git);
       },
-      create: () => assert.fail('Unexpected worktree'),
+      async create(workspaceId, input) {
+        assert.equal(workspaceId, 'proj-a');
+        assert.equal(input.branch, 'boxy/eng-412');
+
+        return {
+          worktreeId: 'wt-eng-412',
+          warnings: [],
+          conflicts: [],
+          blocked: null,
+          message: 'Created',
+        };
+      },
     });
 
     await assert.rejects(
@@ -692,6 +722,26 @@ describe('TodoService', () => {
     );
 
     assert.equal(threads.size, 0);
+    const wtThreadId = await start(
+      'proj-a',
+      'g',
+      {issueId},
+      'boxy/eng-412',
+      'Draft notes',
+    );
+
+    assert.equal(threads.get(wtThreadId)?.worktreeId, 'wt-eng-412');
+    assert.deepEqual(moves, [['proj-a', 'g', ['wt-eng-412']]]);
+    assert.deepEqual(threads.get(wtThreadId)?.issue, {
+      id: issueId,
+      provider: 'linear',
+      source: 'start',
+    });
+
+    assert.equal(queued.length, 1);
+    assert.match(queued[0]!.text, /Q1 Launch/);
+    assert.match(queued[0]!.text, /Include full context/);
+
     git = false;
     const id = await start('proj-a', 'g', {issueId}, null, 'Draft notes');
     assert.equal(threads.get(id)?.workspaceGroupId, 'g');
@@ -699,13 +749,13 @@ describe('TodoService', () => {
     assert.deepEqual(threads.get(id)?.issue, {
       id: issueId,
       provider: 'linear',
-      source: 'user',
+      source: 'start',
     });
 
-    assert.deepEqual(queued, []);
+    assert.equal(queued.length, 2);
   });
 
-  it('starts a linked task once in the selected group without sending work', async () => {
+  it('starts a linked task once in the selected group with contextual prompt', async () => {
     const {ctx, queued, threads, mcpCalls} = makeMockCtx();
     const todos = new TodoService(ctx);
     await todos.open();
@@ -772,8 +822,77 @@ describe('TodoService', () => {
       other,
     );
 
-    assert.deepEqual(queued, []);
+    assert.equal(queued.length, 1);
+    assert.match(queued[0]!.text, /Draft notes/);
+    assert.match(queued[0]!.text, /Keep me/);
     assert.deepEqual(mcpCalls, []);
+  });
+
+  it('runInLoop creates an isolated worktree, links WorkspaceGroup, and attaches to Board when autoWorktrees and board are enabled', async () => {
+    const {ctx, queued, threads} = makeMockCtx();
+    const moves: unknown[] = [];
+    const boardMarked: unknown[] = [];
+
+    Object.assign(ctx.settings, {
+      autoWorktrees: true,
+      featureFlag(id: string) {
+        return id === 'todos' || id === 'projects' || id === 'board';
+      },
+    });
+
+    Object.assign(ctx.store, {
+      moveWorktreesToGroup: (...args: unknown[]) => moves.push(args),
+      markWorktreeBoardManaged: (...args: unknown[]) => boardMarked.push(args),
+    });
+
+    const svc = new TodoService(ctx, {
+      async createTaskWorktree(workspaceId, placement, title) {
+        assert.equal(workspaceId, 'proj-a');
+        assert.equal(placement, 'local');
+        assert.match(title, /Isolated task/);
+
+        return 'wt-auto-1';
+      },
+    });
+
+    await svc.open();
+    const task = await svc.create({
+      title: 'Isolated task',
+      notes: 'Do it in a worktree',
+      workspaceId: 'proj-a',
+    });
+
+    const project = ctx.store.workspace('proj-a');
+    assert.ok(project);
+    Object.assign(project, {
+      groups: [
+        {
+          id: 'g-1',
+          name: 'Automation',
+          description: 'Unify task flows',
+          taskIds: [task.id],
+          issueIds: [],
+          worktreeIds: [],
+        },
+      ],
+    });
+
+    const started = await svc.runInLoop(task.id);
+    assert.ok(started.thread);
+    const meta = threads.get(started.thread.id) as
+      | (ReturnType<typeof threads.get> & {
+          board?: {stageId: string; status: string};
+        })
+      | undefined;
+
+    assert.equal(meta?.worktreeId, 'wt-auto-1');
+    assert.deepEqual(moves, [['proj-a', 'g-1', ['wt-auto-1']]]);
+    assert.deepEqual(boardMarked, [['proj-a', 'wt-auto-1']]);
+    assert.equal(meta?.board?.stageId, 'prepare');
+    assert.equal(meta?.board?.status, 'working');
+    assert.equal(queued.length, 1);
+    assert.match(queued[0]!.text, /Project: Automation/);
+    assert.match(queued[0]!.text, /Do it in a worktree/);
   });
 
   it('offers no status change for a Notion task cached without its status property', async () => {

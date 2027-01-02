@@ -808,13 +808,13 @@ function StartWork({
 }) {
   const [branch, setBranch] = useState(() =>
     'source' in issue
-      ? 'work/' +
+      ? 'boxy/' +
         (issue.title
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, '-')
           .slice(0, 60)
           .replace(/^-|-$/g, '') || 'task')
-      : issue.id.toLowerCase(),
+      : 'boxy/' + issue.id.toLowerCase(),
   );
 
   const [busy, setBusy] = useState(false);
@@ -824,51 +824,17 @@ function StartWork({
     let created = false;
 
     try {
-      if ('source' in issue) {
-        await host.startProjectTask(
-          project.id,
-          group.id,
-          issue.id,
-          branch.trim(),
-          issue.title,
-        );
-
-        created = true;
-
-        return;
-      }
-
-      const fresh = await host.validateProjectTicket(
+      await host.startProjectTask(
         project.id,
         group.id,
-        issue.id,
+        'source' in issue ? issue.id : {issueId: issue.id},
+        branch.trim(),
+        issue.title,
       );
 
-      if (fresh.title !== issue.title)
-        throw new Error('Ticket changed. Refresh and review again.');
-      const result = await host.createWorktree(project.id, {
-        branch: branch.trim(),
-      });
-
-      if (!result.worktreeId) throw new Error(result.message);
       created = true;
-      if (group.id !== 'default')
-        await assignWorktree(project.id, group.id, result.worktreeId);
-      const id = await host.createReviewThread(
-        project.id,
-        result.worktreeId,
-        (issue.id + ' ' + issue.title).slice(0, 200),
-      );
-
-      await host.setThreadIssue(id, issue.id);
     } catch (err) {
-      if (created)
-        showNotice({
-          tone: 'error',
-          title: 'Worktree created, but setup was incomplete',
-          lines: [ipcErrorMessage(err)],
-        });
-      else failed(err);
+      failed(err);
     } finally {
       setBusy(false);
       if (created) onClose();
