@@ -1,6 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {appendFileSync} from 'node:fs';
-import {basename, join} from 'node:path';
+import {basename} from 'node:path';
 
 import {
   appendCommitTrailers,
@@ -67,12 +66,16 @@ import {
 const NAMES_TIMEOUT_MS = 4000;
 
 function diagnostic(stage: string, metadata: Record<string, boolean> = {}) {
-  const dir = process.env.BOXY_DIAG_DIR;
-  if (dir)
-    appendFileSync(
-      join(dir, 'host.jsonl'),
-      JSON.stringify({stage, ...metadata}) + '\n',
-    );
+  if (!process.env.BOXY_DIAG_DIR) return;
+  const bits = [
+    'freshWorktree',
+    'hasActiveThread',
+    'hasWorkspace',
+    'hasWorktree',
+  ]
+    .map(key => (metadata[key] === undefined ? '-' : metadata[key] ? '1' : '0'))
+    .join('');
+  console.log(`BOXY_DIAG|${stage}|${bits}`);
 }
 
 type ThreadHandlers = Pick<

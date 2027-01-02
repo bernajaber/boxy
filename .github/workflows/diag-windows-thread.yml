@@ -61,6 +61,21 @@ jobs:
             throw 'The restricted Windows test did not finish within six minutes.'
           }
           exit [int](Get-Content $result)
+      - name: Extract allowlisted host metadata
+        if: always()
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'boxy-diag-metadata/host.jsonl'
+          $root = Join-Path $env:RUNNER_TEMP 'boxy-link'
+          if (Test-Path $root) {
+            Get-ChildItem -Path $root -Recurse -Filter 'app.log' -ErrorAction SilentlyContinue | ForEach-Object {
+              Get-Content -LiteralPath $_.FullName | ForEach-Object {
+                if ($_ -cmatch '^BOXY_DIAG\|(send-start|attachments-ready|worktree-start|worktree-ready|before-thread-create|thread-created)\|([01-]{4})$') {
+                  @{stage = $Matches[1]; flags = $Matches[2]} | ConvertTo-Json -Compress | Add-Content -LiteralPath $out
+                }
+              }
+            }
+          }
       - name: Upload allowlisted diagnostic metadata
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
