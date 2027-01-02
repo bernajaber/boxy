@@ -174,6 +174,13 @@ test(
       }>('call', 'getAppState');
 
       const current = state.threads.find(item => item.id === thread);
+      const diagDir = join(ROOT, '.n8n-loop/evidence/windows-terminal-link');
+      mkdirSync(diagDir, {recursive: true});
+      writeFileSync(
+        join(diagDir, 'diag-state.json'),
+        JSON.stringify({requestedThread: thread, state}, null, 2),
+      );
+
       assert.ok(current, 'The new thread is present');
       place = {
         workspaceId: current.workspaceId,
