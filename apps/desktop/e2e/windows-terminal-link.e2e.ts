@@ -202,14 +202,36 @@ test(
         '20000',
       );
 
+      const {value: tabs} = await werkctl<{
+        value: {
+          kind: string;
+          owner: string;
+          terminalId?: string;
+          exited?: boolean;
+        }[];
+      }>('call', 'getTabs', JSON.stringify([place]));
+
+      const terminal = tabs.find(
+        tab => tab.kind === 'terminal' && tab.owner === thread,
+      );
+
+      assert.ok(
+        terminal?.terminalId && !terminal.exited,
+        'The thread has a live terminal',
+      );
+
+      const terminalId = terminal.terminalId;
       const readyFile = join(temp, 'shell-ready.txt');
       const safeReadyFile = readyFile.replaceAll("'", "''");
       await werkctl(
-        'insert',
-        `Set-Content -LiteralPath '${safeReadyFile}' -Value 'BOXY_SHELL_READY'`,
+        'call',
+        'terminalWrite',
+        JSON.stringify([
+          terminalId,
+          `Set-Content -LiteralPath '${safeReadyFile}' -Value 'BOXY_SHELL_READY'\r`,
+        ]),
       );
 
-      await werkctl('press', 'Enter');
       await until(
         async () => existsSync(readyFile),
         'the shell creates its readiness marker',
@@ -218,13 +240,11 @@ test(
       console.log('The Windows shell executed the readiness command.');
 
       await werkctl(
-        'type',
-        'textbox',
-        'Terminal input',
-        `Write-Output '"${diagnostic}"'`,
+        'call',
+        'terminalWrite',
+        JSON.stringify([terminalId, `Write-Output '"${diagnostic}"'\r`]),
       );
 
-      await werkctl('press', 'Enter');
       const locate = `(() => {
         const path = ${JSON.stringify(diagnostic)};
         for (const row of document.querySelectorAll('.xterm-accessibility-tree > div')) {
@@ -253,6 +273,7 @@ test(
         'the diagnostic in terminal output',
       );
 
+      console.log('The complete diagnostic appeared in terminal output.');
       assert.ok(
         await page.evaluate(
           `document.querySelectorAll('.xterm-screen canvas').length > 0`,
@@ -293,6 +314,8 @@ test(
         'A trusted Control-click reached the terminal screen',
       );
 
+      console.log('A trusted Control-click reached the terminal screen.');
+
       await until(
         async () =>
           Boolean(
@@ -309,6 +332,8 @@ test(
           ),
         'Control-click opens the Windows file at line 42',
       );
+
+      console.log('The file content at line 42 is visible.');
 
       await werkctl('screenshot', 'after-control-click').catch(error =>
         console.error('After screenshot unavailable:', error),
