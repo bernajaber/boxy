@@ -550,6 +550,16 @@ export const invokes = {
         taskIds: z.array(TaskId).max(1000).optional(),
         notes: z.string().max(100_000),
         autoLinearStatus: z.boolean().optional(),
+        icon: z.string().max(200).optional(),
+        status: z
+          .enum(['planned', 'in_progress', 'paused', 'completed', 'canceled'])
+          .optional(),
+        priority: z
+          .enum(['urgent', 'high', 'medium', 'low', 'none'])
+          .optional(),
+        targetDate: z.string().max(100).optional(),
+        archivedAt: z.number().finite().optional(),
+        leadThreadId: Id.optional(),
       }),
       z.enum(['create', 'edit']).optional(),
     ]),

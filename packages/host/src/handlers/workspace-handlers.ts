@@ -492,7 +492,7 @@ export function projectHandlers(ctx: AppContext): ProjectHandlers {
       const saved =
         existing && mode === 'edit'
           ? {...existing, name: group.name, description: group.description}
-          : group;
+          : {...existing, ...group};
 
       store.saveWorkspaceGroup(id, saved);
 
@@ -513,6 +513,7 @@ export function projectHandlers(ctx: AppContext): ProjectHandlers {
             source: 'system',
           });
 
+          store.saveWorkspaceGroup(id, {...saved, leadThreadId: thread.id});
           ctx.threads.seedEmpty(thread.id);
         }
       }

@@ -1,4 +1,9 @@
 import type {TodoItem} from '@n8n-werk/protocol/host-api/todos';
+import {
+  projectLeadThreadId,
+  projectProgress,
+  projectScope,
+} from '@n8n-werk/protocol/host-api/types';
 import type {
   Workspace,
   AppState,
@@ -88,6 +93,216 @@ export function GroupPage(props: Props): React.ReactNode {
       {...props}
       group={group}
     />
+  );
+}
+
+type ProjectScope = 'active' | 'completed' | 'archived';
+const projectStatuses = {
+  planned: 'Planned',
+  in_progress: 'In progress',
+  paused: 'Paused',
+  completed: 'Completed',
+  canceled: 'Canceled',
+} as const;
+
+function ProjectCollection({
+  project,
+  workspace,
+  groups,
+  todos,
+  onOpen,
+}: {
+  project: Workspace;
+  workspace: AppState;
+  groups: WorkspaceGroup[];
+  todos: TodosState;
+  onOpen: (id: string) => void;
+}) {
+  const [search, setSearch] = useState('');
+  const [scope, setScope] = useState<ProjectScope>('active');
+  const [mode, setMode] = useState<'table' | 'board'>('table');
+  const shown = groups.filter(
+    g =>
+      projectScope(g) === scope &&
+      g.name.toLowerCase().includes(search.trim().toLowerCase()),
+  );
+
+  const item = (g: WorkspaceGroup) => (
+    <ProjectCollectionItem
+      key={g.id}
+      project={project}
+      workspace={workspace}
+      group={g}
+      mode={mode}
+      todos={todos}
+      onOpen={onOpen}
+    />
+  );
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <Input
+          aria-label="Search projects"
+          placeholder="Search projects"
+          value={search}
+          onChange={e => setSearch(e.target.value)}
+          className="max-w-64"
+        />
+        <div className="flex gap-1" aria-label="Project scope">
+          {(['active', 'completed', 'archived'] as const).map(s => (
+            <Button
+              key={s}
+              size="sm"
+              variant={scope === s ? 'secondary' : 'ghost'}
+              aria-pressed={scope === s}
+              onClick={() => setScope(s)}
+            >
+              {s === 'active'
+                ? 'Active'
+                : s === 'completed'
+                  ? 'Completed'
+                  : 'Archived'}
+            </Button>
+          ))}
+        </div>
+        <div className="ml-auto flex gap-1" aria-label="View projects">
+          {(['table', 'board'] as const).map(m => (
+            <Button
+              key={m}
+              size="sm"
+              variant={mode === m ? 'secondary' : 'ghost'}
+              aria-pressed={mode === m}
+              onClick={() => setMode(m)}
+            >
+              {m === 'table' ? 'Table' : 'Board'}
+            </Button>
+          ))}
+        </div>
+      </div>
+      {shown.length === 0 ? (
+        <p className="text-muted-ink">No projects found.</p>
+      ) : mode === 'table' ? (
+        <div className={section}>
+          <div className="grid grid-cols-[minmax(0,1fr)_7rem_6rem] gap-3 px-3 py-2 type-caption text-muted-ink">
+            <span>Project</span>
+            <span>Status</span>
+            <span>Progress</span>
+          </div>
+          {shown.map(item)}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          {(
+            Object.keys(projectStatuses) as (keyof typeof projectStatuses)[]
+          ).map(status => (
+            <section key={status}>
+              <h3 className="mb-2 font-medium">{projectStatuses[status]}</h3>
+              <div className="space-y-2">
+                {shown
+                  .filter(g => (g.status ?? 'in_progress') === status)
+                  .map(item)}
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ProjectCollectionItem({
+  project,
+  workspace,
+  group,
+  mode,
+  todos,
+  onOpen,
+}: {
+  project: Workspace;
+  workspace: AppState;
+  group: WorkspaceGroup;
+  mode: 'table' | 'board';
+  todos: TodosState;
+  onOpen: (id: string) => void;
+}) {
+  const view = useProjectLinear(project, group, workspace.threads);
+  const tasks =
+    todos.snapshot?.tasks.filter(t => group.taskIds?.includes(t.id)) ?? [];
+
+  const {done, total} = projectProgress(view.plan?.tickets ?? [], tasks);
+  const linked = Boolean(
+    group.issueIds.length ||
+    group.linearProjectIds.length ||
+    group.linearInitiativeIds?.length,
+  );
+
+  const pending =
+    (linked && !view.plan) ||
+    Boolean(group.taskIds?.some(id => !tasks.some(task => task.id === id)));
+
+  return (
+    <button
+      type="button"
+      className={cn(
+        row,
+        mode === 'table' && 'grid grid-cols-[minmax(0,1fr)_7rem_6rem]',
+      )}
+      onClick={() => onOpen(group.id)}
+    >
+      <span className="flex min-w-0 items-center gap-3">
+        {group.icon ? (
+          <span aria-hidden="true">{group.icon}</span>
+        ) : (
+          <Folder size={15} />
+        )}
+        <span className="truncate">{group.name}</span>
+      </span>
+      <span className="type-caption text-muted-ink">
+        {projectStatuses[group.status ?? 'in_progress']}
+      </span>
+      <span
+        className="type-caption text-muted-ink"
+        aria-label={
+          pending ? 'Progress unavailable' : `${done} of ${total} completed`
+        }
+      >
+        {pending ? (
+          '—'
+        ) : (
+          <span className="inline-flex items-center gap-1">
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 20 20"
+              aria-hidden="true"
+              className="-rotate-90"
+            >
+              <circle
+                cx="10"
+                cy="10"
+                r="8"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                className="text-hairline"
+              />
+              <circle
+                cx="10"
+                cy="10"
+                r="8"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                className="text-success-ink"
+                strokeDasharray={`${total ? (done / total) * 50.265 : 0} 50.265`}
+              />
+            </svg>
+            {done}/{total}
+          </span>
+        )}
+      </span>
+    </button>
   );
 }
 
@@ -199,10 +414,15 @@ function Details({
     allFor.groupId === group.id;
 
   const ownThreads = sidebarThreads(workspace.threads, project.id);
-  const {visibleWorktrees: trees, visibleThreads: threads} = groupPlaces(
+  const {visibleWorktrees: trees, visibleThreads} = groupPlaces(
     project,
     ownThreads,
     group,
+  );
+
+  const leadThreadId = projectLeadThreadId(project.id, group, visibleThreads);
+  const threads = [...visibleThreads].sort(
+    (a, b) => Number(b.id === leadThreadId) - Number(a.id === leadThreadId),
   );
 
   const close = () => openGroupPage(project.id);
@@ -387,23 +607,13 @@ function Details({
           <PageHeader>
             <PageTitle>Projects</PageTitle>
           </PageHeader>
-          <div className={section}>
-            {groups.map(g => (
-              <button
-                key={g.id}
-                type="button"
-                className={cn(
-                  row,
-                  'cursor-pointer rounded-none transition-colors first:rounded-t-xl last:rounded-b-xl',
-                )}
-                onClick={() => go(g.id)}
-              >
-                <Folder size={15} className="shrink-0" />
-                <span className="min-w-0 flex-1 truncate">{g.name}</span>
-                <ChevronRight size={14} className="shrink-0 text-muted-soft" />
-              </button>
-            ))}
-          </div>
+          <ProjectCollection
+            project={project}
+            workspace={workspace}
+            groups={groups}
+            todos={todos}
+            onOpen={go}
+          />
         </>
       ) : (
         <>

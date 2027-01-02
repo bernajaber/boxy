@@ -63,6 +63,7 @@ import {
 import {newGroupThread} from '@/features/workspace-groups/new-thread';
 import {
   defaultGroup,
+  openGroupPage,
   useGroupPage,
   selectGroup,
   useWorkspaceGroup,
@@ -763,7 +764,15 @@ export const ProjectColumn = memo(function ProjectColumn({
         }
       />
       {/* The workspace's own pages: compact 2-up row above the scrolling threads list. */}
-      <SidebarPages className={boardOn ? 'grid-cols-2' : 'grid-cols-1'}>
+      <SidebarPages
+        className={
+          boardOn && projectsOn
+            ? 'grid-cols-3'
+            : boardOn || projectsOn
+              ? 'grid-cols-2'
+              : 'grid-cols-1'
+        }
+      >
         <SidebarPageButton
           active={overviewOpen}
           onClick={() => {
@@ -772,8 +781,17 @@ export const ProjectColumn = memo(function ProjectColumn({
           }}
         >
           <LayoutGridIcon size={13} />
-          <span className="truncate">Overview</span>
+          <span className="truncate">Threads</span>
         </SidebarPageButton>
+        {projectsOn && (
+          <SidebarPageButton
+            active={Boolean(groupPage)}
+            onClick={() => openGroupPage(project.id)}
+          >
+            <FolderGit2Icon size={13} />
+            <span className="truncate">Projects</span>
+          </SidebarPageButton>
+        )}
         {boardOn && (
           <SidebarPageButton
             active={boardOpen}

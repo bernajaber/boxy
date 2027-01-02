@@ -40,7 +40,7 @@ async function projectsHost() {
 }
 
 test('a new named project starts with one empty pinned thread, which goes with the project while nobody wrote in it', async () => {
-  const {handlers, context: ctx, id} = await projectsHost();
+  const {handlers, context: ctx, id, dir, dataDir} = await projectsHost();
   const {store} = ctx;
   await handlers.saveWorkspaceGroup(id, group('g', 'Launch'), 'create');
   const made = store.threads.filter(t => t.workspaceGroupId === 'g');
@@ -48,6 +48,24 @@ test('a new named project starts with one empty pinned thread, which goes with t
   const [pinned] = made;
   assert.ok(pinned);
   assert.equal(pinned.pinned, true);
+  assert.equal(
+    store.workspace(id)?.groups?.find(g => g.id === 'g')?.leadThreadId,
+    pinned.id,
+  );
+
+  await store.flush();
+  const reopened = await WorkspaceStore.open(dir, dataDir);
+  assert.equal(
+    reopened.workspace(id)?.groups?.find(g => g.id === 'g')?.leadThreadId,
+    pinned.id,
+  );
+
+  await handlers.saveWorkspaceGroup(id, group('g', 'Launch'));
+  assert.equal(
+    store.workspace(id)?.groups?.find(g => g.id === 'g')?.leadThreadId,
+    pinned.id,
+  );
+
   assert.equal(pinned.worktreeId, null);
   assert.equal(pinned.title, 'New thread');
   assert.equal(pinned.policy, ctx.settings.policy);
