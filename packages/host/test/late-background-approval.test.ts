@@ -6274,30 +6274,44 @@ test('shared folder card seals recipients at the answer so a script arriving dur
       'req1 approval.resolved emitted',
     );
 
-    // Release Turn 2's save so rewind(1) runs and discards req1, then hold req1's reply write.
-    releaseTurn2End?.();
-    await rewindPromise;
-    await waitFor(() => resHeld, 'req1 reply write held after rewind');
-
-    // Trigger retained Turn 1 S0 while req1's write is still held: S0 must wait for req1's save to finish BEFORE
-    // prompting or reading outsideFile, and only open a fresh card req2 after req1's save completes.
+    // Trigger retained Turn 1 S0 BEFORE releasing Turn 2's save (while rewind(1) is still queued, S1 is still alive,
+    // and req1's save is still pending): S0 must neither join req1 nor prompt/read early.
     writeFileSync(join(s.folder, '.go-seal0'), '1');
     await waitFor(
       () => existsSync(join(s.folder, '.s0-seal-entering')),
-      'S0 entered authorizeExternal while req1 save held',
+      'S0 entered authorizeExternal while queued cut and req1 save are still held',
     );
 
     await new Promise(r => setTimeout(r, 60));
     assert.equal(
       events.filter(e => e.type === 'approval.request').length,
       1,
-      'late caller must wait for the sealed card save before opening a fresh prompt',
+      'late caller must wait for the sealed card save before opening a fresh prompt (while cut and save are held)',
     );
 
     assert.equal(
       targetReadEntered,
       false,
-      'late caller must not read outsideFile while the sealed card save is held',
+      'late caller must not read outsideFile while queued cut and req1 save are held',
+    );
+
+    // Release Turn 2's save so rewind(1) runs (stopping S1 and discarding req1), then hold req1's reply write:
+    // S0 must STILL wait until req1's reply write finishes before opening a fresh prompt.
+    releaseTurn2End?.();
+    await rewindPromise;
+    await waitFor(() => resHeld, 'req1 reply write held after rewind');
+
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(
+      events.filter(e => e.type === 'approval.request').length,
+      1,
+      'late caller must wait for the sealed card save before opening a fresh prompt (even after rewind stopped S1)',
+    );
+
+    assert.equal(
+      targetReadEntered,
+      false,
+      'late caller must not read outsideFile while req1 reply write is held',
     );
 
     // Release req1's reply write: S0 rechecks authorization (one-time Allow left no rule) and opens fresh card req2.
@@ -6342,7 +6356,15 @@ test('shared folder card seals recipients at the answer so a script arriving dur
         e => e.type === 'approval.request' && e.requestId === req1.requestId,
       ),
       false,
-      'discarded Turn 2 req1 must remain absent from folded storage',
+      'discarded Turn 2 req1 approval.request must remain absent from folded storage',
+    );
+
+    assert.equal(
+      folded.events.some(
+        e => e.type === 'approval.resolved' && e.requestId === req1.requestId,
+      ),
+      false,
+      'discarded Turn 2 req1 approval.resolved must remain absent from folded storage',
     );
 
     assert.equal(
