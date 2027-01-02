@@ -65,6 +65,8 @@ export interface ToolRunnerHost {
   history?(): HistoryAccess | undefined;
   scriptState?(): Record<string, unknown> | undefined;
   bgSignal?(): AbortSignal | undefined;
+  /** The active foreground turn's abort signal, or undefined when no turn is running. */
+  turnSignal?(): AbortSignal | undefined;
   onBgScript?(
     state: 'start' | 'end' | 'ask' | 'askEnd',
     stop: () => void,
@@ -454,6 +456,9 @@ export class ToolRunner {
       };
     };
 
+    const isLateBg = () =>
+      Boolean(activeBgStop) && this.host.turnSignal?.() !== signal;
+
     // Approval and running get different contexts: deciding never touches the sandbox's write side, and running never
     // sees the policy.
     const runCtx: SpawnContext = {
@@ -469,7 +474,7 @@ export class ToolRunner {
       ...(this.host.approvals.parentPolicy && {subagent: true}),
       askApproval: async (gate, opts) => {
         const effectiveGate =
-          activeBgStop && gate.action.kind === 'external'
+          isLateBg() && gate.action.kind === 'external'
             ? {...gate, noRemember: true}
             : gate;
 
@@ -498,7 +503,7 @@ export class ToolRunner {
           },
           true,
           wrapWait(opts?.onWait),
-          Boolean(activeBgStop),
+          isLateBg(),
         ),
       approvalScope: this.host.opts.approvalScope ?? this.host.id,
       steered: () => this.host.steered(),

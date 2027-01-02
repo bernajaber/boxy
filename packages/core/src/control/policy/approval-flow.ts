@@ -109,10 +109,11 @@ interface ApprovalOptions {
   askApproval?: AskApproval;
   /** Notifies the host when a waiter registers on a shared folder approval card; returns a cleanup called if that waiter cancels. */
   onJoinApproval?: (requestId: string) => (() => void) | void;
-  /** Waits for a parent flow's sealed (answered-but-still-saving) folder card before a child rechecks rules or prompts. */
+  /** Waits for a parent flow's sealed or permission-incompatible folder card before a child rechecks rules or prompts. */
   waitForFolder?: (
     directory: string,
     signal?: AbortSignal,
+    noRemember?: boolean,
   ) => Promise<Refusal | null> | null;
   /** Stops the turn at a question about one of its own calls, for `resume` to go on with once it's answered. */
   pauses?: boolean;
@@ -146,6 +147,8 @@ export type Authorization = {refused: Refusal} | {approved?: PendingAction};
 /** An open card asking to reach a folder outside the workspace, shared by every call that needs the folder. */
 interface FolderCard {
   requestId: string;
+  /** Whether this open card is one-time only (`noRemember: true`) or allows remembering a rule (`false`). */
+  noRemember: boolean;
   outcome: Promise<ApprovalOutcome>;
   /** Resolves to `true` once the sealed card's durable save succeeds, or `false` if that save fails. */
   settled: Promise<boolean>;
@@ -310,7 +313,10 @@ export class ApprovalFlow {
       ...(asked?.action.kind === 'app' && {shown: asked.action}),
     };
 
-    const requestSignal = combineSignals(this.host.signal(), info.signal);
+    const requestSignal = noRememberExternal
+      ? info.signal
+      : combineSignals(this.host.signal(), info.signal);
+
     const refused = await this.allowOutside(
       def,
       input,
@@ -518,11 +524,17 @@ export class ApprovalFlow {
         };
       }
 
-      // If a prior card for this folder was already answered and its decision is still saving (on this flow or a
-      // parent flow), wait for that save to finish before reading permission rules or opening a fresh card. Only
-      // exit once `waitForFolder` returns synchronous `null` so no answer can slip between the check and `checkRules`.
+      // If a prior card for this folder is sealed (still saving) or has incompatible permission choices (e.g. a
+      // one-time late background card vs a rememberable timely request) on this flow or a parent flow, wait for that
+      // card to settle before reading permission rules or opening a fresh card. Only exit once `waitForFolder` returns
+      // synchronous `null` so no answer can slip between the check and `checkRules`.
       for (;;) {
-        const pendingWait = this.waitForFolder(directory, signal);
+        const pendingWait = this.waitForFolder(
+          directory,
+          signal,
+          noRememberExternal,
+        );
+
         if (!pendingWait) break;
         const waited = await pendingWait;
         if (waited) return waited;
@@ -599,39 +611,60 @@ export class ApprovalFlow {
     if (before === 'waiting') return Promise.reject(new PausedError());
     if (before) return Promise.resolve(before);
 
-    const wait = () => {
-      if (opts.askApproval) return opts.askApproval(gate, callId, signal);
+    if (
+      !opts.askApproval &&
+      gate.action.kind === 'external' &&
+      !(own && opts.pauses)
+    ) {
+      return this.shareFolderCard(
+        gate,
+        gate.action.directory,
+        callId,
+        signal,
+        onWait,
+      );
+    }
 
-      return gate.action.kind === 'external' && !(own && opts.pauses)
-        ? this.shareFolderCard(gate, gate.action.directory, callId, signal)
+    const wait = () =>
+      opts.askApproval
+        ? opts.askApproval(gate, callId, signal)
         : this.showCard(gate, callId, signal, own);
-    };
 
     return onWait ? onWait(wait) : wait();
   }
 
   /**
-   * Waits for any sealed (answered-but-still-saving) folder card on this flow or its delegating parent flow so late
-   * callers neither read just-remembered rules nor open a new card before persistence completes, and never proceed if
-   * that save fails. Returns `null` synchronously when no sealed card is pending so callers do not yield before
-   * checking rules.
+   * Waits for any sealed (answered-but-still-saving) or permission-incompatible open folder card on this flow or its
+   * delegating parent flow so callers neither read just-remembered rules nor open a competing card before the active
+   * card settles and persists, and never proceed if that save fails. Returns `null` synchronously when no blocking card
+   * is pending so callers do not yield before checking rules.
    */
   waitForFolder(
     directory: string,
     signal?: AbortSignal,
+    noRemember?: boolean,
   ): Promise<Refusal | null> | null {
-    const parentWait = this.host.opts.waitForFolder?.(directory, signal);
+    const parentWait = this.host.opts.waitForFolder?.(
+      directory,
+      signal,
+      noRemember,
+    );
 
     if (parentWait) {
       return parentWait.then(refused => {
         if (refused) return refused;
 
-        return this.waitForFolder(directory, signal);
+        return this.waitForFolder(directory, signal, noRemember);
       });
     }
 
     const pending = this.folderCards.get(directory);
-    if (!pending?.sealed) return null;
+    const incompatible =
+      pending !== undefined &&
+      noRemember !== undefined &&
+      pending.noRemember !== noRemember;
+
+    if (!pending || (!pending.sealed && !incompatible)) return null;
 
     if (signal?.aborted) {
       return Promise.resolve({
@@ -661,24 +694,27 @@ export class ApprovalFlow {
         };
       }
 
-      return this.waitForFolder(directory, signal);
+      return this.waitForFolder(directory, signal, noRemember);
     })();
   }
 
   /**
-   * Asks to reach a folder, or waits on the card already asking for it: calls running at the same time (a script's, or
-   * several subagents') get one card and one answer. A call that stops leaves the card to the others still waiting.
+   * Asks to reach a folder, or waits on the card already asking for it: compatible calls running at the same time get
+   * one card and one answer, while callers with different permission choices (one-time vs rememberable) wait for the
+   * active card to settle and then recheck access. A call that stops leaves the card to the others still waiting.
    */
   private shareFolderCard(
     gate: Gate,
     directory: string,
     callId: string,
     signal: AbortSignal | undefined,
+    onWait?: <T>(wait: () => Promise<T>) => Promise<T>,
   ): Promise<ApprovalOutcome> {
+    const noRemember = Boolean(gate.noRemember);
     const existing = this.folderCards.get(directory);
 
-    if (existing?.sealed) {
-      const pendingWait = this.waitForFolder(directory, signal);
+    if (existing && (existing.sealed || existing.noRemember !== noRemember)) {
+      const pendingWait = this.waitForFolder(directory, signal, noRemember);
 
       if (pendingWait) {
         return pendingWait.then(refused => {
@@ -698,30 +734,34 @@ export class ApprovalFlow {
             };
           }
 
-          return this.shareFolderCard(gate, directory, callId, signal);
+          return this.shareFolderCard(gate, directory, callId, signal, onWait);
         });
       }
     }
 
-    const card = existing ?? this.openFolderCard(gate, directory, callId);
+    const enter = (): Promise<ApprovalOutcome> => {
+      const card = existing ?? this.openFolderCard(gate, directory, callId);
 
-    const leaveWaiter = this.host.opts.onJoinApproval?.(card.requestId);
+      const leaveWaiter = this.host.opts.onJoinApproval?.(card.requestId);
 
-    card.waiting++;
+      card.waiting++;
 
-    return new Promise((resolve, reject) => {
-      const leave = () => {
-        leaveWaiter?.();
-        if (--card.waiting === 0) card.close.abort();
-        resolve({approved: false, note: 'Cancelled'});
-      };
+      return new Promise((resolve, reject) => {
+        const leave = () => {
+          leaveWaiter?.();
+          if (--card.waiting === 0) card.close.abort();
+          resolve({approved: false, note: 'Cancelled'});
+        };
 
-      signal?.addEventListener('abort', leave, {once: true});
+        signal?.addEventListener('abort', leave, {once: true});
 
-      card.outcome
-        .finally(() => signal?.removeEventListener('abort', leave))
-        .then(resolve, reject);
-    });
+        card.outcome
+          .finally(() => signal?.removeEventListener('abort', leave))
+          .then(resolve, reject);
+      });
+    };
+
+    return onWait ? onWait(enter) : enter();
   }
 
   private openFolderCard(
@@ -738,6 +778,7 @@ export class ApprovalFlow {
 
     const card: FolderCard = {
       requestId,
+      noRemember: Boolean(gate.noRemember),
       outcome: Promise.resolve({approved: false}),
       settled,
       waiting: 0,

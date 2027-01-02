@@ -301,6 +301,7 @@ export class Session {
       history: () => this.historyAccess(),
       scriptState: () => this.scriptState,
       bgSignal: () => this.bgAbort.signal,
+      turnSignal: () => this.abort?.signal,
       onBgScript: (state, stop) => this.opts.onBgScript?.(state, stop),
       steered: () => this.steers.length > 0,
       emit,
@@ -582,8 +583,8 @@ export class Session {
       approvalScope: this.opts.approvalScope ?? this.id,
       askApproval: (gate, callId, signal) =>
         this.approvals.request(gate, callId, signal),
-      waitForFolder: (directory, signal) =>
-        this.approvals.waitForFolder(directory, signal),
+      waitForFolder: (directory, signal, noRemember) =>
+        this.approvals.waitForFolder(directory, signal, noRemember),
     });
 
     return {

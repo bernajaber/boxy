@@ -56,10 +56,11 @@ export interface SessionOptions {
   ) => void;
   /** Notifies the host when a waiter registers on a shared folder approval card; returns a cleanup called if that waiter cancels. */
   onJoinApproval?: (requestId: string) => (() => void) | void;
-  /** Waits for a parent flow's sealed (answered-but-still-saving) folder card before a child rechecks rules or prompts. */
+  /** Waits for a parent flow's sealed or permission-incompatible folder card before a child rechecks rules or prompts. */
   waitForFolder?: (
     directory: string,
     signal?: AbortSignal,
+    noRemember?: boolean,
   ) => Promise<{summary: string; reason: string} | null> | null;
   /**
    * The thread's background commands, kept by the host across the sessions it builds for the thread. Without it (or on
