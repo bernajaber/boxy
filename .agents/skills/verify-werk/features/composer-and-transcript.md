@@ -199,7 +199,7 @@ JSON-RPC script), script a reply with a `https://linear.app/<ws>/issue/KEY-1` li
 ```sh
 pnpm werkctl hover link KEY-1 --task t        # the card opens after 400 ms
 pnpm werkctl eval 'document.querySelector("[data-slot=preview-card-content]")?.innerText' --task t
-pnpm werkctl hover button Overview --task t   # moves away; the card closes
+pnpm werkctl hover button Threads --task t   # moves away; the card closes
 ```
 
 End state: the card shows the key, status and title, then the item's details: for a Linear issue its assignee,

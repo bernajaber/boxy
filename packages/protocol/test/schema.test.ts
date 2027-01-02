@@ -83,6 +83,58 @@ test('workspace group IPC trims names, normalizes issue keys and rejects malform
   );
 });
 
+test('workspace project metadata survives IPC and remains optional for old clients', () => {
+  const schema = invokes.saveWorkspaceGroup.args;
+  const legacy = {
+    id: 'g',
+    name: 'Launch',
+    description: '',
+    notes: '',
+    worktreeIds: [],
+    issueIds: [],
+    linearProjectIds: [],
+  };
+
+  const metadata = {
+    icon: 'rocket',
+    status: 'paused',
+    priority: 'high',
+    targetDate: '2027-01-15',
+    archivedAt: 123,
+    leadThreadId: 'thread-1',
+  };
+
+  assert.deepEqual(schema.parse(['workspace', legacy])[1], legacy);
+  assert.deepEqual(schema.parse(['workspace', {...legacy, ...metadata}])[1], {
+    ...legacy,
+    ...metadata,
+  });
+
+  assert.equal(
+    schema.safeParse([
+      'workspace',
+      {
+        ...legacy,
+        icon: null,
+        status: null,
+        priority: null,
+        targetDate: null,
+        archivedAt: null,
+        leadThreadId: null,
+      },
+    ]).success,
+    true,
+  );
+
+  const cleared = schema.parse(['workspace', {...legacy, archivedAt: null}])[1];
+  assert.equal(Object.hasOwn(cleared, 'archivedAt'), true);
+  assert.equal(cleared.archivedAt, undefined);
+  assert.equal(
+    schema.safeParse(['workspace', {...legacy, status: 'invalid'}]).success,
+    false,
+  );
+});
+
 test('project task starts accept direct threads or a valid new branch', () => {
   const schema = invokes.startProjectTask.args;
 

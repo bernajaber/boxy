@@ -63,6 +63,7 @@ import {
 import {newGroupThread} from '@/features/workspace-groups/new-thread';
 import {
   defaultGroup,
+  openGroupPage,
   useGroupPage,
   selectGroup,
   useWorkspaceGroup,
@@ -762,9 +763,18 @@ export const ProjectColumn = memo(function ProjectColumn({
           </>
         }
       />
-      {/* The workspace's own pages: compact 2-up row above the scrolling threads list. */}
-      <SidebarPages className={boardOn ? 'grid-cols-2' : 'grid-cols-1'}>
+      {/* The workspace's own pages sit above the scrolling threads list. */}
+      <SidebarPages
+        className={
+          boardOn && projectsOn
+            ? 'grid-cols-1'
+            : boardOn || projectsOn
+              ? 'grid-cols-2'
+              : 'grid-cols-1'
+        }
+      >
         <SidebarPageButton
+          className={boardOn && projectsOn ? 'justify-start' : undefined}
           active={overviewOpen}
           onClick={() => {
             onOpenThread?.();
@@ -772,10 +782,24 @@ export const ProjectColumn = memo(function ProjectColumn({
           }}
         >
           <LayoutGridIcon size={13} />
-          <span className="truncate">Overview</span>
+          <span className="truncate">Threads</span>
         </SidebarPageButton>
+        {projectsOn && (
+          <SidebarPageButton
+            className={boardOn && projectsOn ? 'justify-start' : undefined}
+            active={groupPage?.tab === 'All projects'}
+            onClick={() => {
+              onOpenThread?.();
+              openGroupPage(project.id, false, 'All projects');
+            }}
+          >
+            <FolderGit2Icon size={13} />
+            <span className="truncate">Projects</span>
+          </SidebarPageButton>
+        )}
         {boardOn && (
           <SidebarPageButton
+            className={boardOn && projectsOn ? 'justify-start' : undefined}
             active={boardOpen}
             onClick={() => {
               onOpenThread?.();
