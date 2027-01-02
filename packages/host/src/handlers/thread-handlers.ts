@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
-import {basename} from 'node:path';
+import {appendFileSync} from 'node:fs';
+import {basename, join} from 'node:path';
 
 import {
   appendCommitTrailers,
@@ -64,6 +65,15 @@ import {
 
 /** How long a new worktree waits for a model-written title and branch name before using the first words of the message. */
 const NAMES_TIMEOUT_MS = 4000;
+
+function diagnostic(stage: string, metadata: Record<string, boolean> = {}) {
+  const dir = process.env.BOXY_DIAG_DIR;
+  if (dir)
+    appendFileSync(
+      join(dir, 'host.jsonl'),
+      JSON.stringify({stage, ...metadata}) + '\n',
+    );
+}
 
 type ThreadHandlers = Pick<
   Handlers,
@@ -628,6 +638,11 @@ export function threadHandlers(
     },
 
     async sendMessage({text, attachments, intent, freshWorktree, typed}) {
+      diagnostic('send-start', {
+        freshWorktree: Boolean(freshWorktree),
+        hasActiveThread: Boolean(store.activeThreadId),
+        hasWorkspace: Boolean(store.activeWorkspaceId),
+      });
       // Read before waiting on images or worktree creation, so the message goes where the user sent it even if they switch meanwhile.
       let threadId = store.activeThreadId;
       // The guess at this message is used up (or wasn't it); one still coming back is stale.
@@ -640,6 +655,7 @@ export function threadHandlers(
       let expectedDraftWorktreeId = draftWorktreeId;
       let expectedDraftGroupId = draftGroupId;
       const prepared = await prepareAttachments(attachments);
+      diagnostic('attachments-ready');
       const created = !threadId;
       // Written together with the branch name when a new worktree needed one, so there is no title to fetch later.
       let modelTitle: string | null = null;
@@ -652,6 +668,7 @@ export function threadHandlers(
 
         // A sub-thread works where its parent does, so it never moves to a worktree of its own.
         if (!worktreeId && freshWorktree && !intent && !draftParentId) {
+          diagnostic('worktree-start');
           worktreeId =
             (await worktrees.createForNewThread(
               workspaceId,
@@ -709,6 +726,8 @@ export function threadHandlers(
           await ensureWorktreeReadyForSend(ctx, workspaceId, worktreeId);
         }
 
+        diagnostic('worktree-ready', {hasWorktree: Boolean(worktreeId)});
+        diagnostic('before-thread-create', {hasWorktree: Boolean(worktreeId)});
         const title =
           modelTitle ||
           text.trim() ||
@@ -751,6 +770,7 @@ export function threadHandlers(
           },
         ).id;
 
+        diagnostic('thread-created');
         ctx.threads.seedEmpty(threadId);
       }
 

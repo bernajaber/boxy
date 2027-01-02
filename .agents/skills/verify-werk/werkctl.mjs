@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // werkctl: drive this checkout's dev build of Boxy on its own data folder, through its UI, and keep proof.
 // Every command prints one JSON object ({ok, ...}) and exits 0 or 1. `werkctl help` lists the commands.
-import {readFileSync, writeFileSync} from 'node:fs';
+import {appendFileSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 
 import {
@@ -512,10 +512,53 @@ const commands = {
         (await call(cdp, 'getAppState')).threads.map(t => t.id),
       );
 
+      const diagnosticDir = process.env.BOXY_DIAG_DIR;
+      const observe = async stage => {
+        if (!diagnosticDir) return;
+        try {
+          const metadata = await cdp.evaluate(`(() => {
+            const input = document.querySelector('[data-composer-input]');
+            return {present: Boolean(input), focused: input === document.activeElement,
+              containsFocus: Boolean(input?.contains(document.activeElement)),
+              hasContent: Boolean(input?.textContent?.trim() || input?.value),
+              events: window.__boxyDiagnosticEvents || []};
+          })()`);
+          appendFileSync(
+            join(diagnosticDir, 'renderer.jsonl'),
+            JSON.stringify({stage, ...metadata}) + '\n',
+          );
+        } catch {
+          appendFileSync(
+            join(diagnosticDir, 'renderer.jsonl'),
+            JSON.stringify({stage, observationFailed: true}) + '\n',
+          );
+        }
+      };
+      if (diagnosticDir)
+        await cdp.evaluate(`(() => {
+        window.__boxyDiagnosticEvents = [];
+        for (const type of ['focusin', 'focusout', 'keydown', 'keyup', 'input', 'submit']) {
+          document.addEventListener(type, event => {
+            const input = document.querySelector('[data-composer-input]');
+            window.__boxyDiagnosticEvents.push({type, onComposer: Boolean(input && (event.target === input || input.contains(event.target))),
+              enter: (type === 'keydown' || type === 'keyup') && event.key === 'Enter',
+              defaultPrevented: event.defaultPrevented});
+          }, true);
+          if (type === 'keydown' || type === 'submit') document.addEventListener(type, event => {
+            const input = document.querySelector('[data-composer-input]');
+            window.__boxyDiagnosticEvents.push({type, phase: 'bubble', onComposer: Boolean(input && (event.target === input || input.contains(event.target))),
+              enter: type === 'keydown' && event.key === 'Enter', defaultPrevented: event.defaultPrevented});
+          });
+        }
+      })()`);
+      await observe('before-click');
       const box = await boxOf(cdp, await composer(cdp));
       await click(cdp, box.cx, box.cy);
+      await observe('after-click');
       await insertText(cdp, prompt);
+      await observe('after-input');
       await press(cdp, 'Enter');
+      await observe('after-enter');
 
       // A new thread shows up once the host creates it; an open thread keeps its id.
       let thread = null;
@@ -523,6 +566,19 @@ const commands = {
       for (let i = 0; i < 20 && !thread; i++) {
         const ws = await call(cdp, 'getAppState');
         const fresh = ws.threads.find(t => !before.has(t.id));
+        if (diagnosticDir)
+          appendFileSync(
+            join(diagnosticDir, 'state.jsonl'),
+            JSON.stringify({
+              poll: i,
+              threadCount: ws.threads.length,
+              fresh: Boolean(fresh),
+              active: Boolean(ws.activeThreadId),
+              activeWasExisting: Boolean(
+                ws.activeThreadId && before.has(ws.activeThreadId),
+              ),
+            }) + '\n',
+          );
         if (fresh || (ws.activeThreadId && before.has(ws.activeThreadId)))
           thread = fresh?.id ?? ws.activeThreadId;
         else await sleep(250);
