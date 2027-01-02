@@ -6130,32 +6130,12 @@ test('shared folder card seals recipients at the answer so a script arriving dur
     'turn 1 finished',
   );
 
-  // Turn 2: later script S1 that opens the first shared folder card.
-  s.model.call = {
-    toolName: 'run_script',
-    input: {
-      title: 'S1 opening first card',
-      background: true,
-      code:
-        'for (let i = 0; i < 400; i++) {\n' +
-        '  try { await fs.read(".go-seal1"); break; }\n' +
-        '  catch (e) {\n' +
-        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
-        '    await new Promise(r => setTimeout(r, 15));\n' +
-        '  }\n' +
-        '}\n' +
-        `const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
-        'await fs.write("seal1-result.txt", text.trim());\n' +
-        'return "seal1-done";',
-    },
-  };
+  const turn1EndSeq = events.find(e => e.type === 'turn.finished')!.seq;
+  await s.ctx.threads.flush(thread.id);
 
-  await s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
-  await waitFor(
-    () => events.filter(e => e.type === 'turn.finished').length === 2,
-    'turn 2 finished',
-  );
-
+  let holdTurn2End = false;
+  let releaseTurn2End: (() => void) | undefined;
+  let turn2EndHeld = false;
   let holdRes = false;
   let releaseRes: (() => void) | undefined;
   let resHeld = false;
@@ -6165,10 +6145,24 @@ test('shared folder card seals recipients at the answer so a script arriving dur
   s.ctx.threads.runs.append = async (id, step) => {
     if (
       id === thread.id &&
-      holdRes &&
+      holdTurn2End &&
       step.entries.some(e =>
-        e.events?.some(ev => ev.type === 'approval.resolved'),
+        e.events?.some(
+          ev => ev.type === 'turn.finished' && ev.seq > turn1EndSeq,
+        ),
       )
+    ) {
+      holdTurn2End = false;
+      turn2EndHeld = true;
+      await new Promise<void>(resolve => {
+        releaseTurn2End = resolve;
+      });
+    }
+
+    if (
+      id === thread.id &&
+      holdRes &&
+      step.entries.some(e => e.messageId !== undefined)
     ) {
       holdRes = false;
       resHeld = true;
@@ -6180,9 +6174,53 @@ test('shared folder card seals recipients at the answer so a script arriving dur
     return origAppend(id, step);
   };
 
-  t.after(() => releaseRes?.());
+  t.after(() => {
+    releaseTurn2End?.();
+    releaseRes?.();
+  });
 
   try {
+    // Turn 2: later script S1 that opens the first shared folder card.
+    s.model.call = {
+      toolName: 'run_script',
+      input: {
+        title: 'S1 opening first card',
+        background: true,
+        code:
+          'for (let i = 0; i < 400; i++) {\n' +
+          '  try { await fs.read(".go-seal1"); break; }\n' +
+          '  catch (e) {\n' +
+          '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+          '    await new Promise(r => setTimeout(r, 15));\n' +
+          '  }\n' +
+          '}\n' +
+          'try {\n' +
+          `  const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
+          '  await fs.write("seal1-result.txt", text.trim());\n' +
+          '} catch {}\n' +
+          'return "seal1-done";',
+      },
+    };
+
+    holdTurn2End = true;
+    await s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
+    await waitFor(() => turn2EndHeld, 'turn 2 turn.finished save held');
+
+    // Queue rewind(1) behind Turn 2's held save and observe actual queue registration.
+    const liveMap = (
+      s.ctx.threads as unknown as {
+        live: Map<string, {pendingWrites: number}>;
+      }
+    ).live;
+
+    const writesBeforeRewind = liveMap.get(thread.id)?.pendingWrites ?? 0;
+    const rewindPromise = s.ctx.threads.rewind(thread.id, 1);
+    await waitFor(
+      () => (liveMap.get(thread.id)?.pendingWrites ?? 0) > writesBeforeRewind,
+      'rewind(1) registered on t.writeQueue behind Turn 2 save',
+    );
+
+    // S1 (discarded turn) opens req1 while Turn 2's save and rewind(1) are pending.
     writeFileSync(join(s.folder, '.go-seal1'), '1');
     await waitFor(
       () => events.some(e => e.type === 'approval.request'),
@@ -6194,7 +6232,7 @@ test('shared folder card seals recipients at the answer so a script arriving dur
         e.type === 'approval.request',
     )!;
 
-    // Answer req1 and hold its approval.resolved persistence so req1 is answered but not yet committed.
+    // Answer req1 (sealing its recipients synchronously at the answer) and hold its reply write.
     holdRes = true;
     const sendPromise = s.client.invoke('sendToThread', thread.id, {
       type: 'approval.respond',
@@ -6202,9 +6240,24 @@ test('shared folder card seals recipients at the answer so a script arriving dur
       decision: 'approve',
     });
 
-    await waitFor(() => resHeld, 'req1 approval.resolved save held');
+    await waitFor(
+      () =>
+        events.some(
+          e =>
+            e.type === 'approval.resolved' &&
+            e.requestId === req1.requestId &&
+            e.approved,
+        ),
+      'req1 approval.resolved emitted',
+    );
 
-    // Trigger S0 while req1's save is still in flight: because req1 sealed at the answer, S0 must open a NEW card.
+    // Release Turn 2's save so rewind(1) runs and discards req1, then hold req1's reply write.
+    releaseTurn2End?.();
+    await rewindPromise;
+    await waitFor(() => resHeld, 'req1 reply write held after rewind');
+
+    // Trigger retained Turn 1 S0 while req1's write is still held: because req1 sealed at the answer,
+    // S0 must open a fresh card req2 and receive NO access from discarded req1.
     writeFileSync(join(s.folder, '.go-seal0'), '1');
     await waitFor(
       () =>
@@ -6227,20 +6280,14 @@ test('shared folder card seals recipients at the answer so a script arriving dur
     const req2 = reqs[1]!;
     assert.notEqual(req2.requestId, req1.requestId);
 
-    // Release req1's commit: S1 finishes, while S0 stays blocked on its own fresh card req2.
+    // Release req1's reply write: S0 must still wait on its own card req2 and have NO access from discarded req1.
     releaseRes?.();
     await sendPromise;
-
-    await waitForFileContent(
-      join(s.folder, 'seal1-result.txt'),
-      'seal-secret',
-      'S1 finished on req1 Allow',
-    );
 
     assert.equal(
       existsSync(join(s.folder, 'seal0-result.txt')),
       false,
-      'S0 must not reuse req1 Allow; it must wait on its own card req2',
+      'S0 must not reuse discarded req1 Allow; it must wait on its own card req2',
     );
 
     // Reject req2 so S0 exits cleanly and the lease releases.
@@ -6255,12 +6302,24 @@ test('shared folder card seals recipients at the answer so a script arriving dur
       'lease released',
     );
 
+    await s.ctx.threads.flush(thread.id);
+
+    const folded = await s.ctx.store.loadThread(thread.id);
+    assert.equal(
+      folded.events.some(
+        e => e.type === 'approval.request' && e.requestId === req1.requestId,
+      ),
+      false,
+      'discarded Turn 2 req1 must remain absent from folded storage',
+    );
+
     assert.equal(
       existsSync(join(s.folder, 'seal0-result.txt')),
       false,
       'rejected S0 must not have written seal0-result.txt',
     );
   } finally {
+    releaseTurn2End?.();
     releaseRes?.();
   }
 });
@@ -6415,8 +6474,20 @@ test('when an earlier background opener cancels leaving only a later foreground 
 
   await s.ctx.threads.flush(thread.id);
 
-  // 5. Rewind to Turn 1: because no background recipient remained at Allow, rewind must NOT fall back to
-  // approval.request.backgroundLaunchSeq; both events must be discarded.
+  const resolvedEv = events.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.resolved'}> =>
+      e.type === 'approval.resolved' && e.requestId === reqFolder.requestId,
+  );
+
+  assert.equal(
+    resolvedEv?.backgroundLaunchSeq,
+    null,
+    'approval.resolved must explicitly record null when all background waiters left before the answer',
+  );
+
+  // 5. Cold reopen (evict from live cache) and rewind to Turn 1: because no background recipient remained at Allow,
+  // rewind must NOT fall back to approval.request.backgroundLaunchSeq; both events must be discarded.
+  liveMap.delete(thread.id);
   await s.ctx.threads.rewind(thread.id, 1);
   await s.ctx.threads.flush(thread.id);
 
