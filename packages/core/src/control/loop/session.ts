@@ -733,6 +733,11 @@ export class Session {
     this.approvals.cancelAll();
   }
 
+  /** Whether this session currently holds any open or sealed (still-saving) folder approval card. */
+  hasActiveFolderCards(): boolean {
+    return this.approvals.hasActiveFolderCards();
+  }
+
   /** Checks only this session's local folder approval cards so sibling sessions on the same thread can serialize. */
   waitForFolderLocal(
     directory: string,

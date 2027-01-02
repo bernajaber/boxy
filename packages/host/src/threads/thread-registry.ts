@@ -178,6 +178,8 @@ interface LiveThread {
   rewindEpoch: number;
   /** Event sequence numbers discarded by `rewind()` or already persisted atomically in the rewind entry so queued pre-rewind snapshots never replay them after the cut. */
   discardedSeqs?: Set<number>;
+  /** Sessions that opened a folder approval card on this thread; kept until their local folderCards drain so sealed saves stay discoverable after retirement. */
+  folderCardSessions?: Set<Session>;
   /** Set while a write is in flight so eviction waits for it to land. */
   writing: boolean;
   /** Just created empty on this host; avoids redundant DB reads before its first turn. */
@@ -2214,6 +2216,18 @@ export class ThreadRegistry {
     this.quitting = true;
     for (const timer of this.expiries.values()) clearTimeout(timer);
     for (const [, t] of running) t.session?.cancel();
+
+    // Explicitly stop tracked background scripts across all live sessions (foreground cancel leaves them alive)
+    // before stopping detached jobs and releasing ownership.
+    for (const [, t] of this.live) {
+      const sessions = new Set<Session>();
+      if (t.session) sessions.add(t.session);
+      for (const s of t.approvalSessions.values()) sessions.add(s);
+      for (const info of t.activeBgScripts.values()) sessions.add(info.session);
+      for (const stop of Array.from(t.activeBgScripts.keys())) stop();
+      for (const s of sessions) s.stopBackgroundScripts();
+    }
+
     // They can't outlive the app; the next launch marks them as ended when it closed.
     for (const jobs of this.jobs.values()) jobs.stopAll();
     this.deps.store.flushAgentSaves();
@@ -2314,9 +2328,14 @@ export class ThreadRegistry {
     // legitimate foreground questions of a newer open turn.
     const liveAsking = this.live.get(threadId)?.asking;
     const resolved = new Set<string>();
+    const retainedByTurnFinish = new Set<string>();
 
     for (const e of events) {
       if (e.type === 'approval.resolved') resolved.add(e.requestId);
+      else if (e.type === 'turn.finished' && e.retainedApprovals) {
+        for (const reqId of e.retainedApprovals)
+          retainedByTurnFinish.add(reqId);
+      }
     }
 
     const lastStart = events.findLastIndex(e => e.type === 'turn.started');
@@ -2336,6 +2355,7 @@ export class ThreadRegistry {
         !turnOpen ||
         i < lastStart ||
         e.background === true ||
+        retainedByTurnFinish.has(e.requestId) ||
         (e.callId !== undefined && lostCallIds.has(e.callId));
 
       if (!belongsToLostOrClosed) continue;
@@ -2723,6 +2743,13 @@ export class ThreadRegistry {
     for (const info of t.activeBgScripts.values())
       if (info.session !== caller) others.add(info.session);
 
+    if (t.folderCardSessions) {
+      for (const s of t.folderCardSessions) {
+        if (!s.hasActiveFolderCards()) t.folderCardSessions.delete(s);
+        else if (s !== caller) others.add(s);
+      }
+    }
+
     for (const other of others) {
       const wait = other.waitForFolderLocal(
         directory,
@@ -2833,6 +2860,33 @@ export class ThreadRegistry {
       }
     }
 
+    let retainedApprovals: string[] | undefined;
+
+    if (seqAdjusted.type === 'turn.finished' && t.approvalWaiters?.size) {
+      const retained: string[] = [];
+
+      for (const [reqId, waiters] of t.approvalWaiters) {
+        if (!t.asking.has(reqId)) continue;
+
+        for (const stop of waiters) {
+          if (t.activeBgScripts.has(stop)) {
+            retained.push(reqId);
+            break;
+          }
+        }
+      }
+
+      if (retained.length > 0) retainedApprovals = retained;
+    }
+
+    if (
+      seqAdjusted.type === 'approval.request' &&
+      seqAdjusted.action.kind === 'external' &&
+      session
+    ) {
+      (t.folderCardSessions ??= new Set()).add(session);
+    }
+
     const event: CoreEvent =
       isBgApproval && seqAdjusted.type === 'approval.request'
         ? {
@@ -2846,7 +2900,12 @@ export class ThreadRegistry {
               ...seqAdjusted,
               backgroundLaunchSeq: resolvedLaunchSeq,
             }
-          : seqAdjusted;
+          : seqAdjusted.type === 'turn.finished' && retainedApprovals
+            ? {
+                ...seqAdjusted,
+                retainedApprovals,
+              }
+            : seqAdjusted;
 
     t.minNextSeq = Math.max(t.minNextSeq ?? -1, event.seq);
 

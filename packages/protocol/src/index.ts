@@ -814,6 +814,11 @@ export const CoreEvent = z.discriminatedUnion('type', [
      * clients drop the turn and give the message back to the user. Only on `cancelled` turns.
      */
     withdrawn: z.boolean().optional(),
+    /**
+     * Request IDs of open shared folder approvals that still have a surviving background script recipient when this
+     * turn finishes, so live and reloaded transcripts keep them pending and actionable.
+     */
+    retainedApprovals: z.array(z.string()).optional(),
     /** Provider-measured context size and the history length it covers, for restoring the budget on reload. */
     measuredContext: z
       .object({

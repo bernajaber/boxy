@@ -1425,10 +1425,14 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
       // approvals for a still-running background script stay pending until their own resolution arrives.
       const idx = indexFor(state.items);
       const items = own(state.items);
+      const retained = e.retainedApprovals?.length
+        ? new Set(e.retainedApprovals)
+        : undefined;
 
       const finishPending = (item: Item, pos: number): Item => {
         if (item.kind === 'approval' && item.status === 'pending') {
           if (item.background === true) return item;
+          if (retained?.has(item.id)) return {...item, background: true};
 
           // Legacy fallback for pre-flag background script approvals: only preserve when the matching tool row is a
           // background `run_script` (never via `tool.job.state`, which can be inherited across a reused provider

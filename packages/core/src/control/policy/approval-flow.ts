@@ -677,6 +677,11 @@ export class ApprovalFlow {
     return onWait ? onWait(wait) : wait();
   }
 
+  /** Whether this flow currently holds any open or sealed (still-saving) folder approval card. */
+  hasActiveFolderCards(): boolean {
+    return this.folderCards.size > 0;
+  }
+
   /**
    * Checks ONLY this flow's local `folderCards` (never delegating to parent/host) so cross-session thread admission
    * can serialize without recursion. When `crossSession` is true, any active (open or sealed) card blocks so two

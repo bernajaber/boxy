@@ -216,3 +216,91 @@ test('interrupted foreground turn reusing an earlier background script callId st
   assert.equal(fgApproval?.kind, 'approval');
   assert.equal(fgApproval.status, 'rejected');
 });
+
+test('turn.finished with retainedApprovals preserves a foreground-opened shared folder card and its choices across turns while still rejecting ordinary foreground cards', () => {
+  const suggest = [
+    {
+      decision: 'allow' as const,
+      match: {kind: 'external' as const, directory: '/tmp/shared-folder'},
+    },
+  ];
+
+  const state = reduce(emptyTranscript, {
+    type: 'load',
+    events: [
+      {
+        type: 'turn.started',
+        sessionId: 't-retained',
+        seq: 1,
+        text: 'turn 1',
+      },
+      {
+        type: 'tool.started',
+        sessionId: 't-retained',
+        seq: 2,
+        callId: 'call-fg-opener',
+        tool: 'run_script',
+        input: {
+          title: 'fg opener',
+          code: 'await fs.read("/tmp/shared-folder/a.txt")',
+        },
+      },
+      {
+        type: 'approval.request',
+        sessionId: 't-retained',
+        seq: 3,
+        requestId: 'req-shared-fg',
+        callId: 'call-fg-opener',
+        action: {
+          kind: 'external',
+          path: '/tmp/shared-folder/a.txt',
+          directory: '/tmp/shared-folder',
+        },
+        suggest,
+      },
+      {
+        type: 'approval.request',
+        sessionId: 't-retained',
+        seq: 4,
+        requestId: 'req-ordinary-fg',
+        callId: 'call-fg-opener',
+        action: {kind: 'exec', command: 'echo ordinary'},
+      },
+      {
+        type: 'turn.finished',
+        sessionId: 't-retained',
+        seq: 5,
+        status: 'cancelled',
+        retainedApprovals: ['req-shared-fg'],
+        usage: {inputTokens: 1, outputTokens: 1},
+      },
+      {
+        type: 'turn.started',
+        sessionId: 't-retained',
+        seq: 6,
+        text: 'turn 2',
+      },
+      {
+        type: 'turn.finished',
+        sessionId: 't-retained',
+        seq: 7,
+        status: 'completed',
+        usage: {inputTokens: 1, outputTokens: 1},
+      },
+    ],
+  });
+
+  const sharedApproval = state.items.find(
+    i => i.kind === 'approval' && i.id === 'req-shared-fg',
+  );
+
+  const ordinaryApproval = state.items.find(
+    i => i.kind === 'approval' && i.id === 'req-ordinary-fg',
+  );
+
+  assert.equal(sharedApproval?.kind, 'approval');
+  assert.equal(sharedApproval.status, 'pending');
+  assert.deepEqual(sharedApproval.suggest, suggest);
+  assert.equal(ordinaryApproval?.kind, 'approval');
+  assert.equal(ordinaryApproval.status, 'rejected');
+});

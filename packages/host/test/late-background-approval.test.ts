@@ -10047,7 +10047,22 @@ test('a benign settings rebuild serializes folder prompts across session generat
 
   const liveMap = (
     s.ctx.threads as unknown as {
-      live: Map<string, {session: unknown}>;
+      live: Map<
+        string,
+        {
+          session: {
+            approvals: {
+              waitForFolder: (
+                dir: string,
+                sig?: AbortSignal,
+                noRemember?: boolean,
+              ) => Promise<unknown> | null;
+            };
+          } | null;
+          approvalSessions: Map<string, unknown>;
+          activeBgScripts: Map<() => void, unknown>;
+        }
+      >;
     }
   ).live;
 
@@ -10056,7 +10071,8 @@ test('a benign settings rebuild serializes folder prompts across session generat
   // Benign settings rebuild (keeps S1 alive and card1 open on Session 1, forces Turn 2 onto Session 2).
   applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
 
-  // Gate card1's approval.resolved append so we prove Session 2 waits through the held save too.
+  // Gate card1's approval.resolved append so we prove Session 2 waits through the held save too, including a
+  // newcomer arriving AFTER Session 1 disappears from both approvalSessions and activeBgScripts!
   let holdRes = false;
   let resHeld = false;
   let releaseRes: (() => void) | undefined;
@@ -10083,6 +10099,26 @@ test('a benign settings rebuild serializes folder prompts across session generat
     return origAppend(id, step);
   };
 
+  let origWait2:
+    | ((
+        dir: string,
+        sig?: AbortSignal,
+        noRemember?: boolean,
+      ) => Promise<unknown> | null)
+    | undefined;
+
+  let session2Ref:
+    | {
+        approvals: {
+          waitForFolder: (
+            dir: string,
+            sig?: AbortSignal,
+            noRemember?: boolean,
+          ) => Promise<unknown> | null;
+        };
+      }
+    | undefined;
+
   try {
     s.model.call = {
       toolName: 'run_script',
@@ -10099,46 +10135,86 @@ test('a benign settings rebuild serializes folder prompts across session generat
 
     await waitFor(
       () =>
-        liveMap.get(thread.id)?.session !== undefined &&
+        Boolean(liveMap.get(thread.id)?.session) &&
         liveMap.get(thread.id)?.session !== session1,
       'Turn 2 rebuilt a distinct Session 2',
     );
 
+    const session2 = liveMap.get(thread.id)!.session!;
+    session2Ref = session2;
+    origWait2 = session2.approvals.waitForFolder.bind(session2.approvals);
+    let s2BlockedCount = 0;
+    let s2ReleasedBeforeCommit = false;
+
+    session2.approvals.waitForFolder = (
+      dir: string,
+      sig?: AbortSignal,
+      noRemember?: boolean,
+    ) => {
+      const res = origWait2!(dir, sig, noRemember);
+
+      if (dir === outsideDir && res) {
+        s2BlockedCount++;
+
+        return res.then(r => {
+          if (resHeld) s2ReleasedBeforeCommit = true;
+
+          return r;
+        });
+      }
+
+      return res;
+    };
+
     await waitFor(
-      () => events.filter(e => e.type === 'tool.started').length === 2,
-      'Session 2 foreground script started',
+      () => s2BlockedCount >= 1,
+      'Session 2 actually reached waitForFolder and blocked on Session 1 card1',
     );
 
-    // Give Session 2 time to hit authorization; it must wait behind Session 1's open card1.
-    await new Promise(r => setTimeout(r, 80));
     assert.equal(
       approvals().length,
       1,
       'Session 2 must not open a competing folder card while Session 1 card1 is open',
     );
 
+    // Cancel Session 1's last background script while holding card1's approval.resolved save so Session 1 is
+    // removed from BOTH approvalSessions AND activeBgScripts while card1 is still sealed and waiting on storage.
     holdRes = true;
-    const send1 = s.client.invoke('sendToThread', thread.id, {
-      type: 'approval.respond',
-      requestId: card1.requestId,
-      decision: 'approve',
-    });
+    const stopS1 = [...liveMap.get(thread.id)!.activeBgScripts.keys()][0]!;
+    stopS1();
 
     await waitFor(() => resHeld, 'card1 approval.resolved save held');
-    await new Promise(r => setTimeout(r, 60));
+
+    await waitFor(
+      () =>
+        !liveMap.get(thread.id)!.approvalSessions.has(card1.requestId) &&
+        liveMap.get(thread.id)!.activeBgScripts.size === 0,
+      'Session 1 removed from approvalSessions and activeBgScripts while save is held',
+    );
+
+    // A fresh newcomer on Session 2 arriving NOW (after Session 1 left both maps) must STILL see the sealed
+    // folder card and wait until the save completes!
+    const newcomerWait = origWait2(outsideDir, undefined, false);
+    assert.ok(
+      newcomerWait !== null,
+      'newcomer on Session 2 must still block on Session 1 sealed folder card after Session 1 left approvalSessions and activeBgScripts',
+    );
+
+    assert.equal(
+      s2ReleasedBeforeCommit,
+      false,
+      'Session 2 must not wake before Session 1 sealed save commits',
+    );
+
     assert.equal(
       approvals().length,
       1,
       'Session 2 must stay waiting while Session 1 card1 save is held',
     );
 
+    resHeld = false;
     releaseRes?.();
-    await send1;
-    await waitForFileContent(
-      join(s.folder, 'gen-s1.txt'),
-      'gen-secret',
-      'Session 1 S1 completed',
-    );
+    await newcomerWait;
 
     await waitFor(
       () => approvals().length === 2,
@@ -10170,8 +10246,11 @@ test('a benign settings rebuild serializes folder prompts across session generat
       'lease released',
     );
   } finally {
+    resHeld = false;
     releaseRes?.();
     s.ctx.threads.runs.append = origAppend;
+    if (session2Ref && origWait2)
+      session2Ref.approvals.waitForFolder = origWait2;
   }
 });
 
@@ -10327,7 +10406,7 @@ test('foreground Stop cancels a newer incompatible waiter without closing an old
   }
 });
 
-test('waiting behind an incompatible folder card pauses script execution timeout without arming background provenance', async t => {
+test('waiting behind an incompatible folder card pauses foreground script execution timeout', async t => {
   const s = await realHost(t);
   applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
 
@@ -10485,4 +10564,261 @@ test('waiting behind an incompatible folder card pauses script execution timeout
   } finally {
     flow.waitForFolder = origWait;
   }
+});
+
+test('foreground-opened shared folder card joined by an in-turn background script emits retainedApprovals on foreground Stop and stays answerable with Always allow', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
+
+  const outsideDir = realpathSync(
+    mkdtempSync(join(tmpdir(), 'boxy-shared-retained-')),
+  );
+
+  t.after(() => rmSync(outsideDir, {recursive: true, force: true}));
+  const outsideFile = join(outsideDir, 'shared.txt');
+  writeFileSync(outsideFile, 'shared-retained-secret');
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Foreground opener + in-turn bg joiner survives Stop with retainedApprovals',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.ctx.events.subscribe((name, payload) => {
+    if (name === 'event') {
+      const ev = payload as CoreEvent;
+      if (ev.sessionId === thread.id) events.push(ev);
+    }
+  });
+
+  t.after(unsub);
+
+  let step = 0;
+  const origStream = s.model.doStream.bind(s.model);
+
+  s.model.doStream = async (options: Parameters<typeof origStream>[0]) => {
+    step++;
+
+    if (step === 1) {
+      s.model.call = {
+        toolName: 'run_script',
+        input: {
+          title: 'In-turn bg joiner S1',
+          background: true,
+          code:
+            'for (let i = 0; i < 400; i++) {\n' +
+            '  try { await fs.read(".go-ret-s1"); break; }\n' +
+            '  catch (e) {\n' +
+            '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+            '    await new Promise(r => setTimeout(r, 15));\n' +
+            '  }\n' +
+            '}\n' +
+            `const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
+            'await fs.write("ret-s1.txt", text.trim());\n' +
+            'return "s1-done";',
+        },
+      };
+    } else if (step === 2) {
+      s.model.call = {
+        toolName: 'run_script',
+        input: {
+          title: 'Foreground rememberable opener',
+          code:
+            `const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
+            'await fs.write("ret-fg.txt", text.trim());\n' +
+            'return "fg-done";',
+        },
+      };
+    } else {
+      s.model.call = undefined;
+    }
+
+    return origStream(options);
+  };
+
+  const turn1 = s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+
+  await waitFor(
+    () => events.some(e => e.type === 'approval.request'),
+    'foreground opener opened shared folder card',
+  );
+
+  const req1 = events.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request',
+  )!;
+
+  assert.ok(req1.suggest?.length, 'foreground-opened card must have suggest');
+
+  const liveMap = (
+    s.ctx.threads as unknown as {
+      live: Map<string, {approvalWaiters?: Map<string, Set<() => void>>}>;
+    }
+  ).live;
+
+  writeFileSync(join(s.folder, '.go-ret-s1'), '1');
+  await waitFor(
+    () =>
+      (liveMap.get(thread.id)?.approvalWaiters?.get(req1.requestId)?.size ??
+        0) >= 1,
+    'in-turn bg script S1 joined foreground-opened card req1',
+  );
+
+  await s.client.invoke('sendToThread', thread.id, {type: 'session.cancel'});
+  await turn1;
+
+  await waitFor(
+    () => events.some(e => e.type === 'turn.finished'),
+    'Turn 1 finished after Stop',
+  );
+
+  const finishEv = events.find(
+    (e): e is Extract<CoreEvent, {type: 'turn.finished'}> =>
+      e.type === 'turn.finished',
+  )!;
+
+  assert.deepEqual(
+    finishEv.retainedApprovals,
+    [req1.requestId],
+    'turn.finished must record retainedApprovals for foreground-opened card with surviving bg waiter',
+  );
+
+  await s.ctx.threads.flush(thread.id);
+  const storedBeforeAnswer = await s.ctx.store.loadThread(thread.id);
+  const storedFinish = storedBeforeAnswer.events.find(
+    (e): e is Extract<CoreEvent, {type: 'turn.finished'}> =>
+      e.type === 'turn.finished',
+  );
+
+  assert.deepEqual(
+    storedFinish?.retainedApprovals,
+    [req1.requestId],
+    'persisted turn.finished must carry retainedApprovals for reload',
+  );
+
+  await s.client.invoke('sendToThread', thread.id, {
+    type: 'approval.respond',
+    requestId: req1.requestId,
+    decision: 'approve',
+    remember: req1.suggest,
+  });
+
+  await waitForFileContent(
+    join(s.folder, 'ret-s1.txt'),
+    'shared-retained-secret',
+    'in-turn bg script S1 completed after foreground Stop + Always allow',
+  );
+
+  assert.equal(
+    s.ctx.settings.rules.some(
+      r =>
+        r.decision === 'allow' &&
+        r.match.kind === 'external' &&
+        r.match.directory === outsideDir,
+    ),
+    true,
+    'Always allow on retained shared card must save standing rule',
+  );
+
+  await waitFor(
+    () => s.ctx.threads.runs.owner(thread.id) === undefined,
+    'lease released',
+  );
+});
+
+test('host shutdown explicitly stops open background approval scripts instead of leaving them suspended', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
+
+  const outsideDir = realpathSync(
+    mkdtempSync(join(tmpdir(), 'boxy-shutdown-bg-')),
+  );
+
+  t.after(() => rmSync(outsideDir, {recursive: true, force: true}));
+  const outsideFile = join(outsideDir, 'shut.txt');
+  writeFileSync(outsideFile, 'shut-secret');
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Host shutdown stops open background script approval',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.ctx.events.subscribe((name, payload) => {
+    if (name === 'event') {
+      const ev = payload as CoreEvent;
+      if (ev.sessionId === thread.id) events.push(ev);
+    }
+  });
+
+  t.after(unsub);
+
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Background script waiting on approval during shutdown',
+      background: true,
+      code:
+        'for (let i = 0; i < 400; i++) {\n' +
+        '  try { await fs.read(".go-shut"); break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        `await fs.read(${JSON.stringify(outsideFile)});\n` +
+        'return "shut-done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 1,
+    'turn 1 finished',
+  );
+
+  writeFileSync(join(s.folder, '.go-shut'), '1');
+  await waitFor(
+    () => events.some(e => e.type === 'approval.request'),
+    'background script opened approval card',
+  );
+
+  const liveMap = (
+    s.ctx.threads as unknown as {
+      live: Map<
+        string,
+        {
+          session: {
+            hasActiveFolderCards: () => boolean;
+            approvals: {waiting: Map<string, unknown>};
+          };
+          activeBgScripts: Map<() => void, unknown>;
+        }
+      >;
+    }
+  ).live;
+
+  const live = liveMap.get(thread.id)!;
+  assert.equal(
+    live.activeBgScripts.size,
+    1,
+    'background script is active before shutdown',
+  );
+
+  assert.equal(
+    live.session.approvals.waiting.size,
+    1,
+    'background approval card is waiting before shutdown',
+  );
+
+  await s.ctx.threads.shutdown();
+
+  await waitFor(
+    () =>
+      live.session.approvals.waiting.size === 0 &&
+      !live.session.hasActiveFolderCards(),
+    'open background approval card and suspended script settled cleanly on host shutdown',
+  );
 });
