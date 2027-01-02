@@ -8,7 +8,7 @@
     "start": "node --env-file-if-exists=.env --import tsx --import @n8n-werk/host/raw-loader src/main.ts",
     "typecheck": "tsc -p .",
     "release:cloud": "node ../../scripts/release.mjs --cloud-only",
-    "test": "node --import tsx --import @n8n-werk/host/raw-loader --test --test-concurrency=1 test/*.test.ts",
+    "test": "node --import tsx --import @n8n-werk/host/raw-loader --test --test-concurrency=1 \"test/**/*.test.ts\"",
     "test:older-app": "node --import tsx --import @n8n-werk/host/raw-loader --test compat/*.test.ts"
   },
   "dependencies": {

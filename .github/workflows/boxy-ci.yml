@@ -37,6 +37,10 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
       - run: node --test scripts/*.test.mjs
+      - run: node --test .agents/skills/verify-werk/test/*.test.mjs
+      - run: node --import tsx --test packages/core/scripts/tb41/*.test.ts
+      - run: node scripts/check-durable-threads.mjs
+      - run: pnpm knip
       - run: node scripts/brand.mjs --check
       - run: pnpm lint
       - run: pnpm boundaries
@@ -170,6 +174,68 @@ jobs:
         working-directory: apps/desktop
         run: node --import tsx --import @n8n-werk/host/raw-loader --experimental-test-module-mocks --test test/updater.test.ts test/keep-awake.test.ts test/terminal-appearance.test.ts
 
+  windows-terminal-link:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          workspace: '@n8n-werk/desktop'
+      - name: Install the pinned Electron runtime
+        run: pnpm --filter @n8n-werk/desktop exec install-electron
+      - name: Verify Windows terminal links
+        shell: pwsh
+        env:
+          LOOPCTL_STATE_ROOT: ${{ runner.temp }}/boxy-link
+        run: |
+          $script = Join-Path $env:RUNNER_TEMP 'boxy-link-test.ps1'
+          $log = Join-Path $env:RUNNER_TEMP 'boxy-link-test.log'
+          $pidFile = Join-Path $env:RUNNER_TEMP 'boxy-link-test.pid'
+          $result = Join-Path $env:RUNNER_TEMP 'boxy-link-test.exit'
+          $config = @{workspace = $env:GITHUB_WORKSPACE; temp = $env:RUNNER_TEMP; state = $env:LOOPCTL_STATE_ROOT; path = $env:PATH; node = (Get-Command node).Source}
+          $config | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'boxy-link-config.json')
+          @'
+          $config = Get-Content -Raw (Join-Path $PSScriptRoot 'boxy-link-config.json') | ConvertFrom-Json
+          $env:PATH = $config.path
+          $env:RUNNER_TEMP = $config.temp
+          $env:LOOPCTL_STATE_ROOT = $config.state
+          Set-Location -LiteralPath $config.workspace
+          [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'boxy-link-test.pid'), "$PID")
+          & $config.node --import tsx --test apps/desktop/e2e/windows-terminal-link.e2e.ts *> (Join-Path $env:RUNNER_TEMP 'boxy-link-test.log')
+          $code = $LASTEXITCODE
+          $result = Join-Path $env:RUNNER_TEMP 'boxy-link-test.exit'
+          [IO.File]::WriteAllText("$result.tmp", "$code")
+          Move-Item -LiteralPath "$result.tmp" -Destination $result
+          exit $code
+          '@ | Set-Content -Encoding utf8 $script
+          $launcher = Start-Process -FilePath "$env:SystemRoot\System32\runas.exe" -ArgumentList "/trustlevel:0x20000 `"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script`"" -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\boxy-link-launcher.log" -RedirectStandardError "$env:RUNNER_TEMP\boxy-link-launcher-error.log"
+          $deadline = (Get-Date).AddMinutes(6)
+          while (!(Test-Path $result) -and (Get-Date) -lt $deadline) {
+            if ($launcher.HasExited -and $launcher.ExitCode -ne 0) { break }
+            Start-Sleep -Seconds 1
+          }
+          if (Test-Path $log) { Get-Content $log }
+          if (!(Test-Path $result)) {
+            if (Test-Path $pidFile) { & taskkill /pid (Get-Content $pidFile) /t /f }
+            Get-Content "$env:RUNNER_TEMP\boxy-link-launcher.log", "$env:RUNNER_TEMP\boxy-link-launcher-error.log" -ErrorAction SilentlyContinue
+            if ($launcher.HasExited) { throw "The restricted test launcher exited with code $($launcher.ExitCode)." }
+            throw 'The restricted Windows test did not finish within six minutes.'
+          }
+          exit [int](Get-Content $result)
+      - name: Keep what the app showed
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-terminal-link
+          path: .n8n-loop/evidence/windows-terminal-link/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+
   linux-appimage:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -268,6 +334,12 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           workspace: '@n8n-werk/server'
+      - name: Create a non-superuser application role
+        run: pnpm --filter @n8n-werk/host exec node test/create-app-user.mjs postgres://loop:loop@127.0.0.1:5432/loop
+      - name: Run RLS isolation tests as the application role
+        env:
+          LOOP_TEST_PG_URL: postgres://werk_app:werk_app@127.0.0.1:5432/werk_app
+        run: pnpm --filter @n8n-werk/host exec node --import tsx --import ./raw-loader.mjs --test --test-name-pattern='SharedPgPool multi-tenant RLS isolation' test/pg-multi-host.test.ts
       # Migration 9 replaces shared memory_api views even when the test schemas differ.
       - name: Storage contract and multi-host tests against Postgres
         env: &postgres-env

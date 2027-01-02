@@ -30,9 +30,11 @@ export function shortCommand(command: string): string {
       .at(-1)
       ?.trim() || command.trim();
 
-  const words = [...last.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map(
-    m => m[1] ?? m[2] ?? m[3] ?? '',
-  );
+  const words = [
+    ...last.matchAll(
+      /"([^"]*)"|'([^']*)'|((?:[A-Za-z]:\\|\\\\)[^"'\r\n]*?\.exe)(?=\s|$)|(\S+)/gi,
+    ),
+  ].map(m => m[1] ?? m[2] ?? m[3] ?? m[4] ?? '');
 
   // Leading `NAME=value` settings and wrappers like `exec` or `env` don't name it.
   while (
@@ -47,9 +49,9 @@ export function shortCommand(command: string): string {
   const args = positional(rest);
   let name: string;
 
-  if (RUNNERS.has(base)) {
+  if (RUNNERS.has(base.replace(/\.exe$/i, ''))) {
     const script = args[0];
-    name = script && /[./]/.test(script) ? basename(script) : base;
+    name = script && /[.\\/]/.test(script) ? basename(script) : base;
   } else {
     name = args[0] ? `${base} ${args[0]}` : base;
   }
@@ -91,5 +93,10 @@ function positional(args: string[]): string[] {
 }
 
 function basename(p: string): string {
-  return p.replace(/\/+$/, '').split('/').at(-1) ?? p;
+  return (
+    p
+      .replace(/[\\/]+$/, '')
+      .split(/[\\/]/)
+      .at(-1) ?? p
+  );
 }

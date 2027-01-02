@@ -41,7 +41,7 @@ export function checkNotes(notes) {
 export function cliUpgrade(version) {
   return [
     '### CLI upgrade',
-    'If you installed `@n8n-loop/cli` globally, remove it before installing the new tarball so npm can replace the `loop` command.',
+    'If you installed `@n8n-loop/cli` globally, remove it before installing the new tarball. Run the new CLI with `boxy`.',
     '```sh\nnpm uninstall -g @n8n-loop/cli\nnpm install -g ./werk-cli-' +
       version +
       '.tgz\n```',

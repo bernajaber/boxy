@@ -149,7 +149,7 @@ function automaticNotes(
 ) {
   if (previous.repository === legacyRepository)
     return [
-      `Boxy ${version} for Apple Silicon Macs and x86_64 Linux.`,
+      `Boxy ${version} for Apple Silicon Macs, x86_64 Linux and Windows, with the Boxy CLI.`,
       'Future desktop updates and release notes come from [Boxy](https://github.com/bernajaber/boxy/releases).',
       cliUpgrade(version),
     ].join('\n\n');

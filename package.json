@@ -24,7 +24,7 @@
     "knip": "knip",
     "werkctl": "node .agents/skills/verify-werk/werkctl.mjs",
     "loopctl": "node .agents/skills/verify-werk/werkctl.mjs",
-    "check": "pnpm lint && pnpm knip && pnpm boundaries && turbo run typecheck test",
+    "check": "pnpm lint && pnpm knip && pnpm boundaries && node --test scripts/*.test.mjs && node --test .agents/skills/verify-werk/test/*.test.mjs && node --import tsx --test packages/core/scripts/tb41/*.test.ts && node scripts/check-durable-threads.mjs && turbo run typecheck test",
     "prepare": "simple-git-hooks"
   },
   "devDependencies": {

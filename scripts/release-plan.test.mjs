@@ -20,6 +20,7 @@ import {
   releaseAt,
   setBuildVersion,
 } from './prepare-release.mjs';
+import {selectCandidate} from './release-candidate.mjs';
 import {legacyRepository, repository} from './release-github.mjs';
 import {
   originalBuild,
@@ -308,6 +309,24 @@ test('the first native release includes upgrade instructions and retires stale a
   await requireCurrentRelease(api, cwd);
   api.get = async () => ({encoding: 'base64', content: 'e30='});
   await assert.rejects(requireCurrentRelease(api, cwd), /proposal on main/);
+});
+
+test('the first native release identifies Windows, Linux, the CLI and its command', async t => {
+  const {cwd, base} = repo(t);
+  const input = await proposal();
+  input.state.previous.repository = legacyRepository;
+  const {release} = await selectCandidate(
+    {},
+    cwd,
+    base,
+    'release',
+    input.state,
+  );
+
+  assert.match(release.notes, /Windows/);
+  assert.match(release.notes, /Linux/);
+  assert.match(release.notes, /CLI/);
+  assert.match(release.notes, /`boxy`/);
 });
 
 test('CI must be a green main push with all required jobs for the selected SHA', async () => {

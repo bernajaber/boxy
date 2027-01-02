@@ -8,7 +8,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc -p .",
-    "test": "node --import tsx --import @n8n-werk/host/raw-loader --test test/*.test.ts",
+    "test": "node --import tsx --import @n8n-werk/host/raw-loader --test \"test/**/*.test.ts\"",
     "build": "node scripts/build.mjs",
     "package": "node scripts/package.mjs"
   },

@@ -295,6 +295,27 @@ test('private draft → approval → public downloads uses identical bytes, no r
   await assert.rejects(verifyDelivery({request}), /digest/);
 });
 
+test('delivery verifies the fixed Windows installer download URL', async t => {
+  const {run, data, request} = await fixture(t, 'desktop', repository);
+  data.public = true;
+  await run('build');
+  await run('promote');
+  const paths = [];
+  await verifyDelivery({
+    request: (url, options) => {
+      paths.push(new URL(url).pathname);
+
+      return request(url, options);
+    },
+  });
+
+  assert.ok(
+    paths.some(path =>
+      path.endsWith('/releases/latest/download/Boxy-setup.exe'),
+    ),
+  );
+});
+
 test('visibility change with no published release is harmless and never performs a write', async t => {
   const {request, data} = await fixture(t);
   data.public = true;

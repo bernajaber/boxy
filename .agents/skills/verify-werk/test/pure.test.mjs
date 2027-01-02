@@ -259,7 +259,7 @@ test('realDataDir resolves macOS, Linux, and Windows user data folders', async (
       env: {XDG_CONFIG_HOME: '/home/dev/.xdg'},
       exists: () => false,
     }),
-    join('/home/dev/.xdg', 'n8n Loop'),
+    join('/home/dev/.xdg', 'Boxy'),
   );
 
   assert.equal(
