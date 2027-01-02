@@ -142,6 +142,7 @@ test(
     writeFileSync(model, JSON.stringify({turns: [{say: 'Ready.'}]}));
 
     let page: Page | undefined;
+    let place: {workspaceId: string; worktreeId: string | null} | undefined;
 
     try {
       await werkctl('launch', '--fresh');
@@ -156,8 +157,29 @@ test(
 
       const diagnostic = `${join(path, 'with space', 'target.ts')}:42`;
       await werkctl('model', model);
-      await werkctl('send', 'Open a terminal for this project.');
+      const {thread} = await werkctl<{thread: string}>(
+        'send',
+        'Open a terminal for this project.',
+      );
+
       await werkctl('wait-settle', '--timeout', '30000');
+      const {value: state} = await werkctl<{
+        value: {
+          threads: {
+            id: string;
+            workspaceId: string;
+            worktreeId: string | null;
+          }[];
+        };
+      }>('call', 'getAppState');
+
+      const current = state.threads.find(item => item.id === thread);
+      assert.ok(current, 'The new thread is present');
+      place = {
+        workspaceId: current.workspaceId,
+        worktreeId: current.worktreeId,
+      };
+
       await werkctl('click', 'button', 'Hide sidebar');
       await werkctl('click', 'button', 'Open terminal');
       await werkctl(
@@ -173,15 +195,20 @@ test(
       )) as {page: () => Promise<Page>};
 
       page = await helpers.page();
-      await until(
-        async () =>
-          Boolean(
-            await page!.evaluate(
-              `Array.from(document.querySelectorAll('.xterm-rows > div')).some(r => /[>]\\s*$/.test(r.textContent || ''))`,
-            ),
-          ),
-        'the Windows shell prompt',
+      const readyFile = join(temp, 'shell-ready.txt');
+      const safeReadyFile = readyFile.replaceAll("'", "''");
+      await werkctl(
+        'insert',
+        `Set-Content -LiteralPath '${safeReadyFile}' -Value 'BOXY_SHELL_READY'`,
       );
+
+      await werkctl('press', 'Enter');
+      await until(
+        async () => existsSync(readyFile),
+        'the shell creates its readiness marker',
+      );
+
+      console.log('The Windows shell executed the readiness command.');
 
       await werkctl(
         'type',
@@ -258,6 +285,42 @@ test(
       await werkctl('screenshot', 'after-control-click');
       await werkctl('snapshot', '--root', 'main');
     } catch (error) {
+      if (place) {
+        try {
+          const {value: tabs} = await werkctl<{
+            value: {kind: string; terminalId?: string; exited?: boolean}[];
+          }>('call', 'getTabs', JSON.stringify([place]));
+
+          const snapshots = await Promise.all(
+            tabs
+              .filter(tab => tab.terminalId)
+              .map(async tab => ({
+                ...tab,
+                snapshot: (
+                  await werkctl(
+                    'call',
+                    'terminalSnapshot',
+                    JSON.stringify([tab.terminalId]),
+                  )
+                ).value,
+              })),
+          );
+
+          const screen =
+            page &&
+            (await page.evaluate(
+              `({rows: Array.from(document.querySelectorAll('.xterm-rows > div'), r => r.textContent), screen: !!document.querySelector('.xterm-screen'), canvases: document.querySelectorAll('.xterm-screen canvas').length})`,
+            ));
+
+          console.error(
+            'Terminal session diagnostics:',
+            JSON.stringify({place, tabs, snapshots, screen}),
+          );
+        } catch (diagnostic) {
+          console.error('Terminal session diagnostics failed:', diagnostic);
+        }
+      }
+
       if (String(error).includes('werkctl launch')) {
         await diagnoseDatabase().catch(diagnostic =>
           console.error('Database startup diagnostic failed:', diagnostic),
