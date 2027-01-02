@@ -1,3 +1,4 @@
+import {projectProgress, projectScope} from '@n8n-werk/protocol/host-api/types';
 import type {
   Workspace,
   WorkspaceGroup,
@@ -5,6 +6,7 @@ import type {
 import {
   CornerDownLeftIcon,
   CopyIcon,
+  FolderIcon,
   FolderPlusIcon,
   GitBranchPlusIcon,
   InfoIcon,
@@ -35,18 +37,24 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import {useFeatureFlag} from '@/features/feature-flags';
+import {useTodos} from '@/features/todos/use-todos';
 import {DeleteProject} from '@/features/workspace-groups/delete-project';
 import {
   defaultGroup,
   openGroupPage,
   selectGroup,
+  useGroupPage,
+  useWorkspaceGroup,
 } from '@/features/workspace-groups/state';
+import {useProjectLinear} from '@/features/workspace-groups/use-project-linear';
 import {host} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
 import {showNotice} from '@/lib/notify';
 import {isShortcut} from '@/lib/shortcuts';
 import {cn} from '@/lib/utils';
 
+import {NeedMark} from './need-mark';
 import {requestNewWorktree} from './new-worktree-request';
 import {ProjectDropTarget} from './project-drag';
 import {ProjectDropZone} from './project-drop-zone';
@@ -85,23 +93,46 @@ export function ProjectFolders({
   onNewThread?: (group: WorkspaceGroup) => void;
   children: (section: FolderSection) => ReactNode;
 }): ReactNode {
+  const todosOn = useFeatureFlag('todos');
+  const todos = useTodos(todosOn);
   // Named projects reorder by dragging their rows, as worktrees do; No project stays first.
   const named = sections.flatMap(s =>
-    s.group.id === 'default' ? [] : [s.group.id],
+    s.group.id === 'default' || projectScope(s.group) !== 'active'
+      ? []
+      : [s.group.id],
   );
 
   // The order saved is the one shown: a second move may come before the first one's answer.
   const sort = useProjectSort(named, (_id, _index, next) =>
-    host.reorderWorkspaceGroups(project.id, next).catch(err => {
-      showNotice({tone: 'error', title: ipcErrorMessage(err)});
-      throw err;
-    }),
+    host
+      .reorderWorkspaceGroups(
+        project.id,
+        (() => {
+          let i = 0;
+
+          return sections
+            .filter(s => s.group.id !== 'default')
+            .map(s =>
+              projectScope(s.group) === 'active' ? next[i++]! : s.group.id,
+            );
+        })(),
+      )
+      .catch(err => {
+        showNotice({tone: 'error', title: ipcErrorMessage(err)});
+        throw err;
+      }),
   );
 
   const byId = new Map(sections.map(s => [s.group.id, s]));
   const ordered = [
     ...sections.filter(s => s.group.id === 'default'),
-    ...sort.order.flatMap(id => byId.get(id) ?? []),
+    ...sort.order.flatMap(id => {
+      const section = byId.get(id);
+
+      return section && projectScope(section.group) === 'active'
+        ? [section]
+        : [];
+    }),
   ];
 
   return (
@@ -124,6 +155,8 @@ export function ProjectFolders({
             key={id}
             project={project}
             section={section}
+            tasks={todos.snapshot?.tasks}
+            tasksLoading={todos.loading && !todos.snapshot}
             open={open}
             onNewProject={folders.newProject}
             onToggle={() => folders.setFolded(key, open)}
@@ -144,7 +177,7 @@ export function ProjectFolders({
                   }
             }
           >
-            {open && children(section)}
+            {id === 'default' && open && children(section)}
           </ProjectFolder>
         );
       })}
@@ -157,6 +190,8 @@ function ProjectFolder({
   onNewThread,
   project,
   section,
+  tasks,
+  tasksLoading,
   open,
   onToggle,
   onReveal,
@@ -179,6 +214,8 @@ function ProjectFolder({
   };
   onNewThread?: (group: WorkspaceGroup) => void;
   section: FolderSection;
+  tasks: import('@n8n-werk/protocol/host-api/todos').TodoItem[] | undefined;
+  tasksLoading: boolean;
   onNewProject: () => void;
   open: boolean;
   onToggle: () => void;
@@ -198,6 +235,22 @@ function ProjectFolder({
   };
 
   const {group, visibleThreads} = section;
+  const selected = useWorkspaceGroup(project);
+  const page = useGroupPage(project.id);
+  const active = Boolean(
+    page && page.tab !== 'All projects' && selected.id === group.id,
+  );
+
+  const linear = useProjectLinear(project, group, visibleThreads);
+  const linkedTasks = tasks?.filter(t => group.taskIds?.includes(t.id)) ?? [];
+  const progress = projectProgress(linear.plan?.tickets ?? [], linkedTasks);
+  const progressPending =
+    Boolean(
+      (group.issueIds.length ||
+        group.linearProjectIds.length ||
+        group.linearInitiativeIds?.length) &&
+      !linear.plan,
+    ) || Boolean(group.taskIds?.length && tasksLoading);
 
   const details = () => {
     onReveal();
@@ -240,8 +293,9 @@ function ProjectFolder({
   const label = (
     <>
       <span className="truncate">{name}</span>
-      {!open && visibleThreads.some(t => t.unread) && (
+      {unassigned && !open && visibleThreads.some(t => t.unread) && (
         <span
+          role="img"
           aria-label="Unread threads"
           className="size-1.5 shrink-0 rounded-full bg-unread"
         />
@@ -381,6 +435,7 @@ function ProjectFolder({
           <ContextMenuTrigger
             className={cn(
               headerClass,
+              active && 'bg-selected',
               sortable?.lifted &&
                 'bg-surface-card/90 shadow-xs ring-1 ring-hairline-soft',
             )}
@@ -389,7 +444,7 @@ function ProjectFolder({
               // A press in its menu bubbles here through React, though the menu is drawn elsewhere.
               if (!e.currentTarget.contains(e.target as Node)) return;
               const control = (e.target as Element).closest(
-                '[aria-haspopup], [data-slot=button]',
+                '[aria-haspopup], [data-slot=button], [data-need]',
               );
 
               if (!control || control === e.currentTarget)
@@ -403,21 +458,53 @@ function ProjectFolder({
           >
             <button
               type="button"
-              aria-label={(open ? 'Collapse ' : 'Expand ') + group.name}
-              aria-expanded={open}
-              onClick={onToggle}
-              className="flex h-full shrink-0 cursor-pointer items-center pl-1 text-muted-soft hover:text-ink"
-            >
-              {chevron}
-            </button>
-            <button
-              type="button"
+              aria-current={active ? 'page' : undefined}
               onClick={details}
               title={group.name}
               className="ml-1 flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 type-caption font-medium text-ink"
             >
-              {label}
+              {group.icon ? (
+                <span aria-hidden="true">{group.icon}</span>
+              ) : (
+                <FolderIcon size={14} className="shrink-0" />
+              )}
+              {label}{' '}
+              {!progressPending && (
+                <span className="ml-auto text-muted-ink">
+                  <span className="inline-flex items-center gap-1">
+                    <svg
+                      width="14"
+                      height="14"
+                      viewBox="0 0 20 20"
+                      aria-hidden="true"
+                      className="-rotate-90"
+                    >
+                      <circle
+                        cx="10"
+                        cy="10"
+                        r="8"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        className="text-hairline"
+                      />
+                      <circle
+                        cx="10"
+                        cy="10"
+                        r="8"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        className="text-success-ink"
+                        strokeDasharray={`${progress.total ? (progress.done / progress.total) * 50.265 : 0} 50.265`}
+                      />
+                    </svg>
+                    {progress.done}/{progress.total}
+                  </span>
+                </span>
+              )}
             </button>
+            <NeedMark threads={visibleThreads} />
             {createAction}
             <DropdownMenu>
               <DropdownMenuTrigger
@@ -442,7 +529,7 @@ function ProjectFolder({
         </ContextMenu>
       )}
       <div hidden={!open || sortable?.lifted} className="project-tree">
-        {children}
+        {unassigned && children}
       </div>
       {deleting && (
         <DeleteProject

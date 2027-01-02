@@ -492,7 +492,18 @@ export function projectHandlers(ctx: AppContext): ProjectHandlers {
       const saved =
         existing && mode === 'edit'
           ? {...existing, name: group.name, description: group.description}
-          : group;
+          : {...existing, ...group};
+
+      for (const key of [
+        'icon',
+        'status',
+        'priority',
+        'targetDate',
+        'archivedAt',
+        'leadThreadId',
+      ] as const) {
+        if (key in group && group[key] == null) delete saved[key];
+      }
 
       store.saveWorkspaceGroup(id, saved);
 
@@ -513,6 +524,7 @@ export function projectHandlers(ctx: AppContext): ProjectHandlers {
             source: 'system',
           });
 
+          store.saveWorkspaceGroup(id, {...saved, leadThreadId: thread.id});
           ctx.threads.seedEmpty(thread.id);
         }
       }

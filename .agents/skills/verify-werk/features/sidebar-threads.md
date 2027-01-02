@@ -40,7 +40,7 @@ Switch between the workspace pages (turn on Settings → Feature flags → Board
 pnpm werkctl click button Board --task t
 pnpm werkctl click button 'Enable board' --task t  # first visit only
 pnpm werkctl wait-for button 'Board options' --task t
-pnpm werkctl click button Overview --task t
+pnpm werkctl click button Threads --task t
 pnpm werkctl wait-for button 'Workspace settings' --task t
 pnpm werkctl click button Board --task t
 pnpm werkctl wait-for button 'Board options' --task t
@@ -53,17 +53,14 @@ A project's "+" (Projects flag on, a Git workspace): hover the project's header 
 It offers two paths:
 
 - `menuitem "New thread"`: a thread of the project's own. The page says "in <project>"; after `send` the thread is
-  listed under `button "Threads"` in that project, with `worktreeId: null` and `workspaceGroupId` in `getAppState`,
-  and `git worktree list` is unchanged. The row's own + is `button "New thread in Threads"`. Unsent text keeps a
-  "Draft" row under Threads after leaving the page, in the PR and status groupings too.
+  available from the project's Threads tab, with `worktreeId: null` and `workspaceGroupId` in `getAppState`,
+  and `git worktree list` is unchanged. Named projects no longer expand a thread tree in the sidebar.
 - `menuitem "New worktree…"`: opens the New worktree dialog (see `worktrees.md`); the worktree it makes is added to
   `git worktree list` and lands in that project.
 
-Pinned threads: right-click a thread row, `menuitem "Pin thread"` (or `"Unpin thread"`). The row becomes the first of its own
-list (its project's Threads group, its worktree, or the plain list), with a pin before its age (`img "Pinned"`);
-`getAppState` shows `pinned: true`. A folded place keeps its pinned threads and the open thread listed under its row and
-counts the rest, so open another thread before checking a fold. A project made with the inline `button "New project"`
-row (type the name, Enter) starts with one pinned, empty "New thread" under Threads, which opens.
+Pinned threads: right-click a visible thread row, `menuitem "Pin thread"` (or `"Unpin thread"`).
+`getAppState` shows `pinned: true`. A project made with the inline `button "New project"` row (type the name,
+Enter) starts with one pinned, empty "New thread", which opens and is available in the project's Threads tab.
 
 Projects are made with `call saveWorkspaceGroup '[<workspaceId>, {…}, "create"]'`; a worktree joins one with
 `call moveWorktreesToGroup`.
