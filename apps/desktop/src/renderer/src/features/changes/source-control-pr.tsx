@@ -944,8 +944,8 @@ export function SourceControlPrTab({
 
         {pr.state === 'MERGED' && place.worktreeId && !adopted && (
           <div className="space-y-2 rounded-(--radius-sm) bg-surface px-3 py-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <p className="min-w-0 text-[11.5px] leading-snug text-muted-soft">
+            <div className="flex flex-col items-start gap-2.5">
+              <p className="text-[11.5px] leading-snug text-muted-soft">
                 {(dirtyFiles?.length ?? uncommittedCount) > 0
                   ? 'Commit or discard uncommitted changes before cleaning up this worktree.'
                   : 'Archive its threads and remove this clean worktree. Its local branch stays.'}
