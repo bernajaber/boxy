@@ -39,12 +39,12 @@ import {cn} from '@/lib/utils';
 import {ComposerInput, type ComposerInputHandle} from './composer-input';
 import {keptDrafts, onFillDraft, onResetDraft} from './kept-drafts';
 import {keepSentPast, shownPromptSuggestion} from './prompt-suggestion';
-import {type Segment, segmentsToText, takeRestoredSegments} from './segments';
+import {applyRestoredDraft, type Segment, segmentsToText} from './segments';
+import type {Attachments, PendingAttachment} from './use-attachments';
+import {parseBtw} from './use-btw';
 
 /** Restored payloads already merged into a composer so StrictMode/remount/draftKey transitions apply each once. */
 const appliedRestores = new WeakSet<object>();
-import type {Attachments, PendingAttachment} from './use-attachments';
-import {parseBtw} from './use-btw';
 
 /** The strip under the transcript that holds the composer, or an error in its place. */
 export function ComposerDock({
@@ -459,20 +459,23 @@ export function Composer({
   // Put a stopped message back, ahead of anything typed since, its `[Image n]` as chips again.
   const {add} = attachments;
   useEffect(() => {
-    if (!restored || appliedRestores.has(restored)) return;
-    const addedImages = add(restored.files.map(a => a.file)).filter(isImage);
-    const keys = addedImages.map(a => a.key);
+    if (!restored) return;
+    const merged = applyRestoredDraft(
+      restored,
+      appliedRestores,
+      files => add(files.map(a => a.file)).filter(isImage),
+      () => input.current?.get() ?? keptDrafts.get(draftKey) ?? [],
+    );
 
-    for (const key of keys) placedImages.add(key);
-    const current = input.current?.get() ?? keptDrafts.get(draftKey) ?? [];
-    const next = takeRestoredSegments(restored, appliedRestores, current, keys);
-    if (!next) return;
+    if (!merged) return;
+
+    for (const img of merged.addedImages) placedImages.add(img.key);
 
     if (input.current) {
-      input.current.set(next, addedImages);
+      input.current.set(merged.segments, merged.addedImages);
     } else {
-      keptDrafts.set(draftKey, next);
-      setDraft({key: draftKey, segments: next});
+      keptDrafts.set(draftKey, merged.segments);
+      setDraft({key: draftKey, segments: merged.segments});
     }
 
     onRestored?.();

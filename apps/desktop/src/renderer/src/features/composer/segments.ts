@@ -103,21 +103,25 @@ export function appendText(segments: Segment[], text: string): Segment[] {
 }
 
 /**
- * Merges a given-back message ahead of any edits already in `current`, claiming `payload` in `applied` so
- * React StrictMode re-invocation, remount, or a `draftKey` transition before `onRestored` commits cannot
- * apply the same restored payload twice. Returns `null` when `payload` was already applied.
+ * Claims `payload` in `applied` once before adding attachments or merging text ahead of `current`, so React
+ * StrictMode re-invocation, remount, or a `draftKey` transition before `onRestored` commits cannot duplicate
+ * either files or text. Returns `null` when `payload` was already applied.
  */
-export function takeRestoredSegments(
-  payload: {text: string},
+export function applyRestoredDraft<F, I extends {key: string}>(
+  payload: {text: string; files: readonly F[]},
   applied: WeakSet<object>,
-  current: Segment[],
-  imageKeys: readonly string[],
-): Segment[] | null {
+  addImages: (files: readonly F[]) => I[],
+  readCurrent: () => Segment[],
+): {segments: Segment[]; addedImages: I[]} | null {
   if (applied.has(payload)) return null;
   applied.add(payload);
-  const message = imageTokensToSegments(payload.text, imageKeys);
-
-  return segmentsToText(current).trim()
+  const addedImages = addImages(payload.files);
+  const keys = addedImages.map(a => a.key);
+  const current = readCurrent();
+  const message = imageTokensToSegments(payload.text, keys);
+  const segments = segmentsToText(current).trim()
     ? [...message, '\n', ...current]
     : message;
+
+  return {segments, addedImages};
 }

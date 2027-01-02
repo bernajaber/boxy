@@ -3,8 +3,8 @@ import {test} from 'node:test';
 
 import {
   appendText,
+  applyRestoredDraft,
   segmentsToText,
-  takeRestoredSegments,
 } from '../src/renderer/src/features/composer/segments.ts';
 
 test('filling a draft keeps what was typed and adds the text once', () => {
@@ -33,33 +33,52 @@ test('filling a draft that holds only an image keeps its chip', () => {
   assert.equal(appendText(filled, 'Review PR 1'), filled);
 });
 
-test('restoring a cancelled send applies each payload once across remounts and preserves new edits', () => {
+test('applyRestoredDraft claims a payload once for both files and text and preserves existing edits', () => {
   const applied = new WeakSet<object>();
-  const payload = {text: 'Retry after cancelled setup'};
+  const payload = {
+    text: 'Retry after cancelled setup [Image 1]',
+    files: ['shot.png'],
+  };
 
-  const first = takeRestoredSegments(payload, applied, [], []);
-  assert.deepEqual(first, ['Retry after cancelled setup']);
+  let fileAdds = 0;
 
-  // Re-running with the same restored payload (StrictMode, remount, or draftKey switch before clear) must not duplicate.
-  const second = takeRestoredSegments(payload, applied, first, []);
-  assert.equal(
-    second,
-    null,
-    'same restored payload must not be merged a second time',
-  );
+  const addImages = (files: readonly string[]) => {
+    fileAdds += files.length;
 
-  assert.equal(segmentsToText(first), 'Retry after cancelled setup');
+    return files.map((_, i) => ({
+      key: `img-${fileAdds - files.length + i + 1}`,
+    }));
+  };
 
-  // A new restore payload still prepends cleanly ahead of any new edits typed by the user.
-  const nextPayload = {text: 'Retry after cancelled setup'};
-  const withEdit = takeRestoredSegments(
-    nextPayload,
+  const first = applyRestoredDraft(payload, applied, addImages, () => []);
+  assert.ok(first);
+  assert.equal(fileAdds, 1);
+  assert.deepEqual(first.segments, [
+    'Retry after cancelled setup ',
+    {image: 'img-1'},
+  ]);
+
+  const second = applyRestoredDraft(
+    payload,
     applied,
-    ['extra note'],
-    [],
+    addImages,
+    () => first.segments,
   );
 
-  assert.deepEqual(withEdit, [
+  assert.equal(second, null);
+  assert.equal(fileAdds, 1);
+  assert.equal(
+    segmentsToText(first.segments, [{key: 'img-1'}]),
+    'Retry after cancelled setup [Image 1]',
+  );
+
+  const nextPayload = {text: 'Retry after cancelled setup', files: []};
+  const withEdit = applyRestoredDraft(nextPayload, applied, addImages, () => [
+    'extra note',
+  ]);
+
+  assert.ok(withEdit);
+  assert.deepEqual(withEdit.segments, [
     'Retry after cancelled setup',
     '\n',
     'extra note',
