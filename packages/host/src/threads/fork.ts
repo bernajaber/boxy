@@ -54,9 +54,39 @@ function forkEvents(
 
   if (end === -1) throw new Error("That message hasn't finished yet.");
 
-  return events
+  const sliced: CoreEvent[] = events
     .slice(0, end + 1)
     .map(e => ({...structuredClone(e), sessionId: forkId}));
+
+  // A fork has no live script or approval handler from the source thread, so any unresolved approval copied into the
+  // fork snapshot (such as an open background-script card) is closed before seeding and persisting it.
+  const resolved = new Set(
+    sliced
+      .filter(
+        (e): e is Extract<CoreEvent, {type: 'approval.resolved'}> =>
+          e.type === 'approval.resolved',
+      )
+      .map(e => e.requestId),
+  );
+
+  const openRequests = sliced.filter(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request' && !resolved.has(e.requestId),
+  );
+
+  let nextSeq = (sliced.at(-1)?.seq ?? -1) + 1;
+
+  for (const req of openRequests) {
+    sliced.push({
+      type: 'approval.resolved',
+      sessionId: forkId,
+      seq: nextSeq++,
+      requestId: req.requestId,
+      approved: false,
+    });
+  }
+
+  return sliced;
 }
 
 /**

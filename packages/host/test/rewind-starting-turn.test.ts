@@ -39,6 +39,10 @@ async function conversation(t: TestContext) {
     await s.until(() => s.quiet(id));
   }
 
+  // Wait for the turn's durable end write to release ownership before holdCutSave() intercepts changeIdle().
+  await ctx.threads.flush(id);
+  await s.until(() => ctx.threads.runs.owner(id) === undefined);
+
   // The queue looks for its next message just after a turn ends; one added before that would go out by itself.
   await new Promise(resolve => setTimeout(resolve, 20));
 

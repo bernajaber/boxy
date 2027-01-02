@@ -139,6 +139,8 @@ export type Item =
       id: string;
       /** The tool call waiting for it. */
       callId?: string;
+      /** True when asked by a background script/job so paged transcripts preserve it across turn completion. */
+      background?: true;
       /** What was asked, or what was approved when the user changed it. */
       action: PendingAction;
       status: 'pending' | 'approved' | 'rejected';
@@ -289,6 +291,11 @@ export interface Transcript {
   runtime?: TurnRuntime;
   /** `job.updated` events whose starting tool call lives in an omitted earlier page, replayed on `prepend`. */
   pendingJobUpdates?: Extract<CoreEvent, {type: 'job.updated'}>[];
+  /** `approval.resolved` events whose `approval.request` lives in an omitted earlier page, replayed on `prepend`. */
+  pendingApprovalResolutions?: Extract<
+    CoreEvent,
+    {type: 'approval.resolved'}
+  >[];
 }
 
 export type Action =
@@ -688,16 +695,30 @@ export function reduce(state: Transcript, action: Action): Transcript {
             : state.steps,
       };
 
-      // Replay any `job.updated` events from newer pages whose tool call just arrived in this prefix.
-      const pending = [
+      // Replay any `job.updated` and `approval.resolved` events from newer pages whose tool call or
+      // approval card just arrived in this prefix.
+      const pendingJobs = [
         ...(prefix.pendingJobUpdates ?? []),
         ...(state.pendingJobUpdates ?? []),
       ];
 
-      if (pending.length > 0) {
-        next = {...next, pendingJobUpdates: undefined};
+      const pendingApprovals = [
+        ...(prefix.pendingApprovalResolutions ?? []),
+        ...(state.pendingApprovalResolutions ?? []),
+      ];
 
-        for (const ev of pending) {
+      if (pendingJobs.length > 0 || pendingApprovals.length > 0) {
+        next = {
+          ...next,
+          pendingJobUpdates: undefined,
+          pendingApprovalResolutions: undefined,
+        };
+
+        for (const ev of pendingJobs) {
+          next = applyEvent(next, ev);
+        }
+
+        for (const ev of pendingApprovals) {
           next = applyEvent(next, ev);
         }
 
@@ -1211,6 +1232,7 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
             kind: 'approval',
             id: e.requestId,
             callId: e.callId,
+            ...(e.background ? {background: true as const} : {}),
             action: e.action,
             status: 'pending',
             ...(e.suggest?.length ? {suggest: e.suggest} : {}),
@@ -1242,7 +1264,17 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
           )
         : state;
 
-    case 'approval.resolved':
+    case 'approval.resolved': {
+      if (!indexFor(state.items).byId.has(e.requestId)) {
+        return {
+          ...state,
+          pendingApprovalResolutions: [
+            ...(state.pendingApprovalResolutions ?? []),
+            e,
+          ],
+        };
+      }
+
       return withDirtySnapshots(
         state.items,
         update(state, e.requestId, item =>
@@ -1257,6 +1289,7 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
         ),
         e.approved ? ['approvals', 'proposals'] : ['approvals'],
       );
+    }
 
     case 'agent.started':
       return update(state, e.callId, item =>
@@ -1418,9 +1451,46 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
         outputTokens: state.usage.outputTokens + e.usage.outputTokens,
       };
 
-      const finishPending = (item: Item): Item => {
-        if (item.kind === 'approval' && item.status === 'pending')
+      // Foreground pending items can no longer be answered, and foreground running tools will not report back;
+      // approvals for a still-running background script stay pending until their own resolution arrives.
+      const idx = indexFor(state.items);
+      const items = own(state.items);
+      const retained = e.retainedApprovals?.length
+        ? new Set(e.retainedApprovals)
+        : undefined;
+
+      const finishPending = (item: Item, pos: number): Item => {
+        if (item.kind === 'approval' && item.status === 'pending') {
+          if (item.background === true) return item;
+          if (retained?.has(item.id)) return {...item, background: true};
+
+          // Legacy fallback for pre-flag background script approvals: only preserve when the matching tool row is a
+          // background `run_script` (never via `tool.job.state`, which can be inherited across a reused provider
+          // callId when a later foreground tool updates that row in place).
+          let tool: Item | undefined;
+
+          if (item.callId) {
+            for (let i = pos - 1; i >= 0; i--) {
+              const candidate = items[i];
+
+              if (candidate?.kind === 'tool' && candidate.id === item.callId) {
+                tool = candidate;
+                break;
+              }
+            }
+          }
+
+          const isBgScript =
+            tool?.kind === 'tool' &&
+            tool.tool === 'run_script' &&
+            (tool.input as {background?: boolean} | undefined)?.background ===
+              true;
+
+          if (isBgScript) return item;
+
           return {...item, status: 'rejected'};
+        }
+
         if (item.kind !== 'tool') return item;
         const agent =
           item.agent?.status === 'running'
@@ -1445,15 +1515,12 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
         return agent === item.agent ? item : {...item, agent};
       };
 
-      // Anything still pending can no longer be answered, and nothing still running will report back.
-      const idx = indexFor(state.items);
-      const items = own(state.items);
       const dirty: SnapshotKey[] = [];
 
       for (const i of idx.openPending) {
         const item = items[i];
         if (!item) continue;
-        const updated = finishPending(item);
+        const updated = finishPending(item, i);
 
         if (updated !== item) {
           if (item.kind === 'approval') dirty.push('approvals');

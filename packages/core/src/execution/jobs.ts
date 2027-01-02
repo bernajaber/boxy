@@ -97,7 +97,7 @@ export class Job {
 
   constructor(
     private readonly owner: Jobs,
-    sandbox: Sandbox,
+    readonly sandbox: Sandbox,
     opts: StartJob,
   ) {
     this.id = `job_${randomBytes(3).toString('hex')}`;

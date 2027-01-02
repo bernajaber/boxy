@@ -213,6 +213,8 @@ export class Session {
   private open: OpenTurn | undefined;
   /** Persistent `run_script` heap (`state`) owned by the session so `reloadTools()` never wipes it. */
   private readonly scriptState: Record<string, unknown> = Object.create(null);
+  /** Aborts any background scripts launched by this session when access is revoked. */
+  private readonly bgAbort = new AbortController();
   /** The last script of an earlier session that may have used `state`, which this one starts without. */
   private lostState: string | undefined;
 
@@ -229,7 +231,10 @@ export class Session {
 
     this.opts = {policy: 'ask', maxSteps: 200, ...opts};
     this.tools = opts.tools ?? {
-      run_script: runScriptTool({state: this.scriptState}),
+      run_script: runScriptTool({
+        state: this.scriptState,
+        bgSignal: this.bgAbort.signal,
+      }),
     };
 
     this.seq = firstSeq ?? 0;
@@ -284,7 +289,7 @@ export class Session {
       signal: () => this.abort?.signal,
       steered: () => this.steers.length > 0,
       expireAfterMs: () => this.opts.approvalTimeout?.(this.turnIntent),
-      saved: () => this.saved(),
+      saved: requestId => this.opts.saved?.(requestId),
     });
 
     this.runner = new ToolRunner({
@@ -295,6 +300,9 @@ export class Session {
       jobs: () => this.jobs,
       history: () => this.historyAccess(),
       scriptState: () => this.scriptState,
+      bgSignal: () => this.bgAbort.signal,
+      turnSignal: () => this.abort?.signal,
+      onBgScript: (state, stop) => this.opts.onBgScript?.(state, stop),
       steered: () => this.steers.length > 0,
       emit,
       checkpoint: pending => this.checkpoint(pending),
@@ -511,6 +519,11 @@ export class Session {
     this.memory.dispose();
   }
 
+  /** Aborts any background scripts still running in this session (e.g. after thread access was narrowed). */
+  stopBackgroundScripts(): void {
+    this.bgAbort.abort();
+  }
+
   /** A child run on this session's engine, e.g. a subagent: same ports, no more permissive than this session. */
   private spawn(opts: ChildOptions): ChildRun {
     const deferred = opts.deferred && [...opts.deferred];
@@ -570,6 +583,8 @@ export class Session {
       approvalScope: this.opts.approvalScope ?? this.id,
       askApproval: (gate, callId, signal) =>
         this.approvals.request(gate, callId, signal),
+      waitForFolder: (directory, signal, noRemember) =>
+        this.approvals.waitForFolder(directory, signal, noRemember),
     });
 
     return {
@@ -716,6 +731,26 @@ export class Session {
   cancel(): void {
     this.abort?.abort();
     this.approvals.cancelAll();
+  }
+
+  /** Whether this session currently holds any open or sealed (still-saving) folder approval card. */
+  hasActiveFolderCards(): boolean {
+    return this.approvals.hasActiveFolderCards();
+  }
+
+  /** Checks only this session's local folder approval cards so sibling sessions on the same thread can serialize. */
+  waitForFolderLocal(
+    directory: string,
+    signal?: AbortSignal,
+    noRemember?: boolean,
+    crossSession = false,
+  ): Promise<{summary: string; reason: string} | null> | null {
+    return this.approvals.waitForFolderLocal(
+      directory,
+      signal,
+      noRemember,
+      crossSession,
+    );
   }
 
   /** Reserves a place in the transcript for a host event without adding to the model's messages. */
@@ -1570,6 +1605,7 @@ export class Session {
                 liveNamespaces: this.extra.liveDeferred,
               }),
               state: this.scriptState,
+              bgSignal: this.bgAbort.signal,
             }),
           };
 

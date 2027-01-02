@@ -99,6 +99,8 @@ export interface RunScriptOptions {
   liveNamespaces?: () => readonly ToolNamespace[];
   /** Optional shared session state object so `reloadTools()` preserves `state`. */
   state?: Record<string, unknown>;
+  /** Aborts all background scripts started by this session when fired (e.g. thread access narrowed). */
+  bgSignal?: AbortSignal;
 }
 
 interface BgScriptRecord {
@@ -117,6 +119,7 @@ interface BgScriptRecord {
   logFile: string;
   abort: AbortController;
   done: Promise<void>;
+  notifyEnd: () => void;
 }
 
 const countLines = (s: string) =>
@@ -1588,6 +1591,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
             ]);
 
             if (grace) clearTimeout(grace);
+            s.notifyEnd();
           }
 
           const backgroundJobs = scriptDetachedJobs(s);
@@ -1934,6 +1938,36 @@ export function runScriptTool(options: RunScriptOptions = {}) {
         );
 
         const abort = new AbortController();
+        const bgSignal = options.bgSignal ?? ctx.bgSignal;
+        let ended = false;
+
+        const stopScript = () => {
+          if (record.status === 'running') {
+            record.status = 'stopped';
+            record.endedAt = Date.now();
+          }
+
+          abort.abort();
+          notifyEnd();
+        };
+
+        const notifyEnd = () => {
+          if (ended) return;
+          ended = true;
+          bgSignal?.removeEventListener('abort', onBgAbort);
+          ctx.onBgScript?.('end', stopScript);
+        };
+
+        function onBgAbort() {
+          stopScript();
+        }
+
+        if (bgSignal?.aborted) {
+          abort.abort();
+        } else {
+          bgSignal?.addEventListener('abort', onBgAbort, {once: true});
+        }
+
         const record: BgScriptRecord = {
           id: scriptId,
           title,
@@ -1947,6 +1981,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           logFile,
           abort,
           done: Promise.resolve(),
+          notifyEnd,
         };
 
         const persist = async () => {
@@ -1977,6 +2012,12 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           }
         };
 
+        if (bgSignal?.aborted) {
+          ended = true;
+        } else {
+          ctx.onBgScript?.('start', stopScript);
+        }
+
         record.done = execute(
           abort.signal,
           () => {
@@ -1996,28 +2037,32 @@ export function runScriptTool(options: RunScriptOptions = {}) {
           [],
           undefined,
           record.detachedJobs,
-        ).then(
-          async value => {
-            if (record.status === 'running') {
-              record.status = 'completed';
-              record.result = value;
-              record.endedAt = Date.now();
-            }
+        )
+          .then(
+            async value => {
+              if (record.status === 'running') {
+                record.status = 'completed';
+                record.result = value;
+                record.endedAt = Date.now();
+              }
 
-            await persist();
-          },
-          async err => {
-            abort.abort();
+              await persist();
+            },
+            async err => {
+              abort.abort();
 
-            if (record.status === 'running') {
-              record.status = 'failed';
-              record.error = err instanceof Error ? err.message : String(err);
-              record.endedAt = Date.now();
-            }
+              if (record.status === 'running') {
+                record.status = 'failed';
+                record.error = err instanceof Error ? err.message : String(err);
+                record.endedAt = Date.now();
+              }
 
-            await persist();
-          },
-        );
+              await persist();
+            },
+          )
+          .finally(() => {
+            notifyEnd();
+          });
 
         bgScripts.set(scriptId, record);
 

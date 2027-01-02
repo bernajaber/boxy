@@ -107,6 +107,16 @@ interface ApprovalOptions {
   middleware?: Middleware[];
   permissions?: Permissions;
   askApproval?: AskApproval;
+  /** Notifies the host when a waiter registers on a shared folder approval card; returns a cleanup called if that waiter cancels. */
+  onJoinApproval?: (requestId: string) => (() => void) | void;
+  /** Waits for a parent flow's sealed or permission-incompatible folder card before a child rechecks rules or prompts. */
+  waitForFolder?: (
+    directory: string,
+    signal?: AbortSignal,
+    noRemember?: boolean,
+  ) => Promise<Refusal | null> | null;
+  /** Notifies the host when this flow's active folder cards set transitions between empty and non-empty. */
+  onFolderCardsChange?: (active: boolean) => void;
   /** Stops the turn at a question about one of its own calls, for `resume` to go on with once it's answered. */
   pauses?: boolean;
 }
@@ -123,8 +133,8 @@ export interface ApprovalHost {
    * it takes. Read when the card is shown.
    */
   expireAfterMs?(): number | undefined;
-  /** Resolves once what was reported so far is saved, and rejects when it can't be. */
-  saved?(): Promise<void> | undefined;
+  /** Resolves once what was reported so far is saved (or `false` if `requestId`'s approval was discarded before commit), and rejects when it can't be. */
+  saved?(requestId?: string): Promise<boolean | void> | undefined;
 }
 
 /** Why a call may not run: a one-line summary for UIs and the reason the model is given. */
@@ -138,10 +148,19 @@ export type Authorization = {refused: Refusal} | {approved?: PendingAction};
 
 /** An open card asking to reach a folder outside the workspace, shared by every call that needs the folder. */
 interface FolderCard {
+  requestId: string;
+  /** Whether this open card is one-time only (`noRemember: true`) or allows remembering a rule (`false`). */
+  noRemember: boolean;
   outcome: Promise<ApprovalOutcome>;
+  /** Resolves to `true` once the sealed card's durable save succeeds, or `false` if that save fails. */
+  settled: Promise<boolean>;
   /** Calls waiting for the answer; the last one to stop closes the card. */
   waiting: number;
+  /** Active background-script waiters on this card; foreground Stop preserves the card while > 0. */
+  bgWaiting: number;
   close: AbortController;
+  /** True once the card has been answered/resolved; late callers wait on `settled` before rechecking authorization. */
+  sealed?: boolean;
 }
 
 /** How long a card waited, in words: "30 minutes". */
@@ -211,7 +230,11 @@ export class ApprovalFlow {
   /** Questions waiting for the client, by request id. */
   private readonly waiting = new Map<
     string,
-    {resolve: (d: ApprovalDecision) => void; gate: Gate}
+    {
+      resolve: (d: ApprovalDecision) => void;
+      gate: Gate;
+      keepOnForegroundCancel?: () => boolean;
+    }
   >();
   /** This session's own ask_user cards still waiting, by request id: each closes its card unanswered. */
   private readonly questions = new Map<string, () => void>();
@@ -260,12 +283,14 @@ export class ApprovalFlow {
     for (const close of this.questions.values()) close();
   }
 
-  /** Refuses every question still waiting, e.g. when the turn is cancelled. Their expiry timers fire as no-ops. */
+  /** Refuses foreground questions still waiting when the turn is cancelled, leaving live background cards open. */
   cancelAll(): void {
-    for (const {resolve} of this.waiting.values())
-      resolve({approved: false, note: 'Cancelled by user'});
-    this.waiting.clear();
-    this.questions.clear();
+    for (const [id, entry] of Array.from(this.waiting.entries())) {
+      if (entry.keepOnForegroundCancel?.()) continue;
+      this.waiting.delete(id);
+      this.questions.delete(id);
+      entry.resolve({approved: false, note: 'Cancelled by user'});
+    }
   }
 
   /**
@@ -279,6 +304,12 @@ export class ApprovalFlow {
     /** The call comes from inside a running one, such as a script, which can't be left and come back to. */
     nested = false,
     onWait?: <T>(wait: () => Promise<T>) => Promise<T>,
+    /** Background script folder approvals are one-time Allow/Reject (no remembered grant) once the launching turn ends. */
+    noRememberExternal: boolean | (() => boolean) = false,
+    /** Synchronous wrapper run only at actual card admission (e.g. background script provenance). */
+    onAdmit?: <T>(fn: () => T) => T,
+    /** True when the call originates from a background script (survives unrelated foreground Stop). */
+    background = false,
   ): Promise<Authorization> {
     const {opts} = this.host;
     // Deciding never touches the sandbox's write side.
@@ -296,7 +327,10 @@ export class ApprovalFlow {
       ...(asked?.action.kind === 'app' && {shown: asked.action}),
     };
 
-    const requestSignal = combineSignals(this.host.signal(), info.signal);
+    const requestSignal = background
+      ? info.signal
+      : combineSignals(this.host.signal(), info.signal);
+
     const refused = await this.allowOutside(
       def,
       input,
@@ -304,6 +338,9 @@ export class ApprovalFlow {
       !nested,
       requestSignal,
       onWait,
+      noRememberExternal,
+      onAdmit,
+      background,
     );
 
     if (refused) return {refused};
@@ -419,6 +456,8 @@ export class ApprovalFlow {
         requestSignal,
         !nested,
         onWait,
+        onAdmit,
+        background,
       );
 
       return decision.approved
@@ -479,8 +518,15 @@ export class ApprovalFlow {
     own: boolean,
     signal?: AbortSignal,
     onWait?: <T>(wait: () => Promise<T>) => Promise<T>,
+    noRememberExternal: boolean | (() => boolean) = false,
+    onAdmit?: <T>(fn: () => T) => T,
+    background = false,
   ): Promise<Refusal | null> {
     const {opts} = this.host;
+    const isNoRemember = () =>
+      typeof noRememberExternal === 'function'
+        ? noRememberExternal()
+        : noRememberExternal;
 
     for (const {path, directory} of this.rawOutsidePaths(def, input)) {
       if (signal?.aborted) {
@@ -500,6 +546,23 @@ export class ApprovalFlow {
           reason:
             'Only this sandbox’s saved output files can be read, and they are read-only.',
         };
+      }
+
+      // If a prior card for this folder is sealed (still saving) or has incompatible permission choices (e.g. a
+      // one-time late background card vs a rememberable timely request) on this flow, a parent flow, or another live
+      // session on the same thread, wait for that card to settle before reading permission rules or opening a fresh
+      // card. Wrap only actual waits in `onWait` so script execution timeouts pause while waiting, without arming
+      // background provenance (`onAdmit`) before admission.
+      for (;;) {
+        const pendingWait = this.waitForFolder(
+          directory,
+          signal,
+          isNoRemember(),
+        );
+
+        if (!pendingWait) break;
+        const waited = await (onWait ? onWait(() => pendingWait) : pendingWait);
+        if (waited) return waited;
       }
 
       const action: PendingAction = {kind: 'external', path, directory};
@@ -522,11 +585,18 @@ export class ApprovalFlow {
 
       if (asks || asked?.answer || asked?.resolved) {
         const decision = await this.request(
-          {decision: 'ask', action},
+          {
+            decision: 'ask',
+            action,
+            ...(isNoRemember() && {noRemember: true}),
+          },
           callId,
           signal,
           own,
           onWait,
+          onAdmit,
+          background,
+          isNoRemember,
         );
 
         if (!decision.approved) {
@@ -561,6 +631,9 @@ export class ApprovalFlow {
     signal: AbortSignal | undefined = this.host.signal(),
     own = false,
     onWait?: <T>(wait: () => Promise<T>) => Promise<T>,
+    onAdmit?: <T>(fn: () => T) => T,
+    background = false,
+    resolveNoRemember?: () => boolean,
   ): Promise<ApprovalOutcome> {
     const {opts} = this.host;
     if (signal?.aborted)
@@ -569,45 +642,232 @@ export class ApprovalFlow {
     if (before === 'waiting') return Promise.reject(new PausedError());
     if (before) return Promise.resolve(before);
 
-    const wait = () => {
-      if (opts.askApproval) return opts.askApproval(gate, callId, signal);
+    if (
+      !opts.askApproval &&
+      gate.action.kind === 'external' &&
+      !(own && opts.pauses)
+    ) {
+      return this.shareFolderCard(
+        gate,
+        gate.action.directory,
+        callId,
+        signal,
+        onWait,
+        onAdmit,
+        background,
+        resolveNoRemember,
+      );
+    }
 
-      return gate.action.kind === 'external' && !(own && opts.pauses)
-        ? this.shareFolderCard(gate, gate.action.directory, callId, signal)
-        : this.showCard(gate, callId, signal, own);
+    const wait = () => {
+      const admit = () =>
+        opts.askApproval
+          ? opts.askApproval(gate, callId, signal)
+          : this.showCard(
+              gate,
+              callId,
+              signal,
+              own,
+              undefined,
+              undefined,
+              background ? () => true : undefined,
+            );
+
+      return onAdmit ? onAdmit(admit) : admit();
     };
 
     return onWait ? onWait(wait) : wait();
   }
 
+  /** Whether this flow currently holds any open or sealed (still-saving) folder approval card. */
+  hasActiveFolderCards(): boolean {
+    return this.folderCards.size > 0;
+  }
+
   /**
-   * Asks to reach a folder, or waits on the card already asking for it: calls running at the same time (a script's, or
-   * several subagents') get one card and one answer. A call that stops leaves the card to the others still waiting.
+   * Checks ONLY this flow's local `folderCards` (never delegating to parent/host) so cross-session thread admission
+   * can serialize without recursion. When `crossSession` is true, any active (open or sealed) card blocks so two
+   * sessions of the same thread never show competing prompts for the same folder.
+   */
+  waitForFolderLocal(
+    directory: string,
+    signal?: AbortSignal,
+    noRemember?: boolean,
+    crossSession = false,
+  ): Promise<Refusal | null> | null {
+    const pending = this.folderCards.get(directory);
+    const incompatible =
+      pending !== undefined &&
+      (crossSession ||
+        (noRemember !== undefined && pending.noRemember !== noRemember));
+
+    if (!pending || (!pending.sealed && !incompatible)) return null;
+
+    if (signal?.aborted) {
+      return Promise.resolve({
+        summary: 'Cancelled',
+        reason: 'The call was cancelled.',
+      });
+    }
+
+    return (async (): Promise<Refusal | null> => {
+      let saved = true;
+      await untilAborted(
+        pending.settled.then(ok => {
+          saved = ok;
+        }),
+        signal,
+      );
+
+      if (signal?.aborted) {
+        return {summary: 'Cancelled', reason: 'The call was cancelled.'};
+      }
+
+      if (!saved) {
+        return {
+          summary: 'Approval could not be saved',
+          reason:
+            'The earlier folder approval could not be saved, so access was not granted.',
+        };
+      }
+
+      return this.waitForFolderLocal(
+        directory,
+        signal,
+        noRemember,
+        crossSession,
+      );
+    })();
+  }
+
+  /**
+   * Waits for any sealed (answered-but-still-saving) or permission-incompatible open folder card on this flow, its
+   * delegating parent flow, or another live session on the same thread so callers neither read just-remembered rules
+   * nor open a competing card before the active card settles and persists, and never proceed if that save fails.
+   * Returns `null` synchronously when no blocking card is pending so callers do not yield before checking rules.
+   */
+  waitForFolder(
+    directory: string,
+    signal?: AbortSignal,
+    noRemember?: boolean,
+  ): Promise<Refusal | null> | null {
+    const parentWait = this.host.opts.waitForFolder?.(
+      directory,
+      signal,
+      noRemember,
+    );
+
+    if (parentWait) {
+      return parentWait.then(refused => {
+        if (refused) return refused;
+
+        return this.waitForFolder(directory, signal, noRemember);
+      });
+    }
+
+    const localWait = this.waitForFolderLocal(directory, signal, noRemember);
+    if (!localWait) return null;
+
+    return localWait.then(refused => {
+      if (refused) return refused;
+
+      return this.waitForFolder(directory, signal, noRemember);
+    });
+  }
+
+  /**
+   * Asks to reach a folder, or waits on the card already asking for it: compatible calls running at the same time get
+   * one card and one answer, while callers with different permission choices (one-time vs rememberable) or on another
+   * live session wait for the active card to settle and then recheck access. A call that stops leaves the card to the
+   * others still waiting.
    */
   private shareFolderCard(
     gate: Gate,
     directory: string,
     callId: string,
     signal: AbortSignal | undefined,
+    onWait?: <T>(wait: () => Promise<T>) => Promise<T>,
+    onAdmit?: <T>(fn: () => T) => T,
+    background = false,
+    resolveNoRemember?: () => boolean,
   ): Promise<ApprovalOutcome> {
-    const card =
-      this.folderCards.get(directory) ??
-      this.openFolderCard(gate, directory, callId);
+    const noRemember = resolveNoRemember
+      ? resolveNoRemember()
+      : Boolean(gate.noRemember);
 
-    card.waiting++;
+    const effectiveGate: Gate =
+      noRemember === Boolean(gate.noRemember)
+        ? gate
+        : noRemember
+          ? {...gate, noRemember: true}
+          : {...gate, noRemember: undefined};
 
-    return new Promise((resolve, reject) => {
-      const leave = () => {
-        if (--card.waiting === 0) card.close.abort();
-        resolve({approved: false, note: 'Cancelled'});
-      };
+    const pendingWait = this.waitForFolder(directory, signal, noRemember);
 
-      signal?.addEventListener('abort', leave, {once: true});
+    if (pendingWait) {
+      const waited = onWait ? onWait(() => pendingWait) : pendingWait;
 
-      card.outcome
-        .finally(() => signal?.removeEventListener('abort', leave))
-        .then(resolve, reject);
-    });
+      return waited.then(refused => {
+        if (refused) return {approved: false, note: refused.reason};
+        if (signal?.aborted) return {approved: false, note: 'Cancelled'};
+
+        const ruled = this.host.opts.permissions
+          ? checkRules(this.host.opts.permissions.rules(), effectiveGate.action)
+          : null;
+
+        if (ruled === 'allow')
+          return {approved: true, action: effectiveGate.action};
+
+        if (ruled === 'deny') {
+          return {
+            approved: false,
+            note: "The user's saved permission rules don't allow this action.",
+          };
+        }
+
+        return this.shareFolderCard(
+          effectiveGate,
+          directory,
+          callId,
+          signal,
+          onWait,
+          onAdmit,
+          background,
+          resolveNoRemember,
+        );
+      });
+    }
+
+    const existing = this.folderCards.get(directory);
+
+    const enter = (): Promise<ApprovalOutcome> => {
+      const card =
+        existing ?? this.openFolderCard(effectiveGate, directory, callId);
+
+      const leaveWaiter = this.host.opts.onJoinApproval?.(card.requestId);
+
+      card.waiting++;
+      if (background) card.bgWaiting++;
+
+      return new Promise((resolve, reject) => {
+        const leave = () => {
+          leaveWaiter?.();
+          if (background) card.bgWaiting--;
+          if (--card.waiting === 0) card.close.abort();
+          resolve({approved: false, note: 'Cancelled'});
+        };
+
+        signal?.addEventListener('abort', leave, {once: true});
+
+        card.outcome
+          .finally(() => signal?.removeEventListener('abort', leave))
+          .then(resolve, reject);
+      });
+    };
+
+    const admitted = () => (onAdmit ? onAdmit(enter) : enter());
+
+    return onWait ? onWait(admitted) : admitted();
   }
 
   private openFolderCard(
@@ -616,12 +876,57 @@ export class ApprovalFlow {
     callId: string,
   ): FolderCard {
     const close = new AbortController();
-    const outcome = this.showCard(gate, callId, close.signal).finally(() =>
-      this.folderCards.delete(directory),
-    );
+    const requestId = randomUUID();
+    let resolveSettled!: (saved: boolean) => void;
+    const settled = new Promise<boolean>(resolve => {
+      resolveSettled = resolve;
+    });
 
-    const card = {outcome, waiting: 0, close};
+    const card: FolderCard = {
+      requestId,
+      noRemember: Boolean(gate.noRemember),
+      outcome: Promise.resolve({approved: false}),
+      settled,
+      waiting: 0,
+      bgWaiting: 0,
+      close,
+    };
+
+    const seal = () => {
+      if (card.sealed) return;
+      card.sealed = true;
+
+      const finish = (saved: boolean) => {
+        if (this.folderCards.get(directory) === card) {
+          this.folderCards.delete(directory);
+
+          if (this.folderCards.size === 0) {
+            this.host.opts.onFolderCardsChange?.(false);
+          }
+        }
+
+        resolveSettled(saved);
+      };
+
+      Promise.resolve(this.host.saved?.()).then(
+        () => finish(true),
+        () => finish(false),
+      );
+    };
+
+    const wasEmpty = this.folderCards.size === 0;
     this.folderCards.set(directory, card);
+    if (wasEmpty) this.host.opts.onFolderCardsChange?.(true);
+
+    card.outcome = this.showCard(
+      gate,
+      callId,
+      close.signal,
+      false,
+      requestId,
+      seal,
+      () => card.bgWaiting > 0,
+    ).finally(seal);
 
     return card;
   }
@@ -632,12 +937,14 @@ export class ApprovalFlow {
     callId: string,
     signal: AbortSignal | undefined,
     own = false,
+    requestId = randomUUID(),
+    onSeal?: () => void,
+    keepOnForegroundCancel?: () => boolean,
   ): Promise<ApprovalOutcome> {
     const {opts} = this.host;
     // The user already wrote to the agent, which hasn't read it yet: that comes before anything it would ask.
     if (own && this.host.steered?.())
       return Promise.resolve({approved: false, replied: true});
-    const requestId = randomUUID();
     const suggest =
       opts.permissions?.remember && !gate.noRemember
         ? suggestRules(gate.action)
@@ -674,6 +981,7 @@ export class ApprovalFlow {
         this.questions.delete(requestId);
         if (!this.waiting.delete(requestId)) return;
         emit({type: 'approval.resolved', requestId, approved: false});
+        onSeal?.();
         resolve({approved: false, note: 'Cancelled'});
       };
 
@@ -693,6 +1001,8 @@ export class ApprovalFlow {
             expired: true,
           });
 
+          onSeal?.();
+
           resolve({
             approved: false,
             expired: true,
@@ -708,19 +1018,22 @@ export class ApprovalFlow {
           if (!this.waiting.delete(requestId)) return;
           signal?.removeEventListener('abort', onAbort);
           emit({type: 'approval.resolved', requestId, approved: false});
+          onSeal?.();
           resolve({approved: false, replied: true});
         });
       }
 
       this.waiting.set(requestId, {
         gate,
+        ...(keepOnForegroundCancel && {keepOnForegroundCancel}),
         resolve: decision => {
           clearTimeout(timer);
           signal?.removeEventListener('abort', onAbort);
           this.questions.delete(requestId);
           const outcome = this.decided(gate, requestId, decision);
+          onSeal?.();
           if (outcome.approved)
-            this.onceSaved(outcome, signal).then(resolve, reject);
+            this.onceSaved(outcome, signal, requestId).then(resolve, reject);
           else resolve(outcome);
         },
       });
@@ -819,10 +1132,19 @@ export class ApprovalFlow {
   private async onceSaved(
     outcome: ApprovalOutcome,
     signal: AbortSignal | undefined,
+    requestId?: string,
   ): Promise<ApprovalOutcome> {
-    await untilAborted(this.host.saved?.(), signal);
+    let discarded = false;
+    await untilAborted(
+      this.host.saved?.(requestId)?.then(ok => {
+        if (ok === false) discarded = true;
+      }),
+      signal,
+    );
 
-    return signal?.aborted ? {approved: false, note: 'Cancelled'} : outcome;
+    return signal?.aborted || discarded
+      ? {approved: false, note: 'Cancelled'}
+      : outcome;
   }
 
   private decided(

@@ -749,6 +749,10 @@ export const CoreEvent = z.discriminatedUnion('type', [
     requestId: z.string(),
     /** The tool call waiting for the answer. */
     callId: z.string().optional(),
+    /** True when asked by a background script/job rather than the foreground turn itself. */
+    background: z.literal(true).optional(),
+    /** Sequence number of the launching background `run_script` `tool.started` event, for durable rewind attribution. */
+    backgroundLaunchSeq: z.number().int().nonnegative().optional(),
     action: PendingAction,
     /** Rules the client can offer to save with an approval ("don't ask again"); absent when the action can't be remembered. */
     suggest: z.array(PermissionRule).max(MAX_REMEMBERED_RULES).optional(),
@@ -762,6 +766,8 @@ export const CoreEvent = z.discriminatedUnion('type', [
     action: PendingAction.optional(),
     /** Nobody answered in time while nobody was watching the run (a bot's routine): the call was skipped, not refused. */
     expired: z.literal(true).optional(),
+    /** Earliest relying background-script launch sequence authorized by this decision (`null` when all background waiters left before the answer). */
+    backgroundLaunchSeq: z.number().int().nonnegative().nullable().optional(),
   }),
   /**
    * A change to Boxy's own setup ran without a card, because the user lets it (an auto-approve setting or a saved
@@ -808,6 +814,11 @@ export const CoreEvent = z.discriminatedUnion('type', [
      * clients drop the turn and give the message back to the user. Only on `cancelled` turns.
      */
     withdrawn: z.boolean().optional(),
+    /**
+     * Request IDs of open shared folder approvals that still have a surviving background script recipient when this
+     * turn finishes, so live and reloaded transcripts keep them pending and actionable.
+     */
+    retainedApprovals: z.array(z.string()).optional(),
     /** Provider-measured context size and the history length it covers, for restoring the budget on reload. */
     measuredContext: z
       .object({

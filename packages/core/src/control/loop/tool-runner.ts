@@ -64,6 +64,13 @@ export interface ToolRunnerHost {
   jobs(): Jobs | undefined;
   history?(): HistoryAccess | undefined;
   scriptState?(): Record<string, unknown> | undefined;
+  bgSignal?(): AbortSignal | undefined;
+  /** The active foreground turn's abort signal, or undefined when no turn is running. */
+  turnSignal?(): AbortSignal | undefined;
+  onBgScript?(
+    state: 'start' | 'end' | 'ask' | 'askEnd',
+    stop: () => void,
+  ): void;
   /** Whether the user steered the turn with a message the agent hasn't read yet. */
   steered(): boolean;
   emit(event: CoreEventInput): void;
@@ -419,6 +426,28 @@ export class ToolRunner {
     const jobs = this.host.jobs();
     const history = this.host.history?.();
     const scriptState = this.host.scriptState?.();
+    const bgSignal = this.host.bgSignal?.();
+    let activeBgStop: (() => void) | undefined;
+    const onBgScript = this.host.onBgScript
+      ? (state: 'start' | 'end' | 'ask' | 'askEnd', stop: () => void) => {
+          if (state === 'start') activeBgStop = stop;
+          this.host.onBgScript?.(state, stop);
+        }
+      : undefined;
+
+    const admitBg = <T>(fn: () => T): T => {
+      if (!activeBgStop) return fn();
+      this.host.onBgScript?.('ask', activeBgStop);
+
+      try {
+        return fn();
+      } finally {
+        this.host.onBgScript?.('askEnd', activeBgStop);
+      }
+    };
+
+    const isLateBg = () =>
+      Boolean(activeBgStop) && this.host.turnSignal?.() !== signal;
 
     // Approval and running get different contexts: deciding never touches the sandbox's write side, and running never
     // sees the policy.
@@ -430,14 +459,29 @@ export class ToolRunner {
       ...(jobs && {jobs}),
       ...(history && {history}),
       ...(scriptState && {scriptState}),
+      ...(bgSignal && {bgSignal}),
+      ...(onBgScript && {onBgScript}),
       ...(this.host.approvals.parentPolicy && {subagent: true}),
       askApproval: async (gate, opts) => {
+        const resolveNoRemember =
+          gate.action.kind === 'external'
+            ? () => Boolean(gate.noRemember) || isLateBg()
+            : undefined;
+
+        const effectiveGate =
+          resolveNoRemember?.() && !gate.noRemember
+            ? {...gate, noRemember: true}
+            : gate;
+
         const decision = await this.host.approvals.request(
-          gate,
+          effectiveGate,
           toolCallId,
           opts?.signal ?? signal,
           false,
           opts?.onWait,
+          activeBgStop ? admitBg : undefined,
+          Boolean(activeBgStop),
+          resolveNoRemember,
         );
 
         if (!decision.approved) midRunDenied = true;
@@ -457,6 +501,9 @@ export class ToolRunner {
           },
           true,
           opts?.onWait,
+          isLateBg,
+          activeBgStop ? admitBg : undefined,
+          Boolean(activeBgStop),
         ),
       approvalScope: this.host.opts.approvalScope ?? this.host.id,
       steered: () => this.host.steered(),

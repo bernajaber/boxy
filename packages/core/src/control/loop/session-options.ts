@@ -49,6 +49,24 @@ export interface SessionOptions {
   /** Shapes each call for `model`: prompt, tools, messages, request options. From `resolveModel`; the base harness by default. */
   modelHarness?: ModelHarness;
   sandbox: Sandbox;
+  /** Notifies the host when a background `run_script` starts or finishes in this session. */
+  onBgScript?: (
+    state: 'start' | 'end' | 'ask' | 'askEnd',
+    stop: () => void,
+  ) => void;
+  /** Notifies the host when a waiter registers on a shared folder approval card; returns a cleanup called if that waiter cancels. */
+  onJoinApproval?: (requestId: string) => (() => void) | void;
+  /** Waits for a parent flow's sealed or permission-incompatible folder card before a child rechecks rules or prompts. */
+  waitForFolder?: (
+    directory: string,
+    signal?: AbortSignal,
+    noRemember?: boolean,
+  ) => Promise<{summary: string; reason: string} | null> | null;
+  /**
+   * Notifies the host when this session transitions between having no active (open or sealed) shared folder approval
+   * cards and having at least one, so cross-session folder indexing can drop settled sessions immediately.
+   */
+  onFolderCardsChange?: (active: boolean) => void;
   /**
    * The thread's background commands, kept by the host across the sessions it builds for the thread. Without it (or on
    * a sandbox that isn't `longRunning`), commands end with their call. Read-only subagents never get it; full subagents
@@ -169,7 +187,7 @@ export interface SessionOptions {
    * Resolves once everything reported so far is saved, and rejects when it can't be. The next model call or tool waits
    * for it, so no step builds on one that a crash could still lose.
    */
-  saved?: () => Promise<void>;
+  saved?: (requestId?: string) => Promise<boolean | void>;
   /**
    * Takes in what was sent to the running turn from anywhere (`steer`, `handle`), asked before each model call, so a
    * message, an answer or a stop from another device reaches the turn at its next step.

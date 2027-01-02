@@ -1699,7 +1699,11 @@ export class AppContext {
   /** Leaves an item for the thread's turn, and has it taken in when that's here. */
   private async send(threadId: string, item: InboxItem): Promise<void> {
     if (!(await this.threads.runs.put(threadId, item))) return;
-    if (this.threads.running(threadId)) await this.threads.receive(threadId);
+    if (
+      this.threads.running(threadId) ||
+      this.threads.runs.owner(threadId) !== undefined
+    )
+      await this.threads.receive(threadId);
     else this.goOn(threadId);
   }
 
@@ -1877,6 +1881,12 @@ export class AppContext {
 
       const open = this.threads.openTurn(threadId);
       const next = waiting.find(i => !i.held && messageOf(i));
+
+      if (!open) {
+        const before = next ? waiting.slice(0, waiting.indexOf(next)) : waiting;
+
+        await this.threads.receive(threadId, before);
+      }
 
       if (!open && !next) {
         // Answers and stops for a turn that is over have nothing left to do.
