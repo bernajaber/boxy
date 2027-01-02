@@ -432,7 +432,6 @@ export function Composer({
     ).__boxyCapture;
     if (capture) capture.submitCalled = true;
     if (!canSend || disabled) return;
-    if (capture) capture.submitAccepted = true;
 
     if (btwQuestion && onBtw) {
       onBtw(btwQuestion);
@@ -447,7 +446,10 @@ export function Composer({
     // The agent's suggestion sent unchanged is the agent's wording, not the user's.
     const typed = text.trim() !== suggestion?.trim();
     if (running) onQueue?.(text.trim(), attachments.items, typed);
-    else onSend(text.trim(), attachments.items, typed);
+    else {
+      if (capture) capture.submitAccepted = true;
+      onSend(text.trim(), attachments.items, typed);
+    }
     input.current?.set([]);
     attachments.clear();
     setFocused(false);
