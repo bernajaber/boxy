@@ -103,7 +103,7 @@ export interface RunScriptOptions {
   bgSignal?: AbortSignal;
 }
 
-interface BgScriptRecord {
+export interface BgScriptRecord {
   id: string;
   title: string;
   status: 'running' | 'completed' | 'failed' | 'stopped';
@@ -142,8 +142,8 @@ export function runScriptTool(options: RunScriptOptions = {}) {
   const fallbackState: Record<string, unknown> =
     options.state ?? Object.create(null);
 
-  /** Background scripts started in this session. */
-  const bgScripts = new Map<string, BgScriptRecord>();
+  /** Fallback background scripts registry when invoked outside a Session (production Sessions pass `ctx.bgScripts` across `reloadTools()`). */
+  const fallbackBgScripts = new Map<string, BgScriptRecord>();
 
   const currentByName = () => {
     const live = options.liveNamespaces?.();
@@ -234,6 +234,8 @@ export function runScriptTool(options: RunScriptOptions = {}) {
 
       const sessionState: Record<string, unknown> =
         options.state ?? ctx.scriptState ?? fallbackState;
+
+      const bgScripts = ctx.bgScripts ?? fallbackBgScripts;
 
       const scriptSteps: ScriptStep[] = [];
       let scriptStepCount = 0;
@@ -1640,7 +1642,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
               const s = bgScripts.get(id);
               if (!s)
                 throw new Error(
-                  `Unknown background script "${id}" (if it was started before an app restart or settings change, it is no longer running).`,
+                  `Unknown background script "${id}" (not found in the current session; if it was started before an app restart, it is no longer running).`,
                 );
               if (s.fileEdits.length) fileEdits.push(...s.fileEdits.splice(0));
               if (s.images.length) images.push(...s.images.splice(0));
@@ -1668,7 +1670,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
                 const s = bgScripts.get(id);
                 if (!s)
                   throw new Error(
-                    `Unknown background script "${id}" (if it was started before an app restart or settings change, it is no longer running).`,
+                    `Unknown background script "${id}" (not found in the current session; if it was started before an app restart, it is no longer running).`,
                   );
 
                 let note: string | undefined;
@@ -1761,7 +1763,7 @@ export function runScriptTool(options: RunScriptOptions = {}) {
               const s = bgScripts.get(id);
               if (!s)
                 throw new Error(
-                  `Unknown background script "${id}" (if it was started before an app restart or settings change, it is no longer running).`,
+                  `Unknown background script "${id}" (not found in the current session; if it was started before an app restart, it is no longer running).`,
                 );
 
               return stopBgScript(s);

@@ -5,6 +5,7 @@ import {
   type AutoApprovalDecision,
   type Middleware,
   classifyAutoAction,
+  isDangerous,
   isSafe,
 } from '@n8n-werk/core';
 
@@ -62,7 +63,7 @@ export function createAutoGate(deps: AutoGateDeps): Middleware {
       if (gate.action.kind === 'exec') {
         if (gate.action.outsideSandbox) return gate;
         const cmd = gate.action.command.trim();
-        if (!cmd || isSafe(cmd)) return gate;
+        if (!cmd || isSafe(cmd) || isDangerous(cmd)) return gate;
         target = {kind: 'exec', command: cmd};
       } else if (gate.action.kind === 'mcp') {
         if (deps.isBot?.() || gate.readOnly) return gate;
@@ -110,6 +111,15 @@ function applyDecision<
   G extends {decision: string; action: Record<string, unknown>},
 >(gate: G, result: AutoApprovalDecision): G {
   if (result.decision === 'allow') {
+    if (
+      gate.decision === 'ask' &&
+      gate.action.kind === 'exec' &&
+      typeof gate.action.command === 'string' &&
+      isDangerous(gate.action.command)
+    ) {
+      return gate;
+    }
+
     return {...gate, decision: 'allow'};
   }
 

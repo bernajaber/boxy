@@ -377,7 +377,9 @@ function startOpenAICompatibleCredentialCheck(
 }
 
 export function startCredentialCheck(
-  ctx: Pick<SettingsDeps, 'settings' | 'catalog' | 'broadcastSettings'>,
+  ctx: Pick<SettingsDeps, 'settings' | 'catalog' | 'broadcastSettings'> & {
+    threads?: {invalidateAll(): void};
+  },
   id: string,
 ): void {
   const {settings} = ctx;
@@ -437,10 +439,6 @@ export function startCredentialCheck(
   settings.setCredentialCheck(id, 'checking');
 
   if (probe.keys.subscription?.kind === 'claude-cli') {
-    const stored = claudeCliAuthSchema.safeParse(
-      settings.subscriptionSecret(id),
-    ).data;
-
     void (async () => {
       let fingerprint = probe.fingerprint;
       let discoveredModels:
@@ -448,8 +446,38 @@ export function startCredentialCheck(
         | undefined;
 
       try {
+        if (await settings.refresh()) ctx.threads?.invalidateAll();
+        const target = settings.credentialDiscoveryTarget(id);
+
+        if (!target || target.authKind !== 'claude-subscription') {
+          settings.setCredentialCheck(id, {ok: false, fingerprint});
+          ctx.broadcastSettings();
+
+          return;
+        }
+
+        fingerprint = target.fingerprint;
+
+        if (!target.usable) {
+          settings.setCredentialCheck(id, {
+            ok: false,
+            message:
+              'Claude subscription credentials are not available on this device.',
+            fingerprint,
+          });
+
+          ctx.broadcastSettings();
+
+          return;
+        }
+
+        const stored = claudeCliAuthSchema.safeParse(
+          settings.subscriptionSecret(id),
+        ).data;
+
         if (stored) {
           const refreshed = await claudeCliRefresh(stored);
+          if (await settings.refresh()) ctx.threads?.invalidateAll();
           const nextFingerprint = settings.refreshSubscriptionMetadata(
             id,
             {
@@ -462,7 +490,6 @@ export function startCredentialCheck(
 
           if (!nextFingerprint) {
             settings.setCredentialCheck(id, {ok: false, fingerprint});
-            startCredentialCheck(ctx, id);
             ctx.broadcastSettings();
 
             return;
@@ -476,40 +503,74 @@ export function startCredentialCheck(
           );
         }
 
+        if (await settings.refresh()) ctx.threads?.invalidateAll();
+        const refreshedProbe = settings.credentialProbe(id, ctx.catalog);
+
+        if (
+          !refreshedProbe ||
+          refreshedProbe.keys.subscription?.kind !== 'claude-cli'
+        ) {
+          settings.setCredentialCheck(id, {
+            ok: false,
+            message:
+              'Claude subscription credentials are not available on this device.',
+            fingerprint,
+          });
+
+          ctx.broadcastSettings();
+
+          return;
+        }
+
+        if (refreshedProbe.fingerprint !== fingerprint) {
+          settings.setCredentialCheck(id, {ok: false, fingerprint});
+          ctx.broadcastSettings();
+
+          return;
+        }
+
         const probeConfig =
           discoveredModels &&
           discoveredModels.length > 0 &&
-          !discoveredModels.some(m => m.id === probe.config.modelId)
+          !discoveredModels.some(m => m.id === refreshedProbe.config.modelId)
             ? (configFromCatalog(
                 ctx.catalog,
-                probe.config.providerId,
+                refreshedProbe.config.providerId,
                 discoveredModels[0]!.id,
               ) ??
               configFromCatalogModel(
-                ctx.catalog[probe.config.providerId] ?? {
-                  id: probe.config.providerId,
-                  name: probe.config.providerName,
-                  adapter: probe.config.adapter,
-                  baseURL: probe.config.baseURL,
+                ctx.catalog[refreshedProbe.config.providerId] ?? {
+                  id: refreshedProbe.config.providerId,
+                  name: refreshedProbe.config.providerName,
+                  adapter: refreshedProbe.config.adapter,
+                  baseURL: refreshedProbe.config.baseURL,
                 },
                 discoveredModels[0]!,
               ))
-            : probe.config;
+            : refreshedProbe.config;
 
         await testModelConnection(
           resolveModel(
-            minimalReasoning({...probeConfig, baseURL: probe.config.baseURL}),
-            probe.keys,
+            minimalReasoning({
+              ...probeConfig,
+              baseURL: refreshedProbe.config.baseURL,
+            }),
+            refreshedProbe.keys,
             {},
           ),
         );
 
+        if (await settings.refresh()) ctx.threads?.invalidateAll();
         settings.setCredentialCheck(id, {
           ok: true,
           fingerprint,
           ...(discoveredModels ? {models: discoveredModels} : {}),
         });
       } catch (err: unknown) {
+        try {
+          if (await settings.refresh()) ctx.threads?.invalidateAll();
+        } catch {}
+
         settings.setCredentialCheck(id, {
           ok: false,
           message: err instanceof Error ? err.message : 'The check failed.',

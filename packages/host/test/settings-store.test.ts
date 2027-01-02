@@ -3083,3 +3083,478 @@ test('archived threads are kept unless the user sets a time, and older versions 
   const reopened = await SettingsStore.open(testEnv(dataDir));
   assert.equal(reopened.archiveRetentionDays, 7);
 });
+
+test('chatgpt-subscription getAccessToken re-reads storage before concurrent refresh to avoid reusing rotated refresh tokens', async () => {
+  const {SettingsStore, catalog} = await load();
+  const tmp = mkdtempSync(path.join(tmpdir(), 'loop-chatgpt-reread-'));
+  const originalFetch = globalThis.fetch;
+
+  try {
+    const storeA = await SettingsStore.open(testEnv(tmp));
+    const credId = storeA.saveSubscriptionCredential({
+      providerId: 'openai',
+      authKind: 'chatgpt-subscription',
+      accountEmail: 'chat@example.com',
+      secretJson: JSON.stringify({
+        type: 'chatgpt_oauth',
+        access: 'stale-access',
+        refresh: 'stale-refresh',
+        expires: Date.now() - 5_000,
+        accountId: 'sub-1',
+        clientId: 'client-1',
+        idToken: 'eyJ.id.stale',
+      }),
+    });
+
+    const modelId = storeA.addModels(
+      [
+        {
+          kind: 'custom',
+          name: 'ChatGPT Refresh Test',
+          modelId: 'gpt-5',
+          credentialId: credId,
+          contextWindow: 128_000,
+          reasoning: [],
+        },
+      ],
+      catalog,
+    )[0]!;
+
+    await storeA.flush();
+
+    // Another process opens the same data dir and saves a freshly rotated token to disk.
+    const storeB = await SettingsStore.open(testEnv(tmp));
+    storeB.saveSubscriptionCredential({
+      providerId: 'openai',
+      authKind: 'chatgpt-subscription',
+      accountEmail: 'chat@example.com',
+      secretJson: JSON.stringify({
+        type: 'chatgpt_oauth',
+        access: 'fresh-from-disk-access',
+        refresh: 'fresh-from-disk-refresh',
+        expires: Date.now() + 3_600_000,
+        accountId: 'sub-1',
+        clientId: 'client-1',
+        idToken: 'eyJ.id.fresh',
+      }),
+      credentialId: credId,
+    });
+
+    await storeB.flush();
+
+    let networkCalls = 0;
+    globalThis.fetch = (async () => {
+      networkCalls++;
+
+      return new Response(JSON.stringify({error: 'invalid_grant'}), {
+        status: 401,
+        headers: {'content-type': 'application/json'},
+      });
+    }) as typeof fetch;
+
+    const sub = storeA.connection(modelId)?.keys.subscription;
+    assert.equal(sub?.kind, 'chatgpt-oauth');
+    const token = await sub.getAccessToken(false);
+    assert.equal(token, 'fresh-from-disk-access');
+    assert.equal(networkCalls, 0);
+
+    // Also covers forceRefresh=true (401 path) when another process rotated the token on disk.
+    storeB.saveSubscriptionCredential({
+      providerId: 'openai',
+      authKind: 'chatgpt-subscription',
+      accountEmail: 'chat@example.com',
+      secretJson: JSON.stringify({
+        type: 'chatgpt_oauth',
+        access: 'fresh-after-401-access',
+        refresh: 'fresh-after-401-refresh',
+        expires: Date.now() + 3_600_000,
+        accountId: 'sub-1',
+        clientId: 'client-1',
+        idToken: 'eyJ.id.fresh2',
+      }),
+      credentialId: credId,
+    });
+
+    await storeB.flush();
+
+    const forced = await sub.getAccessToken(true);
+    assert.equal(forced, 'fresh-after-401-access');
+    assert.equal(networkCalls, 0);
+
+    // Refreshing auth must NOT consume a pending settings.json policy change before syncFromDisk().
+    storeB.update({policy: 'ask'});
+    await storeB.flush();
+    await storeA.refreshAuthOnly();
+    assert.equal(storeA.toPublic(catalog).policy, 'auto');
+    assert.equal(await storeA.refresh(), true);
+    assert.equal(storeA.toPublic(catalog).policy, 'ask');
+
+    // A token saved under the same credential id for a DIFFERENT account must not be reused.
+    storeB.saveSubscriptionCredential({
+      providerId: 'openai',
+      authKind: 'chatgpt-subscription',
+      accountEmail: 'other@example.com',
+      secretJson: JSON.stringify({
+        type: 'chatgpt_oauth',
+        access: 'other-account-access',
+        refresh: 'other-account-refresh',
+        expires: Date.now() + 3_600_000,
+        accountId: 'sub-DIFFERENT',
+        clientId: 'client-1',
+        idToken: 'eyJ.id.other',
+      }),
+      credentialId: credId,
+    });
+
+    await storeB.flush();
+
+    await assert.rejects(() => sub.getAccessToken(true), /reconnect/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+    rmSync(tmp, {recursive: true, force: true});
+  }
+});
+
+test('overlapping concurrent ChatGPT refreshes recover the winner token after disk flush, and Claude refreshAuthOnly preserves pending settings changes', async () => {
+  const {SettingsStore, catalog} = await load();
+  const tmp = mkdtempSync(path.join(tmpdir(), 'loop-sub-overlap-'));
+  const originalFetch = globalThis.fetch;
+
+  try {
+    const storeA = await SettingsStore.open(testEnv(tmp));
+    const chatId = storeA.saveSubscriptionCredential({
+      providerId: 'openai',
+      authKind: 'chatgpt-subscription',
+      accountEmail: 'chat@example.com',
+      secretJson: JSON.stringify({
+        type: 'chatgpt_oauth',
+        access: 'expired-access',
+        refresh: 'shared-refresh',
+        expires: Date.now() - 5_000,
+        accountId: 'sub-1',
+        clientId: 'client-1',
+        idToken: 'eyJ.id.0',
+      }),
+    });
+
+    const chatModel = storeA.addModels(
+      [
+        {
+          kind: 'custom',
+          name: 'ChatGPT Overlap',
+          modelId: 'gpt-5',
+          credentialId: chatId,
+          contextWindow: 128_000,
+          reasoning: [],
+        },
+      ],
+      catalog,
+    )[0]!;
+
+    const claudeId = storeA.saveSubscriptionCredential({
+      providerId: 'anthropic',
+      authKind: 'claude-subscription',
+      accountEmail: 'claude@example.com',
+      accountPlan: 'pro',
+      secretJson: JSON.stringify({
+        type: 'claude_cli',
+        accountId: 'acc-1',
+        email: 'claude@example.com',
+        plan: 'pro',
+        configDir: '/tmp/claude-a',
+      }),
+    });
+
+    await storeA.flush();
+    const storeB = await SettingsStore.open(testEnv(tmp));
+
+    // Deterministic two-way barrier: storeA (stale) enters fetch first and waits until
+    // storeB enters fetch and receives 401; only then does storeA return 200 and save auth.json,
+    // guaranteeing storeB actually executes its bounded reread recovery path.
+    storeB.update({policy: 'ask'});
+    await storeB.flush();
+
+    let storeAInFlight!: () => void;
+    const waitStoreAInFlight = new Promise<void>(resolve => {
+      storeAInFlight = resolve;
+    });
+
+    let storeBLost!: () => void;
+    const waitStoreBLost = new Promise<void>(resolve => {
+      storeBLost = resolve;
+    });
+
+    let callNum = 0;
+    globalThis.fetch = (async () => {
+      callNum++;
+
+      if (callNum === 1) {
+        storeAInFlight();
+        await waitStoreBLost;
+
+        return new Response(
+          JSON.stringify({
+            access_token: 'winner-access',
+            refresh_token: 'winner-refresh',
+            expires_in: 3600,
+          }),
+          {status: 200, headers: {'content-type': 'application/json'}},
+        );
+      }
+
+      storeBLost();
+
+      return new Response(JSON.stringify({error: 'invalid_grant'}), {
+        status: 401,
+        headers: {'content-type': 'application/json'},
+      });
+    }) as typeof fetch;
+
+    const subA = storeA.connection(chatModel)?.keys.subscription;
+    const subB = storeB.connection(chatModel)?.keys.subscription;
+    assert.equal(subA?.kind, 'chatgpt-oauth');
+    assert.equal(subB?.kind, 'chatgpt-oauth');
+
+    const promiseA = subA.getAccessToken(false);
+    await waitStoreAInFlight;
+    const promiseB = subB.getAccessToken(false);
+    const [tokA, tokB] = await Promise.all([promiseA, promiseB]);
+
+    assert.equal(callNum, 2);
+    assert.equal(tokA, 'winner-access');
+    assert.equal(tokB, 'winner-access');
+    await storeA.flush();
+    // Stale storeA persisted only auth.json, so storeB's newer 'ask' policy in settings.json survived.
+    assert.equal(await storeA.refresh(), true);
+    assert.equal(storeA.toPublic(catalog).policy, 'ask');
+
+    // Two-store Claude storage handoff: storeB updates Claude secret and policy on disk;
+    // storeA.refreshAuthOnly() reads the new Claude secret without consuming the policy change.
+    storeB.saveSubscriptionCredential({
+      providerId: 'anthropic',
+      authKind: 'claude-subscription',
+      accountEmail: 'claude@example.com',
+      accountPlan: 'max',
+      secretJson: JSON.stringify({
+        type: 'claude_cli',
+        accountId: 'acc-1',
+        email: 'claude@example.com',
+        plan: 'max',
+        configDir: '/tmp/claude-b',
+      }),
+      credentialId: claudeId,
+    });
+
+    storeB.update({policy: 'read-only'});
+    await storeB.flush();
+
+    assert.equal(await storeA.refreshAuthOnly(), true);
+    const updatedClaude = storeA.subscriptionSecret(claudeId) as {
+      configDir?: string;
+    };
+
+    assert.equal(updatedClaude?.configDir, '/tmp/claude-b');
+    assert.equal(storeA.toPublic(catalog).policy, 'ask');
+    assert.equal(await storeA.refresh(), true);
+    assert.equal(storeA.toPublic(catalog).policy, 'read-only');
+  } finally {
+    globalThis.fetch = originalFetch;
+    rmSync(tmp, {recursive: true, force: true});
+  }
+});
+
+test('startCredentialCheck preserves concurrent policy during metadata writes, leaves mid-check replacements untouched, and cleans up on reread error', async t => {
+  const {createHash} = await import('node:crypto');
+  const {chmodSync} = await import('node:fs');
+  const {SettingsStore, catalog} = await load();
+  const {startCredentialCheck} = await import('../src/settings-apply.ts');
+  const tmp = mkdtempSync(path.join(tmpdir(), 'loop-claude-check-host-'));
+
+  const accountIdA = createHash('sha256')
+    .update('a@example.com')
+    .digest('hex')
+    .slice(0, 32);
+
+  const cliScript = path.join(tmp, 'fake-claude.mjs');
+  writeFileSync(
+    cliScript,
+    [
+      `#!${process.execPath}`,
+      'const args = process.argv.slice(2);',
+      'if (args[0] === "--version") { console.log("2.1.300 (Claude Code)"); process.exit(0); }',
+      'if (args[0] === "auth" && args[1] === "status") {',
+      '  console.log(JSON.stringify({loggedIn: true, authMethod: "claude.ai", email: "a@example.com", subscriptionType: "max"}));',
+      '  process.exit(0);',
+      '}',
+      'process.exit(1);',
+    ].join('\n'),
+  );
+
+  chmodSync(cliScript, 0o755);
+  const previousCli = process.env.WERK_CLAUDE_PATH;
+  process.env.WERK_CLAUDE_PATH = cliScript;
+  t.after(() => {
+    if (previousCli === undefined) delete process.env.WERK_CLAUDE_PATH;
+    else process.env.WERK_CLAUDE_PATH = previousCli;
+  });
+
+  try {
+    const storeA = await SettingsStore.open(testEnv(tmp));
+    const claudeId = storeA.saveSubscriptionCredential({
+      providerId: 'anthropic',
+      authKind: 'claude-subscription',
+      accountEmail: 'a@example.com',
+      accountPlan: 'pro',
+      secretJson: JSON.stringify({
+        type: 'claude_cli',
+        accountId: accountIdA,
+        email: 'a@example.com',
+        plan: 'pro',
+        configDir: tmp,
+      }),
+    });
+
+    await storeA.flush();
+    const storeB = await SettingsStore.open(testEnv(tmp));
+
+    // Same-credential metadata update ('pro' -> 'max') while storeB concurrently writes policy 'ask'.
+    let sameCredSettled!: () => void;
+    const waitSameCredSettled = new Promise<void>(resolve => {
+      sameCredSettled = resolve;
+    });
+
+    const originalRefresh = storeA.refresh.bind(storeA);
+    let sameCredRefreshCalls = 0;
+
+    storeA.refresh = async () => {
+      sameCredRefreshCalls++;
+      const changed = await originalRefresh();
+
+      if (sameCredRefreshCalls === 1) {
+        storeB.update({policy: 'ask'});
+        await storeB.flush();
+      }
+
+      return changed;
+    };
+
+    startCredentialCheck(
+      {
+        settings: storeA,
+        catalog,
+        threads: {invalidateAll() {}},
+        broadcastSettings() {
+          sameCredSettled();
+        },
+      },
+      claudeId,
+    );
+
+    await waitSameCredSettled;
+    await storeA.flush();
+
+    const reopenedSame = await SettingsStore.open(testEnv(tmp));
+    const samePub = reopenedSame.toPublic(catalog);
+    assert.equal(samePub.policy, 'ask');
+    assert.equal(
+      samePub.credentials.find(c => c.id === claudeId)?.accountPlan,
+      'max',
+    );
+
+    // Mid-check credential replacement after fingerprint capture must preserve replacement's connected status.
+    let invalidated = 0;
+    let settled!: () => void;
+    const waitSettled = new Promise<void>(resolve => {
+      settled = resolve;
+    });
+
+    let replaceRefreshCalls = 0;
+
+    storeA.refresh = async () => {
+      replaceRefreshCalls++;
+
+      if (replaceRefreshCalls === 2) {
+        storeB.update({policy: 'read-only'});
+        storeB.saveSubscriptionCredential({
+          providerId: 'anthropic',
+          authKind: 'claude-subscription',
+          accountEmail: 'b@example.com',
+          accountPlan: 'max',
+          secretJson: JSON.stringify({
+            type: 'claude_cli',
+            accountId: 'acc-b',
+            email: 'b@example.com',
+            plan: 'max',
+            configDir: tmp,
+          }),
+          credentialId: claudeId,
+        });
+
+        const fpB = storeB.credentialDiscoveryTarget(claudeId)?.fingerprint;
+        assert.ok(fpB);
+        storeB.setCredentialCheck(claudeId, {ok: true, fingerprint: fpB});
+        await storeB.flush();
+      }
+
+      return originalRefresh();
+    };
+
+    startCredentialCheck(
+      {
+        settings: storeA,
+        catalog,
+        threads: {
+          invalidateAll() {
+            invalidated++;
+          },
+        },
+        broadcastSettings() {
+          settled();
+        },
+      },
+      claudeId,
+    );
+
+    await waitSettled;
+    await storeA.flush();
+
+    const pub = storeA.toPublic(catalog);
+    assert.equal(pub.policy, 'read-only');
+    assert.ok(invalidated >= 1);
+    const cred = pub.credentials.find(c => c.id === claudeId);
+    assert.equal(cred?.accountEmail, 'b@example.com');
+    assert.equal(cred?.status, 'connected');
+
+    const reopened = await SettingsStore.open(testEnv(tmp));
+    assert.equal(reopened.toPublic(catalog).policy, 'read-only');
+
+    let errSettled!: () => void;
+    const waitErrSettled = new Promise<void>(resolve => {
+      errSettled = resolve;
+    });
+
+    storeA.refresh = async () => {
+      throw new Error('disk reread failed');
+    };
+
+    startCredentialCheck(
+      {
+        settings: storeA,
+        catalog,
+        broadcastSettings() {
+          errSettled();
+        },
+      },
+      claudeId,
+    );
+
+    await waitErrSettled;
+    const afterErr = storeA
+      .toPublic(catalog)
+      .credentials.find(c => c.id === claudeId);
+
+    assert.notEqual(afterErr?.status, 'checking');
+  } finally {
+    rmSync(tmp, {recursive: true, force: true});
+  }
+});

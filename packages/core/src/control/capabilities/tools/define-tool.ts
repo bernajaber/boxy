@@ -15,6 +15,7 @@ import type {Authorization} from '../../policy/approval-flow.ts';
 import type {Decision} from '../../policy/approval-policy.ts';
 import type {ReviewProfile} from '../../review-profile.ts';
 import type {HistoryAccess} from '../history-tool.ts';
+import type {BgScriptRecord} from './run-script.ts';
 
 /**
  * What a tool's approval check gets: the policy and a read-only look at the workspace. It decides; it can't write files
@@ -70,6 +71,8 @@ export interface RunContext {
   history?: HistoryAccess;
   /** Session-owned `run_script` heap (`state`) shared across `reloadTools()` in this session. */
   scriptState?: Record<string, unknown>;
+  /** Session-owned `run_script` background script registry shared across `reloadTools()` in this session. */
+  bgScripts?: Map<string, BgScriptRecord>;
   /** Aborts background scripts launched by this session when fired (e.g. thread access narrowed). */
   bgSignal?: AbortSignal;
   /** Notifies the host when a background `run_script` starts or finishes so ownership and eviction stay aligned. */

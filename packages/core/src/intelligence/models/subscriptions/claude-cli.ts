@@ -29,6 +29,7 @@ import {tmpdir, userInfo} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {PassThrough, Readable} from 'node:stream';
+import {setTimeout as delay} from 'node:timers/promises';
 
 import {
   type ClaudeCliProblem,
@@ -616,7 +617,12 @@ function runClaude(
   timeout: number,
   signal?: AbortSignal,
   cwd?: string,
-): Promise<{stdout: string; stderr: string; code: number | null}> {
+): Promise<{
+  stdout: string;
+  stderr: string;
+  code: number | null;
+  timedOut: boolean;
+}> {
   if (signal?.aborted) {
     return Promise.reject(new Error('Request was aborted'));
   }
@@ -649,6 +655,12 @@ function runClaude(
           return;
         }
 
+        const timedOut = Boolean(
+          error &&
+          (error.killed ||
+            (error as NodeJS.ErrnoException).code === 'ETIMEDOUT'),
+        );
+
         const exitCode =
           error && typeof (error as {code?: unknown}).code === 'number'
             ? (error as unknown as {code: number}).code
@@ -660,6 +672,7 @@ function runClaude(
           stdout: stdout ?? '',
           stderr: stderr ?? '',
           code: exitCode,
+          timedOut,
         });
       },
     );
@@ -668,15 +681,22 @@ function runClaude(
   });
 }
 
-async function readAuthStatus(
+const TRANSIENT_CLAUDE_STATUS_ERROR =
+  /\b(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|socket hang up|temporarily unavailable|timed out|429|500|502|503|504)\b/i;
+
+type ReadAuthStatusResult =
+  | {ok: true; status: AuthStatus}
+  | {ok: false; transient: boolean};
+
+async function readAuthStatusDetailed(
   command: string,
   configDir?: string,
   signal?: AbortSignal,
-): Promise<AuthStatus | undefined> {
-  if (signal?.aborted) return undefined;
+): Promise<ReadAuthStatusResult> {
+  if (signal?.aborted) return {ok: false, transient: false};
 
   try {
-    const {stdout} = await runClaude(
+    const {stdout, stderr, code, timedOut} = await runClaude(
       command,
       ['auth', 'status'],
       claudeChildEnv(configDir),
@@ -684,12 +704,76 @@ async function readAuthStatus(
       signal,
     );
 
-    if (!stdout.trim().startsWith('{')) return undefined;
+    if (timedOut) {
+      return {ok: false, transient: true};
+    }
 
-    return authStatusSchema.parse(JSON.parse(stdout));
-  } catch {
-    return undefined;
+    if (stdout.trim().startsWith('{')) {
+      try {
+        const raw = JSON.parse(stdout) as Record<string, unknown>;
+
+        if (
+          raw &&
+          typeof raw === 'object' &&
+          typeof raw.loggedIn === 'boolean' &&
+          raw.is_error !== true &&
+          (raw.error === undefined || raw.error === null) &&
+          (raw.api_error === undefined || raw.api_error === null)
+        ) {
+          return {ok: true, status: authStatusSchema.parse(raw)};
+        }
+
+        const combinedJson = `${stderr}\n${stdout}`;
+
+        if (AUTH_FAILURE_TEXT.test(combinedJson)) {
+          return {ok: false, transient: false};
+        }
+
+        return {
+          ok: false,
+          transient: TRANSIENT_CLAUDE_STATUS_ERROR.test(combinedJson),
+        };
+      } catch {
+        return {ok: false, transient: false};
+      }
+    }
+
+    if (code === 0) return {ok: false, transient: false};
+    const combined = `${stderr}\n${stdout}`;
+
+    if (AUTH_FAILURE_TEXT.test(combined)) {
+      return {ok: false, transient: false};
+    }
+
+    return {ok: false, transient: TRANSIENT_CLAUDE_STATUS_ERROR.test(combined)};
+  } catch (err) {
+    if (signal?.aborted) return {ok: false, transient: false};
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+
+    if (code === 'ENOENT' || code === 'EACCES') {
+      return {ok: false, transient: false};
+    }
+
+    const message = err instanceof Error ? err.message : String(err);
+
+    return {
+      ok: false,
+      transient:
+        code === 'ETIMEDOUT' ||
+        code === 'ECONNRESET' ||
+        TRANSIENT_CLAUDE_STATUS_ERROR.test(message),
+    };
   }
+}
+
+async function readAuthStatus(
+  command: string,
+  configDir?: string,
+  signal?: AbortSignal,
+): Promise<AuthStatus | undefined> {
+  const result = await readAuthStatusDetailed(command, configDir, signal);
+
+  return result.ok ? result.status : undefined;
 }
 
 interface VerifyJsonResult {
@@ -1234,6 +1318,8 @@ async function assertMinimumVersion(
   }
 }
 
+const DEFAULT_CLAUDE_REFRESH_RETRY_DELAYS_MS = [250, 750] as const;
+
 export async function claudeCliRefresh(
   credential: ClaudeCliAuth,
   signal?: AbortSignal,
@@ -1245,7 +1331,31 @@ export async function claudeCliRefresh(
 
   if (!command) throw new ClaudeCliError('missing', claudeInstallHint());
   await assertMinimumVersion(command, signal);
-  const status = await readAuthStatus(command, credential.configDir, signal);
+
+  let status: AuthStatus | undefined;
+
+  for (
+    let attempt = 0;
+    attempt <= DEFAULT_CLAUDE_REFRESH_RETRY_DELAYS_MS.length;
+    attempt++
+  ) {
+    const result = await readAuthStatusDetailed(
+      command,
+      credential.configDir,
+      signal,
+    );
+
+    if (result.ok) {
+      status = result.status;
+      break;
+    }
+
+    if (!result.transient || signal?.aborted) break;
+
+    const backoffMs = DEFAULT_CLAUDE_REFRESH_RETRY_DELAYS_MS[attempt];
+    if (backoffMs === undefined) break;
+    await delay(backoffMs, undefined, {signal});
+  }
 
   if (!status) {
     throw new ClaudeCliError(

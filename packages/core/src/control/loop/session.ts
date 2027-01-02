@@ -93,7 +93,10 @@ import {
 } from '../capabilities/providers.ts';
 import {specsOf, type Tool} from '../capabilities/tools/define-tool.ts';
 import type {Tools} from '../capabilities/tools/registry.ts';
-import {runScriptTool} from '../capabilities/tools/run-script.ts';
+import {
+  type BgScriptRecord,
+  runScriptTool,
+} from '../capabilities/tools/run-script.ts';
 import type {ToolNamespace} from '../capabilities/tools/tool-catalog.ts';
 import {
   ApprovalFlow,
@@ -213,6 +216,8 @@ export class Session {
   private open: OpenTurn | undefined;
   /** Persistent `run_script` heap (`state`) owned by the session so `reloadTools()` never wipes it. */
   private readonly scriptState: Record<string, unknown> = Object.create(null);
+  /** Persistent `run_script` background scripts registry owned by the session so `reloadTools()` never loses running/completed scripts. */
+  private readonly bgScripts = new Map<string, BgScriptRecord>();
   /** Aborts any background scripts launched by this session when access is revoked. */
   private readonly bgAbort = new AbortController();
   /** The last script of an earlier session that may have used `state`, which this one starts without. */
@@ -300,6 +305,7 @@ export class Session {
       jobs: () => this.jobs,
       history: () => this.historyAccess(),
       scriptState: () => this.scriptState,
+      bgScripts: () => this.bgScripts,
       bgSignal: () => this.bgAbort.signal,
       turnSignal: () => this.abort?.signal,
       onBgScript: (state, stop) => this.opts.onBgScript?.(state, stop),

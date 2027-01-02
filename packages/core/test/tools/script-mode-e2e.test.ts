@@ -935,6 +935,118 @@ test('E2E #16: Session.reloadTools() preserves run_script state via ctx.scriptSt
   }
 });
 
+test('E2E #16b: Session.reloadTools() preserves running background scripts across both default built-in and scriptModeProvider paths', async () => {
+  const {scriptModeProvider} = await import('../../src/harness/script-mode.ts');
+
+  for (const mode of ['default-builtin', 'script-mode-provider'] as const) {
+    const {dir, sandbox} = tempSandbox();
+
+    try {
+      let reloads = 0;
+      let startedId = '';
+      const steps = [
+        callsStep([
+          'run_script',
+          {
+            title: `start barrier bg (${mode})`,
+            background: true,
+            code: [
+              'while (!(await fs.read("release.flag", {optional: true}))) {',
+              '  await new Promise(r => setTimeout(r, 15));',
+              '}',
+              `return {done: 'survived-${mode}'};`,
+            ].join('\n'),
+          },
+          'c1',
+        ]),
+        textStep('Started background script'),
+        callsStep([
+          'run_script',
+          {
+            title: 'inspect running bg after reload, release barrier, and wait',
+            code: [
+              'const listed = await bg.list();',
+              'const runningEntry = listed.find(item => item.id.startsWith("scr_"));',
+              'if (!runningEntry) return {listed, found: false};',
+              'const beforeRelease = await bg.status(runningEntry.id);',
+              'await fs.write("release.flag", "go");',
+              'const waited = await bg.wait(runningEntry.id, 5000);',
+              'return {',
+              '  found: true,',
+              '  id: runningEntry.id,',
+              '  listedStatus: runningEntry.status,',
+              '  statusBeforeRelease: beforeRelease.status,',
+              '  waitedStatus: waited.status,',
+              '  result: waited.result,',
+              '};',
+            ].join('\n'),
+          },
+          'c2',
+        ]),
+        textStep('Checked background script'),
+      ];
+
+      let stepIdx = 0;
+      const model = new MockLanguageModelV4({
+        doStream: async () => steps[stepIdx++] ?? textStep('done'),
+      });
+
+      const outputs: string[] = [];
+      const session = new Session({
+        model,
+        sandbox,
+        policy: 'yolo',
+        watchWorkspace: false,
+        onEvent: ev => {
+          if (ev.type === 'tool.finished' && ev.output) {
+            outputs.push(ev.output);
+            const match = /"scriptId":"(scr_[^"]+)"/.exec(ev.output);
+            if (match?.[1]) startedId = match[1];
+          }
+        },
+        loadTools: async () => {
+          reloads++;
+
+          return mode === 'script-mode-provider'
+            ? scriptModeProvider()
+            : {tools: {}};
+        },
+      });
+
+      await session.handle({type: 'session.message', text: 'turn 1'});
+      await session.settled();
+      assert.ok(
+        startedId,
+        `${mode}: expected background scriptId, got: ${outputs.join(' | ')}`,
+      );
+
+      session.reloadTools();
+
+      await session.handle({type: 'session.message', text: 'turn 2'});
+      await session.settled();
+      assert.ok(
+        reloads >= 2,
+        `${mode}: expected reloadTools to reload tools, got ${reloads}`,
+      );
+
+      assert.ok(
+        outputs.some(
+          o =>
+            o.includes('"found":true') &&
+            o.includes(`"id":"${startedId}"`) &&
+            o.includes('"listedStatus":"running"') &&
+            o.includes('"statusBeforeRelease":"running"') &&
+            o.includes('"waitedStatus":"completed"') &&
+            o.includes(`survived-${mode}`),
+        ),
+        `${mode}: bgScripts lost after reloadTools: ${outputs.join(' | ')}`,
+      );
+    } finally {
+      rmSync(dir, {recursive: true, force: true});
+    }
+  }
+});
+
 test('E2E #17: formatBudgetedScriptOutput bounds failedEdits, backgroundJobs, and logs strictly within INLINE_OUTPUT_BUDGET', () => {
   const hugeFailedEdits = Array.from({length: 120}, (_, i) => ({
     path: `src/file-${i}.ts`,

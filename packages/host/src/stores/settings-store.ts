@@ -7,6 +7,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 
 import {
   baseURLProblem,
@@ -15,6 +16,7 @@ import {
   bifrostEndpointForAdapter,
   type Catalog,
   type CatalogModel,
+  type ChatGptOAuth,
   chatGptOAuthSchema,
   chatgptRefresh,
   claudeCliAuthSchema,
@@ -419,6 +421,21 @@ export class SettingsStore {
     }
 
     return changed;
+  }
+
+  /**
+   * Re-reads only `auth.json` from disk without advancing `settings.json`'s version so
+   * `AppContext.syncFromDisk()` still observes saved policy/network changes and invalidates sessions.
+   */
+  async refreshAuthOnly(): Promise<boolean> {
+    await this.pendingWrite;
+    const epoch = this.mutationEpoch;
+    const authVersion = await this.docs.version(AUTH);
+    if (this.mutationEpoch !== epoch) return false;
+    if (authVersion === this.authVersion) return false;
+    await this.loadAuth(epoch);
+
+    return this.mutationEpoch === epoch;
   }
 
   async flush(): Promise<void> {
@@ -1784,8 +1801,76 @@ export class SettingsStore {
           const inflight = this.chatgptRefreshes.get(credentialId);
           if (inflight) return inflight;
 
+          const sameChatGptAccount = (a: ChatGptOAuth, b: ChatGptOAuth) =>
+            a.accountId === b.accountId && a.clientId === b.clientId;
+
           const pending = (async () => {
-            const refreshed = await chatgptRefresh(current);
+            // Re-read only auth storage before refreshing so a token already rotated
+            // by another running copy of the app is reused without consuming settings.json
+            // changes before AppContext.syncFromDisk() can invalidate live sessions.
+            await this.refreshAuthOnly();
+
+            const stillPresentBefore = this.data.credentials.find(
+              c =>
+                c.id === credentialId && c.authKind === 'chatgpt-subscription',
+            );
+
+            if (!stillPresentBefore) {
+              throw new Error(
+                'Reconnect your ChatGPT subscription in Settings → Models.',
+              );
+            }
+
+            const latestBefore = chatGptOAuthSchema.safeParse(
+              this.subscriptionSecret(credentialId),
+            ).data;
+
+            if (!latestBefore || !sameChatGptAccount(latestBefore, current)) {
+              throw new Error(
+                'Reconnect your ChatGPT subscription in Settings → Models.',
+              );
+            }
+
+            const freshEnough = Date.now() < latestBefore.expires - 60_000;
+
+            if (
+              (!forceRefresh && freshEnough) ||
+              (forceRefresh &&
+                freshEnough &&
+                latestBefore.access !== current.access)
+            ) {
+              return latestBefore.access;
+            }
+
+            let refreshed: ChatGptOAuth;
+
+            try {
+              refreshed = await chatgptRefresh(latestBefore);
+            } catch (err) {
+              // Another process may have won a concurrent refresh and still be flushing
+              // the rotated token to disk; poll auth.json briefly before failing.
+              for (const waitMs of [0, 50, 150, 300]) {
+                if (waitMs > 0) await delay(waitMs);
+                await this.refreshAuthOnly();
+                const latestAfterError = chatGptOAuthSchema.safeParse(
+                  this.subscriptionSecret(credentialId),
+                ).data;
+
+                if (
+                  latestAfterError &&
+                  sameChatGptAccount(latestAfterError, latestBefore) &&
+                  latestAfterError.access !== latestBefore.access &&
+                  Date.now() < latestAfterError.expires - 60_000
+                ) {
+                  return latestAfterError.access;
+                }
+              }
+
+              throw err;
+            }
+
+            await this.refreshAuthOnly();
+
             const stillPresent = this.data.credentials.find(
               c =>
                 c.id === credentialId && c.authKind === 'chatgpt-subscription',
@@ -1801,13 +1886,14 @@ export class SettingsStore {
               this.subscriptionSecret(credentialId),
             ).data;
 
-            if (
-              !latest ||
-              latest.refresh !== current.refresh ||
-              latest.accountId !== current.accountId ||
-              latest.clientId !== current.clientId
-            ) {
-              return latest?.access ?? refreshed.access;
+            if (!latest || !sameChatGptAccount(latest, latestBefore)) {
+              throw new Error(
+                'Reconnect your ChatGPT subscription in Settings → Models.',
+              );
+            }
+
+            if (latest.refresh !== latestBefore.refresh) {
+              return latest.access;
             }
 
             this.setCredentialKey(
@@ -1815,7 +1901,7 @@ export class SettingsStore {
               this.encrypt(JSON.stringify(refreshed)),
             );
 
-            this.save();
+            this.saveAuthOnly();
 
             return refreshed.access;
           })().finally(() => {
@@ -3213,6 +3299,21 @@ export class SettingsStore {
 
     this.pendingWrite = next.catch(err => {
       console.error('SettingsStore write failed:', err);
+    });
+  }
+
+  /** Persists only `auth.json` without rewriting `settings.json` so token rotation never clobbers newer policy/network edits on disk. */
+  private saveAuthOnly(): void {
+    this.available = undefined;
+    this.mutationEpoch++;
+    const authJson = JSON.stringify(this.auth, null, 2);
+    const next = this.pendingWrite.then(async () => {
+      await this.docs.write(AUTH, authJson);
+      this.authVersion = await this.docs.version(AUTH);
+    });
+
+    this.pendingWrite = next.catch(err => {
+      console.error('SettingsStore auth write failed:', err);
     });
   }
 

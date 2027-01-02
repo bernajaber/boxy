@@ -419,7 +419,7 @@ export function settingsHandlers(
       let refreshError: string | undefined;
 
       try {
-        settings.refresh();
+        if (await settings.refresh()) ctx.threads.invalidateAll();
         const target = settings.credentialDiscoveryTarget(credentialId);
 
         if (target?.authKind === 'claude-subscription' && target.usable) {
@@ -429,6 +429,7 @@ export function settingsHandlers(
 
           if (stored) {
             const refreshed = await claudeCliRefresh(stored);
+            if (await settings.refresh()) ctx.threads.invalidateAll();
             const fingerprint = settings.refreshSubscriptionMetadata(
               credentialId,
               {
@@ -439,22 +440,34 @@ export function settingsHandlers(
               target.fingerprint,
             );
 
-            await ctx.refreshCatalog();
-            const discovered = await discoverClaudeSubscriptionModels(
-              refreshed.configDir,
-              ctx.catalog,
-            );
-
-            if (fingerprint && discovered && discovered.length > 0) {
-              settings.setSubscriptionModels(
-                credentialId,
-                discovered,
-                fingerprint,
+            if (!fingerprint) {
+              refreshError = 'Credential changed while refreshing. Try again.';
+            } else {
+              await ctx.refreshCatalog();
+              const discovered = await discoverClaudeSubscriptionModels(
+                refreshed.configDir,
+                ctx.catalog,
               );
 
-              modelsRefreshed = true;
-            } else {
-              refreshError = 'Could not discover Claude models after updating.';
+              if (await settings.refresh()) ctx.threads.invalidateAll();
+              const postTarget =
+                settings.credentialDiscoveryTarget(credentialId);
+
+              if (!postTarget || postTarget.fingerprint !== fingerprint) {
+                refreshError =
+                  'Credential changed while refreshing. Try again.';
+              } else if (discovered && discovered.length > 0) {
+                settings.setSubscriptionModels(
+                  credentialId,
+                  discovered,
+                  fingerprint,
+                );
+
+                modelsRefreshed = true;
+              } else {
+                refreshError =
+                  'Could not discover Claude models after updating.';
+              }
             }
 
             ctx.broadcastSession(false);
@@ -692,7 +705,7 @@ export function settingsHandlers(
       entry.controller.abort();
     },
     async discoverCredentialModels(credentialId) {
-      settings.refresh();
+      if (await settings.refresh()) ctx.threads.invalidateAll();
       const target = settings.credentialDiscoveryTarget(credentialId);
       if (!target) throw new Error('Credential not found.');
 
@@ -720,6 +733,7 @@ export function settingsHandlers(
         }
 
         const refreshed = await claudeCliRefresh(stored);
+        if (await settings.refresh()) ctx.threads.invalidateAll();
         const fingerprint = settings.refreshSubscriptionMetadata(
           credentialId,
           {
@@ -739,6 +753,13 @@ export function settingsHandlers(
           refreshed.configDir,
           ctx.catalog,
         );
+
+        if (await settings.refresh()) ctx.threads.invalidateAll();
+        const postTarget = settings.credentialDiscoveryTarget(credentialId);
+
+        if (!postTarget || postTarget.fingerprint !== fingerprint) {
+          throw new Error('Credential changed while refreshing. Try again.');
+        }
 
         if (discovered && discovered.length > 0) {
           settings.setSubscriptionModels(credentialId, discovered, fingerprint);
