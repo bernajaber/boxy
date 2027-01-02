@@ -180,6 +180,18 @@ test(
         worktreeId: current.worktreeId,
       };
 
+      const helpers = (await import(
+        pathToFileURL(join(SKILL, 'lib/instance.mjs')).href
+      )) as {page: () => Promise<Page>};
+
+      page = await helpers.page();
+      await page.evaluate(`(() => {
+        const key = 'rokura:accessibility';
+        const settings = JSON.parse(localStorage.getItem(key) || '{}');
+        localStorage.setItem(key, JSON.stringify({...settings, screenReader: true}));
+        window.dispatchEvent(new StorageEvent('storage', {key}));
+      })()`);
+
       await werkctl('click', 'button', 'Hide sidebar');
       await werkctl('click', 'button', 'Open terminal');
       await werkctl(
@@ -190,11 +202,6 @@ test(
         '20000',
       );
 
-      const helpers = (await import(
-        pathToFileURL(join(SKILL, 'lib/instance.mjs')).href
-      )) as {page: () => Promise<Page>};
-
-      page = await helpers.page();
       const readyFile = join(temp, 'shell-ready.txt');
       const safeReadyFile = readyFile.replaceAll("'", "''");
       await werkctl(
@@ -220,7 +227,7 @@ test(
       await werkctl('press', 'Enter');
       const locate = `(() => {
         const path = ${JSON.stringify(diagnostic)};
-        for (const row of document.querySelectorAll('.xterm-rows > div')) {
+        for (const row of document.querySelectorAll('.xterm-accessibility-tree > div')) {
           if ((row.textContent || '').trim() !== '"' + path + '"') continue;
           const at = (row.textContent || '').indexOf(path);
           const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
@@ -232,7 +239,8 @@ test(
               range.setStart(node, offset);
               range.setEnd(node, offset + 1);
               const r = range.getBoundingClientRect();
-              return {x: r.x + r.width / 2, y: r.y + r.height / 2};
+              const point = {x: r.x + r.width / 2, y: r.y + r.height / 2};
+              return document.elementFromPoint(point.x, point.y)?.closest('.xterm-screen') ? point : null;
             }
             offset -= node.textContent.length;
           }
@@ -245,8 +253,22 @@ test(
         'the diagnostic in terminal output',
       );
 
-      await werkctl('screenshot', 'before-control-click');
+      assert.ok(
+        await page.evaluate(
+          `document.querySelectorAll('.xterm-screen canvas').length > 0`,
+        ),
+        'The terminal uses canvas rendering',
+      );
+
+      await werkctl('screenshot', 'before-control-click').catch(error =>
+        console.error('Before screenshot unavailable:', error),
+      );
+
       const point = (await page.evaluate(locate)) as {x: number; y: number};
+      await page.evaluate(`document.addEventListener('click', event => {
+        window.__boxyLinkClick = {trusted: event.isTrusted, control: event.ctrlKey, screen: !!event.target.closest('.xterm-screen')};
+      }, {capture: true, once: true})`);
+
       await page.send('Input.dispatchMouseEvent', {
         type: 'mouseMoved',
         ...point,
@@ -265,6 +287,12 @@ test(
         });
       }
 
+      assert.deepEqual(
+        await page.evaluate('window.__boxyLinkClick'),
+        {trusted: true, control: true, screen: true},
+        'A trusted Control-click reached the terminal screen',
+      );
+
       await until(
         async () =>
           Boolean(
@@ -282,7 +310,10 @@ test(
         'Control-click opens the Windows file at line 42',
       );
 
-      await werkctl('screenshot', 'after-control-click');
+      await werkctl('screenshot', 'after-control-click').catch(error =>
+        console.error('After screenshot unavailable:', error),
+      );
+
       await werkctl('snapshot', '--root', 'main');
     } catch (error) {
       if (place) {
