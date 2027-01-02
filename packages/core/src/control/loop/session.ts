@@ -582,6 +582,8 @@ export class Session {
       approvalScope: this.opts.approvalScope ?? this.id,
       askApproval: (gate, callId, signal) =>
         this.approvals.request(gate, callId, signal),
+      waitForFolder: (directory, signal) =>
+        this.approvals.waitForFolder(directory, signal),
     });
 
     return {

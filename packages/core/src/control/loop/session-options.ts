@@ -56,6 +56,11 @@ export interface SessionOptions {
   ) => void;
   /** Notifies the host when a waiter registers on a shared folder approval card; returns a cleanup called if that waiter cancels. */
   onJoinApproval?: (requestId: string) => (() => void) | void;
+  /** Waits for a parent flow's sealed (answered-but-still-saving) folder card before a child rechecks rules or prompts. */
+  waitForFolder?: (
+    directory: string,
+    signal?: AbortSignal,
+  ) => Promise<{summary: string; reason: string} | null>;
   /**
    * The thread's background commands, kept by the host across the sessions it builds for the thread. Without it (or on
    * a sandbox that isn't `longRunning`), commands end with their call. Read-only subagents never get it; full subagents

@@ -1585,7 +1585,7 @@ export class ThreadRegistry {
         }
 
         const discardedSeqs = (t.discardedSeqs ??= new Set());
-        const retainedLateEvents: CoreEvent[] = [...closedRetainedRequests];
+        const retainedFromDropped: CoreEvent[] = [];
 
         for (const ev of droppedEvents) {
           const isRetained =
@@ -1593,17 +1593,36 @@ export class ThreadRegistry {
               ev.type === 'approval.resolved') &&
             keptRequestIds.has(ev.requestId);
 
-          if (isRetained) retainedLateEvents.push(ev);
+          if (isRetained) retainedFromDropped.push(ev);
           else discardedSeqs.add(ev.seq);
         }
 
-        const retainedAlreadyCommitted = retainedLateEvents.filter(
+        // Keep closing rejections AFTER ordinary retained events so both live memory and folded storage stay strictly
+        // monotonic. If any retained event is still waiting in a later queued `append()`, defer persisting the higher-
+        // seq closing rejections to a follow-up `append()` behind those queued writes so `foldThread` never drops the
+        // lower-seq retained events.
+        const retainedAlreadyCommitted = retainedFromDropped.filter(
           e => !t.unsavedEventSeqs?.has(e.seq),
         );
 
+        const hasUnsavedRetained =
+          retainedAlreadyCommitted.length < retainedFromDropped.length;
+
+        const retainedLateEvents = [
+          ...retainedFromDropped,
+          ...closedRetainedRequests,
+        ];
+
+        const entryEvents = hasUnsavedRetained
+          ? retainedAlreadyCommitted
+          : [...retainedAlreadyCommitted, ...closedRetainedRequests];
+
         t.events = [...cut.events, ...retainedLateEvents];
         t.history = cut.history;
-        t.saved = t.events.length;
+        t.saved = hasUnsavedRetained
+          ? t.events.length - closedRetainedRequests.length
+          : t.events.length;
+
         t.rewindEpoch++;
         this.lastStatus.delete(threadId);
         this.deps.store.updateThread(threadId, {
@@ -1619,10 +1638,12 @@ export class ThreadRegistry {
           kind: 'rewind',
           toSeq: cutSeq,
           checkpoint: change(history, cut.history),
-          ...(retainedAlreadyCommitted.length > 0 && {
-            events: retainedAlreadyCommitted,
-          }),
+          ...(entryEvents.length > 0 && {events: entryEvents}),
         };
+
+        if (hasUnsavedRetained && closedRetainedRequests.length > 0) {
+          this.append(threadId, t, 'notice');
+        }
 
         if (this.runs.owner(threadId)) {
           const step = {entries: [...t.deferred, entry]};
