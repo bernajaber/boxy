@@ -419,7 +419,7 @@ export function settingsHandlers(
       let refreshError: string | undefined;
 
       try {
-        await settings.refreshAuthOnly();
+        if (await settings.refresh()) ctx.threads.invalidateAll();
         const target = settings.credentialDiscoveryTarget(credentialId);
 
         if (target?.authKind === 'claude-subscription' && target.usable) {
@@ -692,7 +692,7 @@ export function settingsHandlers(
       entry.controller.abort();
     },
     async discoverCredentialModels(credentialId) {
-      await settings.refreshAuthOnly();
+      if (await settings.refresh()) ctx.threads.invalidateAll();
       const target = settings.credentialDiscoveryTarget(credentialId);
       if (!target) throw new Error('Credential not found.');
 

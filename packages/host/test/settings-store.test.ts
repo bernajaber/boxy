@@ -3298,6 +3298,10 @@ test('overlapping concurrent ChatGPT refreshes recover the winner token after di
     assert.equal(subA?.kind, 'chatgpt-oauth');
     assert.equal(subB?.kind, 'chatgpt-oauth');
 
+    // Successful ChatGPT rotation writes only auth.json and never overwrites newer policy in settings.json.
+    storeB.update({policy: 'ask'});
+    await storeB.flush();
+
     const [tokA, tokB] = await Promise.all([
       subA.getAccessToken(false),
       subB.getAccessToken(false),
@@ -3305,6 +3309,9 @@ test('overlapping concurrent ChatGPT refreshes recover the winner token after di
 
     assert.equal(tokA, 'winner-access');
     assert.equal(tokB, 'winner-access');
+    await storeA.flush();
+    assert.equal(await storeA.refresh(), true);
+    assert.equal(storeA.toPublic(catalog).policy, 'ask');
 
     // Two-store Claude storage handoff: storeB updates Claude secret and policy on disk;
     // storeA.refreshAuthOnly() reads the new Claude secret without consuming the policy change.
@@ -3332,7 +3339,7 @@ test('overlapping concurrent ChatGPT refreshes recover the winner token after di
     };
 
     assert.equal(updatedClaude?.configDir, '/tmp/claude-b');
-    assert.equal(storeA.toPublic(catalog).policy, 'auto');
+    assert.equal(storeA.toPublic(catalog).policy, 'ask');
     assert.equal(await storeA.refresh(), true);
     assert.equal(storeA.toPublic(catalog).policy, 'read-only');
   } finally {

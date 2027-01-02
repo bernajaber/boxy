@@ -617,7 +617,12 @@ function runClaude(
   timeout: number,
   signal?: AbortSignal,
   cwd?: string,
-): Promise<{stdout: string; stderr: string; code: number | null}> {
+): Promise<{
+  stdout: string;
+  stderr: string;
+  code: number | null;
+  timedOut: boolean;
+}> {
   if (signal?.aborted) {
     return Promise.reject(new Error('Request was aborted'));
   }
@@ -650,6 +655,12 @@ function runClaude(
           return;
         }
 
+        const timedOut = Boolean(
+          error &&
+          (error.killed ||
+            (error as NodeJS.ErrnoException).code === 'ETIMEDOUT'),
+        );
+
         const exitCode =
           error && typeof (error as {code?: unknown}).code === 'number'
             ? (error as unknown as {code: number}).code
@@ -661,6 +672,7 @@ function runClaude(
           stdout: stdout ?? '',
           stderr: stderr ?? '',
           code: exitCode,
+          timedOut,
         });
       },
     );
@@ -684,7 +696,7 @@ async function readAuthStatusDetailed(
   if (signal?.aborted) return {ok: false, transient: false};
 
   try {
-    const {stdout, stderr, code} = await runClaude(
+    const {stdout, stderr, code, timedOut} = await runClaude(
       command,
       ['auth', 'status'],
       claudeChildEnv(configDir),
@@ -692,9 +704,35 @@ async function readAuthStatusDetailed(
       signal,
     );
 
+    if (timedOut) {
+      return {ok: false, transient: true};
+    }
+
     if (stdout.trim().startsWith('{')) {
       try {
-        return {ok: true, status: authStatusSchema.parse(JSON.parse(stdout))};
+        const raw = JSON.parse(stdout) as Record<string, unknown>;
+
+        if (
+          raw &&
+          typeof raw === 'object' &&
+          typeof raw.loggedIn === 'boolean' &&
+          raw.is_error !== true &&
+          typeof raw.error !== 'string' &&
+          typeof raw.api_error !== 'string'
+        ) {
+          return {ok: true, status: authStatusSchema.parse(raw)};
+        }
+
+        const combinedJson = `${stderr}\n${stdout}`;
+
+        if (AUTH_FAILURE_TEXT.test(combinedJson)) {
+          return {ok: false, transient: false};
+        }
+
+        return {
+          ok: false,
+          transient: TRANSIENT_CLAUDE_STATUS_ERROR.test(combinedJson),
+        };
       } catch {
         return {ok: false, transient: false};
       }

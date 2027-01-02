@@ -1901,7 +1901,7 @@ export class SettingsStore {
               this.encrypt(JSON.stringify(refreshed)),
             );
 
-            this.save();
+            this.saveAuthOnly();
 
             return refreshed.access;
           })().finally(() => {
@@ -3299,6 +3299,21 @@ export class SettingsStore {
 
     this.pendingWrite = next.catch(err => {
       console.error('SettingsStore write failed:', err);
+    });
+  }
+
+  /** Persists only `auth.json` without rewriting `settings.json` so token rotation never clobbers newer policy/network edits on disk. */
+  private saveAuthOnly(): void {
+    this.available = undefined;
+    this.mutationEpoch++;
+    const authJson = JSON.stringify(this.auth, null, 2);
+    const next = this.pendingWrite.then(async () => {
+      await this.docs.write(AUTH, authJson);
+      this.authVersion = await this.docs.version(AUTH);
+    });
+
+    this.pendingWrite = next.catch(err => {
+      console.error('SettingsStore auth write failed:', err);
     });
   }
 

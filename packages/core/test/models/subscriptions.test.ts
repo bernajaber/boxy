@@ -3030,6 +3030,15 @@ test('claudeCliRefresh retries transient auth status failures and fails fast on 
       '    console.log("not-json-output");',
       '    process.exit(0);',
       '  }',
+      '  if (process.env.CLAUDE_TEST_MODE === "json-transient") {',
+      '    if (n < 2) { console.log(JSON.stringify({is_error: true, error: "temporarily unavailable 503"})); process.exit(1); }',
+      '    console.log(JSON.stringify({loggedIn: true, authMethod: "claude.ai", email: "user@example.com", orgId: "org-1", subscriptionType: "max"}));',
+      '    process.exit(0);',
+      '  }',
+      '  if (process.env.CLAUDE_TEST_MODE === "json-auth-error") {',
+      '    console.log(JSON.stringify({is_error: true, error: "invalid_grant"}));',
+      '    process.exit(1);',
+      '  }',
       '  if (n < 3) { console.error("ECONNRESET"); process.exit(1); }',
       '  console.log(JSON.stringify({loggedIn: true, authMethod: "claude.ai", email: "user@example.com", orgId: "org-1", subscriptionType: "max"}));',
       '  process.exit(0);',
@@ -3071,6 +3080,22 @@ test('claudeCliRefresh retries transient auth status failures and fails fast on 
       // Permanent malformed output on exit 0 must fail fast without retrying.
       writeFileSync(counterFile, '0');
       process.env.CLAUDE_TEST_MODE = 'malformed';
+      await assert.rejects(
+        () => claudeCliRefresh(base, undefined, script),
+        /did not report its sign-in status/i,
+      );
+
+      assert.equal(Number(readFileSync(counterFile, 'utf8')), 1);
+
+      // JSON error output must not be accepted as loggedIn:false; transient JSON errors retry, auth JSON errors fail fast.
+      writeFileSync(counterFile, '0');
+      process.env.CLAUDE_TEST_MODE = 'json-transient';
+      const recovered = await claudeCliRefresh(base, undefined, script);
+      assert.equal(recovered.plan, 'max');
+      assert.equal(Number(readFileSync(counterFile, 'utf8')), 2);
+
+      writeFileSync(counterFile, '0');
+      process.env.CLAUDE_TEST_MODE = 'json-auth-error';
       await assert.rejects(
         () => claudeCliRefresh(base, undefined, script),
         /did not report its sign-in status/i,

@@ -12,7 +12,6 @@ import {
   realpathSync,
   fstatSync,
   rmdirSync,
-  unlinkSync,
 } from 'node:fs';
 import {homedir} from 'node:os';
 import path from 'node:path';
@@ -128,9 +127,8 @@ function siblingEntriesInDir(dir: string, allowedName: string): string[] {
 // A repository-controlled gitdir must never grant access by itself. Only expose
 // the `.git` of a linked worktree whose record there points back, and never what
 // that record's `commondir` names: a sandboxed command can change it.
-export function worktreeWritableMetadata(
-  root: string,
-): WorktreeWritableMetadata | undefined {
+// Kept independent of Linux write eligibility so Seatbelt always protects common `.git`.
+export function worktreeMetadata(root: string): string | undefined {
   try {
     const file = path.join(root, '.git');
     const ref = /^gitdir: (.+)$/.exec(marker(file));
@@ -143,7 +141,24 @@ export function worktreeWritableMetadata(
     )
       return;
     const back = marker(path.join(dir, 'gitdir'));
-    if (!back || path.resolve(dir, back) !== file) return;
+    if (back && path.resolve(dir, back) === file) return common;
+  } catch {
+    // Ordinary folders and unrecognized Git layouts get no additional mounts.
+  }
+
+  return;
+}
+
+export function worktreeWritableMetadata(
+  root: string,
+): WorktreeWritableMetadata | undefined {
+  try {
+    const common = worktreeMetadata(root);
+    if (!common) return;
+    const file = path.join(root, '.git');
+    const ref = /^gitdir: (.+)$/.exec(marker(file));
+    if (!ref?.[1]) return;
+    const dir = realpathSync(path.resolve(root, ref[1]));
 
     const commondirFile = path.join(dir, 'commondir');
     const gitdirFile = path.join(dir, 'gitdir');
@@ -218,10 +233,6 @@ export function worktreeWritableMetadata(
   }
 
   return;
-}
-
-export function worktreeMetadata(root: string): string | undefined {
-  return worktreeWritableMetadata(root)?.common;
 }
 
 type IsWritable = (dir: string) => boolean;
@@ -333,15 +344,9 @@ function releaseStandIns(dirs: readonly string[]) {
     standIns.delete(dir);
 
     try {
-      const stat = lstatSync(dir, {throwIfNoEntry: false});
-
-      if (stat?.isDirectory()) {
-        rmdirSync(dir);
-      } else if (stat?.isFile() && stat.size === 0) {
-        unlinkSync(dir);
-      }
+      rmdirSync(dir);
     } catch {
-      // Not empty or already gone.
+      // Not empty: the user made it a repository.
     }
   }
 }
@@ -518,17 +523,15 @@ function bindReadOnlyEntry(args: string[], fds: number[], entry: string) {
 }
 
 /**
- * Opens a protected file inside an active worktree's metadata dir for read-only binding.
- * When `createIfMissing` is true (for `config.worktree` and `config.worktree.lock`), an
- * absent file is created as an empty read-only stand-in so sandboxed commands cannot create
- * or replace it; returns false to fail closed if the path is a symlink or directory.
+ * Opens an existing regular protected file inside an active worktree's metadata dir
+ * for read-only binding without creating or acquiring any lock files on the host.
+ * Returns `null` when an optional file is absent, or `undefined` to fail closed if
+ * a required pointer is missing or any sensitive path is a symlink or directory.
  */
-function openProtectedWorktreeFile(
+function openExistingProtectedWorktreeFile(
   file: string,
-  createIfMissing: boolean,
-  madeUp: string[],
-): number | undefined {
-  let created = false;
+  required: boolean,
+): number | null | undefined {
   let fd: number;
 
   try {
@@ -537,47 +540,15 @@ function openProtectedWorktreeFile(
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
     );
   } catch (err) {
-    if (!createIfMissing || !isMissingDirError(err)) return undefined;
+    if (!required && isMissingDirError(err)) return null;
 
-    try {
-      fd = openSync(
-        file,
-        constants.O_CREAT |
-          constants.O_EXCL |
-          constants.O_RDONLY |
-          constants.O_NOFOLLOW |
-          constants.O_NONBLOCK,
-        0o444,
-      );
-
-      created = true;
-    } catch {
-      try {
-        fd = openSync(
-          file,
-          constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-        );
-      } catch {
-        return undefined;
-      }
-    }
+    return undefined;
   }
 
   if (!fstatSync(fd).isFile() || readlinkSync('/proc/self/fd/' + fd) !== file) {
     closeSync(fd);
 
-    if (created) {
-      try {
-        unlinkSync(file);
-      } catch {}
-    }
-
     return undefined;
-  }
-
-  if (created) {
-    madeUp.push(file);
-    standIns.set(file, (standIns.get(file) ?? 0) + 1);
   }
 
   return fd;
@@ -708,17 +679,17 @@ function mountFolders(
       for (const file of meta.protectedWorktreeFiles) {
         if (seenReadOnly.has(file)) continue;
         const base = path.basename(file);
-        const createIfMissing =
-          base === 'config.worktree' || base === 'config.worktree.lock';
-
-        const fd = openProtectedWorktreeFile(file, createIfMissing, madeUp);
+        const required = base === 'commondir' || base === 'gitdir';
+        const fd = openExistingProtectedWorktreeFile(file, required);
 
         if (fd === undefined) {
           protectedOk = false;
           break;
         }
 
-        protectedFds.push({file, fd});
+        if (fd !== null) {
+          protectedFds.push({file, fd});
+        }
       }
 
       if (!protectedOk) {

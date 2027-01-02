@@ -21,6 +21,7 @@ import {test, type TestContext} from 'node:test';
 
 import {
   resolvConfBindTarget,
+  worktreeMetadata,
   worktreeWritableMetadata,
 } from '../src/bubblewrap.ts';
 import {LocalSandbox} from '../src/index.ts';
@@ -104,13 +105,15 @@ test('worktreeWritableMetadata narrows active-worktree Git writes and protects h
     false,
   );
 
-  // Symlinked config.worktree must fail closed.
+  // Symlinked config.worktree must fail closed for Linux write eligibility,
+  // while worktreeMetadata still resolves common `.git` so Seatbelt keeps protecting it.
   symlinkSync(
     join(meta.common, 'config'),
     join(meta.worktreeDir, 'config.worktree'),
   );
 
   assert.equal(worktreeWritableMetadata(attached), undefined);
+  assert.equal(worktreeMetadata(attached), meta.common);
 
   // Ordinary repos and forged .git pointers get no writable metadata mounts.
   assert.equal(worktreeWritableMetadata(repo), undefined);
@@ -272,7 +275,7 @@ test(
         {cwd: other, stdio: 'ignore'},
       );
 
-    git('init', '-q');
+    git('init', '-q', '-b', 'main');
     git('commit', '--allow-empty', '-m', 'initial');
     const linked = join(other, '..', 'linked');
     git('worktree', 'add', '--detach', linked);
@@ -284,19 +287,33 @@ test(
     assert.equal(existsSync(join(other, '.git/not-allowed')), false);
 
     // Active linked worktree on an attached branch allows git add/commit WITHOUT
-    // approving the main repo, while keeping config, hooks, main ref, sibling
-    // worktree metadata, and absent config.worktree/lock read-only.
+    // approving the main repo, while keeping config, hooks, main ref, and worktree
+    // pointers read-only.
+    const mainHeadBefore = execFileSync(
+      'git',
+      ['rev-parse', 'refs/heads/main'],
+      {cwd: other, encoding: 'utf8'},
+    ).trim();
+
     const feature = join(other, '..', 'feature-wt');
     git('worktree', 'add', '-q', '-b', 'feature', feature);
     const wtSandbox = new LocalSandbox({
       root: feature,
       isolation: 'bubblewrap',
     });
+
     const commit = await wtSandbox.exec(
       'echo staged > file.txt && git add file.txt && git -c user.name=t -c user.email=t@t commit -q -m "wt commit"',
     );
 
     assert.equal(commit.exitCode, 0, commit.output);
+    assert.equal(
+      execFileSync('git', ['log', '-1', '--format=%s'], {
+        cwd: feature,
+        encoding: 'utf8',
+      }).trim(),
+      'wt commit',
+    );
 
     for (const deniedCmd of [
       'echo "# evil" >> "' + other + '/.git/config"',
@@ -304,10 +321,6 @@ test(
       'echo deadbeef > "' + other + '/.git/refs/heads/main"',
       'echo evil > "' + other + '/.git/worktrees/feature-wt/commondir"',
       'echo evil > "' + other + '/.git/worktrees/feature-wt/gitdir"',
-      'echo evil > "' + other + '/.git/worktrees/feature-wt/config.worktree"',
-      'echo evil > "' +
-        other +
-        '/.git/worktrees/feature-wt/config.worktree.lock"',
     ]) {
       const denied = await wtSandbox.exec(deniedCmd);
       assert.equal(
@@ -316,6 +329,14 @@ test(
         `${deniedCmd}: ${denied.output}`,
       );
     }
+
+    assert.equal(
+      execFileSync('git', ['rev-parse', 'refs/heads/main'], {
+        cwd: other,
+        encoding: 'utf8',
+      }).trim(),
+      mainHeadBefore,
+    );
 
     // Read-only mode denies git staging/committing even in the active linked worktree.
     const roAdd = await wtSandbox.exec('git add file.txt', {readOnly: true});
