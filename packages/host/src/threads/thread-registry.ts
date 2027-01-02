@@ -1524,7 +1524,7 @@ export class ThreadRegistry {
 
         const droppedEvents = t.events.slice(cut.events.length);
 
-        const resolvedLaunchSeq = new Map<string, number>();
+        const resolvedLaunchSeq = new Map<string, number | null>();
 
         for (const ev of droppedEvents) {
           if (
@@ -1537,10 +1537,11 @@ export class ThreadRegistry {
 
         for (const ev of droppedEvents) {
           if (ev.type === 'approval.request') {
-            const effectiveSeq =
-              resolvedLaunchSeq.get(ev.requestId) ?? ev.backgroundLaunchSeq;
+            const effectiveSeq = resolvedLaunchSeq.has(ev.requestId)
+              ? resolvedLaunchSeq.get(ev.requestId)
+              : ev.backgroundLaunchSeq;
 
-            if (effectiveSeq !== undefined && effectiveSeq <= cutSeq) {
+            if (typeof effectiveSeq === 'number' && effectiveSeq <= cutSeq) {
               keptRequestIds.add(ev.requestId);
             }
           }
@@ -2681,10 +2682,9 @@ export class ThreadRegistry {
     set.add(bgStop);
 
     return () => {
-      const current = t.approvalWaiters?.get(requestId);
-      if (!current) return;
-      current.delete(bgStop);
-      if (current.size === 0) t.approvalWaiters?.delete(requestId);
+      // Keep the empty set in `approvalWaiters` until `approval.resolved` so resolution records `null`
+      // (explicitly no remaining background recipient) instead of falling back to `approval.request`.
+      t.approvalWaiters?.get(requestId)?.delete(bgStop);
     };
   }
 
@@ -2724,19 +2724,21 @@ export class ThreadRegistry {
       (bgInfo !== undefined ||
         (!session?.asks(seqAdjusted.requestId) && !t.session?.running));
 
-    let resolvedLaunchSeq: number | undefined;
+    let resolvedLaunchSeq: number | null | undefined;
 
     if (seqAdjusted.type === 'approval.resolved') {
       const waiters = t.approvalWaiters?.get(seqAdjusted.requestId);
       t.approvalWaiters?.delete(seqAdjusted.requestId);
 
-      if (waiters) {
+      if (waiters !== undefined) {
+        resolvedLaunchSeq = null;
+
         for (const stop of waiters) {
           const info = t.activeBgScripts.get(stop);
 
           if (info !== undefined) {
             resolvedLaunchSeq =
-              resolvedLaunchSeq === undefined
+              resolvedLaunchSeq === null
                 ? info.seq
                 : Math.min(resolvedLaunchSeq, info.seq);
           }

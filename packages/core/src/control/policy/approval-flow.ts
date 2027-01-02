@@ -621,13 +621,20 @@ export class ApprovalFlow {
   ): FolderCard {
     const close = new AbortController();
     const requestId = randomUUID();
+
+    const seal = () => {
+      if (this.folderCards.get(directory)?.requestId === requestId)
+        this.folderCards.delete(directory);
+    };
+
     const outcome = this.showCard(
       gate,
       callId,
       close.signal,
       false,
       requestId,
-    ).finally(() => this.folderCards.delete(directory));
+      seal,
+    ).finally(seal);
 
     const card = {requestId, outcome, waiting: 0, close};
     this.folderCards.set(directory, card);
@@ -642,6 +649,7 @@ export class ApprovalFlow {
     signal: AbortSignal | undefined,
     own = false,
     requestId = randomUUID(),
+    onSeal?: () => void,
   ): Promise<ApprovalOutcome> {
     const {opts} = this.host;
     // The user already wrote to the agent, which hasn't read it yet: that comes before anything it would ask.
@@ -682,6 +690,7 @@ export class ApprovalFlow {
         clearTimeout(timer);
         this.questions.delete(requestId);
         if (!this.waiting.delete(requestId)) return;
+        onSeal?.();
         emit({type: 'approval.resolved', requestId, approved: false});
         resolve({approved: false, note: 'Cancelled'});
       };
@@ -695,6 +704,7 @@ export class ApprovalFlow {
           this.questions.delete(requestId);
           if (!this.waiting.delete(requestId)) return;
           signal?.removeEventListener('abort', onAbort);
+          onSeal?.();
           emit({
             type: 'approval.resolved',
             requestId,
@@ -716,6 +726,7 @@ export class ApprovalFlow {
           this.questions.delete(requestId);
           if (!this.waiting.delete(requestId)) return;
           signal?.removeEventListener('abort', onAbort);
+          onSeal?.();
           emit({type: 'approval.resolved', requestId, approved: false});
           resolve({approved: false, replied: true});
         });
@@ -727,6 +738,7 @@ export class ApprovalFlow {
           clearTimeout(timer);
           signal?.removeEventListener('abort', onAbort);
           this.questions.delete(requestId);
+          onSeal?.();
           const outcome = this.decided(gate, requestId, decision);
           if (outcome.approved)
             this.onceSaved(outcome, signal).then(resolve, reject);
