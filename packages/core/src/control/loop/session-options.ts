@@ -54,8 +54,8 @@ export interface SessionOptions {
     state: 'start' | 'end' | 'ask' | 'askEnd',
     stop: () => void,
   ) => void;
-  /** Notifies the host when another waiter joins an already-open shared folder approval card. */
-  onJoinApproval?: (requestId: string) => void;
+  /** Notifies the host when a waiter registers on a shared folder approval card; returns a cleanup called if that waiter cancels. */
+  onJoinApproval?: (requestId: string) => (() => void) | void;
   /**
    * The thread's background commands, kept by the host across the sessions it builds for the thread. Without it (or on
    * a sandbox that isn't `longRunning`), commands end with their call. Read-only subagents never get it; full subagents

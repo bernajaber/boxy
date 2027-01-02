@@ -5215,7 +5215,7 @@ test('cold-reopened thread rewind still preserves an earlier script approval via
   );
 });
 
-test('a foreground approval reusing an earlier background script callId does not inherit background provenance, and joining a shared folder card does not leak origin', async t => {
+test('joining a shared folder card does not leak background origin to a later distinct-callId foreground approval', async t => {
   const s = await realHost(t);
   applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'ask'});
 
@@ -5237,8 +5237,8 @@ test('a foreground approval reusing an earlier background script callId does not
 
   t.after(unsub);
 
-  // Turn 1 launches background script S0 that reads an outside file (opening a shared folder card) AND a second
-  // Turn 1 script? Use Turn 1 for S0 and Turn 2 for S1 joining the same folder card, then Turn 3 foreground ask.
+  // Turn 1 launches S0 and Turn 2 launches S1 targeting the same outside folder; S1 opens the shared folder card,
+  // S0 joins it, and Turn 3 runs a distinct-callId foreground approval that must not inherit background origin.
   s.model.call = {
     toolName: 'run_script',
     input: {
@@ -5308,22 +5308,21 @@ test('a foreground approval reusing an earlier background script callId does not
     'S1 card initially carries Turn 2 launchSeq',
   );
 
-  // Trigger S0 (Turn 1) -> joins S1's existing shared folder card (must NOT emit a duplicate card, MUST update
-  // backgroundLaunchSeq to Turn 1's launchSeq so join is deterministically observed, and MUST NOT leak askingBgStop).
-  writeFileSync(join(s.folder, '.go-f0'), '1');
-  await waitFor(() => {
-    const live = s.ctx.threads
-      .cachedEvents(thread.id)
-      ?.find(
-        (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
-          e.type === 'approval.request' && e.requestId === reqBg.requestId,
-      );
+  // Trigger S0 (Turn 1) -> joins S1's existing shared folder card without emitting a duplicate card or leaking
+  // askingBgStop to Turn 3's distinct-callId foreground approval.
+  const liveJoinMap = (
+    s.ctx.threads as unknown as {
+      live: Map<string, {approvalWaiters?: Map<string, Set<() => void>>}>;
+    }
+  ).live;
 
-    return (
-      live?.backgroundLaunchSeq !== undefined &&
-      live.backgroundLaunchSeq <= turn1EndSeq
-    );
-  }, 'S0 deterministically observed joining S1 shared folder card');
+  writeFileSync(join(s.folder, '.go-f0'), '1');
+  await waitFor(
+    () =>
+      (liveJoinMap.get(thread.id)?.approvalWaiters?.get(reqBg.requestId)
+        ?.size ?? 0) >= 2,
+    'S0 deterministically observed joining S1 shared folder card',
+  );
 
   assert.equal(
     events.filter(e => e.type === 'approval.request').length,
@@ -5445,13 +5444,14 @@ test('rewind preserves a shared folder Allow opened by a discarded-turn script w
   const outsideDir = mkdtempSync(join(tmpdir(), 'boxy-shared-rewind-'));
   t.after(() => rmSync(outsideDir, {recursive: true, force: true}));
   const outsideFile = join(outsideDir, 'secret.txt');
-  writeFileSync(outsideFile, 'shared-secret');
+  writeFileSync(outsideFile, 'before-commit');
 
   const thread = s.ctx.store.createThread(
     s.project.id,
     'Shared rewind',
     s.modelId,
   );
+
   const events: CoreEvent[] = [];
   const unsub = s.ctx.events.subscribe((name, payload) => {
     if (name === 'event') {
@@ -5498,7 +5498,6 @@ test('rewind preserves a shared folder Allow opened by a discarded-turn script w
   let holdApprovalRes = false;
   let releaseApprovalRes: (() => void) | undefined;
   let approvalResHeld = false;
-  let rewindQueued = false;
 
   const origAppend = s.ctx.threads.runs.append.bind(s.ctx.threads.runs);
 
@@ -5566,9 +5565,25 @@ test('rewind preserves a shared folder Allow opened by a discarded-turn script w
     await s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
     await waitFor(() => turn2EndHeld, 'turn 2 turn.finished save held');
 
-    // Queue rewind(1) behind the held Turn 2 save.
+    // Queue rewind(1) behind the held Turn 2 save and observe actual queue registration on t.writeQueue.
+    const liveMap = (
+      s.ctx.threads as unknown as {
+        live: Map<
+          string,
+          {
+            pendingWrites: number;
+            approvalWaiters?: Map<string, Set<() => void>>;
+          }
+        >;
+      }
+    ).live;
+
+    const writesBeforeRewind = liveMap.get(thread.id)?.pendingWrites ?? 0;
     const rewindPromise = s.ctx.threads.rewind(thread.id, 1);
-    rewindQueued = true;
+    await waitFor(
+      () => (liveMap.get(thread.id)?.pendingWrites ?? 0) > writesBeforeRewind,
+      'rewind(1) registered on t.writeQueue behind held Turn 2 save',
+    );
 
     // While Turn 2's save is held and rewind(1) is queued:
     // 1. S1 (discarded turn) opens the shared folder card.
@@ -5585,22 +5600,14 @@ test('rewind preserves a shared folder Allow opened by a discarded-turn script w
 
     // 2. S0 (retained Turn 1) joins S1's shared folder card.
     writeFileSync(join(s.folder, '.go-s0'), '1');
-    await waitFor(() => {
-      const live = s.ctx.threads
-        .cachedEvents(thread.id)
-        ?.find(
-          (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
-            e.type === 'approval.request' &&
-            e.requestId === reqFolder.requestId,
-        );
+    await waitFor(
+      () =>
+        (liveMap.get(thread.id)?.approvalWaiters?.get(reqFolder.requestId)
+          ?.size ?? 0) >= 2,
+      'S0 joined S1 shared folder card',
+    );
 
-      return (
-        live?.backgroundLaunchSeq !== undefined &&
-        live.backgroundLaunchSeq <= turn1EndSeq
-      );
-    }, 'S0 joined S1 shared folder card');
-
-    // 3. Allow arrives via the real inbox path; hold its approval.resolved commit so we prove S0 waits for commit.
+    // 3. Allow arrives via the real inbox path; hold its approval.resolved commit so we prove S0's read waits for it.
     holdApprovalRes = true;
     const sendPromise = s.client.invoke('sendToThread', thread.id, {
       type: 'approval.respond',
@@ -5627,20 +5634,25 @@ test('rewind preserves a shared folder Allow opened by a discarded-turn script w
       () => approvalResHeld,
       'approval.resolved save held after rewind',
     );
+
+    // While approval.resolved commit is held, settle briefly and overwrite outsideFile from 'before-commit' to
+    // 'after-commit': if S0 had executed fs.read(outsideFile) before commit, s0-result.txt would record 'before-commit'.
+    await new Promise(r => setTimeout(r, 80));
     assert.equal(
       existsSync(join(s.folder, 's0-result.txt')),
       false,
-      'retained S0 must not run the allowed folder action before the durable decision commits',
+      'retained S0 must not finish the allowed folder action before the durable decision commits',
     );
 
+    writeFileSync(outsideFile, 'after-commit');
     releaseApprovalRes?.();
     await sendPromise;
 
-    // S0 completes with the outside file content; lease releases cleanly.
+    // S0 must read the post-commit content ('after-commit'), proving fs.read waited on the durable commit.
     await waitForFileContent(
       join(s.folder, 's0-result.txt'),
-      'shared-secret',
-      'S0 wrote outside file content after durable Allow',
+      'after-commit',
+      'S0 read outside file only after durable Allow committed',
     );
 
     await waitFor(
@@ -5684,12 +5696,340 @@ test('rewind preserves a shared folder Allow opened by a discarded-turn script w
       false,
       'discarded S1 must not write its result file after rewind',
     );
-
-    assert.equal(rewindQueued, true);
   } finally {
     releaseTurn2End?.();
     releaseApprovalRes?.();
   }
+});
+
+test('cold-reopened rewind preserves a shared folder Allow when the request committed before the earlier script joined', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
+
+  const outsideDir = mkdtempSync(join(tmpdir(), 'boxy-shared-cold-'));
+  t.after(() => rmSync(outsideDir, {recursive: true, force: true}));
+  const outsideFile = join(outsideDir, 'cold.txt');
+  writeFileSync(outsideFile, 'cold-secret');
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Shared cold reopen',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.ctx.events.subscribe((name, payload) => {
+    if (name === 'event') {
+      const ev = payload as CoreEvent;
+      if (ev.sessionId === thread.id) events.push(ev);
+    }
+  });
+
+  t.after(unsub);
+
+  // Turn 1: earlier script S0 that will join Turn 2's already-committed folder card.
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'S0 joining after request commit',
+      background: true,
+      code:
+        'for (let i = 0; i < 400; i++) {\n' +
+        '  try { await fs.read(".go-c0"); break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        `const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
+        'await fs.write("c0-result.txt", text.trim());\n' +
+        'return "c0-done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 1,
+    'turn 1 finished',
+  );
+
+  // Turn 2: later script S1 that opens the shared folder card first.
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'S1 opening before S0 joins',
+      background: true,
+      code:
+        'for (let i = 0; i < 400; i++) {\n' +
+        '  try { await fs.read(".go-c1"); break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        `const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
+        'await fs.write("c1-result.txt", text.trim());\n' +
+        'return "c1-done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 2,
+    'turn 2 finished',
+  );
+
+  // 1. S1 opens the shared folder card and we flush so approval.request is ALREADY COMMITTED in storage.
+  writeFileSync(join(s.folder, '.go-c1'), '1');
+  await waitFor(
+    () => events.some(e => e.type === 'approval.request'),
+    'S1 opened shared folder card',
+  );
+
+  const reqFolder = events.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request',
+  )!;
+
+  await s.ctx.threads.flush(thread.id);
+
+  // 2. Now S0 (Turn 1) joins the already-committed card.
+  const liveMap = (
+    s.ctx.threads as unknown as {
+      live: Map<string, {approvalWaiters?: Map<string, Set<() => void>>}>;
+    }
+  ).live;
+
+  writeFileSync(join(s.folder, '.go-c0'), '1');
+  await waitFor(
+    () =>
+      (liveMap.get(thread.id)?.approvalWaiters?.get(reqFolder.requestId)
+        ?.size ?? 0) >= 2,
+    'S0 joined already-committed shared folder card',
+  );
+
+  // 3. Allow arrives, both scripts finish, and lease releases.
+  await s.client.invoke('sendToThread', thread.id, {
+    type: 'approval.respond',
+    requestId: reqFolder.requestId,
+    decision: 'approve',
+  });
+
+  await waitForFileContent(
+    join(s.folder, 'c0-result.txt'),
+    'cold-secret',
+    'S0 read outside file',
+  );
+
+  await waitFor(
+    () => s.ctx.threads.runs.owner(thread.id) === undefined,
+    'lease released',
+  );
+
+  await s.ctx.threads.flush(thread.id);
+
+  // 4. Cold reopen: evict from live cache so rewind must rely solely on durable events loaded from storage.
+  liveMap.delete(thread.id);
+
+  // 5. Rewind to Turn 1 on the cold-reopened thread: the shared request + Allow used by Turn 1's S0 must survive.
+  await s.ctx.threads.rewind(thread.id, 1);
+  await s.ctx.threads.flush(thread.id);
+
+  const folded = await s.ctx.store.loadThread(thread.id);
+  assert.equal(
+    folded.events.some(
+      e => e.type === 'approval.request' && e.requestId === reqFolder.requestId,
+    ),
+    true,
+    'cold-reopened rewind must retain shared approval.request used by Turn 1 S0',
+  );
+
+  assert.equal(
+    folded.events.some(
+      e =>
+        e.type === 'approval.resolved' &&
+        e.requestId === reqFolder.requestId &&
+        e.approved === true,
+    ),
+    true,
+    'cold-reopened rewind must retain shared approval.resolved used by Turn 1 S0',
+  );
+});
+
+test('cancelling an earlier waiter before Allow prevents rewind from keeping a discarded-turn shared folder Allow', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
+
+  const outsideDir = mkdtempSync(join(tmpdir(), 'boxy-shared-cancel-'));
+  t.after(() => rmSync(outsideDir, {recursive: true, force: true}));
+  const outsideFile = join(outsideDir, 'cancel.txt');
+  writeFileSync(outsideFile, 'only-turn2');
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Shared cancelled waiter',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.ctx.events.subscribe((name, payload) => {
+    if (name === 'event') {
+      const ev = payload as CoreEvent;
+      if (ev.sessionId === thread.id) events.push(ev);
+    }
+  });
+
+  t.after(unsub);
+
+  // Turn 1: earlier script S0 that will join Turn 2's card and then be cancelled before Allow.
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'S0 joining then cancelling',
+      background: true,
+      code:
+        'for (let i = 0; i < 400; i++) {\n' +
+        '  try { await fs.read(".go-x0"); break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        'try {\n' +
+        `  const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
+        '  await fs.write("x0-result.txt", text.trim());\n' +
+        '} catch {}\n' +
+        'return "x0-done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 1,
+    'turn 1 finished',
+  );
+
+  const turn1EndSeq = events.find(e => e.type === 'turn.finished')!.seq;
+
+  // Turn 2: later script S1 that opens the shared folder card and is the ONLY waiter left when Allow arrives.
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'S1 sole authorized waiter',
+      background: true,
+      code:
+        'for (let i = 0; i < 400; i++) {\n' +
+        '  try { await fs.read(".go-x1"); break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        `const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
+        'await fs.write("x1-result.txt", text.trim());\n' +
+        'return "x1-done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 2,
+    'turn 2 finished',
+  );
+
+  // 1. S1 opens the shared folder card.
+  writeFileSync(join(s.folder, '.go-x1'), '1');
+  await waitFor(
+    () => events.some(e => e.type === 'approval.request'),
+    'S1 opened shared folder card',
+  );
+
+  const reqFolder = events.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request',
+  )!;
+
+  // 2. S0 (Turn 1) joins S1's shared folder card.
+  const liveMap = (
+    s.ctx.threads as unknown as {
+      live: Map<
+        string,
+        {
+          activeBgScripts: Map<() => void, {seq: number}>;
+          approvalWaiters?: Map<string, Set<() => void>>;
+        }
+      >;
+    }
+  ).live;
+
+  writeFileSync(join(s.folder, '.go-x0'), '1');
+  await waitFor(
+    () =>
+      (liveMap.get(thread.id)?.approvalWaiters?.get(reqFolder.requestId)
+        ?.size ?? 0) >= 2,
+    'S0 joined S1 shared folder card',
+  );
+
+  // 3. Cancel S0 BEFORE Allow arrives, leaving only discarded-turn S1 waiting on the shared card.
+  const s0Stop = Array.from(
+    liveMap.get(thread.id)!.activeBgScripts.entries(),
+  ).find(([, info]) => info.seq <= turn1EndSeq)?.[0];
+
+  assert.ok(s0Stop, 'found Turn 1 S0 stop callback');
+  s0Stop();
+
+  await waitFor(
+    () => !liveMap.get(thread.id)!.activeBgScripts.has(s0Stop),
+    'cancelled S0 stopped before Allow',
+  );
+
+  // 4. Allow arrives and authorizes ONLY Turn 2's S1.
+  await s.client.invoke('sendToThread', thread.id, {
+    type: 'approval.respond',
+    requestId: reqFolder.requestId,
+    decision: 'approve',
+  });
+
+  await waitForFileContent(
+    join(s.folder, 'x1-result.txt'),
+    'only-turn2',
+    'S1 completed after Allow',
+  );
+
+  await waitFor(
+    () => s.ctx.threads.runs.owner(thread.id) === undefined,
+    'lease released',
+  );
+
+  await s.ctx.threads.flush(thread.id);
+
+  // 5. Rewind to Turn 1: because S0 cancelled before Allow, this decision authorized only Turn 2 and must be discarded.
+  await s.ctx.threads.rewind(thread.id, 1);
+  await s.ctx.threads.flush(thread.id);
+
+  const folded = await s.ctx.store.loadThread(thread.id);
+  assert.equal(
+    folded.events.some(
+      e => e.type === 'approval.request' && e.requestId === reqFolder.requestId,
+    ),
+    false,
+    'discarded-turn shared approval.request must not be retained after earlier waiter cancelled',
+  );
+
+  assert.equal(
+    folded.events.some(
+      e =>
+        e.type === 'approval.resolved' && e.requestId === reqFolder.requestId,
+    ),
+    false,
+    'discarded-turn shared approval.resolved must not be retained after earlier waiter cancelled',
+  );
+
+  assert.equal(
+    existsSync(join(s.folder, 'x0-result.txt')),
+    false,
+    'cancelled S0 must not have written its result file',
+  );
 });
 
 test('forking a thread with an open background approval closes the copied card immediately and after reload while keeping the source card answerable', async t => {
@@ -5701,6 +6041,7 @@ test('forking a thread with an open background approval closes the copied card i
     'Fork source',
     s.modelId,
   );
+
   const events: CoreEvent[] = [];
   const unsub = s.ctx.events.subscribe((name, payload) => {
     if (name === 'event') {

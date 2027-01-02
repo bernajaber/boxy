@@ -766,6 +766,8 @@ export const CoreEvent = z.discriminatedUnion('type', [
     action: PendingAction.optional(),
     /** Nobody answered in time while nobody was watching the run (a bot's routine): the call was skipped, not refused. */
     expired: z.literal(true).optional(),
+    /** Earliest relying background-script launch sequence authorized by this decision (for shared folder cards). */
+    backgroundLaunchSeq: z.number().int().nonnegative().optional(),
   }),
   /**
    * A change to Boxy's own setup ran without a card, because the user lets it (an auto-approve setting or a saved

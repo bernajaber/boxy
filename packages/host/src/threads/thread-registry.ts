@@ -133,6 +133,8 @@ interface LiveThread {
   approvalSessions: Map<string, Session>;
   /** Active background `run_script` handles keyed by stop callback; holds the lease and pins the thread while non-empty. */
   activeBgScripts: Map<() => void, {session: Session; seq: number}>;
+  /** Currently waiting background script tokens per open shared folder approval card, cleared on leave or resolution. */
+  approvalWaiters?: Map<string, Set<() => void>>;
   /** Synchronous handoff of the launching background script token into the immediately emitted `approval.request`. */
   askingBgStop?: () => void;
   /** Index into `events` of an uncommitted passive notice whose save is in flight; readers hide `events.slice(holdFrom)`. */
@@ -1522,13 +1524,25 @@ export class ThreadRegistry {
 
         const droppedEvents = t.events.slice(cut.events.length);
 
+        const resolvedLaunchSeq = new Map<string, number>();
+
         for (const ev of droppedEvents) {
           if (
-            ev.type === 'approval.request' &&
-            ev.backgroundLaunchSeq !== undefined &&
-            ev.backgroundLaunchSeq <= cutSeq
+            ev.type === 'approval.resolved' &&
+            ev.backgroundLaunchSeq !== undefined
           ) {
-            keptRequestIds.add(ev.requestId);
+            resolvedLaunchSeq.set(ev.requestId, ev.backgroundLaunchSeq);
+          }
+        }
+
+        for (const ev of droppedEvents) {
+          if (ev.type === 'approval.request') {
+            const effectiveSeq =
+              resolvedLaunchSeq.get(ev.requestId) ?? ev.backgroundLaunchSeq;
+
+            if (effectiveSeq !== undefined && effectiveSeq <= cutSeq) {
+              keptRequestIds.add(ev.requestId);
+            }
           }
         }
 
@@ -2651,28 +2665,27 @@ export class ThreadRegistry {
     threadId: string,
     t: LiveThread,
     requestId: string,
-  ): void {
-    if (this.quitting || this.live.get(threadId) !== t) return;
+  ): (() => void) | undefined {
+    if (this.quitting || this.live.get(threadId) !== t) return undefined;
     const bgStop = t.askingBgStop;
-    const bgInfo = bgStop ? t.activeBgScripts.get(bgStop) : undefined;
-    if (!bgInfo) return;
+    if (!bgStop || !t.activeBgScripts.has(bgStop)) return undefined;
 
-    const ev = t.events.find(
-      (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
-        e.type === 'approval.request' && e.requestId === requestId,
-    );
+    const waiters = (t.approvalWaiters ??= new Map());
+    let set = waiters.get(requestId);
 
-    if (!ev) return;
+    if (!set) {
+      set = new Set();
+      waiters.set(requestId, set);
+    }
 
-    // A retained earlier-turn background script now relies on this shared folder card too; record the earliest
-    // relying launch sequence so a rewind that cuts the opener still preserves the shared decision for this script.
-    ev.background = true;
-    ev.backgroundLaunchSeq =
-      ev.backgroundLaunchSeq === undefined
-        ? bgInfo.seq
-        : Math.min(ev.backgroundLaunchSeq, bgInfo.seq);
+    set.add(bgStop);
 
-    t.turnQuestions.delete(requestId);
+    return () => {
+      const current = t.approvalWaiters?.get(requestId);
+      if (!current) return;
+      current.delete(bgStop);
+      if (current.size === 0) t.approvalWaiters?.delete(requestId);
+    };
   }
 
   private onSessionEvent(
@@ -2704,13 +2717,32 @@ export class ThreadRegistry {
     const bgStop =
       seqAdjusted.type === 'approval.request' ? t.askingBgStop : undefined;
 
-    if (seqAdjusted.type === 'approval.request') t.askingBgStop = undefined;
     const bgInfo = bgStop ? t.activeBgScripts.get(bgStop) : undefined;
 
     const isBgApproval =
       seqAdjusted.type === 'approval.request' &&
       (bgInfo !== undefined ||
         (!session?.asks(seqAdjusted.requestId) && !t.session?.running));
+
+    let resolvedLaunchSeq: number | undefined;
+
+    if (seqAdjusted.type === 'approval.resolved') {
+      const waiters = t.approvalWaiters?.get(seqAdjusted.requestId);
+      t.approvalWaiters?.delete(seqAdjusted.requestId);
+
+      if (waiters) {
+        for (const stop of waiters) {
+          const info = t.activeBgScripts.get(stop);
+
+          if (info !== undefined) {
+            resolvedLaunchSeq =
+              resolvedLaunchSeq === undefined
+                ? info.seq
+                : Math.min(resolvedLaunchSeq, info.seq);
+          }
+        }
+      }
+    }
 
     const event: CoreEvent =
       isBgApproval && seqAdjusted.type === 'approval.request'
@@ -2719,7 +2751,13 @@ export class ThreadRegistry {
             background: true,
             ...(bgInfo && {backgroundLaunchSeq: bgInfo.seq}),
           }
-        : seqAdjusted;
+        : seqAdjusted.type === 'approval.resolved' &&
+            resolvedLaunchSeq !== undefined
+          ? {
+              ...seqAdjusted,
+              backgroundLaunchSeq: resolvedLaunchSeq,
+            }
+          : seqAdjusted;
 
     t.minNextSeq = Math.max(t.minNextSeq ?? -1, event.seq);
 
@@ -2769,6 +2807,7 @@ export class ThreadRegistry {
       t.approvalSessions.delete(event.requestId);
     } else if (event.type === 'turn.finished') {
       for (const id of t.turnQuestions) {
+        if ((t.approvalWaiters?.get(id)?.size ?? 0) > 0) continue;
         t.asking.delete(id);
         t.approvalSessions.delete(id);
       }

@@ -107,8 +107,8 @@ interface ApprovalOptions {
   middleware?: Middleware[];
   permissions?: Permissions;
   askApproval?: AskApproval;
-  /** Notifies the host when another waiter joins an already-open shared folder approval card. */
-  onJoinApproval?: (requestId: string) => void;
+  /** Notifies the host when a waiter registers on a shared folder approval card; returns a cleanup called if that waiter cancels. */
+  onJoinApproval?: (requestId: string) => (() => void) | void;
   /** Stops the turn at a question about one of its own calls, for `resume` to go on with once it's answered. */
   pauses?: boolean;
 }
@@ -595,12 +595,13 @@ export class ApprovalFlow {
   ): Promise<ApprovalOutcome> {
     const existing = this.folderCards.get(directory);
     const card = existing ?? this.openFolderCard(gate, directory, callId);
-    if (existing) this.host.opts.onJoinApproval?.(existing.requestId);
+    const leaveWaiter = this.host.opts.onJoinApproval?.(card.requestId);
 
     card.waiting++;
 
     return new Promise((resolve, reject) => {
       const leave = () => {
+        leaveWaiter?.();
         if (--card.waiting === 0) card.close.abort();
         resolve({approved: false, note: 'Cancelled'});
       };
