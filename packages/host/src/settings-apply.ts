@@ -490,7 +490,6 @@ export function startCredentialCheck(
 
           if (!nextFingerprint) {
             settings.setCredentialCheck(id, {ok: false, fingerprint});
-            startCredentialCheck(ctx, id);
             ctx.broadcastSettings();
 
             return;

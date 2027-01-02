@@ -3363,10 +3363,40 @@ test('overlapping concurrent ChatGPT refreshes recover the winner token after di
   }
 });
 
-test('startCredentialCheck preserves concurrent policy edits and settles checking without overwriting a mid-check replacement', async () => {
+test('startCredentialCheck preserves concurrent policy edits, leaves a mid-check replacement untouched, and cleans up on reread error', async t => {
+  const {createHash} = await import('node:crypto');
+  const {chmodSync} = await import('node:fs');
   const {SettingsStore, catalog} = await load();
   const {startCredentialCheck} = await import('../src/settings-apply.ts');
   const tmp = mkdtempSync(path.join(tmpdir(), 'loop-claude-check-host-'));
+
+  const accountIdA = createHash('sha256')
+    .update('a@example.com')
+    .digest('hex')
+    .slice(0, 32);
+
+  const cliScript = path.join(tmp, 'fake-claude.mjs');
+  writeFileSync(
+    cliScript,
+    [
+      `#!${process.execPath}`,
+      'const args = process.argv.slice(2);',
+      'if (args[0] === "--version") { console.log("2.1.300 (Claude Code)"); process.exit(0); }',
+      'if (args[0] === "auth" && args[1] === "status") {',
+      '  console.log(JSON.stringify({loggedIn: true, authMethod: "claude.ai", email: "a@example.com", subscriptionType: "pro"}));',
+      '  process.exit(0);',
+      '}',
+      'process.exit(0);',
+    ].join('\n'),
+  );
+
+  chmodSync(cliScript, 0o755);
+  const previousCli = process.env.WERK_CLAUDE_PATH;
+  process.env.WERK_CLAUDE_PATH = cliScript;
+  t.after(() => {
+    if (previousCli === undefined) delete process.env.WERK_CLAUDE_PATH;
+    else process.env.WERK_CLAUDE_PATH = previousCli;
+  });
 
   try {
     const storeA = await SettingsStore.open(testEnv(tmp));
@@ -3377,31 +3407,31 @@ test('startCredentialCheck preserves concurrent policy edits and settles checkin
       accountPlan: 'pro',
       secretJson: JSON.stringify({
         type: 'claude_cli',
-        accountId: 'acc-a',
+        accountId: accountIdA,
         email: 'a@example.com',
         plan: 'pro',
-        configDir: path.join(tmp, 'nonexistent-claude-a'),
+        configDir: tmp,
       }),
     });
 
     await storeA.flush();
     const storeB = await SettingsStore.open(testEnv(tmp));
 
-    // While storeA's check runs, storeB saves a newer policy AND replaces the Claude credential.
     let invalidated = 0;
     let settled!: () => void;
     const waitSettled = new Promise<void>(resolve => {
       settled = resolve;
     });
 
+    // Replace the credential and update policy AFTER startCredentialCheck captures
+    // account A's fingerprint (during the 2nd refresh, right after claudeCliRefresh returns).
     const originalRefresh = storeA.refresh.bind(storeA);
     let refreshCalls = 0;
 
     storeA.refresh = async () => {
       refreshCalls++;
 
-      if (refreshCalls === 1) {
-        // Simulate another copy updating policy and replacing the credential while storeA is checking.
+      if (refreshCalls === 2) {
         storeB.update({policy: 'read-only'});
         storeB.saveSubscriptionCredential({
           providerId: 'anthropic',
@@ -3413,11 +3443,14 @@ test('startCredentialCheck preserves concurrent policy edits and settles checkin
             accountId: 'acc-b',
             email: 'b@example.com',
             plan: 'max',
-            configDir: path.join(tmp, 'nonexistent-claude-b'),
+            configDir: tmp,
           }),
           credentialId: claudeId,
         });
 
+        const fpB = storeB.credentialDiscoveryTarget(claudeId)?.fingerprint;
+        assert.ok(fpB);
+        storeB.setCredentialCheck(claudeId, {ok: true, fingerprint: fpB});
         await storeB.flush();
       }
 
@@ -3448,7 +3481,40 @@ test('startCredentialCheck preserves concurrent policy edits and settles checkin
     assert.ok(invalidated >= 1);
     const cred = pub.credentials.find(c => c.id === claudeId);
     assert.equal(cred?.accountEmail, 'b@example.com');
-    assert.notEqual(cred?.status, 'checking');
+    // Replacement credential's prior connected check state must remain untouched (not overwritten with a failure).
+    assert.equal(cred?.status, 'connected');
+
+    // Verify policy persisted on disk as well.
+    const reopened = await SettingsStore.open(testEnv(tmp));
+    assert.equal(reopened.toPublic(catalog).policy, 'read-only');
+
+    // Verify cleanup runs even when storeA.refresh() throws inside catch.
+    let errSettled!: () => void;
+    const waitErrSettled = new Promise<void>(resolve => {
+      errSettled = resolve;
+    });
+
+    storeA.refresh = async () => {
+      throw new Error('disk reread failed');
+    };
+
+    startCredentialCheck(
+      {
+        settings: storeA,
+        catalog,
+        broadcastSettings() {
+          errSettled();
+        },
+      },
+      claudeId,
+    );
+
+    await waitErrSettled;
+    const afterErr = storeA
+      .toPublic(catalog)
+      .credentials.find(c => c.id === claudeId);
+
+    assert.notEqual(afterErr?.status, 'checking');
   } finally {
     rmSync(tmp, {recursive: true, force: true});
   }

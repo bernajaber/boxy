@@ -440,31 +440,34 @@ export function settingsHandlers(
               target.fingerprint,
             );
 
-            await ctx.refreshCatalog();
-            const discovered = await discoverClaudeSubscriptionModels(
-              refreshed.configDir,
-              ctx.catalog,
-            );
-
-            if (await settings.refresh()) ctx.threads.invalidateAll();
-            const postTarget = settings.credentialDiscoveryTarget(credentialId);
-
-            if (
-              !fingerprint ||
-              !postTarget ||
-              postTarget.fingerprint !== fingerprint
-            ) {
+            if (!fingerprint) {
               refreshError = 'Credential changed while refreshing. Try again.';
-            } else if (discovered && discovered.length > 0) {
-              settings.setSubscriptionModels(
-                credentialId,
-                discovered,
-                fingerprint,
+            } else {
+              await ctx.refreshCatalog();
+              const discovered = await discoverClaudeSubscriptionModels(
+                refreshed.configDir,
+                ctx.catalog,
               );
 
-              modelsRefreshed = true;
-            } else {
-              refreshError = 'Could not discover Claude models after updating.';
+              if (await settings.refresh()) ctx.threads.invalidateAll();
+              const postTarget =
+                settings.credentialDiscoveryTarget(credentialId);
+
+              if (!postTarget || postTarget.fingerprint !== fingerprint) {
+                refreshError =
+                  'Credential changed while refreshing. Try again.';
+              } else if (discovered && discovered.length > 0) {
+                settings.setSubscriptionModels(
+                  credentialId,
+                  discovered,
+                  fingerprint,
+                );
+
+                modelsRefreshed = true;
+              } else {
+                refreshError =
+                  'Could not discover Claude models after updating.';
+              }
             }
 
             ctx.broadcastSession(false);

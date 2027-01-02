@@ -925,3 +925,133 @@ test('startChatGptSignIn / completeChatGptSignIn / cancelChatGptSignIn work on c
 
   await settings.flush();
 });
+
+test('discoverCredentialModels and updateClaudeCli reject stale results when the Claude credential is replaced mid-discovery', async t => {
+  const {createHash} = await import('node:crypto');
+  const {SettingsStore} = await import('../src/stores/settings-store.ts');
+  const {settingsHandlers} =
+    await import('../src/handlers/settings-handlers.ts');
+
+  const dir = mkdtempSync(join(tmpdir(), 'loop-claude-stale-disc-'));
+  dirs.push(dir);
+  const env = testEnv(dir);
+  const settings = await SettingsStore.open(env);
+  const accountIdA = createHash('sha256')
+    .update('a@example.com')
+    .digest('hex')
+    .slice(0, 32);
+
+  const credId = settings.saveSubscriptionCredential({
+    providerId: 'anthropic',
+    authKind: 'claude-subscription',
+    accountEmail: 'a@example.com',
+    accountPlan: 'pro',
+    secretJson: JSON.stringify({
+      type: 'claude_cli',
+      accountId: accountIdA,
+      email: 'a@example.com',
+      plan: 'pro',
+      configDir: dir,
+    }),
+  });
+
+  await settings.flush();
+  const otherStore = await SettingsStore.open(env);
+
+  const cli = fakeClaudeCli(`
+if (args[0] === '--version') {
+  console.log('2.1.300 (Claude Code)');
+  process.exit(0);
+}
+if (args[0] === 'update') {
+  console.log('Already up to date');
+  process.exit(0);
+}
+if (args[0] === 'auth' && args[1] === 'status') {
+  console.log(JSON.stringify({loggedIn: true, authMethod: 'claude.ai', email: 'a@example.com', subscriptionType: 'pro'}));
+  process.exit(0);
+}
+if (args[0] === '-p') {
+  console.log(JSON.stringify({type: 'result', subtype: 'success', is_error: false, result: 'OK'}));
+  process.exit(0);
+}
+process.exit(0);
+`);
+
+  const previousCli = process.env.WERK_CLAUDE_PATH;
+  process.env.WERK_CLAUDE_PATH = cli;
+  t.after(() => {
+    if (previousCli === undefined) delete process.env.WERK_CLAUDE_PATH;
+    else process.env.WERK_CLAUDE_PATH = previousCli;
+  });
+
+  let replaceDuringCatalog = false;
+  const ctx = {
+    settings,
+    catalog,
+    env,
+    threads: {invalidateAll: mock.fn()},
+    refreshCatalog: async () => {
+      if (!replaceDuringCatalog) return;
+      replaceDuringCatalog = false;
+      otherStore.saveSubscriptionCredential({
+        providerId: 'anthropic',
+        authKind: 'claude-subscription',
+        accountEmail: 'b@example.com',
+        accountPlan: 'max',
+        secretJson: JSON.stringify({
+          type: 'claude_cli',
+          accountId: 'acc-b',
+          email: 'b@example.com',
+          plan: 'max',
+          configDir: dir,
+        }),
+        credentialId: credId,
+      });
+
+      await otherStore.flush();
+    },
+    broadcastSettings: mock.fn(),
+    broadcastSession: mock.fn(),
+    telemetry: {track: mock.fn()},
+  } as unknown as AppContext;
+
+  const handlers = settingsHandlers(ctx);
+
+  // 1. discoverCredentialModels must throw instead of returning models from the replaced credential.
+  replaceDuringCatalog = true;
+  await assert.rejects(
+    async () => await handlers.discoverCredentialModels(credId),
+    /Credential changed while refreshing/i,
+  );
+
+  // Reset credential back to account A for the CLI update test.
+  settings.saveSubscriptionCredential({
+    providerId: 'anthropic',
+    authKind: 'claude-subscription',
+    accountEmail: 'a@example.com',
+    accountPlan: 'pro',
+    secretJson: JSON.stringify({
+      type: 'claude_cli',
+      accountId: accountIdA,
+      email: 'a@example.com',
+      plan: 'pro',
+      configDir: dir,
+    }),
+    credentialId: credId,
+  });
+
+  await settings.flush();
+  await otherStore.refresh();
+
+  // 2. updateClaudeCli must not report modelsRefreshed: true when the credential is replaced during discovery.
+  replaceDuringCatalog = true;
+  const updateRes = await handlers.updateClaudeCli(credId);
+  assert.equal(updateRes.modelsRefreshed, false);
+  assert.match(
+    updateRes.refreshError ?? '',
+    /Credential changed while refreshing/i,
+  );
+
+  await settings.flush();
+});
