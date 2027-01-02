@@ -8190,9 +8190,49 @@ test('synchronous waitForFolder and forwarded shareFolderCard prevent stale rule
       'forwarded call while card is sealed must not open a 2nd card before save completes',
     );
 
+    let unsubRedundant: (() => void) | undefined;
+    const redundantPrompt = new Promise<never>((_, reject) => {
+      const check = () => {
+        const count = events.filter(e => e.type === 'approval.request').length;
+
+        if (count > 1) {
+          reject(
+            new assert.AssertionError({
+              message:
+                'forwarded call must recheck rules after save instead of opening a redundant 2nd card',
+              actual: count,
+              expected: 1,
+            }),
+          );
+        }
+      };
+
+      unsubRedundant = s.ctx.events.subscribe((name, payload) => {
+        if (
+          name === 'event' &&
+          (payload as CoreEvent).sessionId === thread.id &&
+          (payload as CoreEvent).type === 'approval.request'
+        ) {
+          check();
+        }
+      });
+
+      check();
+    });
+
     releaseRes?.();
     await send1;
-    const forwardedOutcome = await forwardedPromise;
+
+    let forwardedOutcome: {approved: boolean};
+
+    try {
+      forwardedOutcome = await Promise.race([
+        forwardedPromise,
+        redundantPrompt,
+      ]);
+    } finally {
+      unsubRedundant?.();
+    }
 
     assert.equal(
       forwardedSettledBeforeCommit,
@@ -8941,7 +8981,7 @@ test('stopping an unrelated foreground turn while a background folder approval s
   }
 });
 
-test('in-turn background script folder approval keeps Always allow while post-turn late background approval is one-time', async t => {
+test('in-turn and across-turn background script folder approvals keep Always allow while post-turn late background approval is one-time', async t => {
   const s = await realHost(t);
   applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
 
@@ -8949,21 +8989,28 @@ test('in-turn background script folder approval keeps Always allow while post-tu
     mkdtempSync(join(tmpdir(), 'boxy-timely-bg-')),
   );
 
+  const acrossBgDir = realpathSync(
+    mkdtempSync(join(tmpdir(), 'boxy-across-bg-')),
+  );
+
   const lateBgDir = realpathSync(mkdtempSync(join(tmpdir(), 'boxy-late-bg-')));
 
   t.after(() => {
     rmSync(timelyBgDir, {recursive: true, force: true});
+    rmSync(acrossBgDir, {recursive: true, force: true});
     rmSync(lateBgDir, {recursive: true, force: true});
   });
 
   const timelyFile = join(timelyBgDir, 'timely.txt');
+  const acrossFile = join(acrossBgDir, 'across.txt');
   const lateFile = join(lateBgDir, 'late.txt');
   writeFileSync(timelyFile, 'timely-bg-secret');
+  writeFileSync(acrossFile, 'across-bg-secret');
   writeFileSync(lateFile, 'late-bg-secret');
 
   const thread = s.ctx.store.createThread(
     s.project.id,
-    'Timely in-turn background approval vs late post-turn background approval',
+    'Timely in-turn, across-turn, and late post-turn background approvals',
     s.modelId,
   );
 
@@ -8982,17 +9029,25 @@ test('in-turn background script folder approval keeps Always allow while post-tu
     releaseTurn1 = resolve;
   });
 
+  let releaseTurn2!: () => void;
+  const turn2Hold = new Promise<void>(resolve => {
+    releaseTurn2 = resolve;
+  });
+
   const origModel = s.model;
   const origStream = origModel.doStream.bind(origModel);
   let streamCall = 0;
 
   origModel.doStream = async (options: Parameters<typeof origStream>[0]) => {
-    if (++streamCall === 2) await turn1Hold;
+    const n = ++streamCall;
+    if (n === 2) await turn1Hold;
+    if (n === 4) await turn2Hold;
 
     return origStream(options);
   };
 
   try {
+    // 1. Early (in-turn): S1 asks and is answered with Always allow while Turn 1 is still running.
     s.model.call = {
       toolName: 'run_script',
       input: {
@@ -9064,6 +9119,74 @@ test('in-turn background script folder approval keeps Always allow while post-tu
       'lease released after Turn 1',
     );
 
+    // 2. Across-turn: S_across opens its folder card during Turn 2 (timely), Turn 2 finishes while the card is
+    // still open, and answering Always allow after Turn 2 ends honors the remembered rule and commits durably.
+    s.model.call = {
+      toolName: 'run_script',
+      input: {
+        title: 'Across-turn background script S_across',
+        background: true,
+        code:
+          `const text = await fs.read(${JSON.stringify(acrossFile)});\n` +
+          'await fs.write("across-bg-out.txt", text.trim());\n' +
+          'return "s-across-done";',
+      },
+    };
+
+    const turn2 = s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
+
+    await waitFor(
+      () => events.filter(e => e.type === 'approval.request').length === 2,
+      'across-turn background script opened folder card during Turn 2',
+    );
+
+    const reqAcross = events.filter(
+      (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+        e.type === 'approval.request',
+    )[1]!;
+
+    assert.ok(
+      reqAcross.suggest?.length,
+      'across-turn background card opened during Turn 2 must keep suggest (Always allow)',
+    );
+
+    releaseTurn2();
+    await turn2;
+    await waitFor(
+      () => events.filter(e => e.type === 'turn.finished').length === 2,
+      'turn 2 finished while across-turn card stays open',
+    );
+
+    await s.client.invoke('sendToThread', thread.id, {
+      type: 'approval.respond',
+      requestId: reqAcross.requestId,
+      decision: 'approve',
+      remember: reqAcross.suggest,
+    });
+
+    await waitForFileContent(
+      join(s.folder, 'across-bg-out.txt'),
+      'across-bg-secret',
+      'across-turn script completed after Always allow post-turn',
+    );
+
+    assert.equal(
+      s.ctx.settings.rules.some(
+        r =>
+          r.decision === 'allow' &&
+          r.match.kind === 'external' &&
+          r.match.directory === acrossBgDir,
+      ),
+      true,
+      'across-turn card opened in-turn must still honor Always allow when answered after turn end',
+    );
+
+    await waitFor(
+      () => s.ctx.threads.runs.owner(thread.id) === undefined,
+      'lease released after across-turn script',
+    );
+
+    // 3. Newly late (post-turn): S2 asks AFTER Turn 3 finishes -> one-time Allow/Reject only.
     s.model.call = {
       toolName: 'run_script',
       input: {
@@ -9083,22 +9206,22 @@ test('in-turn background script folder approval keeps Always allow while post-tu
       },
     };
 
-    await s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
+    await s.ctx.startTurn(thread.id, {text: 'turn 3', attachments: []});
     await waitFor(
-      () => events.filter(e => e.type === 'turn.finished').length === 2,
-      'turn 2 finished',
+      () => events.filter(e => e.type === 'turn.finished').length === 3,
+      'turn 3 finished',
     );
 
     writeFileSync(join(s.folder, '.go-late-s2'), '1');
     await waitFor(
-      () => events.filter(e => e.type === 'approval.request').length === 2,
-      'late background script S2 opened folder card after Turn 2',
+      () => events.filter(e => e.type === 'approval.request').length === 3,
+      'late background script S2 opened folder card after Turn 3',
     );
 
     const req2 = events.filter(
       (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
         e.type === 'approval.request',
-    )[1]!;
+    )[2]!;
 
     assert.equal(
       req2.suggest,
@@ -9135,6 +9258,7 @@ test('in-turn background script folder approval keeps Always allow while post-tu
     );
   } finally {
     releaseTurn1();
+    releaseTurn2();
   }
 });
 
