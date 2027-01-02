@@ -3428,13 +3428,14 @@ test('startCredentialCheck preserves concurrent policy during metadata writes, l
 
     storeA.refresh = async () => {
       sameCredRefreshCalls++;
+      const changed = await originalRefresh();
 
-      if (sameCredRefreshCalls === 2) {
+      if (sameCredRefreshCalls === 1) {
         storeB.update({policy: 'ask'});
         await storeB.flush();
       }
 
-      return originalRefresh();
+      return changed;
     };
 
     startCredentialCheck(
