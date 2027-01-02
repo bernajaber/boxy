@@ -40,6 +40,9 @@ import {onlyProgress, onlyStreams, TranscriptStore} from './transcript-store';
 import type {Chimed} from './use-next-needy';
 
 /** How far behind the transcript the shell's copy may be when only subagents' progress changed. */
+if (typeof window !== 'undefined')
+  (window as Window & {__boxySenderHook?: boolean}).__boxySenderHook = true;
+
 const SHELL_LAG_MS = 250;
 
 /** How long to wait for a navigation push before asking the host for the current state. */
@@ -1221,9 +1224,30 @@ export function useAppState(callbacks: Callbacks) {
           ...(typed && !intent ? {typed: true as const} : {}),
         };
 
-        const started = await (threadId
-          ? host.messageThread(threadId, input)
-          : host.sendMessage(input));
+        const capture = (
+          window as Window & {
+            __boxyCapture?: {
+              hostCall: boolean;
+              ackReceived: boolean;
+              ackValue: boolean;
+              ackError: boolean;
+            };
+          }
+        ).__boxyCapture;
+        if (capture) capture.hostCall = true;
+        let started: boolean;
+        try {
+          started = await (threadId
+            ? host.messageThread(threadId, input)
+            : host.sendMessage(input));
+          if (capture) {
+            capture.ackReceived = true;
+            capture.ackValue = Boolean(started);
+          }
+        } catch (error) {
+          if (capture) capture.ackError = true;
+          throw error;
+        }
 
         // Either pick, a new worktree or the main checkout, was for this thread alone.
         if (started && fromMainPage && workspaceId) {

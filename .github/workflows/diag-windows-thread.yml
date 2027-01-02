@@ -2,7 +2,7 @@ name: Windows Terminal Link Diagnostic
 
 on:
   push:
-    branches: [diag/boxy-78-windows-thread]
+    branches: [diag/boxy-78-windows-capture]
 
 permissions:
   contents: read
@@ -65,25 +65,51 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          $out = Join-Path $env:RUNNER_TEMP 'boxy-diag-metadata/host.jsonl'
+          $diag = Join-Path $env:RUNNER_TEMP 'boxy-diag-metadata'
+          New-Item -ItemType Directory -Force -Path $diag | Out-Null
+          $out = Join-Path $diag 'host.jsonl'
           $root = Join-Path $env:RUNNER_TEMP 'boxy-link'
+          $logCount = 0
+          $hostCount = 0
+          $heartbeat = $false
           if (Test-Path $root) {
             Get-ChildItem -Path $root -Recurse -Filter 'app.log' -ErrorAction SilentlyContinue | ForEach-Object {
+              $logCount++
               Get-Content -LiteralPath $_.FullName | ForEach-Object {
-                if ($_ -cmatch '^BOXY_DIAG\|(send-start|attachments-ready|worktree-start|worktree-ready|before-thread-create|thread-created)\|([01-]{4})$') {
+                if ($_ -cmatch '^BOXY_DIAG\|(send-start|attachments-ready|worktree-start|worktree-ready|before-thread-create|thread-created|host-start)\|([01-]{4})$') {
+                  $hostCount++
+                  if ($Matches[1] -ceq 'host-start') { $heartbeat = $true }
                   @{stage = $Matches[1]; flags = $Matches[2]} | ConvertTo-Json -Compress | Add-Content -LiteralPath $out
                 }
               }
             }
           }
+          $renderer = Join-Path $diag 'renderer.jsonl'
+          $capture = Join-Path $diag 'capture.jsonl'
+          $state = Join-Path $diag 'state.jsonl'
+          $rendererCount = if (Test-Path $renderer) { @(Get-Content $renderer).Count } else { 0 }
+          $captureCount = if (Test-Path $capture) { @(Get-Content $capture).Count } else { 0 }
+          $stateCount = if (Test-Path $state) { @(Get-Content $state).Count } else { 0 }
+          $preflight = $false
+          if (Test-Path $capture) {
+            Get-Content $capture | ForEach-Object {
+              try { $item = $_ | ConvertFrom-Json; if ($item.stage -ceq 'preflight' -and $item.enabled -eq $true -and $item.composerHook -eq $true -and $item.senderHook -eq $true) { $preflight = $true } } catch { }
+            }
+          }
+          foreach ($file in @($renderer, $capture, $state, $out)) {
+            if (!(Test-Path $file)) { '{}' | Set-Content -LiteralPath $file -Encoding utf8 }
+          }
+          @{appLogCount = $logCount; hostMarkerCount = $hostCount; hostHeartbeat = $heartbeat; rendererRows = $rendererCount; captureRows = $captureCount; capturePreflight = $preflight; stateRows = $stateCount; artifactVerification = 'pending'} | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $diag 'manifest.json') -Encoding utf8
       - name: Upload allowlisted diagnostic metadata
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: windows-thread-metadata
+          name: windows-verified-capture
           path: |
             ${{ runner.temp }}/boxy-diag-metadata/renderer.jsonl
             ${{ runner.temp }}/boxy-diag-metadata/state.jsonl
+            ${{ runner.temp }}/boxy-diag-metadata/capture.jsonl
+            ${{ runner.temp }}/boxy-diag-metadata/manifest.json
             ${{ runner.temp }}/boxy-diag-metadata/host.jsonl
           if-no-files-found: warn
           retention-days: 7

@@ -205,6 +205,26 @@ const QUIET_PROBE = `(() => {
   return Date.now() - window.__werkctlQuiet.at;
 })()`;
 
+async function captureSubmission(cdp, stage) {
+  const dir = process.env.BOXY_DIAG_DIR;
+  if (!dir) return;
+  try {
+    const value = await cdp.evaluate(`(() => {
+      const c = window.__boxyCapture;
+      return {enabled: Boolean(c), composerHook: Boolean(window.__boxyComposerHook), senderHook: Boolean(window.__boxySenderHook), submitCalled: Boolean(c?.submitCalled), submitAccepted: Boolean(c?.submitAccepted), hostCall: Boolean(c?.hostCall), ackReceived: Boolean(c?.ackReceived), ackValue: Boolean(c?.ackValue), ackError: Boolean(c?.ackError)};
+    })()`);
+    appendFileSync(
+      join(dir, 'capture.jsonl'),
+      JSON.stringify({stage, ...value}) + '\n',
+    );
+  } catch {
+    appendFileSync(
+      join(dir, 'capture.jsonl'),
+      JSON.stringify({stage, observationFailed: true}) + '\n',
+    );
+  }
+}
+
 const commands = {
   async launch({flags}) {
     const result = await launch({
@@ -536,6 +556,7 @@ const commands = {
       };
       if (diagnosticDir)
         await cdp.evaluate(`(() => {
+        window.__boxyCapture = {submitCalled:false, submitAccepted:false, hostCall:false, ackReceived:false, ackValue:false, ackError:false};
         window.__boxyDiagnosticEvents = [];
         for (const type of ['focusin', 'focusout', 'keydown', 'keyup', 'input', 'submit']) {
           document.addEventListener(type, event => {
@@ -551,6 +572,7 @@ const commands = {
           });
         }
       })()`);
+      await captureSubmission(cdp, 'preflight');
       await observe('before-click');
       const box = await boxOf(cdp, await composer(cdp));
       await click(cdp, box.cx, box.cy);
@@ -559,6 +581,7 @@ const commands = {
       await observe('after-input');
       await press(cdp, 'Enter');
       await observe('after-enter');
+      await captureSubmission(cdp, 'after-enter');
 
       // A new thread shows up once the host creates it; an open thread keeps its id.
       let thread = null;
@@ -584,6 +607,7 @@ const commands = {
         else await sleep(250);
       }
 
+      await captureSubmission(cdp, 'after-poll');
       return ok({sent: prompt, thread});
     }),
 
@@ -630,6 +654,7 @@ const commands = {
         busy = {running, inFlight: model.inFlight, quietFor};
 
         if (!running.length && !model.inFlight && quietFor >= QUIET_MS) {
+          await captureSubmission(cdp, 'settled');
           const flagged = (await fake('/__fake/requests')).requests.filter(
             r => r.flags.length,
           );

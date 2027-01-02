@@ -44,6 +44,9 @@ import type {Attachments, PendingAttachment} from './use-attachments';
 import {parseBtw} from './use-btw';
 
 /** Restored payloads already merged into a composer so StrictMode/remount/draftKey transitions apply each once. */
+if (typeof window !== 'undefined')
+  (window as Window & {__boxyComposerHook?: boolean}).__boxyComposerHook = true;
+
 const appliedRestores = new WeakSet<object>();
 
 /** The strip under the transcript that holds the composer, or an error in its place. */
@@ -422,7 +425,14 @@ export function Composer({
   });
 
   const submit = () => {
+    const capture = (
+      window as Window & {
+        __boxyCapture?: {submitCalled: boolean; submitAccepted: boolean};
+      }
+    ).__boxyCapture;
+    if (capture) capture.submitCalled = true;
     if (!canSend || disabled) return;
+    if (capture) capture.submitAccepted = true;
 
     if (btwQuestion && onBtw) {
       onBtw(btwQuestion);

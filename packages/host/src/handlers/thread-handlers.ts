@@ -148,6 +148,7 @@ export function threadHandlers(
   ctx: AppContext,
   worktrees: WorktreeService = worktreeService(ctx),
 ): ThreadHandlers {
+  diagnostic('host-start');
   const {settings, store} = ctx;
   /** In-flight `/btw` side questions, at most one per thread. */
   const btwRuns = new Map<string, AbortController>();
