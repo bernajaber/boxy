@@ -767,13 +767,14 @@ export const ProjectColumn = memo(function ProjectColumn({
       <SidebarPages
         className={
           boardOn && projectsOn
-            ? 'grid-cols-3'
+            ? 'grid-cols-1'
             : boardOn || projectsOn
               ? 'grid-cols-2'
               : 'grid-cols-1'
         }
       >
         <SidebarPageButton
+          className={boardOn && projectsOn ? 'justify-start' : undefined}
           active={overviewOpen}
           onClick={() => {
             onOpenThread?.();
@@ -785,6 +786,7 @@ export const ProjectColumn = memo(function ProjectColumn({
         </SidebarPageButton>
         {projectsOn && (
           <SidebarPageButton
+            className={boardOn && projectsOn ? 'justify-start' : undefined}
             active={groupPage?.tab === 'All projects'}
             onClick={() => {
               onOpenThread?.();
@@ -797,6 +799,7 @@ export const ProjectColumn = memo(function ProjectColumn({
         )}
         {boardOn && (
           <SidebarPageButton
+            className={boardOn && projectsOn ? 'justify-start' : undefined}
             active={boardOpen}
             onClick={() => {
               onOpenThread?.();

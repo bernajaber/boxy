@@ -192,7 +192,7 @@ export function ProjectCollection({
           {shown.map(item)}
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-4">
           {(Object.keys(projectStatuses) as (keyof typeof projectStatuses)[])
             .filter(
               status =>
@@ -254,7 +254,7 @@ function ProjectCollectionItem({
         row,
         mode === 'table'
           ? 'grid grid-cols-[minmax(0,1fr)_7rem_6rem]'
-          : 'border border-hairline-soft bg-surface-card',
+          : 'flex-col items-start border border-hairline-soft bg-surface-card',
       )}
       onClick={() => onOpen(group.id)}
     >

@@ -114,6 +114,18 @@ test('project collection filters by search and scope and switches to the status 
 
   await settle(() => ui.button('Board').click());
   assert.match(ui.text(), /Planned/);
+  const boardCard = ui.find<HTMLButtonElement>('section button')!;
+  assert.ok(boardCard);
+  assert.match(boardCard.textContent ?? '', /Alpha/);
+  assert.ok(boardCard.classList.contains('flex-col'));
+  assert.ok(
+    boardCard
+      .closest('section')
+      ?.parentElement?.classList.contains(
+        'grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))]',
+      ),
+  );
+
   assert.doesNotMatch(ui.text(), /Canceled/);
   await settle(() => ui.button('Completed').click());
   assert.match(ui.text(), /Beta/);
@@ -290,6 +302,11 @@ test('Projects in the project column opens the project collection and releases t
 
   t.after(() => ui.unmount());
   await until(() => !!ui.find('button') && ui.text().includes('Projects'));
+  assert.ok(
+    ui.button('Projects').parentElement?.classList.contains('grid-cols-1'),
+  );
+
+  assert.ok(ui.button('Projects').classList.contains('justify-start'));
   await settle(() => ui.button('Projects').click());
   assert.equal(ui.find('[data-route]')?.textContent, 'All projects');
   assert.equal(ui.button('Projects').getAttribute('aria-current'), 'page');
