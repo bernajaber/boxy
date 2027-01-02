@@ -63,7 +63,7 @@ function withMentions(
 }
 
 /** The `[Image n]` written for each image chip, read back into chips for the given image keys, in order; mentions too. */
-export function imageTokensToSegments(
+function imageTokensToSegments(
   text: string,
   keys: readonly string[],
 ): Segment[] {
