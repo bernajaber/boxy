@@ -21,7 +21,10 @@ import {
   membership,
   resolveGroup,
 } from '../worktrees/thread-move';
-import {worktreePlaces} from '../worktrees/worktree-service';
+import {
+  beginWorktreeSetup,
+  worktreePlaces,
+} from '../worktrees/worktree-service';
 import * as wt from '../worktrees/worktrees';
 import {expandWithSubthreads} from './sidebar-order';
 import {chooseModel, threadOwnSettings} from './thread-defaults';
@@ -98,7 +101,7 @@ export function threadStarterHost(
   }
 
   /** Makes the approved new worktree, under the project's git lock so handoffs side by side take turns. */
-  function makeWorktree(
+  async function makeWorktree(
     workspaceId: string,
     {
       branch,
@@ -108,46 +111,61 @@ export function threadStarterHost(
     placement: 'local' | 'cloud',
     source: 'agent' | 'bot',
   ) {
-    return exclusive(workspaceId, placement, async () => {
-      const m = machineFor(workspaceId, placement);
-      const roots = await requireRoots(m);
-      const id = randomUUID();
+    const made = await exclusive(
+      workspaceId,
+      placement,
+      async () => {
+        const m = machineFor(workspaceId, placement);
+        const roots = await requireRoots(m);
+        const id = randomUUID();
 
-      if (!existing && (!base || base.startsWith('origin/'))) {
-        await wt.fetchDefaultBranches(roots, m.g);
-      }
+        if (!existing && (!base || base.startsWith('origin/'))) {
+          await wt.fetchDefaultBranches(roots, m.g);
+        }
 
-      const repos = existing
-        ? await wt.existingBranchWorktrees(
-            roots,
-            m.placeFor(id, branch),
-            branch,
-            m.g,
-            m.copy,
-          )
-        : await wt.createWorktrees(
-            roots,
-            m.placeFor(id, branch),
-            branch,
-            base ?? undefined,
-            m.g,
-            m.copy,
-            {preferRemoteDefault: true},
-          );
+        const repos = existing
+          ? await wt.existingBranchWorktrees(
+              roots,
+              m.placeFor(id, branch),
+              branch,
+              m.g,
+              m.copy,
+            )
+          : await wt.createWorktrees(
+              roots,
+              m.placeFor(id, branch),
+              branch,
+              base ?? undefined,
+              m.g,
+              m.copy,
+              {preferRemoteDefault: true},
+            );
 
-      store.addWorktree(
-        workspaceId,
-        {
-          id,
-          createdAt: Date.now(),
-          repos,
-          ...(placement === 'cloud' && {placement: 'cloud' as const}),
-        },
-        source,
-      );
+        store.addWorktree(
+          workspaceId,
+          {
+            id,
+            createdAt: Date.now(),
+            repos,
+            ...(placement === 'cloud' && {placement: 'cloud' as const}),
+          },
+          source,
+        );
 
-      return {id, repos};
-    });
+        const setup = beginWorktreeSetup(ctx, {
+          workspaceId,
+          worktreeId: id,
+          placement,
+        });
+
+        return {id, repos, setup};
+      },
+      true,
+    );
+
+    await made.setup.run();
+
+    return {id: made.id, repos: made.repos};
   }
 
   /** A bot's place holds its one conversation and nothing else, so no thread starts there. */
@@ -487,11 +505,7 @@ export function threadStarterHost(
         await ctx.mcp?.closeWorktree?.(p.workspaceId, made.id);
         store.removeWorktree(p.workspaceId, made.id);
         await wt
-          .removeWorktrees(
-            made.repos,
-            {deleteBranch: !p.newWorktree?.existing, force: true},
-            m.g,
-          )
+          .removeWorktrees(made.repos, {force: true}, m.g)
           .catch(() => {});
       };
 

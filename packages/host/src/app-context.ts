@@ -167,6 +167,7 @@ import {
   workspaceView,
 } from './views/workspace';
 import {WorkspaceFileIndex} from './workspace/file-index';
+import {awaitWorktreeReady} from './worktrees/worktree-service';
 
 /** A checkout: a project's main one (`worktreeId` null) or one of its worktrees. */
 export interface Place {
@@ -1647,6 +1648,11 @@ export class AppContext {
     );
   }
 
+  /** Whether a turn is currently in async preflight/startup for `threadId`. */
+  isThreadStarting(threadId: string): boolean {
+    return this.startingTurns.has(threadId);
+  }
+
   /**
    * Starts a turn in the thread with a message whose attachments are already saved with it. When another device runs
    * the thread, the message waits in its inbox for that device to take in.
@@ -1801,9 +1807,15 @@ export class AppContext {
     this.editing.add(threadId);
 
     try {
-      await this.whileStarting(threadId, () =>
-        edit(message => this.begin(threadId, outgoingItem(message))),
-      );
+      await this.whileStarting(threadId, async () => {
+        const thread = this.store.thread(threadId);
+
+        if (thread?.worktreeId) {
+          await awaitWorktreeReady(this, thread.workspaceId, thread.worktreeId);
+        }
+
+        await edit(message => this.begin(threadId, outgoingItem(message)));
+      });
     } finally {
       this.editing.delete(threadId);
       this.queue.resume(threadId);
@@ -1839,10 +1851,30 @@ export class AppContext {
     item?: InboxItem,
     canStart?: () => boolean,
   ): Promise<void> {
+    const initialThread = this.store.thread(threadId);
+
+    if (initialThread?.worktreeId) {
+      await awaitWorktreeReady(
+        this,
+        initialThread.workspaceId,
+        initialThread.worktreeId,
+      );
+    }
+
     const waiting = await this.threads.begin(threadId, item);
     if (!waiting) return;
 
     try {
+      const liveThread = this.store.thread(threadId);
+
+      if (liveThread?.worktreeId) {
+        await awaitWorktreeReady(
+          this,
+          liveThread.workspaceId,
+          liveThread.worktreeId,
+        );
+      }
+
       const open = this.threads.openTurn(threadId);
       const next = waiting.find(i => !i.held && messageOf(i));
 

@@ -22,6 +22,7 @@ import {
   Loader2Icon,
   MessageSquareIcon,
   SparklesIcon,
+  Trash2Icon,
   XCircleIcon,
 } from 'lucide-react';
 import {type FormEvent, type ReactNode, useState} from 'react';
@@ -36,6 +37,7 @@ import {ReviewThreads} from '@/features/checks/review-threads';
 import type {ChecksApi} from '@/features/checks/use-checks';
 import {host} from '@/lib/host';
 import {ipcErrorMessage} from '@/lib/ipc-error';
+import {showNotice} from '@/lib/notify';
 import {cn} from '@/lib/utils';
 
 import {SectionHeading} from './commit-timeline';
@@ -647,9 +649,12 @@ export function SourceControlPrTab({
   checks,
   branchPr,
   branch,
+  headCommit,
+  adopted = false,
   defaultBase,
   basePicker,
   uncommittedCount = 0,
+  dirtyFiles,
   aheadCount = 0,
   onCreateBranch,
   onAskAgent,
@@ -660,15 +665,65 @@ export function SourceControlPrTab({
   checks: ChecksApi;
   branchPr: BranchPr | null;
   branch?: string | null;
+  headCommit?: string | null;
+  adopted?: boolean;
   defaultBase?: string;
   basePicker?: ReactNode;
   uncommittedCount?: number;
+  dirtyFiles?: readonly string[];
   aheadCount?: number;
   onCreateBranch?: (name: string) => Promise<void>;
   onAskAgent?: (text: string) => void;
   onReviewBranch?: () => void;
 }) {
   const {view, loadError, error, act} = checks;
+  const [cleaningUp, setCleaningUp] = useState(false);
+  const [cleanupError, setCleanupError] = useState<string | null>(null);
+
+  const cleanupWorktree = async (prInfo?: {
+    number?: number;
+    url?: string;
+    headRefName?: string;
+    baseRefName?: string;
+  }) => {
+    if (!place?.worktreeId || cleaningUp || adopted) return;
+
+    const dirtyTotal = dirtyFiles?.length ?? uncommittedCount;
+    if (dirtyTotal > 0) return;
+
+    setCleaningUp(true);
+    setCleanupError(null);
+
+    const targetBranch = prInfo?.headRefName || branch || undefined;
+
+    try {
+      const res = await host.removeWorktree(
+        place.workspaceId,
+        place.worktreeId,
+        {
+          threads: 'archive',
+          force: false,
+          ...(targetBranch && {expectedBranch: targetBranch}),
+          ...(headCommit && {expectedHead: headCommit}),
+          ...(prInfo?.baseRefName && {prBaseBranch: prInfo.baseRefName}),
+          ...(prInfo?.number !== undefined && {
+            expectedPrNumber: prInfo.number,
+          }),
+          ...(prInfo?.url && {expectedPrUrl: prInfo.url}),
+        },
+      );
+
+      showNotice({
+        tone: res.warnings.length > 0 ? 'warning' : 'done',
+        title: res.message,
+        ...(res.warnings.length > 0 ? {lines: res.warnings} : {}),
+      });
+    } catch (err) {
+      setCleanupError(ipcErrorMessage(err));
+    } finally {
+      setCleaningUp(false);
+    }
+  };
 
   if (!place) {
     if (branchPr) {
@@ -884,6 +939,46 @@ export function SourceControlPrTab({
                 {summary.openThreads}
               </div>
             </div>
+          </div>
+        )}
+
+        {pr.state === 'MERGED' && place.worktreeId && !adopted && (
+          <div className="space-y-2 rounded-(--radius-sm) bg-surface px-3 py-2.5">
+            <div className="flex flex-col items-start gap-2.5">
+              <p className="text-[11.5px] leading-snug text-muted-soft">
+                {(dirtyFiles?.length ?? uncommittedCount) > 0
+                  ? 'Commit or discard uncommitted changes before cleaning up this worktree.'
+                  : 'Archive its threads and remove this clean worktree. Its local branch stays.'}
+              </p>
+              <button
+                type="button"
+                disabled={
+                  cleaningUp || (dirtyFiles?.length ?? uncommittedCount) > 0
+                }
+                onClick={() =>
+                  void cleanupWorktree({
+                    number: pr.number,
+                    url: pr.url,
+                    headRefName: pr.headRefName,
+                    baseRefName: pr.baseRefName,
+                  })
+                }
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-(--radius-xs) bg-ink px-2.5 text-[11.5px] font-medium text-surface transition-colors hover:bg-ink/85 disabled:pointer-events-none disabled:opacity-40"
+              >
+                {cleaningUp ? (
+                  <>
+                    <Loader2Icon size={12} className="animate-spin" />
+                    Cleaning up…
+                  </>
+                ) : (
+                  <>
+                    <Trash2Icon size={12} />
+                    Clean up worktree
+                  </>
+                )}
+              </button>
+            </div>
+            {cleanupError && <PrErrorBanner message={cleanupError} />}
           </div>
         )}
 

@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  rmSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -217,35 +218,27 @@ test('uncommitted work that clashes with the update leaves everything as it was,
   assert.match(sh(r!.path, 'status', '--porcelain'), /^UU a\.txt/m);
 });
 
-test('removing keeps unmerged branches and refuses dirty worktrees without force', async () => {
+test('removing keeps local branches and refuses dirty worktrees without force', async () => {
   const {root, dir} = repo();
   const [r] = await createWorktrees([root], dir('r'), 'feat');
   commit(r!.path, 'x.txt', 'x\n');
   writeFileSync(path.join(r!.path, 'wip.txt'), 'wip');
-  await assert.rejects(
-    removeWorktrees([r!], {deleteBranch: true, force: false}),
-    /uncommitted/,
-  );
+  await assert.rejects(removeWorktrees([r!], {force: false}), /uncommitted/);
 
   assert.ok(existsSync(r!.path));
 
-  const report = await removeWorktrees([r!], {deleteBranch: true, force: true});
+  const featTip = sh(root, 'rev-parse', 'refs/heads/feat');
+  const report = await removeWorktrees([r!], {force: true});
   assert.ok(!existsSync(r!.path));
-  assert.equal(
-    report.warnings.length,
-    1,
-    'the unmerged branch is kept and reported',
-  );
-
-  assert.match(sh(root, 'branch', '--list', 'feat'), /feat/);
+  assert.deepEqual(report.warnings, []);
+  assert.equal(sh(root, 'rev-parse', 'refs/heads/feat'), featTip);
 
   const [m] = await createWorktrees([root], dir('m'), 'merged');
-  assert.deepEqual(
-    (await removeWorktrees([m!], {deleteBranch: true, force: false})).warnings,
-    [],
-  );
+  const mergedTip = sh(root, 'rev-parse', 'refs/heads/merged');
+  assert.deepEqual((await removeWorktrees([m!], {force: false})).warnings, []);
 
-  assert.equal(sh(root, 'branch', '--list', 'merged'), '');
+  assert.ok(!existsSync(m!.path));
+  assert.equal(sh(root, 'rev-parse', 'refs/heads/merged'), mergedTip);
 });
 
 test('removing a worktree keeps commits that are on no branch, and its status counts them', async () => {
@@ -257,7 +250,6 @@ test('removing a worktree keeps commits that are on no branch, and its status co
   assert.equal((await branchStatus([r!])).ahead, 1);
 
   const report = await removeWorktrees([r!], {
-    deleteBranch: true,
     force: false,
   });
 
@@ -277,10 +269,7 @@ test('removing a worktree keeps commits that are on no branch, and its status co
   // One that is detached at a commit some branch has loses nothing.
   const [m] = await createWorktrees([root], dir('m'), 'other');
   sh(m!.path, 'checkout', '-q', '--detach');
-  assert.deepEqual(
-    (await removeWorktrees([m!], {deleteBranch: true, force: false})).warnings,
-    [],
-  );
+  assert.deepEqual((await removeWorktrees([m!], {force: false})).warnings, []);
 });
 
 test('a worktree whose folder was deleted can still be removed, and is reported as a problem', async () => {
@@ -290,7 +279,7 @@ test('a worktree whose folder was deleted can still be removed, and is reported 
   assert.equal((await branchStatus([r!])).missing, true);
   const stored = {id: 'w', createdAt: 0, repos: [r!]};
   assert.match(worktreeProblem(stored, []) ?? '', /not found/);
-  await removeWorktrees([r!], {deleteBranch: true, force: true});
+  await removeWorktrees([r!], {force: true});
   assert.ok(!(await listWorktrees(root)).some(w => w.path === r!.path));
 });
 
@@ -308,15 +297,15 @@ test('a worktree with unbound paths or a deleted repo folder can still be remove
   };
 
   assert.equal((await branchStatus([unbound])).missing, true);
-  assert.deepEqual(
-    await removeWorktrees([unbound], {deleteBranch: true, force: false}),
-    {warnings: [], conflicts: []},
-  );
+  assert.deepEqual(await removeWorktrees([unbound], {force: false}), {
+    warnings: [],
+    conflicts: [],
+  });
 
-  assert.deepEqual(
-    await removeWorktrees([r!], {deleteBranch: true, force: false}),
-    {warnings: [], conflicts: []},
-  );
+  assert.deepEqual(await removeWorktrees([r!], {force: false}), {
+    warnings: [],
+    conflicts: [],
+  });
 });
 
 test('operational git or WSL failures still reject removeWorktrees instead of skipping cleanup', async () => {
@@ -349,7 +338,7 @@ test('operational git or WSL failures still reject removeWorktrees instead of sk
           baseBranch: 'main',
         },
       ],
-      {deleteBranch: true, force: false},
+      {force: false},
       failingGit,
     ),
     /WSL timed out/,
@@ -583,7 +572,6 @@ test('removing a worktree that holds the default branch keeps the branch', async
   await removeWorktrees(
     [{repoRoot: root, path: target, branch: 'main', baseBranch: null}],
     {
-      deleteBranch: true,
       force: false,
     },
   );
@@ -1404,4 +1392,701 @@ test('a merge that conflicts is left to resolve on the target, with the uncommit
   assert.equal(await currentBranch(root), 'main');
   assert.equal(await localRepos.integrationInProgress(root), 'merge');
   assert.notEqual(stashList(root), '');
+});
+
+test('removeWorktrees keeps squash-merged and unmerged branches at exact tips while removing clean worktrees and owned PR refs', async () => {
+  const {root, dir} = repo();
+  const [sq] = await createWorktrees([root], dir('squash'), 'feat/squash');
+  commit(sq!.path, 'feature.txt', 'hello\n');
+  commit(sq!.path, 'feature2.txt', 'world\n');
+
+  // Simulate GitHub Squash & Merge onto main (new commit with combined diff, no merge parent).
+  sh(root, 'merge', '--squash', 'feat/squash');
+  sh(
+    root,
+    '-c',
+    'user.email=t@t',
+    '-c',
+    'user.name=t',
+    'commit',
+    '-qm',
+    'feat: squash (#42)',
+  );
+
+  // Attach explicitly owned PR ref with its exact recorded OID.
+  const tip = sh(root, 'rev-parse', 'feat/squash');
+  sh(root, 'update-ref', 'refs/werk/pull/42', tip);
+
+  const report = await removeWorktrees([sq!], {
+    force: false,
+    prRefs: [{repoRoot: root, pr: 42, oid: tip}],
+  });
+
+  assert.equal(
+    existsSync(sq!.path),
+    false,
+    'clean worktree checkout should be removed',
+  );
+
+  assert.deepEqual(report.warnings, []);
+  assert.equal(
+    sh(root, 'rev-parse', 'refs/heads/feat/squash'),
+    tip,
+    'squash-merged local branch must remain at its exact tip',
+  );
+
+  assert.equal(
+    sh(root, 'for-each-ref', 'refs/werk/pull/42'),
+    '',
+    'explicitly owned PR ref matching recorded OID should be cleaned up',
+  );
+
+  // Replaced PR ref pointing to an orphan commit OID NOT held by any checkout MUST still be kept by the OID guard.
+  const [sq2] = await createWorktrees([root], dir('squash-2'), 'feat/squash-2');
+  commit(sq2!.path, 'f3.txt', 'v3\n');
+  const tip2 = sh(root, 'rev-parse', 'feat/squash-2');
+  const orphanTree = sh(root, 'rev-parse', 'main^{tree}');
+  const orphanOid = sh(
+    root,
+    '-c',
+    'user.email=t@t',
+    '-c',
+    'user.name=t',
+    'commit-tree',
+    orphanTree,
+    '-m',
+    'replaced PR ref target',
+  );
+
+  sh(root, 'update-ref', 'refs/werk/pull/43', orphanOid);
+
+  await removeWorktrees([sq2!], {
+    force: false,
+    prRefs: [{repoRoot: root, pr: 43, oid: tip2}],
+  });
+
+  assert.notEqual(
+    sh(root, 'for-each-ref', 'refs/werk/pull/43'),
+    '',
+    'replaced PR ref with different orphan OID must be kept by OID ownership check',
+  );
+
+  // Unowned PR ref and unmerged branch must both be kept.
+  const [unmerged] = await createWorktrees([root], dir('unmerged'), 'feat/wip');
+  commit(unmerged!.path, 'wip-only.txt', 'not merged\n');
+  const wipTip = sh(root, 'rev-parse', 'feat/wip');
+  sh(root, 'update-ref', 'refs/werk/pull/99', wipTip);
+
+  const keepReport = await removeWorktrees([unmerged!], {
+    force: false,
+  });
+
+  assert.deepEqual(keepReport.warnings, []);
+  assert.equal(sh(root, 'rev-parse', 'refs/heads/feat/wip'), wipTip);
+  assert.notEqual(
+    sh(root, 'for-each-ref', 'refs/werk/pull/99'),
+    '',
+    'unowned PR ref must not be deleted',
+  );
+});
+
+test('fetchDefaultBranches enforces timeoutMs on git fetch without overlapping retries', async () => {
+  const {Git} = await import('../src/git/git.ts');
+  const {localGit} = await import('../src/git/git-host.ts');
+  let fetchCount = 0;
+  let activeFetches = 0;
+  let maxConcurrentFetches = 0;
+  let firstTimedOut = false;
+
+  const slowGit = new Git({
+    ...localGit,
+    gitRaw: async (_cwd, args, _env, options) => {
+      if (args[0] === 'rev-parse' && args.includes('--git-common-dir')) {
+        return '/tmp/slow-repo/.git\n';
+      }
+
+      if (args[0] === 'fetch') {
+        fetchCount++;
+        activeFetches++;
+        maxConcurrentFetches = Math.max(maxConcurrentFetches, activeFetches);
+
+        try {
+          if (fetchCount === 1) {
+            const deadline = options?.timeoutMs;
+            assert.ok(
+              deadline && deadline > 0,
+              'sharedFetch must pass timeoutMs directly to gitRaw',
+            );
+
+            await new Promise<void>((_, reject) => {
+              const t = setTimeout(() => {
+                firstTimedOut = true;
+                reject(new Error('ETIMEDOUT'));
+              }, deadline);
+
+              t.unref();
+            });
+          }
+
+          return '';
+        } finally {
+          activeFetches--;
+        }
+      }
+
+      return 'refs/remotes/origin/main\n';
+    },
+  });
+
+  const startedAt = Date.now();
+  await fetchDefaultBranches(['/tmp/slow-repo'], slowGit, {timeoutMs: 60});
+  const elapsed = Date.now() - startedAt;
+  assert.equal(fetchCount, 1, 'first fetch must have started');
+  assert.equal(firstTimedOut, true, 'first fetch must terminate via deadline');
+  assert.equal(
+    activeFetches,
+    0,
+    'first fetch must be fully terminated before returning',
+  );
+
+  assert.ok(elapsed < 1000, `expected bounded wait, got ${elapsed}ms`);
+
+  // A shorter waiter joining a longer in-flight fetch returns at its own short deadline without overlapping.
+  let releaseLongFetch!: () => void;
+  const longGit = new Git({
+    ...localGit,
+    gitRaw: async (_cwd, args) => {
+      if (args[0] === 'rev-parse' && args.includes('--git-common-dir')) {
+        return '/tmp/long-join-repo/.git\n';
+      }
+
+      if (args[0] === 'fetch') {
+        fetchCount++;
+        activeFetches++;
+        maxConcurrentFetches = Math.max(maxConcurrentFetches, activeFetches);
+
+        try {
+          await new Promise<void>(resolve => {
+            releaseLongFetch = resolve;
+          });
+
+          return '';
+        } finally {
+          activeFetches--;
+        }
+      }
+
+      return 'refs/remotes/origin/main\n';
+    },
+  });
+
+  const longCaller = fetchDefaultBranches(['/tmp/long-join-repo'], longGit, {
+    timeoutMs: 2_000,
+  });
+
+  await new Promise(r => setTimeout(r, 15));
+  const shortStart = Date.now();
+  await fetchDefaultBranches(['/tmp/long-join-repo'], longGit, {timeoutMs: 50});
+  assert.ok(
+    Date.now() - shortStart < 500,
+    'short waiter joining a longer shared fetch must return within its own deadline',
+  );
+
+  assert.equal(
+    maxConcurrentFetches,
+    1,
+    'short waiter must not start an overlapping fetch',
+  );
+
+  releaseLongFetch?.();
+  await longCaller;
+
+  // Real production fetchDefaultBranches under saturated MAX_CONCURRENT_GIT slots must finish within timeoutMs.
+  const {root: realRoot} = repo();
+  const {MAX_CONCURRENT_GIT, withGitSlot} =
+    await import('../src/git/git-host.ts');
+
+  const releases: (() => void)[] = [];
+  const holders = Array.from({length: MAX_CONCURRENT_GIT}, () =>
+    withGitSlot(
+      () =>
+        new Promise<void>(resolve => {
+          releases.push(resolve);
+        }),
+    ),
+  );
+
+  try {
+    const slotStart = Date.now();
+    await fetchDefaultBranches([realRoot], localRepos, {timeoutMs: 80});
+    const slotElapsed = Date.now() - slotStart;
+    assert.ok(
+      slotElapsed < 500,
+      `production fetchDefaultBranches must respect timeoutMs under saturated slots, got ${slotElapsed}ms`,
+    );
+  } finally {
+    for (const r of releases) r();
+    await Promise.all(holders);
+  }
+
+  // Real stalled disposable `git fetch` (via a local bare remote with a stalling uploadpack script) with
+  // `origin/HEAD` absent so it also exercises the `defaultBranch` fallback budget.
+  const runGit = (cwd: string, ...args: string[]) =>
+    execFileSync('git', args, {cwd, encoding: 'utf8'}).trim();
+
+  const stallDir = mkdtempSync(path.join(tmpdir(), 'werk-stalled-fetch-'));
+
+  try {
+    const bareRemote = path.join(stallDir, 'origin.git');
+    const cloneRoot = path.join(stallDir, 'clone');
+    const startedLog = path.join(stallDir, 'started.log');
+    const ticksLog = path.join(stallDir, 'ticks.log');
+    const stallScript = path.join(stallDir, 'stall-upload-pack.mjs');
+
+    writeFileSync(
+      stallScript,
+      [
+        "import {appendFileSync} from 'node:fs';",
+        `appendFileSync(${JSON.stringify(startedLog)}, 'start\\n');`,
+        `setInterval(() => appendFileSync(${JSON.stringify(ticksLog)}, 't'), 25);`,
+        'setTimeout(() => process.exit(0), 10_000);',
+      ].join('\n'),
+    );
+
+    runGit(stallDir, 'init', '--bare', bareRemote);
+    runGit(stallDir, 'clone', bareRemote, cloneRoot);
+    runGit(cloneRoot, 'config', 'user.email', 't@t');
+    runGit(cloneRoot, 'config', 'user.name', 't');
+    runGit(cloneRoot, 'checkout', '-b', 'main');
+    writeFileSync(path.join(cloneRoot, 'a.txt'), 'a\n');
+    runGit(cloneRoot, 'add', '.');
+    runGit(cloneRoot, 'commit', '-m', 'init');
+    runGit(cloneRoot, 'push', '-u', 'origin', 'main');
+    // Remove refs/remotes/origin/HEAD so fetchDefaultBranches exercises the defaultBranch fallback path.
+    runGit(cloneRoot, 'update-ref', '-d', 'refs/remotes/origin/HEAD');
+    runGit(
+      cloneRoot,
+      'config',
+      'remote.origin.uploadpack',
+      `"${process.execPath}" "${stallScript}"`,
+    );
+
+    const stallStart = Date.now();
+    // Run a primary caller (600ms) and a shorter concurrent waiter (100ms) against the same real repo.
+    let primarySettled = false;
+    const primary = fetchDefaultBranches([cloneRoot], localRepos, {
+      timeoutMs: 600,
+    }).finally(() => {
+      primarySettled = true;
+    });
+
+    const waitStarted = Date.now() + 2_000;
+
+    while (!existsSync(startedLog) && Date.now() < waitStarted) {
+      await new Promise(r => setTimeout(r, 15));
+    }
+
+    assert.equal(
+      existsSync(startedLog),
+      true,
+      'real git fetch process must have started',
+    );
+
+    const joinStart = Date.now();
+    await fetchDefaultBranches([cloneRoot], localRepos, {timeoutMs: 100});
+    assert.equal(
+      primarySettled,
+      false,
+      'shorter waiter must return while the primary shared fetch is still pending',
+    );
+
+    assert.ok(
+      Date.now() - joinStart < 450,
+      'shorter waiter joining real stalled fetch must return within its own budget',
+    );
+
+    await primary;
+    const stallElapsed = Date.now() - stallStart;
+    assert.ok(
+      stallElapsed < 2_500,
+      `real stalled git fetch must terminate near its deadline, took ${stallElapsed}ms`,
+    );
+
+    assert.equal(
+      readFileSync(startedLog, 'utf8').trim().split('\n').length,
+      1,
+      'concurrent waiter must share the in-flight fetch without starting an overlapping git fetch',
+    );
+
+    // Wait briefly and verify the timed-out git fetch child stopped writing.
+    await new Promise(r => setTimeout(r, 80));
+    const ticksAfterTimeout = existsSync(ticksLog)
+      ? readFileSync(ticksLog, 'utf8').length
+      : 0;
+
+    await new Promise(r => setTimeout(r, 120));
+    const ticksLater = existsSync(ticksLog)
+      ? readFileSync(ticksLog, 'utf8').length
+      : 0;
+
+    assert.equal(
+      ticksLater,
+      ticksAfterTimeout,
+      'stalled git fetch process must be terminated and stop writing after timeout',
+    );
+
+    // After the first stalled fetch settled and released its slot/dedup entry, a subsequent refresh can retry cleanly.
+    await fetchDefaultBranches([cloneRoot], localRepos, {timeoutMs: 250});
+    assert.equal(
+      readFileSync(startedLog, 'utf8').trim().split('\n').length,
+      2,
+      'next refresh after settled timeout must be able to retry without overlapping the exited writer',
+    );
+  } finally {
+    rmSync(stallDir, {recursive: true, force: true});
+  }
+});
+
+test('removeWorktrees never deletes local branches (including moved unmerged tips and direct ancestors) while removing clean worktrees', async () => {
+  const runGit = (cwd: string, ...args: string[]) =>
+    execFileSync('git', args, {cwd, encoding: 'utf8'}).trim();
+
+  const {root, dir} = repo();
+  let branchDeleteCalled = false;
+
+  const wtDir = dir('wt-moved-tip');
+  runGit(root, 'worktree', 'add', '-b', 'feat/moved-tip', wtDir, 'main');
+  writeFileSync(path.join(wtDir, 'm.txt'), 'v1\n');
+  runGit(wtDir, 'add', '.');
+  runGit(wtDir, 'commit', '-m', 'v1');
+  runGit(root, 'merge', '--ff-only', 'feat/moved-tip');
+
+  let extraSha = '';
+  const spyGit = new Git({
+    ...localRepos.host,
+    async gitRaw(cwd, args, env, opts) {
+      if (
+        args.includes('branch') &&
+        (args.includes('-d') || args.includes('-D'))
+      ) {
+        branchDeleteCalled = true;
+      }
+
+      const out = await localRepos.host.gitRaw(cwd, args, env, opts);
+
+      // Inject a new unmerged commit right after `git worktree remove` where cleanup previously deleted the branch.
+      if (args[0] === 'worktree' && args[1] === 'remove' && !extraSha) {
+        const tree = runGit(
+          root,
+          'rev-parse',
+          'refs/heads/feat/moved-tip^{tree}',
+        );
+
+        const parent = runGit(root, 'rev-parse', 'refs/heads/feat/moved-tip');
+        extraSha = runGit(
+          root,
+          'commit-tree',
+          tree,
+          '-p',
+          parent,
+          '-m',
+          'concurrent unmerged commit after worktree remove',
+        );
+
+        runGit(root, 'update-ref', 'refs/heads/feat/moved-tip', extraSha);
+      }
+
+      return out;
+    },
+  });
+
+  const report = await removeWorktrees(
+    [
+      {
+        repoRoot: root,
+        path: wtDir,
+        branch: 'feat/moved-tip',
+        baseBranch: 'main',
+      },
+    ],
+    {force: false},
+    spyGit,
+  );
+
+  assert.equal(
+    existsSync(wtDir),
+    false,
+    'clean worktree folder must be removed',
+  );
+
+  assert.equal(
+    branchDeleteCalled,
+    false,
+    'shared worktree cleanup must never run git branch -d or -D',
+  );
+
+  assert.ok(extraSha.length >= 40);
+  assert.equal(
+    runGit(root, 'rev-parse', 'refs/heads/feat/moved-tip'),
+    extraSha,
+    'local branch must remain intact at its exact tip including a concurrently added unmerged commit',
+  );
+
+  assert.deepEqual(report.warnings, []);
+});
+
+test('fetchDefaultBranches bounds initiating caller on a held provider reply while keeping in-flight ownership until provider settles', async () => {
+  const {root} = repo();
+  let fetchCalls = 0;
+  let providerPending = false;
+  const holder: {release?: () => void} = {};
+
+  const heldProviderGit = new Git({
+    ...localRepos.host,
+    async gitRaw(cwd, args, env, opts) {
+      if (args[0] === 'fetch') {
+        fetchCalls++;
+        providerPending = true;
+
+        return new Promise<string>(resolve => {
+          const fallback = setTimeout(() => {
+            providerPending = false;
+            resolve('');
+          }, 600);
+
+          fallback.unref();
+
+          holder.release = () => {
+            clearTimeout(fallback);
+            providerPending = false;
+            resolve('');
+          };
+        });
+      }
+
+      return localRepos.host.gitRaw(cwd, args, env, opts);
+    },
+  });
+
+  const start = Date.now();
+  await fetchDefaultBranches([root], heldProviderGit, {timeoutMs: 80});
+  const elapsed = Date.now() - start;
+  assert.ok(
+    elapsed < 450,
+    `initiating caller must return within budget on held provider reply, took ${elapsed}ms`,
+  );
+
+  assert.equal(
+    providerPending,
+    true,
+    'provider reply must still be pending when initiating caller returns',
+  );
+
+  // A second caller while the provider is still held must not launch an overlapping fetch.
+  await fetchDefaultBranches([root], heldProviderGit, {timeoutMs: 60});
+  assert.equal(
+    fetchCalls,
+    1,
+    'held provider fetch must retain in-flight ownership without overlapping retries',
+  );
+
+  // Once the held provider settles, the next refresh can start cleanly.
+  holder.release?.();
+  await new Promise(r => setTimeout(r, 20));
+  const retryPromise = fetchDefaultBranches([root], heldProviderGit, {
+    timeoutMs: 80,
+  });
+
+  await retryPromise;
+  assert.equal(
+    fetchCalls,
+    2,
+    'refresh after held provider settles must launch a fresh fetch',
+  );
+
+  holder.release?.();
+});
+
+test('fetchDefaultBranches enforces default discovery budget without options and bounds held symbolic-ref, defaultBranch fallback, and git-common-dir without continuing after release', async () => {
+  const {root} = repo();
+  const seenTimeouts: Array<number | undefined> = [];
+  const spyGit = new Git({
+    ...localRepos.host,
+    async gitRaw(cwd, args, env, opts) {
+      if (args[0] === 'symbolic-ref') {
+        seenTimeouts.push(opts?.timeoutMs);
+
+        return 'origin/main\n';
+      }
+
+      if (args[0] === 'rev-parse' && args.includes('--git-common-dir')) {
+        return `${root}/.git\n`;
+      }
+
+      if (args[0] === 'fetch') return '';
+
+      return localRepos.host.gitRaw(cwd, args, env, opts);
+    },
+  });
+
+  await fetchDefaultBranches([root], spyGit);
+  await fetchDefaultBranches([root], spyGit, {timeoutMs: 4_000});
+  assert.equal(seenTimeouts.length, 2);
+  assert.ok(
+    typeof seenTimeouts[0] === 'number' &&
+      seenTimeouts[0] > 0 &&
+      seenTimeouts[0] <= 15_000,
+    `default refresh without options must pass finite discovery timeoutMs, got ${String(seenTimeouts[0])}`,
+  );
+
+  assert.ok(
+    typeof seenTimeouts[1] === 'number' &&
+      seenTimeouts[1] > 0 &&
+      seenTimeouts[1] <= 4_000,
+    `explicit shorter refresh budget must win, got ${String(seenTimeouts[1])}`,
+  );
+
+  const createHeldReply = (value: string) => {
+    let entered = false;
+    let pending = false;
+    const holder: {release?: () => void} = {};
+
+    return {
+      enter: () => {
+        entered = true;
+        pending = true;
+
+        return new Promise<string>(resolve => {
+          const fallback = setTimeout(() => {
+            pending = false;
+            resolve(value);
+          }, 600);
+
+          fallback.unref();
+
+          holder.release = () => {
+            clearTimeout(fallback);
+            pending = false;
+            resolve(value);
+          };
+        });
+      },
+      entered: () => entered,
+      pending: () => pending,
+      release: () => holder.release?.(),
+    };
+  };
+
+  const assertHeldDiscoveryStops = async (
+    label: string,
+    held: ReturnType<typeof createHeldReply>,
+    fakeGit: Git,
+    nextCommands: () => number,
+  ) => {
+    const start = Date.now();
+    await fetchDefaultBranches([root], fakeGit, {timeoutMs: 80});
+    const elapsed = Date.now() - start;
+    assert.equal(held.entered(), true, `${label} must have been entered`);
+    assert.equal(
+      held.pending(),
+      true,
+      `${label} must still be pending when caller returns`,
+    );
+
+    assert.ok(
+      elapsed < 450,
+      `${label} must return within budget, took ${elapsed}ms`,
+    );
+
+    held.release();
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(
+      nextCommands(),
+      0,
+      `releasing expired ${label} must not invoke the next git command`,
+    );
+  };
+
+  const symHeld = createHeldReply('origin/main\n');
+  let symNextCalls = 0;
+  await assertHeldDiscoveryStops(
+    'held symbolic-ref',
+    symHeld,
+    new Git({
+      ...localRepos.host,
+      async gitRaw(_cwd, args) {
+        if (args[0] === 'symbolic-ref') return symHeld.enter();
+
+        if (
+          (args[0] === 'rev-parse' && args.includes('--git-common-dir')) ||
+          args[0] === 'fetch'
+        ) {
+          symNextCalls++;
+
+          return `${root}/.git\n`;
+        }
+
+        return '';
+      },
+    }),
+    () => symNextCalls,
+  );
+
+  const defHeld = createHeldReply('main');
+  let defNextCalls = 0;
+  const heldDefaultBranchGit = new Git({
+    ...localRepos.host,
+    async gitRaw(_cwd, args) {
+      if (args[0] === 'symbolic-ref') {
+        throw new Error(
+          'fatal: ref refs/remotes/origin/HEAD is not a symbolic ref',
+        );
+      }
+
+      if (
+        (args[0] === 'rev-parse' && args.includes('--git-common-dir')) ||
+        args[0] === 'fetch'
+      ) {
+        defNextCalls++;
+
+        return `${root}/.git\n`;
+      }
+
+      return '';
+    },
+  });
+
+  heldDefaultBranchGit.defaultBranch = () => defHeld.enter();
+  await assertHeldDiscoveryStops(
+    'held defaultBranch fallback',
+    defHeld,
+    heldDefaultBranchGit,
+    () => defNextCalls,
+  );
+
+  const dirHeld = createHeldReply(`${root}/.git\n`);
+  let dirNextCalls = 0;
+  await assertHeldDiscoveryStops(
+    'held git-common-dir',
+    dirHeld,
+    new Git({
+      ...localRepos.host,
+      async gitRaw(_cwd, args) {
+        if (args[0] === 'symbolic-ref') return 'origin/main\n';
+
+        if (args[0] === 'rev-parse' && args.includes('--git-common-dir')) {
+          return dirHeld.enter();
+        }
+
+        if (args[0] === 'fetch') {
+          dirNextCalls++;
+
+          return '';
+        }
+
+        return '';
+      },
+    }),
+    () => dirNextCalls,
+  );
 });

@@ -50,12 +50,23 @@ export interface ScriptRunState {
   output: string[];
 }
 
+/** A `worktree:create` hook currently running for a worktree in this project. */
+export interface ActiveSetupHook {
+  worktreeId: string;
+  worktreeName?: string;
+  hookId: string;
+  command: string;
+  lastLine?: string;
+}
+
 /** Everything the Scripts right-panel tab shows for a checkout. */
 export interface ScriptsView {
   scripts: WorkspaceScript[];
   hooks: WorkspaceHook[];
   /** Keyed by script or hook id. */
   runs: Record<string, ScriptRunState>;
+  /** Currently running `worktree:create` hooks across this project's worktrees. */
+  activeSetupHooks?: ActiveSetupHook[];
 }
 
 export const CreateScriptInput = z.strictObject({

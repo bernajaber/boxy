@@ -457,7 +457,7 @@ export function ProjectThreads({
     placement: Placement,
     force: boolean,
   ) => {
-    // Removing deletes the folder and its branch, which can take a while on a big checkout.
+    // Removing deletes the worktree folder, which can take a while on a big checkout.
     const progress = showNotice({
       tone: 'busy',
       title: 'Removing worktree',

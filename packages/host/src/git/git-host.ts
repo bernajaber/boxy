@@ -15,13 +15,124 @@ import {tmpdir} from 'node:os';
 import {dirname, join, posix} from 'node:path';
 import {promisify} from 'node:util';
 
-import {commandEnv} from '@n8n-werk/sandbox';
+import {commandEnv, killTree} from '@n8n-werk/sandbox';
 
 import {osPlatform} from '../platform';
 import {parseWslUncPath, toWslUncPath, wslLocaleGitArgs} from '../wsl/wsl';
 import {getWslGitHost} from '../wsl/wsl-git-host';
 
 const run = promisify(execFile);
+
+/**
+ * Runs `git` with a real deadline that kills the entire child process tree (`git` + `ssh`/`uploadpack`/helpers)
+ * on timeout so a stalled fetch cannot leave orphan children running after its budget expires.
+ */
+function runGitCommand(
+  args: readonly string[],
+  opts: {
+    cwd?: string;
+    env: NodeJS.ProcessEnv;
+    maxBuffer: number;
+    timeout?: number;
+  },
+): Promise<{stdout: string; stderr: string}> {
+  if (opts.timeout === undefined) {
+    return run('git', args, {
+      cwd: opts.cwd,
+      env: opts.env,
+      maxBuffer: opts.maxBuffer,
+      windowsHide: true,
+    });
+  }
+
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', args, {
+      cwd: opts.cwd,
+      env: opts.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+    });
+
+    let stdout = '';
+    let stderr = '';
+    let outBytes = 0;
+    let timedOut = false;
+    let overflowed = false;
+    let settled = false;
+    let killEscalation: ReturnType<typeof setTimeout> | undefined;
+
+    const killAll = () => {
+      killTree(child, 'SIGTERM');
+      killEscalation = setTimeout(() => killTree(child), 500);
+      killEscalation.unref();
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killAll();
+    }, opts.timeout);
+
+    timer.unref();
+
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (killEscalation) clearTimeout(killEscalation);
+      if (err) reject(err);
+      else resolve({stdout, stderr});
+    };
+
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      outBytes += Buffer.byteLength(chunk);
+
+      if (outBytes > opts.maxBuffer) {
+        overflowed = true;
+        killAll();
+
+        return;
+      }
+
+      stdout += chunk;
+    });
+
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      stderr += chunk;
+    });
+
+    child.on('error', err => finish(err));
+
+    child.on('close', (code, signal) => {
+      if (!timedOut && !overflowed && code === 0) {
+        finish();
+
+        return;
+      }
+
+      const err = new Error(
+        timedOut
+          ? `git ${args.slice(0, 2).join(' ')} timed out after ${opts.timeout}ms`
+          : overflowed
+            ? `git ${args.slice(0, 2).join(' ')} stdout maxBuffer exceeded`
+            : stderr.trim() ||
+              stdout.trim() ||
+              `git exited with ${code ?? signal ?? 'unknown'}`,
+      ) as Error & {
+        code?: number | null;
+        signal?: string | null;
+        stdout?: string;
+        stderr?: string;
+      };
+
+      err.code = code;
+      err.signal = signal;
+      err.stdout = stdout;
+      err.stderr = stderr;
+      finish(err);
+    });
+  });
+}
 
 const gitArgs = (args: readonly string[]): string[] => [
   ...osPlatform.gitFlags,
@@ -79,7 +190,10 @@ let activeGit = 0;
 const highGitWaiters: (() => void)[] = [];
 const normalGitWaiters: (() => void)[] = [];
 
-export async function withGitSlot<T>(work: () => Promise<T>): Promise<T> {
+export async function withGitSlot<T>(
+  work: () => Promise<T>,
+  timeoutMs?: number,
+): Promise<T> {
   const high = gitPriority.getStore() === 'high';
   const limit = high
     ? MAX_CONCURRENT_GIT + HIGH_PRIORITY_EXTRA
@@ -88,9 +202,37 @@ export async function withGitSlot<T>(work: () => Promise<T>): Promise<T> {
   if (activeGit < limit) {
     activeGit++;
   } else {
-    await new Promise<void>(resolve =>
-      (high ? highGitWaiters : normalGitWaiters).push(resolve),
-    );
+    const queue = high ? highGitWaiters : normalGitWaiters;
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+
+      const waiter = () => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        resolve();
+      };
+
+      queue.push(waiter);
+
+      if (
+        timeoutMs !== undefined &&
+        Number.isFinite(timeoutMs) &&
+        timeoutMs > 0
+      ) {
+        timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          const idx = queue.indexOf(waiter);
+          if (idx >= 0) queue.splice(idx, 1);
+          reject(new Error(`Git slot wait timed out after ${timeoutMs}ms.`));
+        }, timeoutMs);
+
+        timer.unref();
+      }
+    });
   }
 
   try {
@@ -121,6 +263,7 @@ export interface GitHost {
     cwd: string,
     args: readonly string[],
     env?: Record<string, string>,
+    options?: {timeoutMs?: number},
   ): Promise<string>;
   /**
    * Like `git`, but stdout comes back untouched (porcelain output can start with a space), and a failure's message is
@@ -130,6 +273,7 @@ export interface GitHost {
     cwd: string,
     args: readonly string[],
     env?: Record<string, string>,
+    options?: {timeoutMs?: number},
   ): Promise<string>;
   exists(abs: string): Promise<boolean>;
   /** The path with symlinks resolved, or the path itself when it can't be. */
@@ -207,33 +351,47 @@ function wslHostFor(path: string): GitHost | null {
 }
 
 export const localGit: GitHost = {
-  async git(cwd, args, env = {}) {
+  async git(cwd, args, env = {}, options) {
     const wsl = wslHostFor(cwd);
-    if (wsl) return wsl.git(cwd, args, env);
+    if (wsl) return wsl.git(cwd, args, env, options);
+
+    const deadline = options?.timeoutMs ?? gitTimeoutMs(args);
+    const startedAt = Date.now();
 
     return withGitSlot(async () => {
-      const {stdout} = await run('git', gitArgs(['-C', cwd, ...args]), {
+      const remaining =
+        deadline !== undefined
+          ? Math.max(1, deadline - (Date.now() - startedAt))
+          : undefined;
+
+      const {stdout} = await runGitCommand(gitArgs(['-C', cwd, ...args]), {
         env: gitEnv(args, env),
         maxBuffer: 256 * 1024 * 1024,
-        timeout: gitTimeoutMs(args),
-        windowsHide: true,
+        timeout: remaining,
       });
 
       return stdout.trim();
-    });
+    }, options?.timeoutMs);
   },
-  async gitRaw(cwd, args, env) {
+  async gitRaw(cwd, args, env, options) {
     const wsl = wslHostFor(cwd);
-    if (wsl) return wsl.gitRaw(cwd, args, env);
+    if (wsl) return wsl.gitRaw(cwd, args, env, options);
+
+    const deadline = options?.timeoutMs ?? gitTimeoutMs(args);
+    const startedAt = Date.now();
 
     return withGitSlot(async () => {
       try {
-        const {stdout} = await run('git', gitArgs(args), {
+        const remaining =
+          deadline !== undefined
+            ? Math.max(1, deadline - (Date.now() - startedAt))
+            : undefined;
+
+        const {stdout} = await runGitCommand(gitArgs(args), {
           cwd,
           maxBuffer: 20 * 1024 * 1024,
           env: gitEnv(args, env),
-          timeout: gitTimeoutMs(args),
-          windowsHide: true,
+          timeout: remaining,
         });
 
         return stdout;
@@ -256,7 +414,7 @@ export const localGit: GitHost = {
             `git ${args.slice(0, 2).join(' ')} ${how} without saying why.`,
         );
       }
-    });
+    }, options?.timeoutMs);
   },
   exists: async abs => {
     const wsl = wslHostFor(abs);

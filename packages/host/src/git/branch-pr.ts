@@ -97,15 +97,28 @@ const BASE_GH_FIELDS =
 
 const FULL_GH_FIELDS = `${BASE_GH_FIELDS},reviewDecision,statusCheckRollup`;
 
+/** Test hook allowing portable `gh` command interception across POSIX and Windows without shell wrappers. */
+export const ghExec = {run: execFile};
+
 function runGhPr(
   root: string,
-  branch: string,
+  ref: string,
   fields: string,
+  repo?: string,
 ): Promise<{pr: BranchPr | null; stderr: string; failed: boolean}> {
+  const args = [
+    'pr',
+    'view',
+    ref,
+    ...(repo ? ['-R', repo] : []),
+    '--json',
+    fields,
+  ];
+
   return new Promise(done =>
-    execFile(
+    ghExec.run(
       'gh',
-      ['pr', 'view', branch, '--json', fields],
+      args,
       {cwd: root, timeout: GH_TIMEOUT_MS, env: commandEnv(process.env)},
       (error, stdout, stderr) =>
         done(
@@ -124,18 +137,27 @@ const NO_PR = /no (open )?pull requests? found/i;
 export const failedAnswer = (stderr: string) =>
   NO_PR.test(stderr) ? null : undefined;
 
-async function ghPr(root: string, branch: string): Lookup {
-  const full = await runGhPr(root, branch, FULL_GH_FIELDS);
+async function ghPr(root: string, ref: string, repo?: string): Lookup {
+  const full = await runGhPr(root, ref, FULL_GH_FIELDS, repo);
   if (!full.failed) return full.pr;
 
   // Restricted tokens or older GitHub servers can reject optional review/check fields; keep the PR itself.
   if (/statusCheckRollup|reviewDecision|not accessible/i.test(full.stderr)) {
-    const base = await runGhPr(root, branch, BASE_GH_FIELDS);
+    const base = await runGhPr(root, ref, BASE_GH_FIELDS, repo);
 
     return base.failed ? failedAnswer(base.stderr) : base.pr;
   }
 
   return failedAnswer(full.stderr);
+}
+
+/** Fresh, uncached lookup of a specific pull request number via `gh pr view <number> -R <host/owner/repo>` (for destructive cleanup verification). */
+export function lookUpPullRequestFresh(
+  root: string,
+  prNumber: number,
+  repo: string,
+): Lookup {
+  return ghPr(root, String(prNumber), repo);
 }
 
 /**
@@ -172,6 +194,83 @@ export function lookUpBranchPrFromGitHub(
   cache.set(key, {at: Date.now(), pr});
 
   return pr;
+}
+
+/** Fresh, uncached lookup of a specific pull request number on GitHub via REST API (for Cloud destructive cleanup verification). */
+export async function lookUpPullRequestFromGitHubFresh(
+  slug: string,
+  prNumber: number,
+  token: string,
+): Lookup {
+  const [owner, repo] = slug.split('/');
+  if (!owner || !repo) return null;
+
+  const url = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${prNumber}`;
+
+  try {
+    const res = await fetch(url, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${token}`,
+        'User-Agent': 'n8n-werk',
+      },
+      signal: AbortSignal.timeout(GH_TIMEOUT_MS),
+    });
+
+    if (res.status === 404) return null;
+    if (!res.ok) return undefined;
+
+    const raw = (await res.json()) as {
+      number?: unknown;
+      title?: unknown;
+      body?: unknown;
+      html_url?: unknown;
+      state?: unknown;
+      draft?: unknown;
+      head?: {sha?: unknown};
+      base?: {ref?: unknown};
+    };
+
+    if (
+      typeof raw.number !== 'number' ||
+      typeof raw.title !== 'string' ||
+      typeof raw.html_url !== 'string' ||
+      !raw.html_url.startsWith('https://')
+    )
+      return null;
+
+    let state: BranchPr['state'] = raw.draft ? 'draft' : 'open';
+    if (raw.state === 'closed') state = 'closed';
+
+    if (
+      (raw as {merged?: unknown; merged_at?: unknown}).merged === true ||
+      (raw as {merged_at?: unknown}).merged_at
+    ) {
+      state = 'merged';
+    }
+
+    const headSha =
+      typeof raw.head?.sha === 'string' && raw.head.sha
+        ? raw.head.sha
+        : undefined;
+
+    const baseRefName =
+      typeof raw.base?.ref === 'string' && raw.base.ref
+        ? raw.base.ref
+        : undefined;
+
+    return {
+      number: raw.number,
+      title: raw.title,
+      url: raw.html_url,
+      state,
+      ...(headSha && {headSha}),
+      ...(baseRefName && {baseRefName}),
+      ...(typeof raw.body === 'string' && raw.body.trim() && {body: raw.body}),
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 async function fetchGitHubPr(

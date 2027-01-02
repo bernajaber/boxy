@@ -27,6 +27,8 @@ import {
   listPullRequests,
   lookUpBranchPr,
   lookUpBranchPrFromGitHub,
+  lookUpPullRequestFresh,
+  lookUpPullRequestFromGitHubFresh,
   prMatchesCheckout,
 } from '../git/branch-pr';
 import {gitRoots, refreshWorktreeBranches} from '../git/branch-sync';
@@ -89,6 +91,268 @@ const worktreeResult = (
 
 /** Minimum free disk space (KiB) required on a cloud machine before creating a new worktree (512 MiB). */
 const MIN_CLOUD_FREE_KIB = 512 * 1024;
+
+/** Short timeout (ms) for refreshing `origin/<default>` before cutting a new thread's worktree branch. */
+export const NEW_THREAD_FETCH_TIMEOUT_MS = 4_000;
+
+interface WorktreeLifecycleGuards {
+  /** In-flight `worktree:create` setup promises keyed by `${workspaceId}:${worktreeId}`. */
+  setup: Map<string, Promise<void>>;
+  /** Failed/cancelled `worktree:create` setup reasons keyed by `${workspaceId}:${worktreeId}` so retries don't silently skip setup. */
+  failedSetup: Map<string, string>;
+}
+
+const lifecycleGuards = new WeakMap<object, WorktreeLifecycleGuards>();
+
+function guardsFor(ctx: object): WorktreeLifecycleGuards {
+  let g = lifecycleGuards.get(ctx);
+
+  if (!g) {
+    g = {setup: new Map(), failedSetup: new Map()};
+    lifecycleGuards.set(ctx, g);
+  }
+
+  return g;
+}
+
+const guardKey = (workspaceId: string, worktreeId: string) =>
+  `${workspaceId}:${worktreeId}`;
+
+export interface WorktreeSetupHandle {
+  run: () => Promise<void>;
+  abort: (reason: string) => void;
+}
+
+/**
+ * Registers a `worktree:create` setup barrier BEFORE releasing the git lock so any concurrent turn admission in this
+ * worktree waits until setup finishes (or fails/is cancelled), and returns `{run, abort}` so every code path settles
+ * the registered promise cleanly.
+ */
+export function beginWorktreeSetup(
+  ctx: Pick<AppContext, 'scripts' | 'store'>,
+  place: {workspaceId: string; worktreeId: string; placement: Placement},
+): WorktreeSetupHandle {
+  if (place.placement !== 'local') {
+    return {run: async () => {}, abort: () => {}};
+  }
+
+  const guards = guardsFor(ctx);
+  const key = guardKey(place.workspaceId, place.worktreeId);
+  guards.failedSetup.delete(key);
+
+  let startSetup!: (
+    signal: {aborted: false} | {aborted: true; reason: string},
+  ) => void;
+
+  const started = new Promise<
+    {aborted: false} | {aborted: true; reason: string}
+  >(resolve => {
+    startSetup = resolve;
+  });
+
+  const setPersistedSetupError = (msg: string | undefined) => {
+    ctx.store.setWorktreeSetupError?.(place.workspaceId, place.worktreeId, msg);
+  };
+
+  const hasEnabledCreateHooks = () =>
+    (ctx.store.workspace(place.workspaceId)?.hooks ?? []).some(
+      h =>
+        h.enabled &&
+        h.trigger === 'worktree:create' &&
+        h.command.trim().length > 0,
+    );
+
+  // Fail closed across restarts: persist pending/interrupted state immediately if create hooks are required.
+  if (hasEnabledCreateHooks()) {
+    setPersistedSetupError('Worktree setup is in progress or was interrupted.');
+  }
+
+  const barrier = (async () => {
+    const signal = await started;
+
+    if (signal.aborted) {
+      const reason = signal.reason || 'Worktree setup was aborted.';
+      guards.failedSetup.set(key, reason);
+      setPersistedSetupError(reason);
+      throw new Error(reason);
+    }
+
+    const outcome = await ctx.scripts?.runHooksForTrigger(
+      {
+        workspaceId: place.workspaceId,
+        worktreeId: place.worktreeId,
+        placement: 'local',
+      },
+      'worktree:create',
+    );
+
+    // Wait for any displaced/retiring create-hook writers using the same shared readiness gate as manual Scripts Run.
+    await ctx.scripts?.awaitRetiringCreateHooks?.({
+      workspaceId: place.workspaceId,
+      worktreeId: place.worktreeId,
+      placement: 'local',
+    });
+
+    const stillExists = ctx.store
+      .workspace(place.workspaceId)
+      ?.worktrees?.some(w => w.id === place.worktreeId);
+
+    if (!stillExists) {
+      const msg = 'This worktree was removed during setup.';
+      guards.failedSetup.set(key, msg);
+      throw new Error(msg);
+    }
+
+    if (outcome && !outcome.ok) {
+      const msg =
+        outcome.status === 'stopped'
+          ? 'Worktree setup was cancelled.'
+          : outcome.status === 'timed-out'
+            ? 'Worktree setup timed out before finishing.'
+            : `Worktree setup hook failed${outcome.failedHooks.length ? `: ${outcome.failedHooks.join(', ')}` : '.'}`;
+
+      guards.failedSetup.set(key, msg);
+      setPersistedSetupError(msg);
+      throw new Error(msg);
+    }
+
+    if (
+      ctx.scripts?.isCreateSetupComplete &&
+      !ctx.scripts.isCreateSetupComplete({
+        workspaceId: place.workspaceId,
+        worktreeId: place.worktreeId,
+        placement: 'local',
+      })
+    ) {
+      const msg = 'Worktree setup is still incomplete.';
+      guards.failedSetup.set(key, msg);
+      setPersistedSetupError(msg);
+      throw new Error(msg);
+    }
+
+    guards.failedSetup.delete(key);
+    setPersistedSetupError(undefined);
+  })().finally(() => {
+    if (guards.setup.get(key) === barrier) guards.setup.delete(key);
+  });
+
+  // Prevent unhandled rejection if a caller fails before awaiting `run()`.
+  barrier.catch(() => {});
+  guards.setup.set(key, barrier);
+
+  return {
+    run: async () => {
+      startSetup({aborted: false});
+      await barrier;
+    },
+    abort: (reason: string) => {
+      startSetup({aborted: true, reason});
+    },
+  };
+}
+
+/**
+ * Waits for any in-flight `worktree:create` setup barrier for `(workspaceId, worktreeId)` and rejects if the
+ * worktree is currently being removed, failed/cancelled setup, or disappeared while waiting.
+ */
+export async function awaitWorktreeReady(
+  ctx: Pick<AppContext, 'store'>,
+  workspaceId: string,
+  worktreeId: string | null | undefined,
+): Promise<void> {
+  if (!worktreeId) return;
+  const guards = guardsFor(ctx);
+  const key = guardKey(workspaceId, worktreeId);
+
+  if (ctx.store.isWorktreeClosing?.(workspaceId, worktreeId)) {
+    throw new Error('This worktree is being removed.');
+  }
+
+  const pending = guards.setup.get(key);
+
+  if (pending) {
+    await pending;
+  }
+
+  const wt = ctx.store
+    .workspace(workspaceId)
+    ?.worktrees?.find(w => w.id === worktreeId);
+
+  if (!wt) {
+    throw new Error('This worktree is no longer available.');
+  }
+
+  // If the user retried the hook in Scripts and it succeeded, `wt.setupError` was cleared, so clear the in-memory guard too.
+  if (!wt.setupError && guards.failedSetup.has(key)) {
+    guards.failedSetup.delete(key);
+  }
+
+  const failed = wt.setupError ?? guards.failedSetup.get(key);
+
+  if (failed) {
+    throw new Error(failed);
+  }
+
+  if (ctx.store.isWorktreeClosing?.(workspaceId, worktreeId)) {
+    throw new Error('This worktree is being removed.');
+  }
+}
+
+/**
+ * Ensures a worktree is ready before creating a new thread in it (for example when retrying a draft whose initial
+ * `worktree:create` setup failed, was cancelled, or was interrupted across a restart). Retries setup on the same
+ * checkout rather than allocating a second worktree or creating an empty conversation on failure.
+ */
+export async function ensureWorktreeReadyForSend(
+  ctx: Pick<AppContext, 'scripts' | 'store'>,
+  workspaceId: string,
+  worktreeId: string | null | undefined,
+): Promise<void> {
+  if (!worktreeId) return;
+  const guards = guardsFor(ctx);
+  const key = guardKey(workspaceId, worktreeId);
+
+  if (ctx.store.isWorktreeClosing?.(workspaceId, worktreeId)) {
+    throw new Error('This worktree is being removed.');
+  }
+
+  const pending = guards.setup.get(key);
+
+  if (pending) {
+    await pending;
+  }
+
+  const wt = ctx.store
+    .workspace(workspaceId)
+    ?.worktrees?.find(w => w.id === worktreeId);
+
+  if (!wt) {
+    throw new Error('This worktree is no longer available.');
+  }
+
+  if (
+    placementOf(wt) === 'local' &&
+    (wt.setupError || guards.failedSetup.has(key))
+  ) {
+    const setup = beginWorktreeSetup(ctx, {
+      workspaceId,
+      worktreeId,
+      placement: 'local',
+    });
+
+    await setup.run();
+  }
+
+  await awaitWorktreeReady(ctx, workspaceId, worktreeId);
+}
+
+/** Runs and awaits `worktree:create` hooks for a newly created local worktree before the first agent turn begins. */
+export async function runWorktreeCreateHooks(
+  ctx: Pick<AppContext, 'scripts' | 'store'>,
+  place: {workspaceId: string; worktreeId: string; placement: Placement},
+): Promise<void> {
+  await beginWorktreeSetup(ctx, place).run();
+}
 
 const result = worktreeResult;
 
@@ -181,7 +445,9 @@ export function worktreePlaces(ctx: AppContext) {
   ): void {
     for (const id of worktreeIds) {
       const running = threadsIn(workspaceId, id, placement).find(
-        t => ctx.threads.status(t.id) !== 'idle',
+        t =>
+          ctx.threads.status(t.id) !== 'idle' ||
+          Boolean(ctx.isThreadStarting?.(t.id)),
       );
 
       if (running)
@@ -562,67 +828,315 @@ export function worktreeService(ctx: AppContext) {
     });
   }
 
-  /** Removes a worktree and its branch (if merged), then settles its threads. Callers hold the machine's lock. */
+  /** Canonical repository identity (`host/owner/repo`) parsed from a GitHub pull request URL. */
+  const prRepoFromUrl = (url: string): string | null => {
+    const stripped = url.trim().replace(/\/pull\/\d+(?:[/?#].*)?$/i, '');
+    if (!stripped || stripped === url.trim()) return null;
+
+    return canonicalRemote(stripped).toLowerCase();
+  };
+
+  /** Removes a worktree while keeping its local branch, then settles its threads. Callers hold the machine's lock. */
   async function closeWorktree(
     workspaceId: string,
     worktreeId: string,
     input: RemoveWorktreeInput,
+    internalOpts?: {ifUnused?: boolean},
   ): Promise<{warnings: string[]; conflicts: string[]}> {
-    const p = project(workspaceId);
-    const w = worktree(p, worktreeId);
+    let p = project(workspaceId);
+    let w = worktree(p, worktreeId);
     const m = machineFor(workspaceId, placementOf(w));
-    assertIdle(workspaceId, [worktreeId]);
 
-    if (m.placement === 'local' && !w.adopted) {
-      await ctx.scripts.runHooksForTrigger(
-        {workspaceId, worktreeId, placement: 'local'},
-        'worktree:archive',
-      );
+    let targetRepo: WorktreeRepo | undefined = w.repos[0];
+    let verifiedPrRepo: string | undefined;
+    let verifiedPrHeadSha: string | undefined;
 
-      ctx.scripts.stopPlace({workspaceId, worktreeId, placement: 'local'});
-    }
-
-    if (w.adopted)
-      ctx.scripts.stopPlace({workspaceId, worktreeId, placement: 'local'});
-
-    // One added from disk isn't Boxy's to delete: it only leaves the sidebar, its folder and branch stay.
-    const removed = w.adopted
-      ? {warnings: [], conflicts: []}
-      : await wt.removeWorktrees(
-          w.repos,
-          {deleteBranch: !input.keepBranch, force: input.force},
-          m.g,
+    const readConfiguredOrigin = async (repoRoot: string): Promise<string> =>
+      m.g
+        .git(repoRoot, ['config', '--get', 'remote.origin.url'])
+        .catch(() =>
+          m.g.git(repoRoot, ['remote', 'get-url', 'origin']).catch(() => ''),
         );
 
-    // Its folders are gone, so its tabs, and the shells working there, go too.
-    if (m.placement === 'local')
-      ctx.places?.closePlace({workspaceId, worktreeId});
-    else ctx.terminals.closePlace({workspaceId, worktreeId});
-    const threads = threadsIn(workspaceId, worktreeId);
-    const activeThread = store.activeThreadId;
+    // Bind displayed merged PR identity (repository, PR number, actual base branch, and merged head SHA) to ONLY
+    // its matching repository so sibling repos in a multi-repo worktree are verified independently.
+    if (input.expectedPrNumber !== undefined) {
+      const wantRepo = input.expectedPrUrl
+        ? prRepoFromUrl(input.expectedPrUrl)
+        : null;
 
-    if (input.threads === 'archive') {
-      const now = Date.now();
-
-      for (const t of threads) {
-        ctx.queue.clear(t.id);
-        store.updateThread(t.id, {archivedAt: now});
+      if (!wantRepo) {
+        throw new Error(
+          `This worktree no longer matches merged PR #${input.expectedPrNumber}. Refresh and confirm again.`,
+        );
       }
+
+      let matched: WorktreeRepo | undefined;
+
+      for (const repo of w.repos) {
+        const remoteUrl = repo.repoRoot
+          ? await readConfiguredOrigin(repo.repoRoot)
+          : '';
+
+        if (
+          remoteUrl &&
+          canonicalRemote(remoteUrl).toLowerCase() === wantRepo
+        ) {
+          matched = repo;
+          break;
+        }
+      }
+
+      if (!matched) {
+        throw new Error(
+          `This worktree's repository no longer matches merged PR #${input.expectedPrNumber}. Refresh and confirm again.`,
+        );
+      }
+
+      targetRepo = matched;
+
+      const livePr =
+        m.placement === 'cloud'
+          ? (() => {
+              const token = ctx.cloud.gitToken;
+              const slug = wantRepo.startsWith('github.com/')
+                ? wantRepo.slice('github.com/'.length)
+                : null;
+
+              return token && slug
+                ? lookUpPullRequestFromGitHubFresh(
+                    slug,
+                    input.expectedPrNumber,
+                    token,
+                  ).catch(() => undefined)
+                : Promise.resolve(undefined);
+            })()
+          : targetRepo.repoRoot
+            ? lookUpPullRequestFresh(
+                targetRepo.repoRoot,
+                input.expectedPrNumber,
+                wantRepo,
+              ).catch(() => undefined)
+            : Promise.resolve(undefined);
+
+      const resolvedPr = await livePr;
+      const livePrRepo = resolvedPr?.url ? prRepoFromUrl(resolvedPr.url) : null;
+
+      if (
+        !resolvedPr ||
+        resolvedPr.number !== input.expectedPrNumber ||
+        resolvedPr.state !== 'merged' ||
+        !resolvedPr.headSha ||
+        !livePrRepo ||
+        livePrRepo !== wantRepo ||
+        !resolvedPr.baseRefName ||
+        (input.prBaseBranch && resolvedPr.baseRefName !== input.prBaseBranch)
+      ) {
+        throw new Error(
+          `This worktree no longer matches merged PR #${input.expectedPrNumber}. Refresh and confirm again.`,
+        );
+      }
+
+      verifiedPrRepo = wantRepo;
+      verifiedPrHeadSha = resolvedPr.headSha;
     }
 
-    await ctx.mcp?.closeWorktree?.(workspaceId, worktreeId);
-    store.removeWorktree(workspaceId, worktreeId);
+    // Re-read live state after any PR lookup.
+    p = project(workspaceId);
+    w = worktree(p, worktreeId);
 
     if (
-      input.threads === 'archive' &&
-      threads.some(t => t.id === activeThread)
+      internalOpts?.ifUnused &&
+      threadsIn(workspaceId, worktreeId).length > 0
     ) {
-      ctx.activate(workspaceId, null, null, m.placement);
+      return {warnings: [], conflicts: []};
     }
 
-    changed(threads.map(t => t.id));
+    assertIdle(workspaceId, [worktreeId]);
 
-    return removed;
+    const bindingRepo = targetRepo
+      ? w.repos.find(
+          r => r.repoRoot === targetRepo.repoRoot && r.path === targetRepo.path,
+        )
+      : w.repos[0];
+
+    if (input.expectedPrNumber !== undefined && !bindingRepo) {
+      throw new Error(
+        `This worktree's repository no longer matches merged PR #${input.expectedPrNumber}. Refresh and confirm again.`,
+      );
+    }
+
+    // Validate caller-confirmed target binding against LIVE git state AFTER lookup and again AFTER archive hooks.
+    const verifyCheckoutState = async () => {
+      const checkoutPath = bindingRepo?.path;
+
+      if (verifiedPrRepo) {
+        const liveOrigin = bindingRepo?.repoRoot
+          ? await readConfiguredOrigin(bindingRepo.repoRoot)
+          : '';
+
+        if (
+          !liveOrigin ||
+          canonicalRemote(liveOrigin).toLowerCase() !== verifiedPrRepo
+        ) {
+          throw new Error(
+            `This worktree's repository no longer matches merged PR #${input.expectedPrNumber}. Refresh and confirm again.`,
+          );
+        }
+      }
+
+      if (input.expectedBranch) {
+        const liveBranch = checkoutPath
+          ? await m.g.currentBranch(checkoutPath).catch(() => null)
+          : null;
+
+        if (!liveBranch || liveBranch !== input.expectedBranch) {
+          throw new Error(
+            `This worktree is now on ${liveBranch ?? 'detached HEAD'}, not ${input.expectedBranch}. Refresh and confirm again.`,
+          );
+        }
+      }
+
+      if (input.expectedHead || verifiedPrHeadSha) {
+        const liveHead = checkoutPath
+          ? await m.g.headCommit(checkoutPath).catch(() => '')
+          : '';
+
+        if (
+          input.expectedHead &&
+          (!liveHead || liveHead !== input.expectedHead)
+        ) {
+          throw new Error(
+            'New commits landed in this worktree since you confirmed removal. Refresh and confirm again.',
+          );
+        }
+
+        if (
+          verifiedPrHeadSha &&
+          (!liveHead || liveHead !== verifiedPrHeadSha)
+        ) {
+          throw new Error(
+            `This worktree no longer matches merged PR #${input.expectedPrNumber}. Refresh and confirm again.`,
+          );
+        }
+      }
+    };
+
+    await verifyCheckoutState();
+
+    const guards = guardsFor(ctx);
+    const key = guardKey(workspaceId, worktreeId);
+    store.beginWorktreeRemoval?.(workspaceId, worktreeId);
+
+    try {
+      if (m.placement === 'local' && !w.adopted) {
+        await ctx.scripts?.runHooksForTrigger?.(
+          {workspaceId, worktreeId, placement: 'local'},
+          'worktree:archive',
+        );
+
+        await ctx.scripts?.stopPlaceAndWait?.(
+          {
+            workspaceId,
+            worktreeId,
+            placement: 'local',
+          },
+          {holdClosed: true},
+        );
+      }
+
+      if (w.adopted) {
+        await ctx.scripts?.stopPlaceAndWait?.(
+          {
+            workspaceId,
+            worktreeId,
+            placement: 'local',
+          },
+          {holdClosed: true},
+        );
+      }
+
+      // Re-verify unused status, idle, target bindings, and live thread membership immediately before destructive removal.
+      const threads = threadsIn(workspaceId, worktreeId);
+
+      if (internalOpts?.ifUnused && threads.length > 0) {
+        return {warnings: [], conflicts: []};
+      }
+
+      assertIdle(workspaceId, [worktreeId]);
+      await verifyCheckoutState();
+
+      // Compatibility: local branches are always kept, while `keepBranch` still retains an explicitly owned
+      // temporary PR ref; otherwise delete the PR ref only when no other worktree shares the same repo and PR.
+      const ownedPrRefs =
+        !w.adopted &&
+        !input.keepBranch &&
+        w.prRef &&
+        !store.workspaces.some(ws =>
+          (ws.worktrees ?? []).some(
+            other =>
+              other.id !== w.id &&
+              other.prRef?.repoRoot === w.prRef?.repoRoot &&
+              other.prRef?.pr === w.prRef?.pr,
+          ),
+        )
+          ? [w.prRef]
+          : undefined;
+
+      // One added from disk isn't Boxy's to delete: it only leaves the sidebar, its folder and branch stay.
+      // Never delete `refs/rokura/*` recovery snapshots for threads that are only being archived.
+      const removed = w.adopted
+        ? {warnings: [], conflicts: []}
+        : await wt.removeWorktrees(
+            w.repos,
+            {
+              force: input.force,
+              ...(ownedPrRefs && {prRefs: ownedPrRefs}),
+            },
+            m.g,
+          );
+
+      // Its folders are gone, so its tabs, and the shells working there, go too.
+      if (m.placement === 'local')
+        ctx.places?.closePlace({workspaceId, worktreeId});
+      else ctx.terminals.closePlace({workspaceId, worktreeId});
+      const activeThread = store.activeThreadId;
+
+      if (input.threads === 'archive') {
+        const now = Date.now();
+
+        for (const t of threads) {
+          ctx.queue.clear(t.id);
+          store.updateThread(t.id, {archivedAt: now});
+        }
+      }
+
+      await ctx.mcp?.closeWorktree?.(workspaceId, worktreeId);
+      store.removeWorktree(workspaceId, worktreeId);
+
+      if (
+        input.threads === 'archive' &&
+        threads.some(t => t.id === activeThread)
+      ) {
+        ctx.activate(workspaceId, null, null, m.placement);
+      }
+
+      changed(threads.map(t => t.id));
+
+      guards.failedSetup.delete(key);
+
+      return removed;
+    } finally {
+      if (m.placement === 'local') {
+        ctx.scripts.releaseClosedPlace?.({
+          workspaceId,
+          worktreeId,
+          placement: 'local',
+        });
+      }
+
+      store.endWorktreeRemoval?.(workspaceId, worktreeId);
+    }
   }
 
   /** Merges a worktree's branch into the default branch, then closes the worktree. Callers hold the machine's lock. */
@@ -1076,7 +1590,7 @@ export function worktreeService(ctx: AppContext) {
     ];
   }
 
-  const create = (
+  const create = async (
     workspaceId: string,
     input: Parameters<Handlers['createWorktree']>[1],
     activate = true,
@@ -1084,7 +1598,7 @@ export function worktreeService(ctx: AppContext) {
     const placement =
       input.placement ?? (ctx.env.cloudOnly ? 'cloud' : 'local');
 
-    return exclusive(
+    const created = await exclusive(
       workspaceId,
       placement,
       async () => {
@@ -1095,9 +1609,12 @@ export function worktreeService(ctx: AppContext) {
         const branch = input.branch ?? `werk/${id.slice(0, 8)}`;
         let repos: WorktreeRepo[] | undefined;
 
-        try {
-          let prBranch: string | undefined;
+        let prBranch: string | undefined;
+        let fetchedPrRef:
+          | {repoRoot: string; pr: number; oid: string}
+          | undefined;
 
+        try {
           if (input.adopt) {
             if (placement !== 'local')
               throw new Error(
@@ -1126,6 +1643,12 @@ export function worktreeService(ctx: AppContext) {
               {GIT_TERMINAL_PROMPT: '0'},
             );
 
+            const oid = await m.g
+              .git(firstRoot, ['rev-parse', '--verify', prRef(input.pr)])
+              .then(out => out.trim())
+              .catch(() => '');
+
+            if (oid) fetchedPrRef = {repoRoot: firstRoot, pr: input.pr, oid};
             prBranch = await branchForPr(
               m.g,
               firstRoot,
@@ -1169,41 +1692,50 @@ export function worktreeService(ctx: AppContext) {
             repos,
             ...(placement === 'cloud' && {placement: 'cloud' as const}),
             ...(input.adopt && {adopted: true}),
+            ...(fetchedPrRef && {prRef: fetchedPrRef}),
           },
           input.adopt ? 'import' : 'user',
         );
 
-        if (activate) ctx.activate(workspaceId, null, id, placement);
+        const setup =
+          placement === 'local' && !input.adopt
+            ? beginWorktreeSetup(ctx, {
+                workspaceId,
+                worktreeId: id,
+                placement: 'local',
+              })
+            : null;
 
-        // Its setup is whoever made it's business: the hooks are for worktrees Boxy makes.
-        if (placement === 'local' && !input.adopt) {
-          void ctx.scripts.runHooksForTrigger(
-            {workspaceId, worktreeId: id, placement: 'local'},
-            'worktree:create',
-          );
-        }
+        if (activate) ctx.activate(workspaceId, null, id, placement);
 
         const tracking =
           input.existing && on !== input.existing
             ? `, tracking ${input.existing}`
             : '';
 
-        if (input.adopt)
-          return result(`Added ${name ?? on} from ${repos[0]?.path}.`, {
-            worktreeId: id,
-          });
+        const out = input.adopt
+          ? result(`Added ${name ?? on} from ${repos[0]?.path}.`, {
+              worktreeId: id,
+            })
+          : input.pr
+            ? result(`Checked out PR #${input.pr} on ${on}.`, {
+                worktreeId: id,
+              })
+            : result(`Created ${name ?? 'a worktree'} on ${on}${tracking}.`, {
+                worktreeId: id,
+              });
 
-        if (input.pr)
-          return result(`Checked out PR #${input.pr} on ${on}.`, {
-            worktreeId: id,
-          });
-
-        return result(`Created ${name ?? 'a worktree'} on ${on}${tracking}.`, {
-          worktreeId: id,
-        });
+        return {setup, out};
       },
       true,
     );
+
+    // Run setup hooks after releasing the project git lock so parallel creations aren't blocked by dependency installs.
+    if (created.setup) {
+      await created.setup.run();
+    }
+
+    return created.out;
   };
 
   /**
@@ -1271,7 +1803,7 @@ export function worktreeService(ctx: AppContext) {
     );
 
   /**
-   * Deletes worktrees made outside Boxy, folder and all, and their branches when merged. Only ones still outside
+   * Deletes worktrees made outside Boxy, folder and all, while keeping their local branches. Only ones still outside
    * the sidebar qualify, so a path from the renderer can never reach the main checkout or one of ours; one with
    * uncommitted changes is kept and says so.
    */
@@ -1314,7 +1846,7 @@ export function worktreeService(ctx: AppContext) {
 
             const report = await wt.removeWorktrees(
               [{repoRoot: roots[0]!, path, branch, baseBranch: null}],
-              {deleteBranch: true, force: false},
+              {force: false},
               m.g,
             );
 
@@ -1345,6 +1877,8 @@ export function worktreeService(ctx: AppContext) {
     text: string,
     /** A name for the branch a model wrote (or a callback that fetches it once repos are confirmed); falls back to the first words of `text`. */
     suggestedSlug?: string | null | (() => Promise<string | null>),
+    fetchTimeoutMs = NEW_THREAD_FETCH_TIMEOUT_MS,
+    onWorktreeCreated?: (worktreeId: string) => void,
   ): Promise<string | null> => {
     const m = machineFor(workspaceId, placement);
     if ((await m.roots()).length === 0) return null;
@@ -1355,7 +1889,7 @@ export function worktreeService(ctx: AppContext) {
         ? await suggestedSlug()
         : suggestedSlug;
 
-    return withGitPriority('high', () =>
+    const created = await withGitPriority('high', () =>
       exclusive(
         workspaceId,
         placement,
@@ -1365,24 +1899,24 @@ export function worktreeService(ctx: AppContext) {
           if (!first) return null;
           if (placement === 'cloud') await checkCloudDiskSpace(workspaceId);
 
-          const id = randomUUID();
-          // Refresh remote-tracking refs in the background at normal priority so creating a new worktree doesn't block on network git fetch.
-          void withGitPriority('normal', () =>
-            wt.fetchDefaultBranches(roots, m.g),
+          const worktreeId = randomUUID();
+          // Await a bounded fetch of origin/<default> so new branches start from the latest remote commit without hanging offline.
+          await withGitPriority('normal', () =>
+            wt.fetchDefaultBranches(roots, m.g, {timeoutMs: fetchTimeoutMs}),
           ).catch(() => {});
 
           const slug =
             (suggested ? cleanBranchSlug(suggested) : null) ??
             cleanBranchSlug(text);
 
-          const branch = await pickBranch(roots, m.g, slug, id);
+          const branch = await pickBranch(roots, m.g, slug, worktreeId);
 
           let repos: WorktreeRepo[];
 
           try {
             repos = await wt.createWorktrees(
               roots,
-              m.placeFor(id, branch),
+              m.placeFor(worktreeId, branch),
               branch,
               undefined,
               m.g,
@@ -1394,24 +1928,39 @@ export function worktreeService(ctx: AppContext) {
           }
 
           store.addWorktree(workspaceId, {
-            id,
+            id: worktreeId,
             createdAt: Date.now(),
             repos,
             ...(placement === 'cloud' && {placement: 'cloud' as const}),
           });
 
-          if (placement === 'local') {
-            void ctx.scripts.runHooksForTrigger(
-              {workspaceId, worktreeId: id, placement: 'local'},
-              'worktree:create',
-            );
-          }
+          const setup =
+            placement === 'local'
+              ? beginWorktreeSetup(ctx, {
+                  workspaceId,
+                  worktreeId,
+                  placement: 'local',
+                })
+              : null;
 
-          return id;
+          return {id: worktreeId, setup};
         },
         true,
       ),
     );
+
+    if (!created) return null;
+
+    try {
+      onWorktreeCreated?.(created.id);
+    } catch (err) {
+      created.setup?.abort(err instanceof Error ? err.message : String(err));
+      throw err;
+    }
+
+    if (created.setup) await created.setup.run();
+
+    return created.id;
   };
 
   const fetch: Handlers['fetchBranches'] = async (workspaceId, placement) => {
@@ -1961,6 +2510,24 @@ export function worktreeService(ctx: AppContext) {
     );
   };
 
+  const removeIfUnused = (workspaceId: string, worktreeId: string) => {
+    const w = worktree(project(workspaceId), worktreeId);
+    const placement = placementOf(w);
+
+    return exclusive(
+      workspaceId,
+      placement,
+      () =>
+        closeWorktree(
+          workspaceId,
+          worktreeId,
+          {threads: 'local', force: false},
+          {ifUnused: true},
+        ),
+      true,
+    );
+  };
+
   const resolveConflict: Handlers['resolveConflict'] = (place, input) =>
     onConflicts(place, (checkouts, g) =>
       conflicts.resolveConflict(checkouts, input, g),
@@ -2086,6 +2653,7 @@ export function worktreeService(ctx: AppContext) {
     finishConflicts,
     abortConflicts,
     remove,
+    removeIfUnused,
   };
 }
 

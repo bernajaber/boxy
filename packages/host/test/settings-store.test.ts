@@ -3071,6 +3071,8 @@ test('archived threads are kept unless the user sets a time, and older versions 
 
   const store = await SettingsStore.open(testEnv(dataDir));
   assert.equal(store.archiveRetentionDays, 0);
+  assert.equal(store.autoWorktrees, true);
+  assert.equal(store.autoThreads, true);
   store.update({maxSteps: 50});
   await store.flush();
   // Versions before this one delete after 3 days when it isn't there.

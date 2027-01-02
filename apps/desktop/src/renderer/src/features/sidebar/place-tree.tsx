@@ -600,7 +600,7 @@ export function PlaceTree({
 
     if (
       !confirm(
-        `Remove the ${w.name} worktree${pl === 'cloud' ? ' from Cloud' : ''}?\n${own.length ? `${threadNote}. ` : ''}The ${branch} branch is deleted too, unless it has unmerged work.`,
+        `Remove the ${w.name} worktree${pl === 'cloud' ? ' from Cloud' : ''}?\n${own.length ? `${threadNote}. ` : ''}The ${branch} branch stays.`,
       )
     )
       return;
@@ -1221,7 +1221,7 @@ export function PlaceTree({
 
     if (
       !confirm(
-        `Delete ${finishedEntries.length} closed ${finishedEntries.length === 1 ? 'worktree' : 'worktrees'}?\n${threadNote}Branches are deleted too, unless they have unmerged work.`,
+        `Delete ${finishedEntries.length} closed ${finishedEntries.length === 1 ? 'worktree' : 'worktrees'}?\n${threadNote}Local branches stay.`,
       )
     )
       return;
@@ -1592,7 +1592,7 @@ function RemovingLine({
 }) {
   const steps = [
     `Deleting its ${folders > 1 ? `${folders} folders` : 'folder'}${cloud ? ' from Cloud' : ''}`,
-    `Deleting the ${branch} branch, unless it has unmerged work`,
+    `Keeping the ${branch} branch`,
     ...(threads
       ? [`Archiving its ${threads === 1 ? 'thread' : `${threads} threads`}`]
       : []),

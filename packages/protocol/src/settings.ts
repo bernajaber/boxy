@@ -343,10 +343,10 @@ export const SettingsView = z.object({
   memoryAskFirst: z.boolean(),
   /**
    * The agent moves its thread into a worktree (or between them) without a card, unless there are uncommitted
-   * changes, whose fate stays the user's call. Off by default.
+   * changes, whose fate stays the user's call. On by default.
    */
   autoWorktrees: z.boolean(),
-  /** The agent starts new threads without a card, where it proposed them. Off by default. */
+  /** The agent starts new threads without a card, where it proposed them. On by default. */
   autoThreads: z.boolean(),
   /** Where new threads in a git project start unless the user picks another place: `checkout` by default. */
   startThreadsIn: StartThreadsIn,

@@ -218,6 +218,9 @@ async function setup(
       ofWorkspace: (id: string) => bots.find(b => b.workspaceId === id),
     },
     broadcastWorkspace: () => {},
+    scripts: {
+      runHooksForTrigger: async () => {},
+    },
     threadRoutines,
     startTurn: (
       threadId: string,
@@ -493,15 +496,42 @@ test('with existing: true, the thread starts in a new worktree on an existing br
 
 test('a new worktree goes again when its thread cannot start', async () => {
   const {host, store, app, repo} = await setup({failStart: true});
+  let createdWtPath = '';
+  let createdTip = '';
+  const origAddWorktree = store.addWorktree.bind(store);
+
+  store.addWorktree = ((workspaceId, wt) => {
+    createdWtPath = wt.repos[0]?.path ?? '';
+    createdTip = git(repo, 'rev-parse', 'refs/heads/fix/c');
+
+    return origAddWorktree(workspaceId, wt);
+  }) as typeof store.addWorktree;
+
   const plan = await host.plan({title: 't', prompt: 'p', branch: 'fix/c'});
   await assert.rejects(
     async () => host.start({domain: 'thread', ...plan}),
     /No key/,
   );
 
+  assert.ok(createdWtPath, 'created worktree path must have been captured');
+  assert.ok(
+    createdTip.length >= 40,
+    'created branch tip must have been captured',
+  );
+
+  assert.equal(
+    existsSync(createdWtPath),
+    false,
+    'rolled-back checkout folder must be removed from disk',
+  );
+
   assert.equal(store.workspace(app.id)!.worktrees?.length ?? 0, 0);
   assert.equal(store.thread(plan.threadId), undefined);
-  assert.equal(git(repo, 'branch', '--list', 'fix/c'), '');
+  assert.equal(
+    git(repo, 'rev-parse', 'refs/heads/fix/c'),
+    createdTip,
+    'failed child-start rollback must preserve the local branch at its exact tip',
+  );
 });
 
 test('rolling back a failed start on an existing branch keeps the branch intact', async () => {
@@ -1110,4 +1140,75 @@ test('a thread started in a new worktree from a board card keeps startedBy linke
   await host.start({domain: 'thread', ...plan});
   const child = store.thread(plan.threadId)!;
   assert.equal(child.startedBy, parent.id);
+});
+
+test('parallel start calls creating new worktrees serialize with wait=true and await worktree:create hooks before startTurn', async () => {
+  const {host, store, app, started, ctx} = await setup();
+  const order: string[] = [];
+
+  (
+    ctx as unknown as {
+      scripts: {
+        runHooksForTrigger: (
+          place: {worktreeId: string | null},
+          trigger: string,
+        ) => Promise<void>;
+      };
+    }
+  ).scripts = {
+    runHooksForTrigger: async (place, trigger) => {
+      await new Promise(r => setTimeout(r, 30));
+      order.push(`hook:${trigger}:${place.worktreeId}`);
+    },
+  };
+
+  const origStartTurn = ctx.startTurn;
+
+  ctx.startTurn = (threadId, m) => {
+    const wtId = store.thread(threadId)?.worktreeId;
+    order.push(`turn:${wtId}`);
+
+    return origStartTurn(threadId, m);
+  };
+
+  const plan1 = await host.plan({
+    title: 'Parallel one',
+    prompt: 'First parallel task.',
+    branch: 'feat/parallel-one',
+  });
+
+  const plan2 = await host.plan({
+    title: 'Parallel two',
+    prompt: 'Second parallel task.',
+    branch: 'feat/parallel-two',
+  });
+
+  const results = await Promise.all([
+    host.start({domain: 'thread', ...plan1}),
+    host.start({domain: 'thread', ...plan2}),
+  ]);
+
+  assert.equal(results.length, 2);
+  assert.equal(started.length, 2);
+  const wts = (store.workspace(app.id)!.worktrees ?? []).filter(w =>
+    ['feat/parallel-one', 'feat/parallel-two'].includes(
+      w.repos[0]?.branch ?? '',
+    ),
+  );
+
+  assert.equal(
+    wts.length,
+    2,
+    'both concurrent worktree creations must succeed without lock contention failure',
+  );
+
+  for (const w of wts) {
+    const hookIdx = order.indexOf(`hook:worktree:create:${w.id}`);
+    const turnIdx = order.indexOf(`turn:${w.id}`);
+    assert.ok(hookIdx >= 0, 'worktree:create hook must run');
+    assert.ok(
+      turnIdx > hookIdx,
+      'worktree:create hook must finish before startTurn',
+    );
+  }
 });

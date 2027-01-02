@@ -25,6 +25,7 @@ export function scriptsHandlers(ctx: AppContext): ScriptsHandlers {
         scripts: project?.scripts ?? [],
         hooks: project?.hooks ?? [],
         runs: scripts.runsForPlace(place),
+        activeSetupHooks: scripts.runningCreateHooks(place.workspaceId),
       };
     },
 

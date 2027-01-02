@@ -131,6 +131,7 @@ test('merging a worktree lands its branch on main, removes it and moves its thre
   const {id, path} = await worktree('feat');
   const t = thread('in the worktree', id);
   commit(path, 'b.txt', 'feature\n');
+  const preLandTip = git(work, 'rev-parse', 'refs/heads/feat');
 
   const result = await h.mergeWorktree(workspaceId, id, {
     commit: false,
@@ -141,6 +142,12 @@ test('merging a worktree lands its branch on main, removes it and moves its thre
   assert.equal(readFileSync(join(work, 'b.txt'), 'utf8'), 'feature\n');
   assert.equal(stored(id), undefined);
   assert.ok(!existsSync(path));
+  assert.equal(
+    git(work, 'rev-parse', 'refs/heads/feat'),
+    preLandTip,
+    'Land must keep the local branch at its exact pre-Land tip',
+  );
+
   assert.equal(ctx.store.thread(t)!.worktreeId, null);
 
   host.dispose();
@@ -926,7 +933,7 @@ test('worktrees made outside Boxy are listed and imported together, and can be r
   host.dispose();
 });
 
-test('worktrees made outside Boxy can be deleted from disk, keeping dirty ones and unmerged branches', async () => {
+test('worktrees made outside Boxy can be deleted from disk, keeping dirty ones and local branches', async () => {
   const {dir, h, work, host, workspaceId} = await setup();
   const merged = join(dir, 'out', 'merged');
   const ahead = join(dir, 'out', 'ahead');
@@ -936,6 +943,8 @@ test('worktrees made outside Boxy can be deleted from disk, keeping dirty ones a
   git(work, 'worktree', 'add', '-q', dirty, '-b', 'dirty');
   git(ahead, 'commit', '-q', '--allow-empty', '-m', 'not landed');
   writeFileSync(join(dirty, 'wip.txt'), 'wip');
+  const mergedTip = git(work, 'rev-parse', 'refs/heads/merged');
+  const aheadTip = git(work, 'rev-parse', 'refs/heads/ahead');
 
   const res = await h.deleteOutsideWorktrees(workspaceId, [
     merged,
@@ -946,13 +955,12 @@ test('worktrees made outside Boxy can be deleted from disk, keeping dirty ones a
 
   assert.match(res.message, /Deleted 2 worktrees/);
   assert.ok(!existsSync(merged) && !existsSync(ahead) && existsSync(dirty));
-  assert.ok(res.warnings.some(w => /ahead.*kept/.test(w)));
   assert.ok(res.warnings.some(w => /dirty: .*uncommitted/.test(w)));
   // The main checkout is never one of them, whatever the renderer sends.
   assert.ok(res.warnings.some(w => /isn't a worktree outside/.test(w)));
   assert.ok(existsSync(work));
-  const branches = git(work, 'branch', '--format=%(refname:short)');
-  assert.ok(!/\bmerged\b/.test(branches) && /\bahead\b/.test(branches));
+  assert.equal(git(work, 'rev-parse', 'refs/heads/merged'), mergedTip);
+  assert.equal(git(work, 'rev-parse', 'refs/heads/ahead'), aheadTip);
 
   host.dispose();
 });
@@ -1213,4 +1221,791 @@ test("a pull request whose branch can't be written stops with git's error", asyn
   await assert.rejects(open(), /pr-5\.lock/);
   assert.equal(git(work, 'branch', '--format=%(refname:short)'), 'main');
   assert.equal(ctx.store.workspace(workspaceId)!.worktrees?.length ?? 0, 0);
+});
+
+test('createForNewThread awaits fetchDefaultBranches so new branch starts from latest origin/main', async () => {
+  const {dir, origin, ctx, workspaceId, stored, host} = await setup();
+
+  try {
+    // Advance origin/main from another clone while local main and origin/main remain stale.
+    const other = join(dir, 'other-remote-advance');
+    git(dir, 'clone', '-q', origin, other);
+    commit(other, 'upstream-latest.txt', 'fresh\n');
+    git(other, 'push', '-q', 'origin', 'main');
+    const latestRemoteHead = git(other, 'rev-parse', 'HEAD');
+
+    const wtId = await worktreeService(ctx).createForNewThread(
+      workspaceId,
+      'local',
+      'Fresh base task',
+      'fresh-base',
+    );
+
+    assert.ok(wtId);
+    const wtPath = stored(wtId)!.repos[0]!.path;
+    assert.equal(
+      git(wtPath, 'rev-parse', 'HEAD'),
+      latestRemoteHead,
+      'new worktree should cut from fetched origin/main, not stale local origin/main',
+    );
+  } finally {
+    host.dispose();
+  }
+});
+
+test('create and createForNewThread await worktree:create hooks before returning', async () => {
+  const {ctx, workspaceId, stored, host} = await setup();
+
+  try {
+    ctx.store.addWorkspaceHook(workspaceId, {
+      trigger: 'worktree:create',
+      command:
+        "node -e \"setTimeout(() => require('node:fs').writeFileSync('.hook-ran', 'ok'), 150)\"",
+    });
+
+    const service = worktreeService(ctx);
+    const created = await service.create(workspaceId, {
+      branch: 'feat/hook-create',
+      placement: 'local',
+    });
+
+    assert.ok(created.worktreeId);
+    const createdPath = stored(created.worktreeId)!.repos[0]!.path;
+    assert.equal(
+      existsSync(join(createdPath, '.hook-ran')),
+      true,
+      'create() must await worktree:create hook before resolving',
+    );
+
+    const newThreadWtId = await service.createForNewThread(
+      workspaceId,
+      'local',
+      'Hook before turn',
+      'hook-new-thread',
+    );
+
+    assert.ok(newThreadWtId);
+    const newThreadPath = stored(newThreadWtId)!.repos[0]!.path;
+    assert.equal(
+      existsSync(join(newThreadPath, '.hook-ran')),
+      true,
+      'createForNewThread() must await worktree:create hook before resolving',
+    );
+  } finally {
+    host.dispose();
+  }
+});
+
+test('removing a worktree with archive preserves thread recovery snapshots and enforces target bindings', async () => {
+  const {work, ctx, workspaceId, stored, host} = await setup();
+
+  try {
+    const service = worktreeService(ctx);
+    const created = await service.create(workspaceId, {
+      branch: 'feat/archive-keep-snap',
+      placement: 'local',
+    });
+
+    const wtId = created.worktreeId!;
+    const wtPath = stored(wtId)!.repos[0]!.path;
+    const thread = ctx.store.createThread(
+      workspaceId,
+      'Archived thread',
+      'm1',
+      wtId,
+      'local',
+    );
+
+    // Record both recovery snapshot ref families for the thread.
+    const head = git(wtPath, 'rev-parse', 'HEAD');
+    git(work, 'update-ref', `refs/rokura/${thread.id}`, head);
+    git(work, 'update-ref', `refs/rokura-turns/${thread.id}/1`, head);
+
+    // Target-binding mismatch (branch) rejects before removing anything.
+    await assert.rejects(
+      async () =>
+        service.remove(workspaceId, wtId, {
+          threads: 'archive',
+          force: false,
+          expectedBranch: 'feat/wrong-branch',
+        }),
+      /not feat\/wrong-branch/,
+    );
+
+    // Clean-only removal (force: false) refuses late uncommitted changes injected AFTER `changedFiles` precheck
+    // has already passed (proving `git worktree remove` runs without `--force` and preserves the on-disk edit).
+    const {removeWorktrees} = await import('../src/worktrees/worktrees.ts');
+    const {Git, localRepos} = await import('../src/git/git.ts');
+    const dirtyFile = join(wtPath, 'late-edit.txt');
+    let injected = false;
+    const lateEditGit = new Git({
+      ...localRepos.host,
+      async gitRaw(cwd, args, env, opts) {
+        if (!injected && args[0] === 'worktree' && args[1] === 'remove') {
+          injected = true;
+          writeFileSync(dirtyFile, 'late change after precheck\n');
+        }
+
+        return localRepos.host.gitRaw(cwd, args, env, opts);
+      },
+    });
+
+    await assert.rejects(
+      async () =>
+        removeWorktrees(stored(wtId)!.repos, {force: false}, lateEditGit),
+      /modified or untracked|uncommitted changes/i,
+    );
+
+    assert.equal(
+      injected,
+      true,
+      'late edit must be injected right before git worktree remove',
+    );
+
+    assert.equal(
+      readFileSync(dirtyFile, 'utf8'),
+      'late change after precheck\n',
+      'clean-only git worktree remove must preserve the late on-disk edit',
+    );
+
+    // Once clean, removal archives the thread, preserves both recovery snapshot ref families, and performs no git fetch.
+    const {rmSync: removeFile} = await import('node:fs');
+    removeFile(dirtyFile);
+    const {localGit} = await import('../src/git/git-host.ts');
+    const origGitRaw = localGit.gitRaw;
+    let cleanupFetchCalls = 0;
+
+    localGit.gitRaw = async (cwd, args, env, opts) => {
+      if (args[0] === 'fetch') cleanupFetchCalls++;
+
+      return origGitRaw(cwd, args, env, opts);
+    };
+
+    try {
+      await service.remove(workspaceId, wtId, {
+        threads: 'archive',
+        force: false,
+        expectedBranch: 'feat/archive-keep-snap',
+        expectedHead: head,
+      });
+    } finally {
+      localGit.gitRaw = origGitRaw;
+    }
+
+    assert.equal(
+      cleanupFetchCalls,
+      0,
+      'ordinary worktree cleanup must not request a default-branch git fetch',
+    );
+
+    assert.equal(stored(wtId), undefined);
+    assert.notEqual(
+      git(work, 'for-each-ref', `refs/rokura/${thread.id}`),
+      '',
+      'archiving a worktree must preserve refs/rokura/* recovery snapshots',
+    );
+
+    assert.notEqual(
+      git(work, 'for-each-ref', `refs/rokura-turns/${thread.id}/1`),
+      '',
+      'archiving a worktree must preserve refs/rokura-turns/* recovery snapshots',
+    );
+
+    // Permanent thread deletion via the production owner cleans up both snapshot ref families.
+    ctx.store.deleteThread(thread.id);
+    const deadline = Date.now() + 2_000;
+
+    while (
+      Date.now() < deadline &&
+      (git(work, 'for-each-ref', `refs/rokura/${thread.id}`) !== '' ||
+        git(work, 'for-each-ref', `refs/rokura-turns/${thread.id}`) !== '')
+    ) {
+      await new Promise(r => setTimeout(r, 25));
+    }
+
+    assert.equal(
+      git(work, 'for-each-ref', `refs/rokura/${thread.id}`),
+      '',
+      'permanent thread deletion must clean up refs/rokura/*',
+    );
+
+    assert.equal(
+      git(work, 'for-each-ref', `refs/rokura-turns/${thread.id}`),
+      '',
+      'permanent thread deletion must clean up refs/rokura-turns/*',
+    );
+  } finally {
+    host.dispose();
+  }
+});
+
+test('merged-PR cleanup invokes fresh host-scoped PR lookup, rejects wrong-repository PR response, and removes matching PR', async () => {
+  const {ghExec} = await import('../src/git/branch-pr.ts');
+  const {work, ctx, workspaceId, stored, host} = await setup();
+  const origGhRun = ghExec.run;
+
+  try {
+    const service = worktreeService(ctx);
+    const created = await service.create(workspaceId, {
+      branch: 'feat/pr-repo-bind',
+      placement: 'local',
+    });
+
+    const wtId = created.worktreeId!;
+    const wtPath = stored(wtId)!.repos[0]!.path;
+    const headSha = git(wtPath, 'rev-parse', 'HEAD');
+    const localBareOrigin = git(work, 'remote', 'get-url', 'origin');
+    // Keep git fetch transport 100% local via insteadOf while `config --get remote.origin.url` preserves canonical identity.
+    git(
+      work,
+      'config',
+      `url.${localBareOrigin}.insteadOf`,
+      'https://github.com/acme/actual-repo.git',
+    );
+
+    git(
+      work,
+      'remote',
+      'set-url',
+      'origin',
+      'https://github.com/acme/actual-repo.git',
+    );
+
+    const ghCalls: string[][] = [];
+    let currentPayload = '';
+
+    ghExec.run = ((
+      _file: string,
+      args: readonly string[],
+      _opts: unknown,
+      cb: (err: Error | null, stdout: string, stderr: string) => void,
+    ) => {
+      ghCalls.push([...args]);
+      cb(null, currentPayload, '');
+    }) as typeof ghExec.run;
+
+    // 1. Repository matches `expectedPrUrl`, so lookup runs scoped with `-R github.com/acme/actual-repo`; forge returns a valid PR object for a DIFFERENT repo -> refused.
+    currentPayload = JSON.stringify({
+      number: 42,
+      title: 'Wrong repo PR',
+      url: 'https://github.com/acme/other-repo/pull/42',
+      state: 'MERGED',
+      baseRefName: 'main',
+      headRefOid: headSha,
+    });
+
+    await assert.rejects(
+      async () =>
+        service.remove(workspaceId, wtId, {
+          threads: 'archive',
+          force: false,
+          expectedBranch: 'feat/pr-repo-bind',
+          expectedPrNumber: 42,
+          expectedPrUrl: 'https://github.com/acme/actual-repo/pull/42',
+        }),
+      /no longer matches merged PR #42/,
+    );
+
+    assert.equal(ghCalls.length, 1, 'fresh PR lookup must have invoked gh');
+    assert.deepEqual(
+      ghCalls[0]!.slice(0, 5),
+      ['pr', 'view', '42', '-R', 'github.com/acme/actual-repo'],
+      'local fresh PR lookup must scope gh with full -R <host/owner/repo>',
+    );
+
+    assert.ok(
+      stored(wtId),
+      'worktree must remain intact when live PR response belongs to a different repository',
+    );
+
+    // 2. Matching PR response, but an archive hook rewrites `origin` before final verification -> refused with checkout and thread intact.
+    const prThread = ctx.store.createThread(
+      workspaceId,
+      'PR thread',
+      undefined,
+      wtId,
+    );
+
+    currentPayload = JSON.stringify({
+      number: 42,
+      title: 'Matching PR',
+      url: 'https://github.com/acme/actual-repo/pull/42',
+      state: 'MERGED',
+      baseRefName: 'main',
+      headRefOid: headSha,
+    });
+
+    const origRunHooks = ctx.scripts.runHooksForTrigger.bind(ctx.scripts);
+    let archiveHookRan = false;
+
+    (ctx.scripts as any).runHooksForTrigger = async (
+      place: unknown,
+      trigger: string,
+    ) => {
+      if (trigger === 'worktree:archive') {
+        archiveHookRan = true;
+        git(
+          work,
+          'remote',
+          'set-url',
+          'origin',
+          'https://github.com/acme/hijacked-repo.git',
+        );
+      }
+
+      return {ok: true, status: 'succeeded', failedHooks: []};
+    };
+
+    try {
+      await assert.rejects(
+        async () =>
+          service.remove(workspaceId, wtId, {
+            threads: 'archive',
+            force: false,
+            expectedBranch: 'feat/pr-repo-bind',
+            expectedPrNumber: 42,
+            expectedPrUrl: 'https://github.com/acme/actual-repo/pull/42',
+          }),
+        /no longer matches merged PR #42/,
+      );
+    } finally {
+      (ctx.scripts as any).runHooksForTrigger = origRunHooks;
+      git(
+        work,
+        'remote',
+        'set-url',
+        'origin',
+        'https://github.com/acme/actual-repo.git',
+      );
+    }
+
+    assert.equal(archiveHookRan, true, 'archive hook must have executed');
+    assert.ok(
+      stored(wtId),
+      'worktree must remain intact when an archive hook changes origin before final verification',
+    );
+
+    assert.equal(
+      ctx.store.thread(prThread.id)?.worktreeId,
+      wtId,
+      'thread must remain attached to the worktree when post-hook origin check refuses removal',
+    );
+
+    assert.equal(
+      Boolean(ctx.store.thread(prThread.id)?.archivedAt),
+      false,
+      'thread must not be archived when post-hook origin check refuses removal',
+    );
+
+    // 3. Matching merged PR object for `acme/actual-repo` with intact origin -> lookup passes and worktree is removed locally (zero network).
+    await service.remove(workspaceId, wtId, {
+      threads: 'archive',
+      force: false,
+      expectedBranch: 'feat/pr-repo-bind',
+      expectedPrNumber: 42,
+      expectedPrUrl: 'https://github.com/acme/actual-repo/pull/42',
+    });
+
+    assert.equal(
+      stored(wtId),
+      undefined,
+      'matching merged PR must pass fresh verification and remove the worktree',
+    );
+
+    assert.equal(
+      existsSync(wtPath),
+      false,
+      'matching merged PR cleanup must remove the worktree folder from disk',
+    );
+
+    assert.equal(
+      git(work, 'rev-parse', 'refs/heads/feat/pr-repo-bind'),
+      headSha,
+      'merged-PR cleanup must keep the local branch at its exact tip',
+    );
+
+    assert.equal(
+      ghCalls.length,
+      3,
+      'fresh PR verification must bypass any 1-minute cache on every call',
+    );
+  } finally {
+    ghExec.run = origGhRun;
+    host.dispose();
+  }
+});
+
+test('ensureWorktreeReadyForSend retries failed setup on the same checkout without admitting an early turn', async () => {
+  const {ctx, workspaceId, stored, host} = await setup();
+
+  try {
+    const {ensureWorktreeReadyForSend} =
+      await import('../src/worktrees/worktree-service.ts');
+
+    const service = worktreeService(ctx);
+    let attempts = 0;
+    let shouldFail = true;
+
+    (ctx.scripts as any).runHooksForTrigger = async (
+      _place: unknown,
+      trigger: string,
+    ) => {
+      if (trigger !== 'worktree:create') {
+        return {ok: true, status: 'succeeded', failedHooks: []};
+      }
+
+      attempts++;
+
+      return shouldFail
+        ? {ok: false, status: 'failed', failedHooks: ['npm ci']}
+        : {ok: true, status: 'succeeded', failedHooks: []};
+    };
+
+    let createdId = '';
+    await assert.rejects(
+      () =>
+        service.createForNewThread(
+          workspaceId,
+          'local',
+          'Retry setup',
+          'retry-setup',
+          undefined,
+          id => {
+            createdId = id;
+          },
+        ),
+      /Worktree setup hook failed/,
+    );
+
+    assert.ok(createdId.length > 0);
+    assert.ok(stored(createdId)?.setupError);
+
+    // Retrying while the hook still fails rejects without clearing setupError.
+    await assert.rejects(
+      () => ensureWorktreeReadyForSend(ctx, workspaceId, createdId),
+      /Worktree setup hook failed/,
+    );
+
+    assert.equal(attempts, 2);
+    assert.ok(stored(createdId)?.setupError);
+
+    // Once the hook passes, retrying on the same checkout succeeds and clears setupError.
+    shouldFail = false;
+    await ensureWorktreeReadyForSend(ctx, workspaceId, createdId);
+    assert.equal(attempts, 3);
+    assert.equal(stored(createdId)?.setupError, undefined);
+  } finally {
+    host.dispose();
+  }
+});
+
+test('fresh-worktree send activates the new thread, and retrying after failed setup reuses the checkout without empty threads', async () => {
+  const {h, ctx, workspaceId, host} = await setup();
+
+  try {
+    // Stub runtime and startTurn so we test thread creation/activation/setup admission without calling a model.
+    const startedThreads: string[] = [];
+    (ctx as any).runtime = () => ({});
+
+    (ctx as any).startTurn = async (tid: string) => {
+      startedThreads.push(tid);
+    };
+
+    // 1. Successful fresh-worktree send must activate the newly created thread (not leave the blank draft selected).
+    ctx.activate(workspaceId, null, null, 'local');
+    await h.sendMessage({
+      text: 'Build feature',
+      attachments: [],
+      freshWorktree: true,
+    });
+
+    assert.ok(
+      ctx.store.activeThreadId,
+      'successful fresh-worktree send must activate the newly created thread',
+    );
+
+    const firstThread = ctx.store.thread(ctx.store.activeThreadId!);
+    assert.ok(firstThread?.worktreeId);
+    assert.equal(startedThreads.length, 1);
+
+    // 2. Failed setup binds the draft to the created worktree, creates NO empty thread, and retries the same checkout.
+    let hookFail = true;
+
+    (ctx.scripts as any).runHooksForTrigger = async (
+      _place: unknown,
+      trigger: string,
+    ) => {
+      if (trigger !== 'worktree:create') {
+        return {ok: true, status: 'succeeded', failedHooks: []};
+      }
+
+      return hookFail
+        ? {ok: false, status: 'failed', failedHooks: ['npm ci']}
+        : {ok: true, status: 'succeeded', failedHooks: []};
+    };
+
+    const countThreads = () =>
+      ctx.store.threads.filter(t => t.workspaceId === workspaceId).length;
+
+    ctx.activate(workspaceId, null, null, 'local');
+    const threadsBeforeFail = countThreads();
+    const wtsBeforeFail = (ctx.store.workspace(workspaceId)?.worktrees ?? [])
+      .length;
+
+    await assert.rejects(
+      async () =>
+        h.sendMessage({
+          text: 'Retry draft',
+          attachments: [],
+          freshWorktree: true,
+        }),
+      /Worktree setup hook failed/,
+    );
+
+    const boundWtId = ctx.store.draftWorktreeId;
+    assert.ok(
+      boundWtId,
+      'failed setup must bind the blank draft to the created worktree',
+    );
+
+    assert.equal(ctx.store.activeThreadId, null);
+    assert.equal(
+      countThreads(),
+      threadsBeforeFail,
+      'failed setup must not create an empty thread',
+    );
+
+    assert.equal(
+      (ctx.store.workspace(workspaceId)?.worktrees ?? []).length,
+      wtsBeforeFail + 1,
+    );
+
+    // Resending while setup still fails must NOT allocate a second worktree or create an empty thread.
+    await assert.rejects(
+      async () =>
+        h.sendMessage({
+          text: 'Retry draft',
+          attachments: [],
+          freshWorktree: true,
+        }),
+      /Worktree setup hook failed/,
+    );
+
+    assert.equal(ctx.store.draftWorktreeId, boundWtId);
+    assert.equal(
+      countThreads(),
+      threadsBeforeFail,
+      'failed retry must not leave an empty conversation',
+    );
+
+    assert.equal(
+      (ctx.store.workspace(workspaceId)?.worktrees ?? []).length,
+      wtsBeforeFail + 1,
+      'retry must reuse the same worktree instead of allocating a second one',
+    );
+
+    // Once setup passes, resending reuses boundWtId and activates the new thread.
+    hookFail = false;
+    await h.sendMessage({
+      text: 'Retry draft',
+      attachments: [],
+      freshWorktree: true,
+    });
+
+    assert.ok(ctx.store.activeThreadId);
+    assert.equal(
+      ctx.store.thread(ctx.store.activeThreadId!)?.worktreeId,
+      boundWtId,
+      'successful retry must start the thread on the same checkout',
+    );
+
+    assert.equal(
+      (ctx.store.workspace(workspaceId)?.worktrees ?? []).length,
+      wtsBeforeFail + 1,
+    );
+
+    // 3. Named-project draft whose setup fails and then succeeds on retry must preserve project membership.
+    await h.updateSettings({featureFlags: {projects: true}});
+    await h.saveWorkspaceGroup(
+      workspaceId,
+      {
+        id: 'proj-alpha',
+        name: 'Alpha',
+        description: '',
+        notes: '',
+        issueIds: [],
+        linearProjectIds: [],
+        worktreeIds: [],
+      },
+      'create',
+    );
+
+    hookFail = true;
+    h.newThread(workspaceId, null, undefined, null, 'proj-alpha');
+    await assert.rejects(
+      async () =>
+        h.sendMessage({
+          text: 'Named project draft',
+          attachments: [],
+          freshWorktree: true,
+        }),
+      /Worktree setup hook failed/,
+    );
+
+    const namedWtId = ctx.store.draftWorktreeId!;
+    assert.ok(namedWtId);
+    hookFail = false;
+    await h.sendMessage({
+      text: 'Named project draft',
+      attachments: [],
+      freshWorktree: true,
+    });
+
+    const recoveredThread = ctx.store.thread(ctx.store.activeThreadId!)!;
+    assert.equal(recoveredThread.worktreeId, namedWtId);
+    assert.deepEqual(
+      ctx.store.workspace(workspaceId)?.groups?.find(g => g.id === 'proj-alpha')
+        ?.worktreeIds,
+      [namedWtId],
+      'retrying a named-project draft after failed setup must keep the worktree in that project',
+    );
+
+    // 4. A throwing onWorktreeCreated callback (e.g. failing project assignment) must abort and settle the setup
+    // barrier so subsequent admission or retry settles instead of hanging forever.
+    const {awaitWorktreeReady, ensureWorktreeReadyForSend} =
+      await import('../src/worktrees/worktree-service.ts');
+
+    const service = worktreeService(ctx);
+    let strandedId = '';
+    await assert.rejects(
+      () =>
+        service.createForNewThread(
+          workspaceId,
+          'local',
+          'Throwing group write',
+          'throw-group',
+          undefined,
+          id => {
+            strandedId = id;
+            throw new Error('simulated project write failure');
+          },
+        ),
+      /simulated project write failure/,
+    );
+
+    assert.ok(strandedId.length > 0);
+    await assert.rejects(
+      () => awaitWorktreeReady(ctx, workspaceId, strandedId),
+      /simulated project write failure/,
+    );
+
+    // A subsequent retry via ensureWorktreeReadyForSend settles cleanly once hooks succeed.
+    hookFail = false;
+    await ensureWorktreeReadyForSend(ctx, workspaceId, strandedId);
+    await awaitWorktreeReady(ctx, workspaceId, strandedId);
+
+    // 4. Empty-message error in onWorktreeCreated must abort without running hooks.
+    let emptyAbortHooksCalled = 0;
+    const prevRunHooks = ctx.scripts.runHooksForTrigger;
+
+    (ctx.scripts as any).runHooksForTrigger = async (
+      place: unknown,
+      trigger: string,
+    ) => {
+      if (trigger === 'worktree:create') emptyAbortHooksCalled++;
+
+      return prevRunHooks.call(ctx.scripts, place as any, trigger as any);
+    };
+
+    let emptyErrWtId = '';
+    await assert.rejects(
+      () =>
+        service.createForNewThread(
+          workspaceId,
+          'local',
+          'Empty error throw',
+          'empty-err',
+          undefined,
+          id => {
+            emptyErrWtId = id;
+            throw new Error('');
+          },
+        ),
+      Error,
+    );
+
+    assert.ok(emptyErrWtId.length > 0);
+    await assert.rejects(
+      () => awaitWorktreeReady(ctx, workspaceId, emptyErrWtId),
+      /Worktree setup was aborted/,
+    );
+
+    assert.equal(
+      emptyAbortHooksCalled,
+      0,
+      'empty-message callback error must abort setup without running hooks',
+    );
+
+    (ctx.scripts as any).runHooksForTrigger = prevRunHooks;
+
+    // 5. Shared closing reservation blocks BOTH createReviewThread and prepareFork while removal is in progress.
+    const existingInWt = ctx.store.createThread(
+      workspaceId,
+      'Source thread for fork',
+      'm1',
+      strandedId,
+      'local',
+    );
+
+    let reviewBlocked = false;
+    let forkBlocked = false;
+    const origRunHooks = ctx.scripts.runHooksForTrigger.bind(ctx.scripts);
+
+    (ctx.scripts as any).runHooksForTrigger = async (
+      place: {worktreeId: string | null},
+      trigger: string,
+    ) => {
+      if (trigger === 'worktree:archive' && place.worktreeId === strandedId) {
+        assert.throws(
+          () => h.createReviewThread(workspaceId, strandedId, 'Late review'),
+          /being removed/,
+        );
+
+        reviewBlocked = true;
+
+        assert.throws(
+          () =>
+            ctx.store.prepareFork(existingInWt.id, 0, () => ({
+              history: [],
+              messages: [],
+              events: [],
+            })),
+          /being removed/,
+        );
+
+        forkBlocked = true;
+      }
+
+      return origRunHooks(place as any, trigger as any);
+    };
+
+    await service.remove(workspaceId, strandedId, {
+      threads: 'archive',
+      force: false,
+    });
+
+    assert.equal(
+      reviewBlocked,
+      true,
+      'createReviewThread must be blocked while worktree removal is reserved',
+    );
+
+    assert.equal(
+      forkBlocked,
+      true,
+      'prepareFork must be blocked while worktree removal is reserved',
+    );
+  } finally {
+    host.dispose();
+  }
 });

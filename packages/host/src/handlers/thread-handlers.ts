@@ -57,6 +57,7 @@ import {
   searchThreadsView,
 } from '../views/workspace';
 import {
+  ensureWorktreeReadyForSend,
   worktreeService,
   type WorktreeService,
 } from '../worktrees/worktree-service';
@@ -636,6 +637,8 @@ export function threadHandlers(
       const placement = ctx.env.cloudOnly ? 'cloud' : store.draftPlacement;
       const draftParentId = store.draftParentId;
       const draftGroupId = store.draftGroupId;
+      let expectedDraftWorktreeId = draftWorktreeId;
+      let expectedDraftGroupId = draftGroupId;
       const prepared = await prepareAttachments(attachments);
       const created = !threadId;
       // Written together with the branch name when a new worktree needed one, so there is no title to fetch later.
@@ -660,18 +663,50 @@ export function threadHandlers(
 
                 return names.slug ?? names.title;
               },
-            )) ?? undefined;
+              undefined,
+              createdId => {
+                // Drafted in a named project: assign the worktree before publishing the binding or awaiting setup,
+                // because binding clears `draftGroupId` and a failed setup retry skips `createForNewThread`.
+                if (
+                  draftGroupId &&
+                  store
+                    .workspace(workspaceId)
+                    ?.groups?.some(g => g.id === draftGroupId)
+                ) {
+                  store.moveWorktreesToGroup(workspaceId, draftGroupId, [
+                    createdId,
+                  ]);
+                }
 
-          // Drafted in a named project, which its worktree joins, unless the project was deleted meanwhile.
-          if (
-            worktreeId &&
-            store
-              .workspace(workspaceId)
-              ?.groups?.some(g => g.id === draftGroupId)
-          )
-            store.moveWorktreesToGroup(workspaceId, draftGroupId!, [
-              worktreeId,
-            ]);
+                // Bind the blank draft to the created worktree before setup runs so a retry after failed/cancelled
+                // setup reuses the same checkout instead of allocating a second worktree, while preserving the
+                // initiating draft's exact placement, parent, and project group identity.
+                if (
+                  store.activeWorkspaceId === workspaceId &&
+                  !store.activeThreadId &&
+                  store.draftWorktreeId === draftWorktreeId &&
+                  store.draftPlacement === placement &&
+                  store.draftParentId === draftParentId &&
+                  store.draftGroupId === draftGroupId
+                ) {
+                  ctx.activate(
+                    workspaceId,
+                    null,
+                    createdId,
+                    placement,
+                    draftParentId,
+                    draftGroupId,
+                  );
+
+                  expectedDraftWorktreeId = store.draftWorktreeId;
+                  expectedDraftGroupId = store.draftGroupId;
+                }
+              },
+            )) ?? undefined;
+        } else if (worktreeId) {
+          // Ensure an existing worktree draft is ready (retrying failed/interrupted setup on the same checkout)
+          // BEFORE creating or activating a thread so failed setup never leaves an empty conversation.
+          await ensureWorktreeReadyForSend(ctx, workspaceId, worktreeId);
         }
 
         const title =
@@ -739,9 +774,10 @@ export function threadHandlers(
         const stillOnDraft =
           store.activeWorkspaceId === workspaceId &&
           !store.activeThreadId &&
-          store.draftWorktreeId === draftWorktreeId &&
+          store.draftWorktreeId === expectedDraftWorktreeId &&
+          store.draftPlacement === placement &&
           store.draftParentId === draftParentId &&
-          store.draftGroupId === draftGroupId;
+          store.draftGroupId === expectedDraftGroupId;
 
         if (stillOnDraft) ctx.activate(workspaceId, threadId);
         else ctx.broadcastWorkspace();

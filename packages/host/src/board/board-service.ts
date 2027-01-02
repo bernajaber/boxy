@@ -33,7 +33,11 @@ import type {AppContext} from '../app-context';
 import type {StoredWorktree} from '../sources';
 import type {StoredWorkspace, ThreadMeta} from '../stores/workspace-store';
 import {threadOwnSettings} from '../threads/thread-defaults';
-import {worktreePlaces} from '../worktrees/worktree-service';
+import {
+  beginWorktreeSetup,
+  worktreePlaces,
+  worktreeService,
+} from '../worktrees/worktree-service';
 import * as wt from '../worktrees/worktrees';
 
 const STOP_WORDS = new Set([
@@ -285,49 +289,69 @@ async function createBoardWorktree(
 
   const {machineFor, exclusive} = worktreePlaces(ctx);
 
-  return exclusive(project.id, placement, async () => {
-    const m = machineFor(project.id, placement);
-    const roots = await m.roots();
-    if (roots.length === 0) return null;
+  const created = await exclusive(
+    project.id,
+    placement,
+    async () => {
+      const m = machineFor(project.id, placement);
+      const roots = await m.roots();
+      if (roots.length === 0) return null;
 
-    if (opts?.allowCreation === false) {
-      throw new Error(
-        'Creating a git worktree requires fresh user confirmation because the workspace repository state changed.',
+      if (opts?.allowCreation === false) {
+        throw new Error(
+          'Creating a git worktree requires fresh user confirmation because the workspace repository state changed.',
+        );
+      }
+
+      const liveProject = ctx.store.workspace(project.id) ?? project;
+      const existing = new Set<string>(
+        (liveProject.worktrees ?? []).flatMap(w => w.repos.map(r => r.branch)),
       );
-    }
 
-    const existing = new Set<string>(
-      (project.worktrees ?? []).flatMap(w => w.repos.map(r => r.branch)),
-    );
+      const branch = await makeBranchName(
+        title,
+        existing,
+        roots,
+        (root, name) => m.g.branchExists(root, name),
+      );
 
-    const branch = await makeBranchName(title, existing, roots, (root, name) =>
-      m.g.branchExists(root, name),
-    );
+      const id = randomUUID();
+      await wt.fetchDefaultBranches(roots, m.g);
+      const repos = await wt.createWorktrees(
+        roots,
+        m.placeFor(id, branch),
+        branch,
+        undefined,
+        m.g,
+        m.copy,
+        {preferRemoteDefault: true},
+      );
 
-    const id = randomUUID();
-    await wt.fetchDefaultBranches(roots, m.g);
-    const repos = await wt.createWorktrees(
-      roots,
-      m.placeFor(id, branch),
-      branch,
-      undefined,
-      m.g,
-      m.copy,
-      {preferRemoteDefault: true},
-    );
+      const next: StoredWorktree = {
+        id,
+        createdAt: Date.now(),
+        repos,
+        boardManaged: true,
+        ...(placement === 'cloud' && {placement: 'cloud' as const}),
+      };
 
-    const stored: StoredWorktree = {
-      id,
-      createdAt: Date.now(),
-      repos,
-      boardManaged: true,
-      ...(placement === 'cloud' && {placement: 'cloud' as const}),
-    };
+      ctx.store.addWorktree(project.id, next, 'board');
 
-    ctx.store.addWorktree(project.id, stored, 'board');
+      const setup = beginWorktreeSetup(ctx, {
+        workspaceId: project.id,
+        worktreeId: next.id,
+        placement,
+      });
 
-    return stored;
-  });
+      return {stored: next, setup};
+    },
+    true,
+  );
+
+  if (!created) return null;
+  await created.setup.run();
+
+  return created.stored;
 }
 
 function queueStagePrompt(
@@ -577,7 +601,36 @@ export function boardService(ctx: AppContext) {
     };
   }
 
+  const inFlightBoardSends = new Map<string, Promise<SendToBoardResult>>();
+
   async function sendToBoard(
+    input: SendToBoardInput,
+    opts?: {
+      enforceBotReview?: boolean;
+      allowWorktreeCreation?: boolean;
+      expectedPlacement?: 'local' | 'cloud';
+    },
+  ): Promise<SendToBoardResult> {
+    if ('threadId' in input) {
+      const key = `${input.threadId}::${input.stageId ?? ''}::${Boolean(opts?.enforceBotReview)}::${opts?.allowWorktreeCreation ?? ''}::${opts?.expectedPlacement ?? ''}`;
+      const inflight = inFlightBoardSends.get(key);
+      if (inflight) return inflight;
+
+      const pending = sendToBoardInner(input, opts).finally(() => {
+        if (inFlightBoardSends.get(key) === pending) {
+          inFlightBoardSends.delete(key);
+        }
+      });
+
+      inFlightBoardSends.set(key, pending);
+
+      return pending;
+    }
+
+    return sendToBoardInner(input, opts);
+  }
+
+  async function sendToBoardInner(
     input: SendToBoardInput,
     opts?: {
       enforceBotReview?: boolean;
@@ -614,6 +667,7 @@ export function boardService(ctx: AppContext) {
 
       const stages = workspaceBoardStages(project.board);
       const stage = resolveStage(stages, input.stageId);
+      const initialStagePrompt = stage.prompt;
 
       // If already on the board, delegate to moveBoardCard so leave/enter events stay consistent.
       if (thread.board) {
@@ -664,6 +718,10 @@ export function boardService(ctx: AppContext) {
 
       let createdWorktree = false;
 
+      let activeStages = stages;
+      let activeStage = stage;
+      let activeProject = project;
+
       if (worktree) {
         store.markWorktreeBoardManaged(project.id, worktree.id);
       } else {
@@ -682,16 +740,64 @@ export function boardService(ctx: AppContext) {
         );
 
         if (created) {
+          // Revalidate live thread, workspace, project, placement, stage (including prompt), and running state after setup.
+          const unmakeCreated = async () => {
+            try {
+              await worktreeService(ctx).removeIfUnused(project.id, created.id);
+            } catch {}
+          };
+
+          const liveThread = store.thread(thread.id);
+          const liveProject = liveThread
+            ? store.workspace(liveThread.workspaceId)
+            : undefined;
+
+          const liveStages = liveProject
+            ? workspaceBoardStages(liveProject.board)
+            : [];
+
+          let liveStage: BoardStage | undefined;
+
+          try {
+            liveStage = liveProject
+              ? resolveStage(liveStages, input.stageId)
+              : undefined;
+          } catch {
+            liveStage = undefined;
+          }
+
+          if (
+            !liveThread ||
+            !liveProject ||
+            !liveStage ||
+            liveThread.workspaceId !== project.id ||
+            liveThread.archivedAt ||
+            liveThread.board ||
+            liveThread.worktreeId ||
+            ctx.effectivePlacement(liveThread.placement) !== placement ||
+            ctx.threads.running?.(liveThread.id) ||
+            liveStage.id !== stage.id ||
+            liveStage.prompt !== initialStagePrompt
+          ) {
+            await unmakeCreated();
+            throw new Error(
+              'This thread or board stage changed while setting up its worktree. Try again.',
+            );
+          }
+
+          activeProject = liveProject;
+          activeStages = liveStages;
+          activeStage = liveStage;
           createdWorktree = true;
           worktree = created;
           worktreeId = created.id;
-          store.setThreadsWorktree([thread.id], created.id);
-          ctx.threads.invalidate(thread.id);
+          store.setThreadsWorktree([liveThread.id], created.id);
+          ctx.threads.invalidate(liveThread.id);
         }
       }
 
       const nextState: ThreadBoardState = {
-        stageId: stage.id,
+        stageId: activeStage.id,
         status: 'working',
         ...(createdWorktree &&
           input.originThreadId && {originThreadId: input.originThreadId}),
@@ -704,32 +810,33 @@ export function boardService(ctx: AppContext) {
       const branch = branchOfWorktree(worktree);
       ctx.loopEvents.boardStageEntered({
         threadId: thread.id,
-        stageId: stage.id,
-        stageName: stage.name,
+        stageId: activeStage.id,
+        stageName: activeStage.name,
         branch,
       });
 
       const boardStateSnapshot = buildBoardStateSnapshot(
         ctx,
-        project.id,
-        stages,
-        stage.id,
+        activeProject.id,
+        activeStages,
+        activeStage.id,
         nextState.status,
       );
 
-      const prompt = stageTurnMessage(stage, {
-        hasStageBots: stageBotsFor(ctx, project.id, stage.id).length > 0,
+      const prompt = stageTurnMessage(activeStage, {
+        hasStageBots:
+          stageBotsFor(ctx, activeProject.id, activeStage.id).length > 0,
         boardState: boardStateSnapshot,
       });
 
       queueStagePrompt(ctx, thread.id, prompt, {
         kind: 'board',
-        stageId: stage.id,
-        stageName: stage.name,
+        stageId: activeStage.id,
+        stageName: activeStage.name,
         boardState: boardStateSnapshot,
       });
 
-      return {threadId: thread.id, worktreeId, stageId: stage.id, branch};
+      return {threadId: thread.id, worktreeId, stageId: activeStage.id, branch};
     }
 
     // New item on the board: create a worktree + thread and kick off the first stage.
@@ -741,6 +848,7 @@ export function boardService(ctx: AppContext) {
 
     const stages = workspaceBoardStages(project.board);
     const stage = resolveStage(stages, input.stageId);
+    const initialStagePrompt = stage.prompt;
     const placement = resolveNewCardPlacement(project, input.placement);
 
     if (opts?.expectedPlacement && placement !== opts.expectedPlacement) {
@@ -757,28 +865,62 @@ export function boardService(ctx: AppContext) {
       {allowCreation: opts?.allowWorktreeCreation},
     );
 
-    const boardModel = project.board?.model
-      ? ctx.settings.model(project.board.model)
+    // Revalidate project, placement, and stage (including prompt) after async worktree creation & setup.
+    const liveProject = store.workspace(project.id);
+    const liveStages = liveProject
+      ? workspaceBoardStages(liveProject.board)
+      : [];
+
+    let liveStage: BoardStage | undefined;
+
+    try {
+      liveStage = liveProject
+        ? resolveStage(liveStages, input.stageId)
+        : undefined;
+    } catch {
+      liveStage = undefined;
+    }
+
+    if (
+      !liveProject ||
+      !liveStage ||
+      liveStage.id !== stage.id ||
+      liveStage.prompt !== initialStagePrompt ||
+      resolveNewCardPlacement(liveProject, input.placement) !== placement
+    ) {
+      if (worktree) {
+        try {
+          await worktreeService(ctx).removeIfUnused(project.id, worktree.id);
+        } catch {}
+      }
+
+      throw new Error(
+        'The board project or stage changed while setting up the worktree. Try again.',
+      );
+    }
+
+    const boardModel = liveProject.board?.model
+      ? ctx.settings.model(liveProject.board.model)
       : undefined;
 
     const model = boardModel ?? ctx.settings.modelFor(null);
     const own = threadOwnSettings(ctx.settings, model?.id);
     const boardEffort =
       boardModel &&
-      project.board?.effort &&
-      boardModel.reasoning?.levels?.includes(project.board.effort)
-        ? project.board.effort
+      liveProject.board?.effort &&
+      boardModel.reasoning?.levels?.includes(liveProject.board.effort)
+        ? liveProject.board.effort
         : undefined;
 
     const boardState: ThreadBoardState = {
-      stageId: stage.id,
+      stageId: liveStage.id,
       status: 'working',
       ...(input.originThreadId && {originThreadId: input.originThreadId}),
       updatedAt: Date.now(),
     };
 
     const thread = store.createThread(
-      project.id,
+      liveProject.id,
       input.title,
       model?.id,
       worktree?.id,
@@ -797,8 +939,8 @@ export function boardService(ctx: AppContext) {
     const branch = branchOfWorktree(worktree ?? undefined);
     ctx.loopEvents.boardStageEntered({
       threadId: thread.id,
-      stageId: stage.id,
-      stageName: stage.name,
+      stageId: liveStage.id,
+      stageName: liveStage.name,
       branch,
     });
 
@@ -808,15 +950,15 @@ export function boardService(ctx: AppContext) {
 
     const boardStateSnapshot = buildBoardStateSnapshot(
       ctx,
-      project.id,
-      stages,
-      stage.id,
+      liveProject.id,
+      liveStages,
+      liveStage.id,
       boardState.status,
     );
 
-    const text = stageTurnMessage(stage, {
+    const text = stageTurnMessage(liveStage, {
       userPrompt,
-      hasStageBots: stageBotsFor(ctx, project.id, stage.id).length > 0,
+      hasStageBots: stageBotsFor(ctx, liveProject.id, liveStage.id).length > 0,
       boardState: boardStateSnapshot,
     });
 
@@ -826,8 +968,8 @@ export function boardService(ctx: AppContext) {
       text,
       {
         kind: 'board',
-        stageId: stage.id,
-        stageName: stage.name,
+        stageId: liveStage.id,
+        stageName: liveStage.name,
         userPrompt,
         boardState: boardStateSnapshot,
       },
@@ -837,7 +979,7 @@ export function boardService(ctx: AppContext) {
     return {
       threadId: thread.id,
       worktreeId: worktree?.id ?? null,
-      stageId: stage.id,
+      stageId: liveStage.id,
       branch,
     };
   }

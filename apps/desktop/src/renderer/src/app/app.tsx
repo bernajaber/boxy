@@ -275,6 +275,7 @@ import {
   useWorkspaceGroup,
 } from '@/features/workspace-groups/state';
 import type {ProjectTabId} from '@/features/workspaces';
+import {WorktreeSetupBanner} from '@/features/worktrees/worktree-setup-banner';
 import {
   archiveThreads,
   markDraftSent,
@@ -7836,6 +7837,15 @@ export function App() {
               </div>
             </BackdropHostContext.Provider>
           </div>
+
+          {project && local && (
+            <WorktreeSetupBanner
+              workspaceId={project.id}
+              worktreeId={showingProjectPage ? null : (placeWorktreeId ?? null)}
+              local={Boolean(local)}
+              className="mx-auto w-full max-w-[46rem] px-4 pb-2"
+            />
+          )}
 
           {!showingProjectPage && project && session.error && hasItems && (
             <ComposerDock bot={Boolean(openBotOf)} className="pb-10">

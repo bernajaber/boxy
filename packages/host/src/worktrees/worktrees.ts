@@ -12,6 +12,7 @@ import {
   type Strategy,
   unfinishedMessage,
 } from '../git/git';
+import type {GitHost} from '../git/git-host';
 import {logger} from '../log';
 
 const log = logger('worktrees');
@@ -59,19 +60,89 @@ function withWarnings(err: unknown, report: Report): unknown {
   return new Error([message, ...report.warnings].join('\n'), {cause: err});
 }
 
+/** Default upper bound (ms) on background/default-branch refreshes so discovery and fetch never hang unboundedly. */
+const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
+
+async function awaitWithinBudget<T>(
+  promise: Promise<T>,
+  budgetMs: number,
+  fallback: T,
+): Promise<T> {
+  if (budgetMs <= 0) {
+    promise.catch(() => {});
+
+    return fallback;
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  try {
+    return await Promise.race([
+      promise.catch(() => fallback),
+      new Promise<T>(resolve => {
+        timer = setTimeout(() => resolve(fallback), budgetMs);
+        timer.unref();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /**
  * Quietly fetches each repository's default branch from `origin` so new worktrees start from the latest remote commit
  * without touching the local checkout. Never prompts and never throws when offline or when no `origin` exists.
+ * Always enforces a finite budget (`options.timeoutMs` when provided, otherwise `DEFAULT_FETCH_TIMEOUT_MS`) across
+ * both discovery reads and the shared fetch.
  */
 export async function fetchDefaultBranches(
   roots: string[],
   g: Git = localRepos,
+  options?: {timeoutMs?: number},
 ): Promise<void> {
+  const timeoutMs =
+    options?.timeoutMs !== undefined &&
+    Number.isFinite(options.timeoutMs) &&
+    options.timeoutMs > 0
+      ? options.timeoutMs
+      : DEFAULT_FETCH_TIMEOUT_MS;
+
+  const deadlineAt = Date.now() + timeoutMs;
+  const remainingMs = () => deadlineAt - Date.now();
+
   await Promise.all(
     roots.map(async root => {
-      const def = await g.defaultBranch(root).catch(() => null);
+      const symBudget = remainingMs();
+      if (symBudget <= 0) return;
+
+      let def = await awaitWithinBudget(
+        g
+          .git(
+            root,
+            ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
+            undefined,
+            {timeoutMs: symBudget},
+          )
+          .then(out => out.trim().replace(/^origin\//, '') || null),
+        symBudget,
+        null,
+      );
+
+      if (!def) {
+        const fallbackBudget = remainingMs();
+        if (fallbackBudget <= 0) return;
+
+        def = await awaitWithinBudget(
+          g.defaultBranch(root, {timeoutMs: fallbackBudget}),
+          fallbackBudget,
+          null,
+        );
+      }
+
       if (!def) return;
-      await sharedFetch(g, root, def);
+      const fetchBudget = remainingMs();
+      if (fetchBudget <= 0) return;
+      await sharedFetch(g, root, def, fetchBudget);
     }),
   );
 }
@@ -83,7 +154,15 @@ export async function fetchDefaultBranches(
 export async function fetchRemoteBranches(
   targets: readonly {root: string; branch: string}[],
   g: Git = localRepos,
+  options?: {timeoutMs?: number},
 ): Promise<void> {
+  const timeoutMs =
+    options?.timeoutMs !== undefined &&
+    Number.isFinite(options.timeoutMs) &&
+    options.timeoutMs > 0
+      ? options.timeoutMs
+      : undefined;
+
   await Promise.all(
     targets.map(({root, branch}) => {
       const remoteBranch = branch.startsWith('origin/')
@@ -92,48 +171,79 @@ export async function fetchRemoteBranches(
 
       if (!remoteBranch) return Promise.resolve();
 
-      return sharedFetch(g, root, remoteBranch);
+      return sharedFetch(g, root, remoteBranch, timeoutMs);
     }),
   );
 }
 
-/** Fetches under way, per machine, by repository (its shared git folder) and branch. */
-const fetching = new WeakMap<Git, Map<string, Promise<void>>>();
+/** Fetches under way, per machine (`GitHost`), by repository (its shared git folder) and branch. */
+const fetching = new WeakMap<GitHost, Map<string, Promise<void>>>();
 
 /**
  * Fetches a branch from `origin`, or joins the fetch of it already running for the same repository. Every checkout of
  * a repository (the main one and its worktrees) shares its remote-tracking refs, so two fetches of the same branch at
  * once would fight over the same ref lock; the second just waits for the first's result instead.
+ * Every shared fetch is bounded by a real command deadline (`timeoutMs` or `DEFAULT_FETCH_TIMEOUT_MS`) and keeps its
+ * in-flight entry until the git process settles so retries never overlap stale work.
  */
 async function sharedFetch(
   g: Git,
   root: string,
   branch: string,
+  timeoutMs?: number,
 ): Promise<void> {
-  const repo = await g
-    .git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
-    .then(out => out.trim())
-    .catch(() => root);
+  const effectiveTimeoutMs = timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  const deadlineAt = Date.now() + effectiveTimeoutMs;
+  const repo = await awaitWithinBudget(
+    g
+      .git(
+        root,
+        ['rev-parse', '--path-format=absolute', '--git-common-dir'],
+        undefined,
+        {timeoutMs: effectiveTimeoutMs},
+      )
+      .then(out => out.trim() || root),
+    effectiveTimeoutMs,
+    null,
+  );
+
+  const remainingForJoin = deadlineAt - Date.now();
+  if (!repo || remainingForJoin <= 0) return;
 
   const key = `${repo}\0${branch}`;
-  let inFlight = fetching.get(g);
-  if (!inFlight) fetching.set(g, (inFlight = new Map()));
+  let inFlight = fetching.get(g.host);
+  if (!inFlight) fetching.set(g.host, (inFlight = new Map()));
 
   const running = inFlight.get(key);
-  if (running) return running;
 
-  const fetch = g
-    .git(root, ['fetch', '-q', 'origin', branch], {GIT_TERMINAL_PROMPT: '0'})
+  if (running) {
+    // Cap a shorter waiter without evicting the shared in-flight entry so no overlapping retry can start.
+    await awaitWithinBudget(running, remainingForJoin, undefined);
+
+    return;
+  }
+
+  const fetchPromise: Promise<void> = g
+    .git(
+      root,
+      ['fetch', '-q', 'origin', branch],
+      {GIT_TERMINAL_PROMPT: '0'},
+      {timeoutMs: remainingForJoin},
+    )
     // Offline or no `origin`: nothing to do, as before.
     .then(
       () => {},
       () => {},
     )
-    .finally(() => inFlight.delete(key));
+    .finally(() => {
+      if (inFlight.get(key) === fetchPromise) inFlight.delete(key);
+    });
 
-  inFlight.set(key, fetch);
+  inFlight.set(key, fetchPromise);
 
-  return fetch;
+  // Bound the initiating caller by its budget too (e.g. if a Cloud provider holds an HTTP reply past timeoutMs)
+  // without dropping the in-flight entry until `fetchPromise` actually settles so no retry can overlap it.
+  await awaitWithinBudget(fetchPromise, remainingForJoin, undefined);
 }
 
 /**
@@ -1005,12 +1115,78 @@ async function isRepoMissing(g: Git, repoRoot: string): Promise<boolean> {
 }
 
 /**
+ * Deletes only explicitly owned `refs/werk/pull/<pr>` refs in their recorded repository when no remaining worktree
+ * uses them and the ref still points to its recorded OID (keeping the ref if worktree enumeration fails or the ref
+ * was replaced).
+ */
+async function cleanupTempRefs(
+  g: Git,
+  repoRoot: string,
+  ownedPrRefs?: readonly {repoRoot: string; pr: number; oid: string}[],
+): Promise<void> {
+  const matchingPrs = (ownedPrRefs ?? []).filter(
+    ref => ref.repoRoot === repoRoot,
+  );
+
+  if (matchingPrs.length === 0) return;
+
+  // Do not swallow listWorktrees errors: if active worktrees cannot be verified, keep the PR ref.
+  let remaining: {path: string; branch: string | null}[];
+
+  try {
+    remaining = await g.listWorktrees(repoRoot);
+  } catch {
+    return;
+  }
+
+  const activeHeads = new Set<string>();
+  let headCheckFailed = false;
+
+  for (const w of remaining) {
+    try {
+      const head = await g.headCommit(w.path);
+      if (head) activeHeads.add(head);
+    } catch {
+      headCheckFailed = true;
+    }
+  }
+
+  if (headCheckFailed) return;
+
+  const activeBranches = new Set(remaining.map(w => w.branch).filter(Boolean));
+
+  for (const {pr, oid} of matchingPrs) {
+    const ref = `refs/werk/pull/${pr}`;
+    const observedSha = await g
+      .git(repoRoot, ['rev-parse', '--verify', '--quiet', ref])
+      .then(out => out.trim())
+      .catch(() => '');
+
+    if (!observedSha || observedSha !== oid) continue;
+    if (activeHeads.has(observedSha)) continue;
+    if (
+      [...activeBranches].some(
+        b => b === `pr-${pr}` || b?.startsWith(`pr-${pr}-`),
+      )
+    )
+      continue;
+
+    // Atomic compare-and-delete against the recorded owned OID.
+    await g.git(repoRoot, ['update-ref', '-d', ref, oid]).catch(() => {});
+  }
+}
+
+/**
  * Removes worktrees. Without `force`, one with uncommitted changes stops it before anything is removed. Commits that are
  * on no branch get one.
  */
 export async function removeWorktrees(
   repos: WorktreeRepo[],
-  options: {deleteBranch: boolean; force: boolean},
+  options: {
+    force: boolean;
+    /** Pull request refs explicitly owned by this worktree checkout and no other active worktree. */
+    prRefs?: readonly {repoRoot: string; pr: number; oid: string}[];
+  },
   g: Git = localRepos,
 ): Promise<Report> {
   const report: Report = {warnings: [], conflicts: []};
@@ -1048,34 +1224,12 @@ export async function removeWorktrees(
       );
     }
 
-    await g.removeWorktree(r.repoRoot, r.path);
+    await g.removeWorktree(r.repoRoot, r.path, options.force);
 
-    // The default branch is never deleted: `-d` would allow it whenever it matches its upstream, e.g. for a worktree an
-    // older version of the app left holding it.
-    if (
-      options.deleteBranch &&
-      r.branch !== (await g.defaultBranch(r.repoRoot)) &&
-      (await g
-        .git(r.repoRoot, [
-          'rev-parse',
-          '--verify',
-          '--quiet',
-          `refs/heads/${r.branch}`,
-        ])
-        .then(
-          () => true,
-          () => false,
-        ))
-    ) {
-      // -d refuses a branch that isn't merged, which is what keeps unlanded commits from being lost.
-      await g
-        .git(r.repoRoot, ['branch', '-d', r.branch])
-        .catch(() =>
-          report.warnings.push(
-            `Branch ${r.branch} in ${name(r.repoRoot)} was kept: it has commits that aren't merged.`,
-          ),
-        );
-    }
+    // Local branches are intentionally preserved across all shared worktree cleanup paths (merged-PR cleanup,
+    // ordinary removal, Land, outside-worktree deletion, and rollback) so unmerged or concurrently updated tips
+    // are never deleted automatically.
+    await cleanupTempRefs(g, r.repoRoot, options.prRefs);
   }
 
   return report;

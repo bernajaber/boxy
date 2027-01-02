@@ -455,8 +455,18 @@ export const RemoveWorktreeInput = z.strictObject({
   threads: z.enum(['archive', 'local']),
   /** Remove it even with uncommitted changes. */
   force: z.boolean(),
-  /** Leave its branch, also when everything on it is merged. */
+  /** Retain an explicitly owned temporary PR ref during removal (local branches are always kept). */
   keepBranch: z.boolean().optional(),
+  /** When set, refuse removal if the worktree's current branch no longer matches. */
+  expectedBranch: z.string().max(255).optional(),
+  /** When set, refuse removal if the worktree's HEAD commit no longer matches. */
+  expectedHead: z.string().max(64).optional(),
+  /** Expected base branch of the confirmed merged PR, verified against the live PR lookup before removal. */
+  prBaseBranch: z.string().max(255).optional(),
+  /** Merged pull request number confirmed in the PR tab, verified against the live checkout before removal. */
+  expectedPrNumber: z.number().int().positive().optional(),
+  /** Full URL of the confirmed merged PR, binding removal to the displayed repository. */
+  expectedPrUrl: z.string().max(1000).optional(),
 });
 export type RemoveWorktreeInput = z.infer<typeof RemoveWorktreeInput>;
 

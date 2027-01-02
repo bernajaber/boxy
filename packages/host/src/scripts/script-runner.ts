@@ -2,6 +2,7 @@ import type {ChildProcess} from 'node:child_process';
 
 import type {Place} from '@n8n-werk/protocol/host-api/inputs';
 import type {
+  ActiveSetupHook,
   HookTrigger,
   ScriptRunState,
 } from '@n8n-werk/protocol/host-api/scripts';
@@ -22,6 +23,8 @@ const TRUNCATED_SUFFIX = '… [truncated]';
 const STREAM_PUSH_MS = 80;
 /** Max wait (ms) for a worktree:archive hook before proceeding with removal. */
 const ARCHIVE_HOOK_TIMEOUT_MS = 60_000;
+/** Max wait (ms) for a worktree:create hook before proceeding to the first agent turn. */
+const CREATE_HOOK_TIMEOUT_MS = 5 * 60_000;
 /** Max pending event-driven hook runs queued per (place, hookId). */
 const MAX_QUEUED_HOOK_RUNS = 32;
 
@@ -47,12 +50,23 @@ function placeKey(place: Place): string {
 }
 
 interface ActiveRun {
+  place: Place;
+  command: string;
+  trigger?: HookTrigger;
+  stopping: boolean;
   state: ScriptRunState;
   child: ChildProcess | null;
   partial: string;
   partialTruncated: boolean;
   outputChars: number;
   done: Promise<ScriptRunState>;
+  resolveDone: (state: ScriptRunState) => void;
+}
+
+export interface HookTriggerResult {
+  ok: boolean;
+  status: 'succeeded' | 'failed' | 'stopped' | 'timed-out';
+  failedHooks: string[];
 }
 
 interface QueuedHookRun {
@@ -61,7 +75,7 @@ interface QueuedHookRun {
   trigger: HookTrigger;
   command: string;
   env: Record<string, string>;
-  resolve: () => void;
+  resolve: (state: ScriptRunState | null) => void;
 }
 
 /**
@@ -73,6 +87,10 @@ export class ScriptRunner {
   private readonly runs = new Map<string, ActiveRun>();
   /** Pending FIFO event-driven hook runs keyed by `${placeKey}::${hookId}`. */
   private readonly hookQueues = new Map<string, QueuedHookRun[]>();
+  /** Places currently closing/removing: no new scripts or hooks may start in them while processes drain. */
+  private readonly closingPlaces = new Set<string>();
+  /** Replaced children still exiting, keyed by `${placeKey}::${itemId}` so stopPlaceAndWait and setup readiness await them too. */
+  private readonly retiring = new Map<string, Set<ActiveRun>>();
   /** Pending throttled change notifications keyed by workspaceId. */
   private readonly pendingPush = new Map<
     string,
@@ -102,18 +120,75 @@ export class ScriptRunner {
     return result;
   }
 
+  /** Currently running or retiring `worktree:create` hooks across any worktree in `workspaceId`. */
+  runningCreateHooks(workspaceId: string): ActiveSetupHook[] {
+    const out: ActiveSetupHook[] = [];
+    const seen = new Set<string>();
+    const workspace = this.store.workspace(workspaceId);
+
+    const pushEntry = (entry: ActiveRun) => {
+      if (
+        entry.place.workspaceId !== workspaceId ||
+        !entry.place.worktreeId ||
+        entry.trigger !== 'worktree:create'
+      )
+        return;
+
+      const dedupKey = `${entry.place.worktreeId}::${entry.state.id}`;
+      if (seen.has(dedupKey)) return;
+      seen.add(dedupKey);
+
+      const wt = workspace?.worktrees?.find(
+        w => w.id === entry.place.worktreeId,
+      );
+
+      const worktreeName = wt?.name ?? wt?.repos[0]?.branch;
+      const lastOutput = [...entry.state.output]
+        .reverse()
+        .find(line => line.trim().length > 0 && !line.startsWith('$ '));
+
+      out.push({
+        worktreeId: entry.place.worktreeId,
+        ...(worktreeName ? {worktreeName} : {}),
+        hookId: entry.state.id,
+        command: entry.command,
+        ...(lastOutput ? {lastLine: lastOutput} : {}),
+      });
+    };
+
+    for (const entry of this.runs.values()) {
+      if (entry.state.status !== 'running' && !entry.stopping) continue;
+      pushEntry(entry);
+    }
+
+    for (const set of this.retiring.values()) {
+      for (const entry of set) pushEntry(entry);
+    }
+
+    return out;
+  }
+
   /** Starts (or restarts) a script or hook in `place` and returns its initial running state. */
   run(
     place: Place,
     input: {id: string; kind: 'script' | 'hook'},
   ): ScriptRunState {
+    if (this.closingPlaces.has(placeKey(place))) {
+      throw new Error('This worktree is being removed.');
+    }
+
     const project = this.store.workspace(place.workspaceId);
     if (!project) throw new Error('Project not found.');
+
+    const hook =
+      input.kind === 'hook'
+        ? project.hooks?.find(h => h.id === input.id)
+        : undefined;
 
     const command =
       input.kind === 'script'
         ? project.scripts?.find(s => s.id === input.id)?.command
-        : project.hooks?.find(h => h.id === input.id)?.command;
+        : hook?.command;
 
     if (!command) {
       throw new Error(
@@ -124,7 +199,14 @@ export class ScriptRunner {
     const key = `${placeKey(place)}::${input.id}`;
     this.clearHookQueue(key);
 
-    const active = this.startCommand(place, input.id, input.kind, command);
+    const active = this.startCommand(
+      place,
+      input.id,
+      input.kind,
+      command,
+      undefined,
+      hook?.trigger,
+    );
 
     if (input.kind === 'hook') {
       void active.done.finally(() => this.drainHookQueue(key));
@@ -138,12 +220,13 @@ export class ScriptRunner {
     const key = `${placeKey(place)}::${id}`;
     this.clearHookQueue(key);
     const entry = this.runs.get(key);
-    if (!entry?.child || entry.state.status !== 'running') return false;
+    if (!entry?.child || entry.state.status !== 'running' || entry.stopping)
+      return false;
 
-    this.killChild(entry.child);
-    entry.child = null;
+    entry.stopping = true;
     entry.state.status = 'stopped';
     entry.state.finishedAt = Date.now();
+    this.killChild(entry.child);
     this.notifyNow(place.workspaceId);
 
     return true;
@@ -160,33 +243,158 @@ export class ScriptRunner {
 
     for (const [key, entry] of this.runs) {
       if (!key.startsWith(prefix) || !key.endsWith(suffix)) continue;
-      if (entry.child) this.killChild(entry.child);
+
+      if (entry.child) {
+        entry.stopping = true;
+        entry.state.status = 'stopped';
+        entry.state.finishedAt = Date.now();
+        this.killChild(entry.child);
+        this.trackRetiring(key, entry);
+      }
+
       this.runs.delete(key);
     }
 
     this.notifyNow(workspaceId);
   }
 
-  /** Stops all running scripts/hooks in `place` and drops their run history (e.g. when removing a worktree). */
-  stopPlace(place: Place): void {
+  private trackRetiring(key: string, entry: ActiveRun): void {
+    let set = this.retiring.get(key);
+    if (!set) this.retiring.set(key, (set = new Set()));
+    set.add(entry);
+    void entry.done.finally(() => {
+      set?.delete(entry);
+      if (set?.size === 0) this.retiring.delete(key);
+
+      if (entry.trigger === 'worktree:create') {
+        this.maybeClearSetupError(entry.place);
+        this.notifyNow(entry.place.workspaceId);
+      }
+    });
+  }
+
+  /** Waits until every displaced/retiring `worktree:create` writer for `place` has exited. */
+  async awaitRetiringCreateHooks(place: Place): Promise<void> {
     const prefix = `${placeKey(place)}::`;
-    let changed = false;
 
-    this.clearHookQueuesMatching(key => key.startsWith(prefix));
+    for (;;) {
+      const pending: Promise<ScriptRunState>[] = [];
 
-    for (const [key, entry] of this.runs) {
-      if (!key.startsWith(prefix)) continue;
+      for (const [k, set] of this.retiring) {
+        if (!k.startsWith(prefix)) continue;
 
-      if (entry.child) {
-        this.killChild(entry.child);
-        entry.child = null;
+        for (const entry of set) {
+          if (entry.trigger === 'worktree:create') pending.push(entry.done);
+        }
       }
 
-      this.runs.delete(key);
-      changed = true;
+      if (pending.length === 0) return;
+      await Promise.allSettled(pending);
+    }
+  }
+
+  /**
+   * Single shared readiness predicate for both automatic setup/draft retry and manual Scripts Run:
+   * true only when no retiring writers remain and every enabled `worktree:create` hook has succeeded.
+   */
+  isCreateSetupComplete(place: Place): boolean {
+    if (!place.worktreeId) return true;
+    const prefix = `${placeKey(place)}::`;
+
+    for (const [k, set] of this.retiring) {
+      if (!k.startsWith(prefix)) continue;
+
+      for (const entry of set) {
+        if (entry.trigger === 'worktree:create') return false;
+      }
     }
 
-    if (changed) this.notifyNow(place.workspaceId);
+    const ws = this.store.workspace(place.workspaceId);
+    const requiredHooks = (ws?.hooks ?? []).filter(
+      h =>
+        h.enabled &&
+        h.trigger === 'worktree:create' &&
+        h.command.trim().length > 0,
+    );
+
+    return requiredHooks.every(h => {
+      const run = this.runs.get(`${prefix}${h.id}`);
+
+      return run?.state.status === 'succeeded' && !run.stopping;
+    });
+  }
+
+  /**
+   * Clears persisted `setupError` for a worktree ONLY when `isCreateSetupComplete(place)` holds.
+   */
+  private maybeClearSetupError(place: Place): void {
+    if (!place.worktreeId) return;
+
+    if (this.isCreateSetupComplete(place)) {
+      this.store.setWorktreeSetupError?.(
+        place.workspaceId,
+        place.worktreeId,
+        undefined,
+      );
+    }
+  }
+
+  /** Stops all running scripts/hooks in `place` and drops their run history (e.g. when removing a worktree). */
+  stopPlace(place: Place): void {
+    void this.stopPlaceAndWait(place);
+  }
+
+  /** Stops all running scripts/hooks in `place`, blocks new starts while draining, and drops their run history.
+   * Pass `holdClosed: true` to keep the place closed until `releaseClosedPlace(place)` is called after removal finishes.
+   */
+  async stopPlaceAndWait(
+    place: Place,
+    options?: {holdClosed?: boolean},
+  ): Promise<void> {
+    const pKey = placeKey(place);
+    const prefix = `${pKey}::`;
+    this.closingPlaces.add(pKey);
+    let changed = false;
+
+    try {
+      for (;;) {
+        this.clearHookQueuesMatching(key => key.startsWith(prefix));
+        const exiting: Promise<ScriptRunState>[] = [];
+
+        for (const [key, entry] of this.runs) {
+          if (!key.startsWith(prefix)) continue;
+
+          if (entry.child) {
+            entry.stopping = true;
+            this.killChild(entry.child);
+            exiting.push(entry.done);
+          }
+
+          changed = true;
+        }
+
+        for (const [key, set] of this.retiring) {
+          if (!key.startsWith(prefix)) continue;
+          for (const entry of set) exiting.push(entry.done);
+        }
+
+        if (exiting.length === 0) break;
+        await Promise.allSettled(exiting);
+      }
+
+      for (const key of this.runs.keys()) {
+        if (key.startsWith(prefix)) this.runs.delete(key);
+      }
+
+      if (changed) this.notifyNow(place.workspaceId);
+    } finally {
+      if (!options?.holdClosed) this.closingPlaces.delete(pKey);
+    }
+  }
+
+  /** Releases a closing guard previously held via `stopPlaceAndWait(place, {holdClosed: true})`. */
+  releaseClosedPlace(place: Place): void {
+    this.closingPlaces.delete(placeKey(place));
   }
 
   /** Stops all running scripts/hooks across every checkout of `workspaceId` and clears their state. */
@@ -217,21 +425,29 @@ export class ScriptRunner {
   /**
    * Runs every enabled hook on `place.workspaceId` matching `trigger`.
    * Event-driven runs for the same `(place, hookId)` are queued FIFO rather than killing an in-flight run.
-   * For `worktree:archive`, awaits completion (bounded by timeout) so cleanup finishes before the folder disappears.
+   * For `worktree:create` and `worktree:archive`, awaits completion (bounded by timeout) so setup finishes before
+   * the first turn and cleanup finishes before the folder disappears.
    */
   async runHooksForTrigger(
     place: Place,
     trigger: HookTrigger,
     extraEnv?: Record<string, string>,
-  ): Promise<void> {
+    options?: {timeoutMs?: number},
+  ): Promise<HookTriggerResult> {
+    if (this.closingPlaces.has(placeKey(place))) {
+      return {ok: false, status: 'stopped', failedHooks: []};
+    }
+
     const project = this.store.workspace(place.workspaceId);
     const matching = (project?.hooks ?? []).filter(
       h => h.enabled && h.trigger === trigger && h.command.trim().length > 0,
     );
 
-    if (matching.length === 0) return;
+    if (matching.length === 0) {
+      return {ok: true, status: 'succeeded', failedHooks: []};
+    }
 
-    const dones: Promise<void>[] = [];
+    const dones: Promise<ScriptRunState | null>[] = [];
     const hookEnv: Record<string, string> = {
       WERK_HOOK_TRIGGER: trigger,
       LOOP_HOOK_TRIGGER: trigger,
@@ -240,7 +456,7 @@ export class ScriptRunner {
 
     for (const hook of matching) {
       dones.push(
-        new Promise<void>(resolve => {
+        new Promise<ScriptRunState | null>(resolve => {
           const item: QueuedHookRun = {
             place,
             hookId: hook.id,
@@ -260,7 +476,7 @@ export class ScriptRunner {
 
             if (queue.length >= MAX_QUEUED_HOOK_RUNS) {
               const dropped = queue.shift();
-              dropped?.resolve();
+              dropped?.resolve(null);
             }
 
             queue.push(item);
@@ -274,21 +490,88 @@ export class ScriptRunner {
       );
     }
 
-    if (trigger === 'worktree:archive' && dones.length > 0) {
+    if (
+      (trigger === 'worktree:archive' || trigger === 'worktree:create') &&
+      dones.length > 0
+    ) {
+      const timeoutMs =
+        options?.timeoutMs ??
+        (trigger === 'worktree:archive'
+          ? ARCHIVE_HOOK_TIMEOUT_MS
+          : CREATE_HOOK_TIMEOUT_MS);
+
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let timedOut = false;
+
+      const allDone = Promise.all(dones);
+      let states: (ScriptRunState | null)[] = [];
 
       try {
-        await Promise.race([
-          Promise.allSettled(dones),
-          new Promise<void>(resolve => {
-            timer = setTimeout(resolve, ARCHIVE_HOOK_TIMEOUT_MS);
+        const outcome = await Promise.race([
+          allDone.then(res => ({timedOut: false as const, res})),
+          new Promise<{timedOut: true}>(resolve => {
+            timer = setTimeout(() => {
+              timedOut = true;
+              resolve({timedOut: true});
+            }, timeoutMs);
+
             timer.unref();
           }),
         ]);
+
+        if (outcome.timedOut) {
+          // Stop any still-running hooks and wait for confirmed child exit so no background writer races the first turn.
+          for (const hook of matching) this.stop(place, hook.id);
+          await allDone;
+
+          return {
+            ok: false,
+            status: 'timed-out',
+            failedHooks: matching.map(h => h.command),
+          };
+        }
+
+        states = outcome.res;
       } finally {
         if (timer) clearTimeout(timer);
       }
+
+      if (timedOut) {
+        return {
+          ok: false,
+          status: 'timed-out',
+          failedHooks: matching.map(h => h.command),
+        };
+      }
+
+      const stopped = states.some(s => s?.status === 'stopped');
+      const missingOrFailed = states.filter(
+        s => !s || s.status !== 'succeeded',
+      );
+
+      if (stopped) {
+        return {
+          ok: false,
+          status: 'stopped',
+          failedHooks: matching.map(h => h.command),
+        };
+      }
+
+      if (missingOrFailed.length > 0) {
+        return {
+          ok: false,
+          status: 'failed',
+          failedHooks: missingOrFailed.map(
+            s =>
+              (s && matching.find(h => h.id === s.id)?.command) ??
+              s?.id ??
+              'worktree:create',
+          ),
+        };
+      }
     }
+
+    return {ok: true, status: 'succeeded', failedHooks: []};
   }
 
   /** Kills every running script/hook and clears timers on host shutdown. */
@@ -318,6 +601,7 @@ export class ScriptRunner {
         'hook',
         item.command,
         item.env,
+        item.trigger,
       );
     } catch (err) {
       console.error(
@@ -325,14 +609,14 @@ export class ScriptRunner {
         err,
       );
 
-      item.resolve();
+      item.resolve(null);
       this.drainHookQueue(key);
 
       return;
     }
 
-    void active.done.finally(() => {
-      item.resolve();
+    void active.done.then(state => {
+      item.resolve(state);
       this.drainHookQueue(key);
     });
   }
@@ -351,7 +635,7 @@ export class ScriptRunner {
     const queue = this.hookQueues.get(key);
     if (!queue) return;
     this.hookQueues.delete(key);
-    for (const item of queue) item.resolve();
+    for (const item of queue) item.resolve(null);
   }
 
   private clearHookQueuesMatching(predicate: (key: string) => boolean): void {
@@ -366,6 +650,7 @@ export class ScriptRunner {
     kind: 'script' | 'hook',
     command: string,
     extraEnv?: Record<string, string>,
+    trigger?: HookTrigger,
   ): ActiveRun {
     const mounts = this.store.checkoutMounts(place);
     const cwd = mounts[0]?.path;
@@ -379,8 +664,11 @@ export class ScriptRunner {
     const existing = this.runs.get(key);
 
     if (existing?.child) {
+      existing.stopping = true;
+      existing.state.status = 'stopped';
+      existing.state.finishedAt = Date.now();
       this.killChild(existing.child);
-      existing.child = null;
+      this.trackRetiring(key, existing);
     }
 
     const child = osPlatform.spawnShell(command, {
@@ -417,12 +705,17 @@ export class ScriptRunner {
     });
 
     const entry: ActiveRun = {
+      place,
+      command,
+      trigger,
+      stopping: false,
       state,
       child,
       partial: '',
       partialTruncated: false,
       outputChars: headerLine.length,
       done,
+      resolveDone,
     };
 
     this.runs.set(key, entry);
@@ -502,6 +795,13 @@ export class ScriptRunner {
 
     const finish = (code: number | null, err?: Error) => {
       if (this.runs.get(key) !== entry) {
+        entry.child = null;
+
+        if (entry.state.status === 'running') {
+          entry.state.status = 'stopped';
+          entry.state.finishedAt = Date.now();
+        }
+
         resolveDone(entry.state);
 
         return;
@@ -523,11 +823,26 @@ export class ScriptRunner {
       }
 
       entry.child = null;
+      const wasStopping = entry.stopping;
+      entry.stopping = false;
 
       if (entry.state.status === 'running') {
-        entry.state.status = !err && code === 0 ? 'succeeded' : 'failed';
-        entry.state.exitCode = code;
+        entry.state.status = wasStopping
+          ? 'stopped'
+          : !err && code === 0
+            ? 'succeeded'
+            : 'failed';
+
+        entry.state.exitCode = wasStopping ? undefined : code;
         entry.state.finishedAt = Date.now();
+      }
+
+      if (
+        entry.state.status === 'succeeded' &&
+        entry.trigger === 'worktree:create' &&
+        entry.place.worktreeId
+      ) {
+        this.maybeClearSetupError(entry.place);
       }
 
       this.notifyNow(place.workspaceId);

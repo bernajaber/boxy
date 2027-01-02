@@ -49,11 +49,13 @@ export interface BoxGit {
     cwd: string,
     args: readonly string[],
     env?: Record<string, string>,
+    options?: {timeoutMs?: number},
   ): Promise<string>;
   gitRaw(
     cwd: string,
     args: readonly string[],
     env?: Record<string, string>,
+    options?: {timeoutMs?: number},
   ): Promise<string>;
   exists(abs: string): Promise<boolean>;
   realpath(abs: string): Promise<string>;
@@ -157,15 +159,57 @@ export class CloudSandbox implements Sandbox {
       const parent = view.parent;
 
       this.git = {
-        git: async (cwd, args, env) => {
-          await this.ensureMountsReady();
+        git: async (cwd, args, env, options) => {
+          const deadlineAt =
+            options?.timeoutMs !== undefined &&
+            Number.isFinite(options.timeoutMs) &&
+            options.timeoutMs > 0
+              ? Date.now() + options.timeoutMs
+              : undefined;
 
-          return parent.git.git(cwd, args, env);
+          await this.raceDeadline(
+            () => this.ensureMountsReady(),
+            deadlineAt,
+            options?.timeoutMs,
+          );
+
+          const remaining = this.remainingBudget(
+            deadlineAt,
+            options?.timeoutMs,
+          );
+
+          return parent.git.git(
+            cwd,
+            args,
+            env,
+            remaining !== undefined ? {timeoutMs: remaining} : undefined,
+          );
         },
-        gitRaw: async (cwd, args, env) => {
-          await this.ensureMountsReady();
+        gitRaw: async (cwd, args, env, options) => {
+          const deadlineAt =
+            options?.timeoutMs !== undefined &&
+            Number.isFinite(options.timeoutMs) &&
+            options.timeoutMs > 0
+              ? Date.now() + options.timeoutMs
+              : undefined;
 
-          return parent.git.gitRaw(cwd, args, env);
+          await this.raceDeadline(
+            () => this.ensureMountsReady(),
+            deadlineAt,
+            options?.timeoutMs,
+          );
+
+          const remaining = this.remainingBudget(
+            deadlineAt,
+            options?.timeoutMs,
+          );
+
+          return parent.git.gitRaw(
+            cwd,
+            args,
+            env,
+            remaining !== undefined ? {timeoutMs: remaining} : undefined,
+          );
         },
         exists: async abs => {
           await this.ensureMountsReady();
@@ -219,12 +263,16 @@ export class CloudSandbox implements Sandbox {
       cwd: string,
       args: readonly string[],
       env: Record<string, string> = {},
+      options?: {timeoutMs?: number},
     ) => {
-      const res = await this.withBox(id =>
-        provider.exec(id, gitCommand(args), {
-          cwd,
-          env: {...this.gitEnv(), ...env},
-        }),
+      const res = await this.withBox(
+        (id, remainingMs) =>
+          provider.exec(id, gitCommand(args), {
+            cwd,
+            env: {...this.gitEnv(), ...env},
+            ...(remainingMs !== undefined && {timeoutMs: remainingMs}),
+          }),
+        options?.timeoutMs,
       );
 
       if (res.exitCode !== 0)
@@ -236,7 +284,8 @@ export class CloudSandbox implements Sandbox {
     };
 
     this.git = {
-      git: async (cwd, args, env) => (await gitRaw(cwd, args, env)).trim(),
+      git: async (cwd, args, env, options) =>
+        (await gitRaw(cwd, args, env, options)).trim(),
       gitRaw,
       exists: async abs =>
         (await this.withBox(id => provider.stat(id, abs))) !== undefined,
@@ -384,21 +433,100 @@ export class CloudSandbox implements Sandbox {
     }
   }
 
-  /** Runs a provider call against the ready box, waking/replacing the box and retrying once if it auto-stopped. */
-  private async withBox<T>(fn: (id: string) => Promise<T>): Promise<T> {
-    const root = this.parent ?? this;
-    const id = await root.ready();
-    await this.ensureMountsReady(id);
+  private remainingBudget(
+    deadlineAt: number | undefined,
+    originalTimeoutMs?: number,
+  ): number | undefined {
+    if (deadlineAt === undefined) return undefined;
+    const left = deadlineAt - Date.now();
+
+    if (left <= 0) {
+      throw new Error(
+        `Cloud git command timed out after ${originalTimeoutMs ?? 0}ms.`,
+      );
+    }
+
+    return left;
+  }
+
+  private async raceDeadline<T>(
+    start: () => Promise<T>,
+    deadlineAt: number | undefined,
+    originalTimeoutMs?: number,
+  ): Promise<T> {
+    if (deadlineAt === undefined) return start();
+    const left = this.remainingBudget(deadlineAt, originalTimeoutMs)!;
+    const inner = start();
+    let timer: ReturnType<typeof setTimeout> | undefined;
 
     try {
-      return await fn(id);
+      return await Promise.race([
+        inner,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(
+              new Error(
+                `Cloud git command timed out after ${originalTimeoutMs ?? left}ms.`,
+              ),
+            );
+          }, left);
+
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /** Runs a provider call against the ready box, waking/replacing the box and retrying once if it auto-stopped. */
+  private async withBox<T>(
+    fn: (id: string, remainingMs?: number) => Promise<T>,
+    timeoutMs?: number,
+  ): Promise<T> {
+    const deadlineAt =
+      timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0
+        ? Date.now() + timeoutMs
+        : undefined;
+
+    const root = this.parent ?? this;
+    const id = await this.raceDeadline(
+      () => root.ready(),
+      deadlineAt,
+      timeoutMs,
+    );
+
+    await this.raceDeadline(
+      () => this.ensureMountsReady(id),
+      deadlineAt,
+      timeoutMs,
+    );
+
+    try {
+      // Check expiry before launching provider.exec, and await provider.exec directly (with remaining timeoutMs)
+      // so shared-fetch callers keep ownership until the provider call settles instead of overlapping it.
+      const rem = this.remainingBudget(deadlineAt, timeoutMs);
+
+      return await fn(id, rem);
     } catch (err) {
       if (!isBoxStoppedError(err, root.opts.provider)) throw err;
+      this.remainingBudget(deadlineAt, timeoutMs);
       root.invalidate();
-      const nextId = await root.ready();
-      await this.ensureMountsReady(nextId);
+      const nextId = await this.raceDeadline(
+        () => root.ready(),
+        deadlineAt,
+        timeoutMs,
+      );
 
-      return fn(nextId);
+      await this.raceDeadline(
+        () => this.ensureMountsReady(nextId),
+        deadlineAt,
+        timeoutMs,
+      );
+
+      const rem = this.remainingBudget(deadlineAt, timeoutMs);
+
+      return fn(nextId, rem);
     }
   }
 

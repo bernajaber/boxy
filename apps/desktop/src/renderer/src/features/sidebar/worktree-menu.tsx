@@ -177,7 +177,7 @@ export function worktreeMenu({
 
         if (
           !confirm(
-            `Remove the ${worktree.name} worktree${placement === 'cloud' ? ' from Cloud' : ''}?\n${own.length ? `${threads}. ` : ''}The ${branch} branch is deleted too, unless it has unmerged work.`,
+            `Remove the ${worktree.name} worktree${placement === 'cloud' ? ' from Cloud' : ''}?\n${own.length ? `${threads}. ` : ''}The ${branch} branch stays.`,
           )
         )
           return;

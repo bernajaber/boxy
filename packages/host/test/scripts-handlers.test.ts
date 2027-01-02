@@ -385,3 +385,338 @@ test('script output keeps characters split between two reads whole', async () =>
     await s.cleanup();
   }
 });
+
+test('worktree:create hook blocks until child exits on stop() or timeout, and stops writes', async () => {
+  const {existsSync, readFileSync} = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'loop-create-hook-'));
+
+  try {
+    const store = await WorkspaceStore.open(null, join(dir, 'data'));
+    const project = store.createWorkspace({
+      name: 'Hook Project',
+      sources: [{kind: 'folder', path: dir}],
+    });
+
+    store.addWorktree(project.id, {
+      id: 'wt-1',
+      createdAt: Date.now(),
+      repos: [{repoRoot: dir, path: dir, branch: 'feat/x', baseBranch: 'main'}],
+    });
+
+    const place: Place = {
+      workspaceId: project.id,
+      worktreeId: 'wt-1',
+      placement: 'local',
+    };
+
+    const runner = new ScriptRunner(store, () => {});
+    const marker = join(dir, 'ticks.log');
+    const hook = store.addWorkspaceHook(project.id, {
+      trigger: 'worktree:create',
+      command: `"${process.execPath}" -e "const fs=require('node:fs'); console.log('installing deps'); setInterval(() => fs.appendFileSync(process.env.MARKER, 'x'), 25);"`,
+    });
+
+    let settled = false;
+    const pending = runner
+      .runHooksForTrigger(place, 'worktree:create', {MARKER: marker})
+      .then(r => {
+        settled = true;
+
+        return r;
+      });
+
+    await waitFor(
+      () =>
+        runner.runningCreateHooks(project.id).length === 1 &&
+        existsSync(marker) &&
+        readFileSync(marker, 'utf8').length > 0,
+    );
+
+    assert.equal(
+      settled,
+      false,
+      'worktree:create promise must remain pending while hook is actively writing',
+    );
+
+    const active = runner.runningCreateHooks(project.id);
+    assert.equal(active[0]!.worktreeId, 'wt-1');
+    assert.equal(active[0]!.worktreeName, 'feat/x');
+    assert.equal(active[0]!.hookId, hook.id);
+
+    assert.equal(runner.stop(place, hook.id), true);
+    const result = await pending;
+    assert.equal(result.ok, false);
+    assert.equal(result.status, 'stopped');
+    assert.equal(runner.runningCreateHooks(project.id).length, 0);
+
+    // Confirm the stopped child actually exited and cannot keep writing after cancellation resolves.
+    const sizeAfterStop = readFileSync(marker, 'utf8').length;
+    assert.ok(
+      sizeAfterStop > 0,
+      'child must have written at least once before stop',
+    );
+
+    await new Promise(r => setTimeout(r, 120));
+    const sizeLater = readFileSync(marker, 'utf8').length;
+    assert.equal(
+      sizeLater,
+      sizeAfterStop,
+      'cancelled hook child must stop writing before bootstrap resolves',
+    );
+
+    // Timeout must kill the hook, wait for exit, stop writes on an independent marker, and return timed-out.
+    const marker2 = join(dir, 'ticks-timeout.log');
+    const timedOutPromise = runner.runHooksForTrigger(
+      place,
+      'worktree:create',
+      {MARKER: marker2},
+      {timeoutMs: 1_000},
+    );
+
+    await waitFor(
+      () => existsSync(marker2) && readFileSync(marker2, 'utf8').length > 0,
+    );
+
+    const timedOut = await timedOutPromise;
+    assert.equal(timedOut.ok, false);
+    assert.equal(timedOut.status, 'timed-out');
+    assert.equal(runner.runningCreateHooks(project.id).length, 0);
+    const sizeAfterTimeout = readFileSync(marker2, 'utf8').length;
+    assert.ok(
+      sizeAfterTimeout > 0,
+      'timed-out hook must have started writing before deadline',
+    );
+
+    await new Promise(r => setTimeout(r, 120));
+    assert.equal(
+      readFileSync(marker2, 'utf8').length,
+      sizeAfterTimeout,
+      'timed-out hook child must stop writing before bootstrap resolves',
+    );
+
+    runner.shutdown();
+    await store.flush();
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test(
+  'manual rerun does not clear setupError while a displaced retiring create hook is still running (POSIX signal)',
+  {skip: process.platform === 'win32'},
+  async () => {
+    const {existsSync} = await import('node:fs');
+    const dir = mkdtempSync(join(tmpdir(), 'loop-retiring-hook-'));
+
+    try {
+      const store = await WorkspaceStore.open(null, join(dir, 'data'));
+      const project = store.createWorkspace({
+        name: 'Retiring Hook Project',
+        sources: [{kind: 'folder', path: dir}],
+      });
+
+      store.addWorktree(project.id, {
+        id: 'wt-retire',
+        createdAt: Date.now(),
+        repos: [
+          {repoRoot: dir, path: dir, branch: 'feat/r', baseBranch: 'main'},
+        ],
+        setupError: 'Worktree setup failed.',
+      });
+
+      const place: Place = {
+        workspaceId: project.id,
+        worktreeId: 'wt-retire',
+        placement: 'local',
+      };
+
+      const runner = new ScriptRunner(store, () => {});
+      const startedFile = join(dir, 'first-started');
+      const releaseFile = join(dir, 'release-first');
+      const exitedFile = join(dir, 'first-exited');
+      const slowHookScript = join(dir, 'slow-hook.mjs');
+
+      writeFileSync(
+        slowHookScript,
+        [
+          "import {existsSync, writeFileSync} from 'node:fs';",
+          `const started = ${JSON.stringify(startedFile)};`,
+          `const release = ${JSON.stringify(releaseFile)};`,
+          `const exited = ${JSON.stringify(exitedFile)};`,
+          'if (!existsSync(started)) {',
+          "  process.on('SIGTERM', () => {",
+          '    const poll = setInterval(() => {',
+          '      if (existsSync(release)) {',
+          '        clearInterval(poll);',
+          "        writeFileSync(exited, '1');",
+          '        process.exit(0);',
+          '      }',
+          '    }, 10);',
+          '    setTimeout(() => process.exit(0), 5000).unref();',
+          '  });',
+          "  writeFileSync(started, '1');",
+          '  setInterval(() => {}, 1000);',
+          '} else {',
+          '  process.exit(0);',
+          '}',
+        ].join('\n'),
+      );
+
+      const hook = store.addWorkspaceHook(project.id, {
+        trigger: 'worktree:create',
+        command: `"${process.execPath}" "${slowHookScript}"`,
+      });
+
+      runner.run(place, {id: hook.id, kind: 'hook'});
+      await waitFor(() => existsSync(startedFile));
+
+      runner.run(place, {id: hook.id, kind: 'hook'});
+      await waitFor(
+        () => runner.runsForPlace(place)[hook.id]?.status === 'succeeded',
+      );
+
+      assert.equal(existsSync(exitedFile), false);
+      assert.ok(
+        store.workspace(project.id)?.worktrees?.[0]?.setupError,
+        'setupError must remain set while displaced retiring child is still exiting',
+      );
+
+      assert.equal(
+        runner.runningCreateHooks(project.id).length,
+        1,
+        'runningCreateHooks must still report retiring create hook until it exits',
+      );
+
+      writeFileSync(releaseFile, '1');
+      await waitFor(() => existsSync(exitedFile));
+      await waitFor(
+        () =>
+          store.workspace(project.id)?.worktrees?.[0]?.setupError === undefined,
+      );
+
+      assert.equal(runner.runningCreateHooks(project.id).length, 0);
+
+      runner.shutdown();
+      await store.flush();
+    } finally {
+      rmSync(dir, {recursive: true, force: true});
+    }
+  },
+);
+
+test('retiring create hook blocks setup readiness across platforms while retiring normal script does not', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'loop-retiring-portable-'));
+
+  try {
+    const store = await WorkspaceStore.open(null, join(dir, 'data'));
+    const project = store.createWorkspace({
+      name: 'Portable Retiring Project',
+      sources: [{kind: 'folder', path: dir}],
+    });
+
+    store.addWorktree(project.id, {
+      id: 'wt-retire-p',
+      createdAt: Date.now(),
+      repos: [{repoRoot: dir, path: dir, branch: 'feat/p', baseBranch: 'main'}],
+      setupError: 'Worktree setup failed.',
+    });
+
+    const place: Place = {
+      workspaceId: project.id,
+      worktreeId: 'wt-retire-p',
+      placement: 'local',
+    };
+
+    const runner = new ScriptRunner(store, () => {});
+    const hook = store.addWorkspaceHook(project.id, {
+      trigger: 'worktree:create',
+      command: `"${process.execPath}" -e "process.exit(0)"`,
+    });
+
+    // Simulate a controllable retiring create-hook entry (portable across Windows where taskkill /T /F cannot be caught).
+    const retiringMap = (
+      runner as unknown as {
+        retiring: Map<
+          string,
+          Set<{
+            place: Place;
+            state: {
+              id: string;
+              kind: 'hook' | 'script';
+              name: string;
+              status: string;
+              output: string[];
+              startedAt: number;
+            };
+            trigger?: string;
+            done: Promise<void>;
+          }>
+        >;
+      }
+    ).retiring;
+
+    const retireKey = `${project.id}:wt-retire-p::${hook.id}`;
+    let finishRetiring: (() => void) | undefined;
+    const retiringEntry = {
+      place,
+      state: {
+        id: hook.id,
+        kind: 'hook' as const,
+        name: hook.command,
+        status: 'stopping',
+        output: [],
+        startedAt: Date.now(),
+      },
+      trigger: 'worktree:create',
+      done: new Promise<void>(resolve => {
+        finishRetiring = resolve;
+      }),
+    };
+
+    retiringMap.set(retireKey, new Set([retiringEntry]));
+
+    runner.run(place, {id: hook.id, kind: 'hook'});
+    await waitFor(
+      () => runner.runsForPlace(place)[hook.id]?.status === 'succeeded',
+    );
+
+    assert.equal(
+      runner.isCreateSetupComplete(place),
+      false,
+      'retiring create hook must keep setup incomplete',
+    );
+
+    assert.equal(runner.runningCreateHooks(project.id).length, 1);
+    assert.ok(store.workspace(project.id)?.worktrees?.[0]?.setupError);
+
+    retiringMap.get(retireKey)?.delete(retiringEntry);
+    finishRetiring?.();
+    const normalKey = `${project.id}:wt-retire-p::normal-script`;
+    const normalEntry = {
+      place,
+      state: {
+        id: 'normal-script',
+        kind: 'script' as const,
+        name: 'Dev server',
+        status: 'stopping',
+        output: [],
+        startedAt: Date.now(),
+      },
+      done: new Promise<void>(() => {}),
+    };
+
+    retiringMap.set(normalKey, new Set([normalEntry]));
+    assert.equal(
+      runner.isCreateSetupComplete(place),
+      true,
+      'an unrelated retiring normal script must not block worktree:create setup readiness',
+    );
+
+    retiringMap.delete(retireKey);
+    retiringMap.delete(normalKey);
+    runner.shutdown();
+    await store.flush();
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});

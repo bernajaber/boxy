@@ -148,3 +148,105 @@ test('approval cannot follow a thread to another workspace or overwrite a newer 
   await assert.rejects(host.apply(approved), /changed since/);
   assert.deepEqual(writes, []);
 });
+
+test('apply(create) uses exclusive(wait=true) and awaits worktree:create hooks', async () => {
+  const {mkdtempSync, realpathSync, writeFileSync} = await import('node:fs');
+  const {tmpdir} = await import('node:os');
+  const path = await import('node:path');
+  const {execFileSync} = await import('node:child_process');
+  const {GitLocks} = await import('../src/git/git-locks');
+  const {WorkspaceStore} = await import('../src/stores/workspace-store');
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'loop-move-'));
+  const store = await WorkspaceStore.open(null, dir);
+  const repo = realpathSync(mkdtempSync(path.join(tmpdir(), 'move-repo-')));
+  const runGit = (...args: string[]) =>
+    execFileSync('git', args, {cwd: repo, encoding: 'utf8'}).trim();
+
+  runGit('init', '-q', '-b', 'main');
+  writeFileSync(path.join(repo, 'a.txt'), 'one\n');
+  runGit('add', '.');
+  runGit('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'init');
+
+  const ws = store.createWorkspace({
+    name: 'MoveApp',
+    sources: [{kind: 'folder', path: repo}],
+  });
+
+  const t1 = store.createThread(ws.id, 'T1', 'm1', undefined, 'local');
+  const t2 = store.createThread(ws.id, 'T2', 'm1', undefined, 'local');
+
+  const hookCalls: {worktreeId: string | null; trigger: string}[] = [];
+  const ctx = {
+    store,
+    env: {dataDir: path.join(dir, 'data')},
+    gitLocks: new GitLocks(),
+    threads: {
+      retarget: () => {},
+      invalidate: () => {},
+      cachedEvents: () => [],
+    },
+    scripts: {
+      runHooksForTrigger: async (
+        place: {worktreeId: string | null},
+        trigger: string,
+      ) => {
+        await new Promise(r => setTimeout(r, 30));
+        hookCalls.push({worktreeId: place.worktreeId, trigger});
+      },
+    },
+    settings: {
+      featureFlag: () => false,
+      worktreeCopy: [],
+    },
+    bots: {ofThread: () => undefined, ofWorkspace: () => undefined},
+    effectivePlacement: () => 'local',
+    broadcastWorkspace: () => {},
+    broadcastSession: () => {},
+  } as unknown as AppContext;
+
+  const h1 = threadWorktreeHost(ctx, t1.id);
+  const h2 = threadWorktreeHost(ctx, t2.id);
+
+  const [p1, p2] = await Promise.all([
+    h1.plan({action: 'create', branch: 'feat/move-par-1'}),
+    h2.plan({action: 'create', branch: 'feat/move-par-2'}),
+  ]);
+
+  assert.equal(p1.action, 'create');
+  assert.equal(p2.action, 'create');
+
+  await Promise.all([
+    h1.apply({...p1, domain: 'worktree', carry: false}),
+    h2.apply({...p2, domain: 'worktree', carry: false}),
+  ]);
+
+  assert.equal(
+    hookCalls.filter(c => c.trigger === 'worktree:create').length,
+    2,
+    'both concurrent apply(create) calls must succeed and await worktree:create hooks',
+  );
+
+  const wts = store.workspace(ws.id)!.worktrees ?? [];
+  assert.equal(wts.length, 2, 'two distinct worktrees must be created');
+  assert.deepEqual(wts.map(w => w.repos[0]?.branch).sort(), [
+    'feat/move-par-1',
+    'feat/move-par-2',
+  ]);
+
+  const {existsSync} = await import('node:fs');
+
+  for (const w of wts) {
+    assert.equal(
+      existsSync(w.repos[0]!.path),
+      true,
+      'each created worktree checkout must exist on disk',
+    );
+  }
+
+  assert.notEqual(
+    store.thread(t1.id)?.worktreeId,
+    store.thread(t2.id)?.worktreeId,
+    'each thread must land in its own distinct worktree',
+  );
+});
