@@ -19,7 +19,6 @@ import {
 import {DOCUMENT_NAMES, LOG_PREFIXES} from './copy-storage';
 import {
   DOC_SYNC_META,
-  type DocSyncEntry,
   type DocSyncMetaFile,
   type DocSyncPair,
   filterDocSyncMeta,
@@ -33,6 +32,8 @@ import {
   shouldTakeIncomingField,
   withDocSyncLock,
 } from './doc-sync-meta';
+
+type DocSyncEntry = DocSyncMetaFile['docs'][string];
 import {mergeWorkspaceRecord, preserveWorkspacePaths} from './host-bindings';
 import {ThreadMovedError, type ThreadWriter} from './runs/thread-runs';
 import type {Storage} from './storage';
