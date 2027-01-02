@@ -763,7 +763,7 @@ export const ProjectColumn = memo(function ProjectColumn({
           </>
         }
       />
-      {/* The workspace's own pages: compact 2-up row above the scrolling threads list. */}
+      {/* The workspace's own pages sit above the scrolling threads list. */}
       <SidebarPages
         className={
           boardOn && projectsOn
@@ -785,8 +785,11 @@ export const ProjectColumn = memo(function ProjectColumn({
         </SidebarPageButton>
         {projectsOn && (
           <SidebarPageButton
-            active={Boolean(groupPage)}
-            onClick={() => openGroupPage(project.id)}
+            active={groupPage?.tab === 'All projects'}
+            onClick={() => {
+              onOpenThread?.();
+              openGroupPage(project.id, false, 'All projects');
+            }}
           >
             <FolderGit2Icon size={13} />
             <span className="truncate">Projects</span>

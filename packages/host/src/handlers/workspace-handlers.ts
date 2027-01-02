@@ -494,6 +494,17 @@ export function projectHandlers(ctx: AppContext): ProjectHandlers {
           ? {...existing, name: group.name, description: group.description}
           : {...existing, ...group};
 
+      for (const key of [
+        'icon',
+        'status',
+        'priority',
+        'targetDate',
+        'archivedAt',
+        'leadThreadId',
+      ] as const) {
+        if (key in group && group[key] == null) delete saved[key];
+      }
+
       store.saveWorkspaceGroup(id, saved);
 
       // A new project starts with one empty thread, pinned to its top, as the user's "New thread" there would make.

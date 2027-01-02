@@ -105,7 +105,7 @@ const projectStatuses = {
   canceled: 'Canceled',
 } as const;
 
-function ProjectCollection({
+export function ProjectCollection({
   project,
   workspace,
   groups,
@@ -193,18 +193,24 @@ function ProjectCollection({
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          {(
-            Object.keys(projectStatuses) as (keyof typeof projectStatuses)[]
-          ).map(status => (
-            <section key={status}>
-              <h3 className="mb-2 font-medium">{projectStatuses[status]}</h3>
-              <div className="space-y-2">
-                {shown
-                  .filter(g => (g.status ?? 'in_progress') === status)
-                  .map(item)}
-              </div>
-            </section>
-          ))}
+          {(Object.keys(projectStatuses) as (keyof typeof projectStatuses)[])
+            .filter(
+              status =>
+                scope === 'archived' ||
+                (scope === 'active'
+                  ? status !== 'completed' && status !== 'canceled'
+                  : status === 'completed' || status === 'canceled'),
+            )
+            .map(status => (
+              <section key={status}>
+                <h3 className="mb-2 font-medium">{projectStatuses[status]}</h3>
+                <div className="space-y-2">
+                  {shown
+                    .filter(g => (g.status ?? 'in_progress') === status)
+                    .map(item)}
+                </div>
+              </section>
+            ))}
         </div>
       )}
     </div>
@@ -239,36 +245,38 @@ function ProjectCollectionItem({
 
   const pending =
     (linked && !view.plan) ||
-    Boolean(group.taskIds?.some(id => !tasks.some(task => task.id === id)));
+    Boolean(group.taskIds?.length && todos.loading && !todos.snapshot);
 
   return (
     <button
       type="button"
       className={cn(
         row,
-        mode === 'table' && 'grid grid-cols-[minmax(0,1fr)_7rem_6rem]',
+        mode === 'table'
+          ? 'grid grid-cols-[minmax(0,1fr)_7rem_6rem]'
+          : 'border border-hairline-soft bg-surface-card',
       )}
       onClick={() => onOpen(group.id)}
     >
-      <span className="flex min-w-0 items-center gap-3">
+      <span className="flex min-w-0 flex-1 items-center gap-3">
         {group.icon ? (
           <span aria-hidden="true">{group.icon}</span>
         ) : (
-          <Folder size={15} />
-        )}
+          <Folder size={15} className="shrink-0" />
+        )}{' '}
         <span className="truncate">{group.name}</span>
-      </span>
+      </span>{' '}
+      {mode === 'table' && (
+        <span className="type-caption text-muted-ink">
+          {projectStatuses[group.status ?? 'in_progress']}
+        </span>
+      )}{' '}
       <span className="type-caption text-muted-ink">
-        {projectStatuses[group.status ?? 'in_progress']}
-      </span>
-      <span
-        className="type-caption text-muted-ink"
-        aria-label={
-          pending ? 'Progress unavailable' : `${done} of ${total} completed`
-        }
-      >
         {pending ? (
-          '—'
+          <>
+            <span aria-hidden="true">—</span>
+            <span className="sr-only">Progress unavailable</span>
+          </>
         ) : (
           <span className="inline-flex items-center gap-1">
             <svg
@@ -403,15 +411,7 @@ function Details({
 
   const [notesSaved, setNotesSaved] = useState(false);
   const groupPage = useGroupPage(project.id);
-  const [allFor, setAllFor] = useState<{
-    seq: number | undefined;
-    groupId: string;
-  } | null>(null);
-
-  const all =
-    allFor !== null &&
-    allFor.seq === groupPage?.seq &&
-    allFor.groupId === group.id;
+  const all = groupPage?.tab === 'All projects';
 
   const ownThreads = sidebarThreads(workspace.threads, project.id);
   const {visibleWorktrees: trees, visibleThreads} = groupPlaces(
@@ -429,7 +429,6 @@ function Details({
   const groups = (project.groups ?? []).filter(g => g.id !== 'default');
 
   function go(id: string) {
-    setAllFor(null);
     selectGroup(project.id, id);
     close();
   }
@@ -498,14 +497,19 @@ function Details({
   const hasMemory = group.id !== 'default' && !project.memoryOff;
   // The section shown; what opened the page may ask for one, e.g. a thread's line about what it remembered.
   const [tab, setTab] = useState(
-    groupPage?.tab ?? (group.id === 'default' ? 'Resources' : 'Overview'),
+    groupPage?.tab && groupPage.tab !== 'All projects'
+      ? groupPage.tab
+      : group.id === 'default'
+        ? 'Resources'
+        : 'Overview',
   );
 
   const [tabSeq, setTabSeq] = useState(groupPage?.seq);
 
   if (groupPage?.seq !== tabSeq) {
     setTabSeq(groupPage?.seq);
-    if (groupPage?.tab) setTab(groupPage.tab);
+    if (groupPage?.tab && groupPage.tab !== 'All projects')
+      setTab(groupPage.tab);
   }
 
   const activeTab =
@@ -544,7 +548,7 @@ function Details({
     <Page wide className="type-body text-ink">
       <div className="mb-5 flex items-center justify-between gap-2">
         {all ? (
-          <Button size="sm" variant="ghost" onClick={() => setAllFor(null)}>
+          <Button size="sm" variant="ghost" onClick={close}>
             <ArrowLeft />
             Back to {group.id === 'default' ? defaultGroup.name : group.name}
           </Button>
@@ -552,7 +556,7 @@ function Details({
           <Button
             size="sm"
             variant="ghost"
-            onClick={() => setAllFor({seq: groupPage?.seq, groupId: group.id})}
+            onClick={() => openGroupPage(project.id, false, 'All projects')}
           >
             <Folder />
             All projects

@@ -550,16 +550,37 @@ export const invokes = {
         taskIds: z.array(TaskId).max(1000).optional(),
         notes: z.string().max(100_000),
         autoLinearStatus: z.boolean().optional(),
-        icon: z.string().max(200).optional(),
+        icon: z
+          .string()
+          .max(200)
+          .nullable()
+          .transform(v => v ?? undefined)
+          .optional(),
         status: z
           .enum(['planned', 'in_progress', 'paused', 'completed', 'canceled'])
+          .nullable()
+          .transform(v => v ?? undefined)
           .optional(),
         priority: z
           .enum(['urgent', 'high', 'medium', 'low', 'none'])
+          .nullable()
+          .transform(v => v ?? undefined)
           .optional(),
-        targetDate: z.string().max(100).optional(),
-        archivedAt: z.number().finite().optional(),
-        leadThreadId: Id.optional(),
+        targetDate: z
+          .string()
+          .max(100)
+          .nullable()
+          .transform(v => v ?? undefined)
+          .optional(),
+        archivedAt: z
+          .number()
+          .finite()
+          .nullable()
+          .transform(v => v ?? undefined)
+          .optional(),
+        leadThreadId: Id.nullable()
+          .transform(v => v ?? undefined)
+          .optional(),
       }),
       z.enum(['create', 'edit']).optional(),
     ]),

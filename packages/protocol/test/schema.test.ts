@@ -111,6 +111,25 @@ test('workspace project metadata survives IPC and remains optional for old clien
   });
 
   assert.equal(
+    schema.safeParse([
+      'workspace',
+      {
+        ...legacy,
+        icon: null,
+        status: null,
+        priority: null,
+        targetDate: null,
+        archivedAt: null,
+        leadThreadId: null,
+      },
+    ]).success,
+    true,
+  );
+
+  const cleared = schema.parse(['workspace', {...legacy, archivedAt: null}])[1];
+  assert.equal(Object.hasOwn(cleared, 'archivedAt'), true);
+  assert.equal(cleared.archivedAt, undefined);
+  assert.equal(
     schema.safeParse(['workspace', {...legacy, status: 'invalid'}]).success,
     false,
   );

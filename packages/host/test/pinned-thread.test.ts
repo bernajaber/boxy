@@ -93,6 +93,67 @@ test('a new named project starts with one empty pinned thread, which goes with t
   assert.equal(store.thread(other.id)?.archivedAt, undefined);
 });
 
+test('project metadata can be cleared without older clients erasing other fields', async () => {
+  const {
+    handlers,
+    context: {store},
+    id,
+  } = await projectsHost();
+
+  const base = group('g', 'Launch');
+  await handlers.saveWorkspaceGroup(id, base, 'create');
+  await handlers.saveWorkspaceGroup(id, {
+    ...base,
+    icon: 'rocket',
+    status: 'paused',
+    priority: 'high',
+    targetDate: '2027-01-15',
+    archivedAt: 42,
+  });
+
+  await handlers.saveWorkspaceGroup(id, base);
+  assert.equal(
+    store.workspace(id)?.groups?.find(g => g.id === 'g')?.archivedAt,
+    42,
+  );
+
+  await handlers.saveWorkspaceGroup(id, {
+    ...base,
+    icon: null,
+    priority: null,
+    targetDate: null,
+    archivedAt: null,
+    leadThreadId: null,
+  } as never);
+
+  const saved = store.workspace(id)?.groups?.find(g => g.id === 'g');
+  assert.equal(saved?.status, 'paused');
+  await handlers.saveWorkspaceGroup(id, {...base, archivedAt: 99});
+  await handlers.saveWorkspaceGroup(
+    id,
+    {...base, archivedAt: null} as never,
+    'edit',
+  );
+
+  assert.equal(
+    store.workspace(id)?.groups?.find(g => g.id === 'g')?.archivedAt,
+    undefined,
+  );
+
+  for (const field of [
+    'icon',
+    'priority',
+    'targetDate',
+    'archivedAt',
+    'leadThreadId',
+  ])
+    assert.equal(
+      (saved as unknown as Record<string, unknown>)[field],
+      undefined,
+      field,
+    );
+});
+
 test('an empty thread is titled by the first message the user sends in it, unless they named it', async t => {
   const {handlers, context: ctx, id} = await projectsHost();
   const {store} = ctx;
