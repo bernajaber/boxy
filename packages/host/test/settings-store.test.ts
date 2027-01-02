@@ -3268,13 +3268,23 @@ test('overlapping concurrent ChatGPT refreshes recover the winner token after di
     await storeA.flush();
     const storeB = await SettingsStore.open(testEnv(tmp));
 
-    // Synchronized overlapping refresh: call 1 (storeA) wins after 40ms delay;
-    // call 2 (storeB) immediately gets 401 invalid_grant and recovers storeA's persisted token.
+    // Pin storeA (the stale store) as the refresh winner and synchronize overlap with a barrier:
+    // storeB updates settings.json policy to 'ask' first, then storeA starts refreshing, enters fetch,
+    // and storeB starts overlapping refresh and gets 401 before storeA finishes saving auth.json.
+    storeB.update({policy: 'ask'});
+    await storeB.flush();
+
+    let storeAInFlight!: () => void;
+    const waitStoreAInFlight = new Promise<void>(resolve => {
+      storeAInFlight = resolve;
+    });
+
     let callNum = 0;
     globalThis.fetch = (async () => {
       callNum++;
 
       if (callNum === 1) {
+        storeAInFlight();
         await new Promise(r => setTimeout(r, 40));
 
         return new Response(
@@ -3298,18 +3308,15 @@ test('overlapping concurrent ChatGPT refreshes recover the winner token after di
     assert.equal(subA?.kind, 'chatgpt-oauth');
     assert.equal(subB?.kind, 'chatgpt-oauth');
 
-    // Successful ChatGPT rotation writes only auth.json and never overwrites newer policy in settings.json.
-    storeB.update({policy: 'ask'});
-    await storeB.flush();
-
-    const [tokA, tokB] = await Promise.all([
-      subA.getAccessToken(false),
-      subB.getAccessToken(false),
-    ]);
+    const promiseA = subA.getAccessToken(false);
+    await waitStoreAInFlight;
+    const promiseB = subB.getAccessToken(false);
+    const [tokA, tokB] = await Promise.all([promiseA, promiseB]);
 
     assert.equal(tokA, 'winner-access');
     assert.equal(tokB, 'winner-access');
     await storeA.flush();
+    // Stale storeA persisted only auth.json, so storeB's newer 'ask' policy in settings.json survived.
     assert.equal(await storeA.refresh(), true);
     assert.equal(storeA.toPublic(catalog).policy, 'ask');
 

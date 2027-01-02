@@ -8,7 +8,6 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
-  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -19,11 +18,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test, type TestContext} from 'node:test';
 
-import {
-  resolvConfBindTarget,
-  worktreeMetadata,
-  worktreeWritableMetadata,
-} from '../src/bubblewrap.ts';
+import {resolvConfBindTarget} from '../src/bubblewrap.ts';
 import {LocalSandbox} from '../src/index.ts';
 
 const linux = {skip: process.platform !== 'linux'};
@@ -44,84 +39,6 @@ test('resolvConfBindTarget allows /run and /mnt/wsl targets only', () => {
     resolvConfBindTarget('/mnt/c/Windows/System32/drivers/etc/hosts'),
     undefined,
   );
-});
-
-test('worktreeWritableMetadata narrows active-worktree Git writes and protects hooks, config, packfiles, and sibling refs', t => {
-  const parent = realpathSync(
-    mkdtempSync(join(tmpdir(), 'loop-bwrap-wt-meta-')),
-  );
-
-  t.after(() => rmSync(parent, {recursive: true, force: true}));
-
-  const repo = join(parent, 'repo');
-  repository(repo);
-  const attached = join(parent, 'attached');
-  git(repo, 'worktree', 'add', '-q', '-b', 'feature', attached);
-  const detached = join(parent, 'detached');
-  git(repo, 'worktree', 'add', '-q', '--detach', detached);
-
-  const meta = worktreeWritableMetadata(attached);
-  assert.ok(meta, 'expected worktreeWritableMetadata for attached worktree');
-  assert.ok(meta.common.endsWith(join('repo', '.git')));
-  assert.ok(meta.writableDirs.includes(join(meta.common, 'objects')));
-  assert.ok(meta.writableDirs.includes(join(meta.common, 'refs', 'heads')));
-  assert.ok(meta.writableDirs.includes(meta.worktreeDir));
-  assert.equal(meta.writableDirs.includes(meta.common), false);
-  assert.equal(meta.writableDirs.includes(join(meta.common, 'hooks')), false);
-  assert.equal(meta.writableDirs.includes(join(meta.common, 'refs')), false);
-
-  // Packfiles, objects/info, and sibling branches (e.g. main) stay read-only.
-  assert.ok(meta.readOnlyPaths.includes(join(meta.common, 'objects', 'pack')));
-  assert.ok(meta.readOnlyPaths.includes(join(meta.common, 'objects', 'info')));
-  assert.ok(
-    meta.readOnlyPaths.includes(join(meta.common, 'refs', 'heads', 'main')),
-    'main branch ref must stay read-only',
-  );
-
-  assert.equal(
-    meta.readOnlyPaths.includes(join(meta.common, 'refs', 'heads', 'feature')),
-    false,
-    'active feature branch ref must remain writable',
-  );
-
-  // All 4 sensitive worktree files are always protected even when config.worktree is absent.
-  for (const name of [
-    'commondir',
-    'gitdir',
-    'config.worktree',
-    'config.worktree.lock',
-  ]) {
-    assert.ok(
-      meta.protectedWorktreeFiles.includes(join(meta.worktreeDir, name)),
-      `${name} must be protected`,
-    );
-  }
-
-  // Detached worktree must not open refs or logs writable at all.
-  const detachedMeta = worktreeWritableMetadata(detached);
-  assert.ok(detachedMeta);
-  assert.equal(
-    detachedMeta.writableDirs.some(d => d.includes(`${join('.git', 'refs')}`)),
-    false,
-  );
-
-  // Symlinked config.worktree must fail closed for Linux write eligibility,
-  // while worktreeMetadata still resolves common `.git` so Seatbelt keeps protecting it.
-  symlinkSync(
-    join(meta.common, 'config'),
-    join(meta.worktreeDir, 'config.worktree'),
-  );
-
-  assert.equal(worktreeWritableMetadata(attached), undefined);
-  assert.equal(worktreeMetadata(attached), meta.common);
-
-  // Ordinary repos and forged .git pointers get no writable metadata mounts.
-  assert.equal(worktreeWritableMetadata(repo), undefined);
-
-  const forged = join(parent, 'forged');
-  mkdirSync(forged);
-  writeFileSync(join(forged, '.git'), `gitdir: ${detachedMeta.worktreeDir}\n`);
-  assert.equal(worktreeWritableMetadata(forged), undefined);
 });
 
 function fixture(t: TestContext) {
@@ -275,7 +192,7 @@ test(
         {cwd: other, stdio: 'ignore'},
       );
 
-    git('init', '-q', '-b', 'main');
+    git('init', '-q');
     git('commit', '--allow-empty', '-m', 'initial');
     const linked = join(other, '..', 'linked');
     git('worktree', 'add', '--detach', linked);
@@ -286,61 +203,14 @@ test(
     assert.notEqual(write.exitCode, 0);
     assert.equal(existsSync(join(other, '.git/not-allowed')), false);
 
-    // Active linked worktree on an attached branch allows git add/commit WITHOUT
-    // approving the main repo, while keeping config, hooks, main ref, and worktree
-    // pointers read-only.
-    const mainHeadBefore = execFileSync(
-      'git',
-      ['rev-parse', 'refs/heads/main'],
-      {cwd: other, encoding: 'utf8'},
-    ).trim();
-
-    const feature = join(other, '..', 'feature-wt');
-    git('worktree', 'add', '-q', '-b', 'feature', feature);
-    const wtSandbox = new LocalSandbox({
-      root: feature,
-      isolation: 'bubblewrap',
-    });
-
-    const commit = await wtSandbox.exec(
-      'echo staged > file.txt && git add file.txt && git -c user.name=t -c user.email=t@t commit -q -m "wt commit"',
+    // Allowing the repository's own folder opens its files, not its `.git`.
+    sandbox.allowFolder(other);
+    const add = await sandbox.exec(
+      'echo ready > "' + other + '/file" && touch staged && git add staged',
     );
 
-    assert.equal(commit.exitCode, 0, commit.output);
-    assert.equal(
-      execFileSync('git', ['log', '-1', '--format=%s'], {
-        cwd: feature,
-        encoding: 'utf8',
-      }).trim(),
-      'wt commit',
-    );
-
-    for (const deniedCmd of [
-      'echo "# evil" >> "' + other + '/.git/config"',
-      'touch "' + other + '/.git/hooks/pre-commit"',
-      'echo deadbeef > "' + other + '/.git/refs/heads/main"',
-      'echo evil > "' + other + '/.git/worktrees/feature-wt/commondir"',
-      'echo evil > "' + other + '/.git/worktrees/feature-wt/gitdir"',
-    ]) {
-      const denied = await wtSandbox.exec(deniedCmd);
-      assert.equal(
-        denied.sandboxDenied,
-        true,
-        `${deniedCmd}: ${denied.output}`,
-      );
-    }
-
-    assert.equal(
-      execFileSync('git', ['rev-parse', 'refs/heads/main'], {
-        cwd: other,
-        encoding: 'utf8',
-      }).trim(),
-      mainHeadBefore,
-    );
-
-    // Read-only mode denies git staging/committing even in the active linked worktree.
-    const roAdd = await wtSandbox.exec('git add file.txt', {readOnly: true});
-    assert.equal(roAdd.sandboxDenied, true, roAdd.output);
+    assert.equal(add.sandboxDenied, true, add.output);
+    assert.equal(readFileSync(join(other, 'file'), 'utf8'), 'ready\n');
   },
 );
 

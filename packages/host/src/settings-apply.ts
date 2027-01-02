@@ -476,6 +476,7 @@ export function startCredentialCheck(
 
         if (stored) {
           const refreshed = await claudeCliRefresh(stored);
+          if (await settings.refresh()) ctx.threads?.invalidateAll();
           const nextFingerprint = settings.refreshSubscriptionMetadata(
             id,
             {
@@ -502,6 +503,7 @@ export function startCredentialCheck(
           );
         }
 
+        if (await settings.refresh()) ctx.threads?.invalidateAll();
         const refreshedProbe = settings.credentialProbe(id, ctx.catalog);
 
         if (
@@ -515,6 +517,12 @@ export function startCredentialCheck(
             fingerprint,
           });
 
+          ctx.broadcastSettings();
+
+          return;
+        }
+
+        if (refreshedProbe.fingerprint !== fingerprint) {
           ctx.broadcastSettings();
 
           return;
@@ -551,12 +559,14 @@ export function startCredentialCheck(
           ),
         );
 
+        if (await settings.refresh()) ctx.threads?.invalidateAll();
         settings.setCredentialCheck(id, {
           ok: true,
           fingerprint,
           ...(discoveredModels ? {models: discoveredModels} : {}),
         });
       } catch (err: unknown) {
+        if (await settings.refresh()) ctx.threads?.invalidateAll();
         settings.setCredentialCheck(id, {
           ok: false,
           message: err instanceof Error ? err.message : 'The check failed.',

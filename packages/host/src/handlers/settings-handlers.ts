@@ -429,6 +429,7 @@ export function settingsHandlers(
 
           if (stored) {
             const refreshed = await claudeCliRefresh(stored);
+            if (await settings.refresh()) ctx.threads.invalidateAll();
             const fingerprint = settings.refreshSubscriptionMetadata(
               credentialId,
               {
@@ -444,6 +445,8 @@ export function settingsHandlers(
               refreshed.configDir,
               ctx.catalog,
             );
+
+            if (await settings.refresh()) ctx.threads.invalidateAll();
 
             if (fingerprint && discovered && discovered.length > 0) {
               settings.setSubscriptionModels(
@@ -720,6 +723,7 @@ export function settingsHandlers(
         }
 
         const refreshed = await claudeCliRefresh(stored);
+        if (await settings.refresh()) ctx.threads.invalidateAll();
         const fingerprint = settings.refreshSubscriptionMetadata(
           credentialId,
           {
@@ -739,6 +743,8 @@ export function settingsHandlers(
           refreshed.configDir,
           ctx.catalog,
         );
+
+        if (await settings.refresh()) ctx.threads.invalidateAll();
 
         if (discovered && discovered.length > 0) {
           settings.setSubscriptionModels(credentialId, discovered, fingerprint);

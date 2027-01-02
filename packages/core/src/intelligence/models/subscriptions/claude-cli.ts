@@ -682,7 +682,7 @@ function runClaude(
 }
 
 const TRANSIENT_CLAUDE_STATUS_ERROR =
-  /\b(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|socket hang up|network|temporarily unavailable|timed out|429|500|502|503|504)\b/i;
+  /\b(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|socket hang up|temporarily unavailable|timed out|429|500|502|503|504)\b/i;
 
 type ReadAuthStatusResult =
   | {ok: true; status: AuthStatus}
@@ -717,8 +717,8 @@ async function readAuthStatusDetailed(
           typeof raw === 'object' &&
           typeof raw.loggedIn === 'boolean' &&
           raw.is_error !== true &&
-          typeof raw.error !== 'string' &&
-          typeof raw.api_error !== 'string'
+          (raw.error === undefined || raw.error === null) &&
+          (raw.api_error === undefined || raw.api_error === null)
         ) {
           return {ok: true, status: authStatusSchema.parse(raw)};
         }

@@ -3036,14 +3036,29 @@ test('claudeCliRefresh retries transient auth status failures and fails fast on 
       '    process.exit(0);',
       '  }',
       '  if (process.env.CLAUDE_TEST_MODE === "json-auth-error") {',
-      '    console.log(JSON.stringify({is_error: true, error: "invalid_grant"}));',
+      '    console.log(JSON.stringify({loggedIn: false, error: {type: "authentication_error", message: "invalid_grant"}}));',
       '    process.exit(1);',
       '  }',
-      '  if (n < 3) { console.error("ECONNRESET"); process.exit(1); }',
-      '  console.log(JSON.stringify({loggedIn: true, authMethod: "claude.ai", email: "user@example.com", orgId: "org-1", subscriptionType: "max"}));',
-      '  process.exit(0);',
+      '  if (process.env.CLAUDE_TEST_MODE === "json-obj-transient") {',
+      '    if (n < 2) { console.log(JSON.stringify({loggedIn: false, error: {type: "api_error", message: "503 temporarily unavailable"}})); process.exit(1); }',
+      '    console.log(JSON.stringify({loggedIn: true, authMethod: "claude.ai", email: "user@example.com", orgId: "org-1", subscriptionType: "max"}));',
+      '    process.exit(0);',
+      '  }',
+      '  if (process.env.CLAUDE_TEST_MODE === "policy-network-error") {',
+      '    console.error("network access disabled by policy");',
+      '    process.exit(1);',
+      '  }',
+      '  if (process.env.CLAUDE_TEST_MODE === "real-timeout") {',
+      '    if (n < 2) { setTimeout(() => process.exit(1), 30_000); }',
+      '    else { console.log(JSON.stringify({loggedIn: true, authMethod: "claude.ai", email: "user@example.com", orgId: "org-1", subscriptionType: "max"})); process.exit(0); }',
+      '  } else {',
+      '    if (n < 3) { console.error("ECONNRESET"); process.exit(1); }',
+      '    console.log(JSON.stringify({loggedIn: true, authMethod: "claude.ai", email: "user@example.com", orgId: "org-1", subscriptionType: "max"}));',
+      '    process.exit(0);',
+      '  }',
+      '} else {',
+      '  process.exit(1);',
       '}',
-      'process.exit(1);',
     ].join('\n'),
   );
 
@@ -3102,6 +3117,29 @@ test('claudeCliRefresh retries transient auth status failures and fails fast on 
       );
 
       assert.equal(Number(readFileSync(counterFile, 'utf8')), 1);
+
+      // Object-valued transient JSON error retries; permanent policy text fails fast.
+      writeFileSync(counterFile, '0');
+      process.env.CLAUDE_TEST_MODE = 'json-obj-transient';
+      const recoveredObj = await claudeCliRefresh(base, undefined, script);
+      assert.equal(recoveredObj.plan, 'max');
+      assert.equal(Number(readFileSync(counterFile, 'utf8')), 2);
+
+      writeFileSync(counterFile, '0');
+      process.env.CLAUDE_TEST_MODE = 'policy-network-error';
+      await assert.rejects(
+        () => claudeCliRefresh(base, undefined, script),
+        /did not report its sign-in status/i,
+      );
+
+      assert.equal(Number(readFileSync(counterFile, 'utf8')), 1);
+
+      // Real subprocess timeout (execFile killed) retries and succeeds on next attempt.
+      writeFileSync(counterFile, '0');
+      process.env.CLAUDE_TEST_MODE = 'real-timeout';
+      const recoveredTimeout = await claudeCliRefresh(base, undefined, script);
+      assert.equal(recoveredTimeout.plan, 'max');
+      assert.equal(Number(readFileSync(counterFile, 'utf8')), 2);
     } finally {
       delete process.env.CLAUDE_TEST_MODE;
     }
