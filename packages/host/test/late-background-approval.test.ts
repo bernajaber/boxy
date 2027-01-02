@@ -9306,3 +9306,202 @@ test('a same-folder Deny removed and restored while a deferred Always allow save
     releaseRes?.();
   }
 });
+
+test('deferred cascade uses only effective saved rules so a skipped rule in a remembered batch cannot resolve another pending card', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
+
+  const dirA = realpathSync(
+    mkdtempSync(join(tmpdir(), 'boxy-shared-cascade-a-')),
+  );
+
+  const dirB = realpathSync(
+    mkdtempSync(join(tmpdir(), 'boxy-shared-cascade-b-')),
+  );
+
+  t.after(() => {
+    rmSync(dirA, {recursive: true, force: true});
+    rmSync(dirB, {recursive: true, force: true});
+  });
+
+  const fileA = join(dirA, 'a.txt');
+  const fileB = join(dirB, 'b.txt');
+  writeFileSync(fileA, 'secret-a');
+  writeFileSync(fileB, 'secret-b');
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Deferred cascade skips unapplied rules',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.ctx.events.subscribe((name, payload) => {
+    if (name === 'event') {
+      const ev = payload as CoreEvent;
+      if (ev.sessionId === thread.id) events.push(ev);
+    }
+  });
+
+  t.after(unsub);
+
+  // Turn 1: S1 opens reqA for dirA.
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'S1 opening reqA',
+      background: true,
+      code:
+        `const text = await fs.read(${JSON.stringify(fileA)});\n` +
+        'await fs.write("casc-a.txt", text.trim());\n' +
+        'return "a-done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+  await waitFor(
+    () => events.some(e => e.type === 'approval.request'),
+    'S1 opened reqA',
+  );
+
+  const reqA = events.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request',
+  )!;
+
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 1,
+    'turn 1 finished',
+  );
+
+  // Turn 2: S2 opens a separate pending card reqB for dirB.
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'S2 opening reqB',
+      background: true,
+      code:
+        'try {\n' +
+        `  const text = await fs.read(${JSON.stringify(fileB)});\n` +
+        '  await fs.write("casc-b-allowed.txt", text.trim());\n' +
+        '} catch {\n' +
+        '  await fs.write("casc-b-rejected.txt", "rejected");\n' +
+        '}\n' +
+        'return "b-done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'approval.request').length === 2,
+    'S2 opened reqB',
+  );
+
+  const reqB = events.filter(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request',
+  )[1]!;
+
+  let holdRes = false;
+  let releaseRes: (() => void) | undefined;
+  let resHeld = false;
+  const origAppend = s.ctx.threads.runs.append.bind(s.ctx.threads.runs);
+
+  s.ctx.threads.runs.append = async (id, step) => {
+    if (
+      id === thread.id &&
+      holdRes &&
+      step.entries.some(e =>
+        e.events?.some(
+          ev =>
+            ev.type === 'approval.resolved' && ev.requestId === reqA.requestId,
+        ),
+      )
+    ) {
+      holdRes = false;
+      resHeld = true;
+      await new Promise<void>(resolve => {
+        releaseRes = resolve;
+      });
+    }
+
+    return origAppend(id, step);
+  };
+
+  t.after(() => releaseRes?.());
+
+  const dirBRule = {
+    decision: 'allow' as const,
+    match: {
+      kind: 'external' as const,
+      directory: dirB,
+      workspace: s.project.id,
+    },
+  };
+
+  try {
+    // Answer reqA with a remembered batch containing BOTH dirA AND dirB while holding reqA's save.
+    holdRes = true;
+    const sendA = s.client.invoke('sendToThread', thread.id, {
+      type: 'approval.respond',
+      requestId: reqA.requestId,
+      decision: 'approve',
+      remember: [
+        {decision: 'allow', match: {kind: 'external', directory: dirA}},
+        {decision: 'allow', match: {kind: 'external', directory: dirB}},
+      ],
+    });
+
+    await waitFor(() => resHeld, 'reqA approval.resolved save held');
+
+    // While reqA's save is held, explicitly remove dirB's rule key so SettingsStore records a newer edit
+    // for dirB (with NO rule left for dirB). When reqA commits, addRules saves dirA and SKIPS dirB!
+    applySettings(s.ctx, {type: 'settings.removeRule', rule: dirBRule});
+
+    releaseRes?.();
+    await sendA;
+
+    await waitForFileContent(
+      join(s.folder, 'casc-a.txt'),
+      'secret-a',
+      'S1 completed after reqA saved',
+    );
+
+    // Give a brief tick: reqB MUST still be pending (NOT auto-approved by the skipped dirB rule!).
+    await new Promise(r => setTimeout(r, 60));
+
+    assert.equal(
+      events.some(
+        e => e.type === 'approval.resolved' && e.requestId === reqB.requestId,
+      ),
+      false,
+      'skipped rule in deferred remembered batch must not cascade and resolve pending reqB',
+    );
+
+    assert.equal(
+      existsSync(join(s.folder, 'casc-b-allowed.txt')),
+      false,
+      'S2 must not read fileB via a skipped rule',
+    );
+
+    // Reject reqB so S2 and the lease finish cleanly.
+    await s.client.invoke('sendToThread', thread.id, {
+      type: 'approval.respond',
+      requestId: reqB.requestId,
+      decision: 'reject',
+    });
+
+    await waitForFileContent(
+      join(s.folder, 'casc-b-rejected.txt'),
+      'rejected',
+      'S2 finished cleanly after reqB rejected',
+    );
+
+    await waitFor(
+      () => s.ctx.threads.runs.owner(thread.id) === undefined,
+      'lease released',
+    );
+  } finally {
+    releaseRes?.();
+  }
+});

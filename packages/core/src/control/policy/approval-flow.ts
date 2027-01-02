@@ -748,17 +748,10 @@ export class ApprovalFlow {
         committed => {
           if (committed !== false && remembered?.length) {
             // Preserve the destination store's per-match edit order: skip only rules whose exact match was
-            // edited after the user answered, while keeping independent child/parent rules intact.
+            // edited after the user answered, while keeping independent child/parent rules intact, and
+            // cascade using only the effective saved rules (never re-merging rules the store skipped).
             this.host.opts.permissions?.remember?.(remembered, revAtAnswer);
-
-            if (
-              checkRules(
-                this.host.opts.permissions?.rules() ?? [],
-                gate.action,
-              ) === 'allow'
-            ) {
-              this.cascadeRememberedRules(remembered);
-            }
+            this.cascadeRememberedRules([]);
           }
 
           if (this.folderCards.get(directory) === card)
