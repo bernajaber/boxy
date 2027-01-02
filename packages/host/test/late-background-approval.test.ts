@@ -4708,61 +4708,61 @@ test('a retained script approved through the inbox while a queued rewind waits c
   let sendPromise: Promise<unknown> | undefined;
 
   try {
-    turn2Promise = s.ctx.startTurn(thread.id, {
-      text: 'turn 2',
-      attachments: [],
-    });
+    try {
+      turn2Promise = s.ctx.startTurn(thread.id, {
+        text: 'turn 2',
+        attachments: [],
+      });
 
-    await waitFor(
-      () => events.filter(e => e.type === 'turn.finished').length === 2,
-      'turn 2 finished',
-    );
+      await waitFor(
+        () => events.filter(e => e.type === 'turn.finished').length === 2,
+        'turn 2 finished',
+      );
 
-    await waitFor(() => !s.ctx.threads.running(thread.id), 'turn 2 idle');
-    await waitFor(() => endHeld, 'turn 2 end append held');
+      await waitFor(() => !s.ctx.threads.running(thread.id), 'turn 2 idle');
+      await waitFor(() => endHeld, 'turn 2 end append held');
 
-    // Queue rewind(1) behind Turn 2's held end append while status is idle, and observe its queue registration.
-    const liveMap = (
-      s.ctx.threads as unknown as {
-        live: Map<string, {pendingWrites: number}>;
-      }
-    ).live;
+      // Queue rewind(1) behind Turn 2's held end append while status is idle, and observe its queue registration.
+      const liveMap = (
+        s.ctx.threads as unknown as {
+          live: Map<string, {pendingWrites: number}>;
+        }
+      ).live;
 
-    const writesBeforeRewind = liveMap.get(thread.id)?.pendingWrites ?? 0;
-    rewindPromise = s.ctx.threads.rewind(thread.id, 1);
-    await waitFor(
-      () => (liveMap.get(thread.id)?.pendingWrites ?? 0) > writesBeforeRewind,
-      'rewind(1) registered on t.writeQueue behind held end append',
-    );
+      const writesBeforeRewind = liveMap.get(thread.id)?.pendingWrites ?? 0;
+      rewindPromise = s.ctx.threads.rewind(thread.id, 1);
+      await waitFor(
+        () => (liveMap.get(thread.id)?.pendingWrites ?? 0) > writesBeforeRewind,
+        'rewind(1) registered on t.writeQueue behind held end append',
+      );
 
-    // While end append is still held, retained S0 asks and receives a real Allow reply through the inbox.
-    writeFileSync(join(s.folder, '.go-ret'), '1');
-    await waitFor(
-      () => events.some(e => e.type === 'approval.request'),
-      'retained S0 emitted approval.request',
-    );
+      // While end append is still held, retained S0 asks and receives a real Allow reply through the inbox.
+      writeFileSync(join(s.folder, '.go-ret'), '1');
+      await waitFor(
+        () => events.some(e => e.type === 'approval.request'),
+        'retained S0 emitted approval.request',
+      );
 
-    const req = events.find(
-      (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
-        e.type === 'approval.request',
-    );
+      const req = events.find(
+        (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+          e.type === 'approval.request',
+      );
 
-    assert.ok(req);
-    sendPromise = s.client.invoke('sendToThread', thread.id, {
-      type: 'approval.respond',
-      requestId: req.requestId,
-      decision: 'approve',
-    });
+      assert.ok(req);
+      sendPromise = s.client.invoke('sendToThread', thread.id, {
+        type: 'approval.respond',
+        requestId: req.requestId,
+        decision: 'approve',
+      });
 
-    await waitFor(
-      () => events.some(e => e.type === 'approval.resolved'),
-      'retained S0 approval.resolved queued',
-    );
-  } finally {
-    releaseEnd();
-  }
+      await waitFor(
+        () => events.some(e => e.type === 'approval.resolved'),
+        'retained S0 approval.resolved queued',
+      );
+    } finally {
+      releaseEnd();
+    }
 
-  try {
     await rewindPromise;
 
     // S0's approval.resolved append MUST still reach storage (not be dropped by rewind), and S0 must NOT execute
@@ -4780,6 +4780,7 @@ test('a retained script approved through the inbox while a queued rewind waits c
       'retained script must not execute before its approval.resolved commits',
     );
   } finally {
+    releaseEnd();
     releaseRes();
   }
 
@@ -5105,5 +5106,291 @@ test('already-saved approval and Allow for a still-running earlier script surviv
     liveMap.get(thread.id)?.discardedSeqs,
     undefined,
     'discardedSeqs index must be retired once pending writes drain',
+  );
+});
+
+test('cold-reopened thread rewind still preserves an earlier script approval via durable launch origin', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'ask'});
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Cold reopen rewind durable origin',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.client.on('event', e => {
+    if (e.sessionId === thread.id) events.push(e);
+  });
+
+  t.after(unsub);
+
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'S0 cold reopen',
+      background: true,
+      code:
+        'for (let i = 0; i < 400; i++) {\n' +
+        '  try { await fs.read(".go-cold"); break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        'await sh("echo cold-ok > cold-ok.txt");\n' +
+        'return "done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 1,
+    'turn 1 finished',
+  );
+
+  s.model.call = undefined;
+  await s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 2,
+    'turn 2 finished',
+  );
+
+  // S0 asks and gets Allow AFTER Turn 2 finished, then finishes cleanly.
+  writeFileSync(join(s.folder, '.go-cold'), '1');
+  await waitFor(
+    () => events.some(e => e.type === 'approval.request'),
+    'S0 approval.request',
+  );
+
+  const req0 = events.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request',
+  )!;
+
+  await s.client.invoke('sendToThread', thread.id, {
+    type: 'approval.respond',
+    requestId: req0.requestId,
+    decision: 'approve',
+  });
+
+  await waitForFileContent(join(s.folder, 'cold-ok.txt'), 'cold-ok', 'S0 ran');
+  await waitFor(
+    () => s.ctx.threads.runs.owner(thread.id) === undefined,
+    'lease released',
+  );
+
+  await s.ctx.threads.flush(thread.id);
+
+  // Simulate cold reopen / eviction (live map cleared, reloaded from durable storage).
+  (s.ctx.threads as unknown as {live: Map<string, unknown>}).live.delete(
+    thread.id,
+  );
+
+  await s.ctx.threads.rewind(thread.id, 1);
+  await s.ctx.threads.flush(thread.id);
+
+  const folded = await s.ctx.store.loadThread(thread.id);
+  assert.deepEqual(
+    folded.events
+      .filter(
+        (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+          e.type === 'approval.request',
+      )
+      .map(e => e.requestId),
+    [req0.requestId],
+    'cold-reopened rewind must retain S0 approval.request from durable launch origin',
+  );
+
+  assert.deepEqual(
+    folded.events
+      .filter(
+        (e): e is Extract<CoreEvent, {type: 'approval.resolved'}> =>
+          e.type === 'approval.resolved',
+      )
+      .map(e => e.requestId),
+    [req0.requestId],
+    'cold-reopened rewind must retain S0 approval.resolved from durable launch origin',
+  );
+});
+
+test('a foreground approval reusing an earlier background script callId does not inherit background provenance, and joining a shared folder card does not leak origin', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'ask'});
+
+  const outsideDir = mkdtempSync(join(tmpdir(), 'boxy-outside-share-'));
+  const outsideFile = join(outsideDir, 'secret.txt');
+  writeFileSync(outsideFile, 'hello-outside');
+  t.after(() => rmSync(outsideDir, {recursive: true, force: true}));
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Reused callId + shared folder join',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.client.on('event', e => {
+    if (e.sessionId === thread.id) events.push(e);
+  });
+
+  t.after(unsub);
+
+  // Turn 1 launches background script S0 that reads an outside file (opening a shared folder card) AND a second
+  // Turn 1 script? Use Turn 1 for S0 and Turn 2 for S1 joining the same folder card, then Turn 3 foreground ask.
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Bg script opening outside folder card',
+      background: true,
+      code:
+        'for (let i = 0; i < 400; i++) {\n' +
+        '  try { await fs.read(".go-f0"); break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        `try { await fs.read(${JSON.stringify(outsideFile)}); } catch {}\n` +
+        'return "f0-done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 1,
+    'turn 1 finished',
+  );
+
+  // Turn 2 launches a second background script S1 that will JOIN S0's open outside-folder card without emitting.
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Bg script joining shared folder card',
+      background: true,
+      code:
+        'for (let i = 0; i < 400; i++) {\n' +
+        '  try { await fs.read(".go-f1"); break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        `try { await fs.read(${JSON.stringify(outsideFile)}); } catch {}\n` +
+        'return "f1-done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 2,
+    'turn 2 finished',
+  );
+
+  // Trigger S0 -> emits shared folder card reqBg.
+  writeFileSync(join(s.folder, '.go-f0'), '1');
+  await waitFor(
+    () => events.some(e => e.type === 'approval.request'),
+    'S0 opened shared folder card',
+  );
+
+  const reqBg = events.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request',
+  )!;
+
+  assert.equal(reqBg.background, true);
+
+  // Trigger S1 -> joins S0's existing shared folder card (must NOT emit a second card AND must NOT leak askingBgStop!).
+  writeFileSync(join(s.folder, '.go-f1'), '1');
+  await new Promise(r => setTimeout(r, 100));
+  assert.equal(
+    events.filter(e => e.type === 'approval.request').length,
+    1,
+    'joining an existing folder card must not emit a duplicate card',
+  );
+
+  // Turn 3 runs a FOREGROUND run_script reusing FakeModel's SAME provider callId!
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Foreground script reusing callId',
+      code: 'await sh("echo fg-reuse > fg-reuse.txt"); return "fg-done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 3 fg', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'approval.request').length === 2,
+    'Turn 3 foreground approval.request emitted',
+  );
+
+  const reqFg = events.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request' && e.requestId !== reqBg.requestId,
+  )!;
+
+  assert.equal(
+    reqFg.callId,
+    reqBg.callId,
+    'fixture must reuse the same provider callId for foreground Turn 3',
+  );
+
+  assert.equal(
+    reqFg.background,
+    undefined,
+    'foreground approval reusing old background callId (after a shared-folder join) must NOT inherit background: true',
+  );
+
+  assert.equal(
+    reqFg.backgroundLaunchSeq,
+    undefined,
+    'joining a shared folder card must NOT leak backgroundLaunchSeq to an unrelated later foreground card',
+  );
+
+  // Reject both cards so Turn 3 completes, then rewind Turn 3: reqBg (from Turn 1) stays in folded storage while
+  // reqFg (from discarded Turn 3, despite reused callId + prior folder join) is NOT carried across the edit.
+  await s.client.invoke('sendToThread', thread.id, {
+    type: 'approval.respond',
+    requestId: reqFg.requestId,
+    decision: 'reject',
+  });
+
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 3,
+    'Turn 3 finished',
+  );
+
+  await s.client.invoke('sendToThread', thread.id, {
+    type: 'approval.respond',
+    requestId: reqBg.requestId,
+    decision: 'reject',
+  });
+
+  await waitFor(
+    () => s.ctx.threads.runs.owner(thread.id) === undefined,
+    'lease released',
+  );
+
+  await s.ctx.threads.flush(thread.id);
+  await s.ctx.threads.rewind(thread.id, 2);
+  await s.ctx.threads.flush(thread.id);
+
+  const folded = await s.ctx.store.loadThread(thread.id);
+  assert.equal(
+    folded.events.some(
+      e => e.type === 'approval.request' && e.requestId === reqFg.requestId,
+    ),
+    false,
+    'unrelated Turn 3 foreground approval must not be carried across rewind(2)',
+  );
+
+  assert.equal(
+    folded.events.some(
+      e => e.type === 'approval.request' && e.requestId === reqBg.requestId,
+    ),
+    true,
+    'earlier Turn 1 background approval must remain in folded storage after rewind(2)',
   );
 });

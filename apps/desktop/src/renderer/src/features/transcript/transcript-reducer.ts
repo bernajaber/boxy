@@ -1426,17 +1426,31 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
       const idx = indexFor(state.items);
       const items = own(state.items);
 
-      const finishPending = (item: Item): Item => {
+      const finishPending = (item: Item, pos: number): Item => {
         if (item.kind === 'approval' && item.status === 'pending') {
-          const toolPos = item.callId ? idx.byId.get(item.callId) : undefined;
-          const tool = toolPos !== undefined ? items[toolPos] : undefined;
+          if (item.background === true) return item;
+
+          // Legacy fallback for approvals emitted without `background`: inspect the most recent tool row before
+          // this approval with the same callId so a reused callId from an earlier turn does not misclassify it.
+          let tool: Item | undefined;
+
+          if (item.callId) {
+            for (let i = pos - 1; i >= 0; i--) {
+              const candidate = items[i];
+
+              if (candidate?.kind === 'tool' && candidate.id === item.callId) {
+                tool = candidate;
+                break;
+              }
+            }
+          }
+
           const isBgScript =
-            item.background === true ||
-            (tool?.kind === 'tool' &&
-              (tool.job?.state === 'running' ||
-                (tool.tool === 'run_script' &&
-                  (tool.input as {background?: boolean} | undefined)
-                    ?.background === true)));
+            tool?.kind === 'tool' &&
+            (tool.job?.state === 'running' ||
+              (tool.tool === 'run_script' &&
+                (tool.input as {background?: boolean} | undefined)
+                  ?.background === true));
 
           if (isBgScript) return item;
 
@@ -1472,7 +1486,7 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
       for (const i of idx.openPending) {
         const item = items[i];
         if (!item) continue;
-        const updated = finishPending(item);
+        const updated = finishPending(item, i);
 
         if (updated !== item) {
           if (item.kind === 'approval') dirty.push('approvals');

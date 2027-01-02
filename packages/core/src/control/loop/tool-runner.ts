@@ -65,7 +65,10 @@ export interface ToolRunnerHost {
   history?(): HistoryAccess | undefined;
   scriptState?(): Record<string, unknown> | undefined;
   bgSignal?(): AbortSignal | undefined;
-  onBgScript?(state: 'start' | 'end' | 'ask', stop: () => void): void;
+  onBgScript?(
+    state: 'start' | 'end' | 'ask' | 'askEnd',
+    stop: () => void,
+  ): void;
   /** Whether the user steered the turn with a message the agent hasn't read yet. */
   steered(): boolean;
   emit(event: CoreEventInput): void;
@@ -424,7 +427,7 @@ export class ToolRunner {
     const bgSignal = this.host.bgSignal?.();
     let activeBgStop: (() => void) | undefined;
     const onBgScript = this.host.onBgScript
-      ? (state: 'start' | 'end' | 'ask', stop: () => void) => {
+      ? (state: 'start' | 'end' | 'ask' | 'askEnd', stop: () => void) => {
           if (state === 'start') activeBgStop = stop;
           this.host.onBgScript?.(state, stop);
         }
@@ -437,9 +440,14 @@ export class ToolRunner {
 
       return wait => {
         const run = () => {
-          if (activeBgStop) this.host.onBgScript?.('ask', activeBgStop);
+          if (!activeBgStop) return wait();
+          this.host.onBgScript?.('ask', activeBgStop);
 
-          return wait();
+          try {
+            return wait();
+          } finally {
+            this.host.onBgScript?.('askEnd', activeBgStop);
+          }
         };
 
         return inner ? inner(run) : run();

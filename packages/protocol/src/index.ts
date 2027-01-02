@@ -751,6 +751,8 @@ export const CoreEvent = z.discriminatedUnion('type', [
     callId: z.string().optional(),
     /** True when asked by a background script/job rather than the foreground turn itself. */
     background: z.literal(true).optional(),
+    /** Sequence number of the launching background `run_script` `tool.started` event, for durable rewind attribution. */
+    backgroundLaunchSeq: z.number().int().nonnegative().optional(),
     action: PendingAction,
     /** Rules the client can offer to save with an approval ("don't ask again"); absent when the action can't be remembered. */
     suggest: z.array(PermissionRule).max(MAX_REMEMBERED_RULES).optional(),

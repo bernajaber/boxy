@@ -118,3 +118,91 @@ test('turn.finished in a paged tail without the launching tool.started row still
   assert.equal(fgApproval?.kind, 'approval');
   assert.equal(fgApproval.status, 'rejected');
 });
+
+test('interrupted foreground turn reusing an earlier background script callId still closes the foreground approval while keeping the background card pending', () => {
+  const state = reduce(emptyTranscript, {
+    type: 'load',
+    events: [
+      {
+        type: 'turn.started',
+        sessionId: 't-reuse',
+        seq: 0,
+        text: 'turn 1',
+      },
+      {
+        type: 'tool.started',
+        sessionId: 't-reuse',
+        seq: 1,
+        callId: 'call-1',
+        tool: 'run_script',
+        input: {title: 'bg', background: true, code: 'await sh("echo hi")'},
+      },
+      {
+        type: 'tool.finished',
+        sessionId: 't-reuse',
+        seq: 2,
+        callId: 'call-1',
+        ok: true,
+        summary: 'Started background script',
+      },
+      {
+        type: 'turn.finished',
+        sessionId: 't-reuse',
+        seq: 3,
+        status: 'completed',
+        usage: {inputTokens: 1, outputTokens: 1},
+      },
+      {
+        type: 'approval.request',
+        sessionId: 't-reuse',
+        seq: 4,
+        requestId: 'req-bg-reuse',
+        callId: 'call-1',
+        background: true,
+        action: {kind: 'exec', command: 'echo bg'},
+      },
+      {
+        type: 'turn.started',
+        sessionId: 't-reuse',
+        seq: 5,
+        text: 'turn 2',
+      },
+      {
+        type: 'tool.started',
+        sessionId: 't-reuse',
+        seq: 6,
+        callId: 'call-1',
+        tool: 'run_script',
+        input: {title: 'fg', code: 'await sh("echo fg")'},
+      },
+      {
+        type: 'approval.request',
+        sessionId: 't-reuse',
+        seq: 7,
+        requestId: 'req-fg-reuse',
+        callId: 'call-1',
+        action: {kind: 'exec', command: 'echo fg'},
+      },
+      {
+        type: 'turn.finished',
+        sessionId: 't-reuse',
+        seq: 8,
+        status: 'interrupted',
+        usage: {inputTokens: 1, outputTokens: 1},
+      },
+    ],
+  });
+
+  const bgApproval = state.items.find(
+    i => i.kind === 'approval' && i.id === 'req-bg-reuse',
+  );
+
+  const fgApproval = state.items.find(
+    i => i.kind === 'approval' && i.id === 'req-fg-reuse',
+  );
+
+  assert.equal(bgApproval?.kind, 'approval');
+  assert.equal(bgApproval.status, 'pending');
+  assert.equal(fgApproval?.kind, 'approval');
+  assert.equal(fgApproval.status, 'rejected');
+});

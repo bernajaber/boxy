@@ -133,12 +133,8 @@ interface LiveThread {
   approvalSessions: Map<string, Session>;
   /** Active background `run_script` handles keyed by stop callback; holds the lease and pins the thread while non-empty. */
   activeBgScripts: Map<() => void, {session: Session; seq: number}>;
-  /** Launch-instance sequence number (`tool.started` seq) for each background approval requestId. */
-  approvalLaunchSeq: Map<string, number>;
   /** Synchronous handoff of the launching background script token into the immediately emitted `approval.request`. */
   askingBgStop?: () => void;
-  /** Normalized tool callIds for background `run_script` calls on this thread, so their approvals carry `background: true`. */
-  bgScriptCallIds?: Set<string>;
   /** Index into `events` of an uncommitted passive notice whose save is in flight; readers hide `events.slice(holdFrom)`. */
   holdFrom?: number;
   /** Set while `rewind()` stops discarded scripts so `onBgScript('end')` does not queue a release ahead of the rewind write. */
@@ -1133,7 +1129,6 @@ export class ThreadRegistry {
               turnQuestions: new Set(),
               approvalSessions: new Map(),
               activeBgScripts: new Map(),
-              approvalLaunchSeq: new Map(),
               stale: false,
               version: tail.version,
               saved: tail.events.length,
@@ -1528,10 +1523,12 @@ export class ThreadRegistry {
         const droppedEvents = t.events.slice(cut.events.length);
 
         for (const ev of droppedEvents) {
-          if (ev.type === 'approval.request') {
-            const launchSeq = t.approvalLaunchSeq.get(ev.requestId);
-            if (launchSeq !== undefined && launchSeq <= cutSeq)
-              keptRequestIds.add(ev.requestId);
+          if (
+            ev.type === 'approval.request' &&
+            ev.backgroundLaunchSeq !== undefined &&
+            ev.backgroundLaunchSeq <= cutSeq
+          ) {
+            keptRequestIds.add(ev.requestId);
           }
         }
 
@@ -1546,10 +1543,6 @@ export class ThreadRegistry {
 
           if (isRetained) retainedLateEvents.push(ev);
           else discardedSeqs.add(ev.seq);
-        }
-
-        for (const [reqId, launchSeq] of Array.from(t.approvalLaunchSeq)) {
-          if (launchSeq > cutSeq) t.approvalLaunchSeq.delete(reqId);
         }
 
         const retainedAlreadyCommitted = retainedLateEvents.filter(
@@ -2257,17 +2250,10 @@ export class ThreadRegistry {
     // Close unresolved approval cards whose background script cannot survive a restart, while preserving
     // legitimate foreground questions of a newer open turn.
     const liveAsking = this.live.get(threadId)?.asking;
-    const bgScriptCallIds = new Set<string>();
     const resolved = new Set<string>();
 
     for (const e of events) {
       if (e.type === 'approval.resolved') resolved.add(e.requestId);
-      else if (
-        e.type === 'tool.started' &&
-        e.tool === 'run_script' &&
-        (e.input as {background?: boolean} | undefined)?.background === true
-      )
-        bgScriptCallIds.add(e.callId);
     }
 
     const lastStart = events.findLastIndex(e => e.type === 'turn.started');
@@ -2287,8 +2273,7 @@ export class ThreadRegistry {
         !turnOpen ||
         i < lastStart ||
         e.background === true ||
-        (e.callId !== undefined &&
-          (lostCallIds.has(e.callId) || bgScriptCallIds.has(e.callId)));
+        (e.callId !== undefined && lostCallIds.has(e.callId));
 
       if (!belongsToLostOrClosed) continue;
 
@@ -2319,7 +2304,6 @@ export class ThreadRegistry {
       turnQuestions: new Set(),
       approvalSessions: new Map(),
       activeBgScripts: new Map(),
-      approvalLaunchSeq: new Map(),
       stale: false,
       version: 0,
       saved: 0,
@@ -2353,7 +2337,6 @@ export class ThreadRegistry {
       turnQuestions: new Set(),
       approvalSessions: new Map(),
       activeBgScripts: new Map(),
-      approvalLaunchSeq: new Map(),
       stale: false,
       version: 0,
       saved: 0,
@@ -2541,7 +2524,6 @@ export class ThreadRegistry {
         ),
         approvalSessions: new Map(),
         activeBgScripts: new Map(),
-        approvalLaunchSeq: new Map(),
         ...(open && {open}),
         ...(options && {openOptions: options}),
         ...(left && {shownEnd: shown.at(-1)!}),
@@ -2621,13 +2603,19 @@ export class ThreadRegistry {
     threadId: string,
     t: LiveThread,
     session: Session,
-    state: 'start' | 'end' | 'ask',
+    state: 'start' | 'end' | 'ask' | 'askEnd',
     stop: () => void,
   ): void {
     if (this.quitting || this.live.get(threadId) !== t) return;
 
     if (state === 'ask') {
       t.askingBgStop = stop;
+
+      return;
+    }
+
+    if (state === 'askEnd') {
+      if (t.askingBgStop === stop) t.askingBgStop = undefined;
 
       return;
     }
@@ -2676,16 +2664,6 @@ export class ThreadRegistry {
 
     const normalized = normalizeEventCallIds(rawEvent, t.artifactCallIds);
 
-    if (
-      normalized.type === 'tool.started' &&
-      normalized.tool === 'run_script' &&
-      (normalized.input as {background?: boolean} | undefined)?.background ===
-        true &&
-      typeof normalized.callId === 'string'
-    ) {
-      (t.bgScriptCallIds ??= new Set()).add(normalized.callId);
-    }
-
     // Keep one strictly monotonic thread-level sequence across session rebuilds so interleaved events from an older
     // background script and a newer replacement session never collide or get dropped on log fold.
     const prevSeq = Math.max(t.events.at(-1)?.seq ?? -1, t.minNextSeq ?? -1);
@@ -2694,15 +2672,24 @@ export class ThreadRegistry {
         ? {...normalized, seq: prevSeq + 1}
         : normalized;
 
+    const bgStop =
+      seqAdjusted.type === 'approval.request' ? t.askingBgStop : undefined;
+
+    if (seqAdjusted.type === 'approval.request') t.askingBgStop = undefined;
+    const bgInfo = bgStop ? t.activeBgScripts.get(bgStop) : undefined;
+
     const isBgApproval =
       seqAdjusted.type === 'approval.request' &&
-      ((seqAdjusted.callId !== undefined &&
-        t.bgScriptCallIds?.has(seqAdjusted.callId) === true) ||
+      (bgInfo !== undefined ||
         (!session?.asks(seqAdjusted.requestId) && !t.session?.running));
 
     const event: CoreEvent =
       isBgApproval && seqAdjusted.type === 'approval.request'
-        ? {...seqAdjusted, background: true}
+        ? {
+            ...seqAdjusted,
+            background: true,
+            ...(bgInfo && {backgroundLaunchSeq: bgInfo.seq}),
+          }
         : seqAdjusted;
 
     t.minNextSeq = Math.max(t.minNextSeq ?? -1, event.seq);
@@ -2744,10 +2731,6 @@ export class ThreadRegistry {
     this.takeHanded(threadId, t, event);
 
     if (event.type === 'approval.request') {
-      const bgStop = t.askingBgStop;
-      t.askingBgStop = undefined;
-      const bgInfo = bgStop ? t.activeBgScripts.get(bgStop) : undefined;
-      if (bgInfo) t.approvalLaunchSeq.set(event.requestId, bgInfo.seq);
       t.asking.add(event.requestId);
       if (session) t.approvalSessions.set(event.requestId, session);
       if (session?.asks(event.requestId)) t.turnQuestions.add(event.requestId);
