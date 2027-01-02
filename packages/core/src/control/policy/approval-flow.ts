@@ -142,9 +142,13 @@ export type Authorization = {refused: Refusal} | {approved?: PendingAction};
 interface FolderCard {
   requestId: string;
   outcome: Promise<ApprovalOutcome>;
+  /** Resolves once the sealed card's durable save has finished, even if all original waiters cancelled. */
+  settled: Promise<void>;
   /** Calls waiting for the answer; the last one to stop closes the card. */
   waiting: number;
   close: AbortController;
+  /** True once the card has been answered/resolved; late callers wait on `settled` before rechecking authorization. */
+  sealed?: boolean;
 }
 
 /** How long a card waited, in words: "30 minutes". */
@@ -505,6 +509,19 @@ export class ApprovalFlow {
         };
       }
 
+      // If a prior card for this folder was already answered and its decision is still saving, wait for that save to
+      // finish before reading permission rules or opening a fresh card, without inheriting its one-time answer.
+      while (true) {
+        const pending = this.folderCards.get(directory);
+        if (!pending?.sealed) break;
+
+        if (signal?.aborted) {
+          return {summary: 'Cancelled', reason: 'The call was cancelled.'};
+        }
+
+        await untilAborted(pending.settled, signal);
+      }
+
       const action: PendingAction = {kind: 'external', path, directory};
       const asked = own ? this.folderAsked(directory) : undefined;
       const ruled = opts.permissions
@@ -594,7 +611,11 @@ export class ApprovalFlow {
     signal: AbortSignal | undefined,
   ): Promise<ApprovalOutcome> {
     const existing = this.folderCards.get(directory);
-    const card = existing ?? this.openFolderCard(gate, directory, callId);
+    const card =
+      existing && !existing.sealed
+        ? existing
+        : this.openFolderCard(gate, directory, callId);
+
     const leaveWaiter = this.host.opts.onJoinApproval?.(card.requestId);
 
     card.waiting++;
@@ -621,13 +642,32 @@ export class ApprovalFlow {
   ): FolderCard {
     const close = new AbortController();
     const requestId = randomUUID();
+    let resolveSettled!: () => void;
+    const settled = new Promise<void>(resolve => {
+      resolveSettled = resolve;
+    });
 
-    const seal = () => {
-      if (this.folderCards.get(directory)?.requestId === requestId)
-        this.folderCards.delete(directory);
+    const card: FolderCard = {
+      requestId,
+      outcome: Promise.resolve({approved: false}),
+      settled,
+      waiting: 0,
+      close,
     };
 
-    const outcome = this.showCard(
+    const seal = () => {
+      if (card.sealed) return;
+      card.sealed = true;
+      Promise.resolve(this.host.saved?.())
+        .catch(() => {})
+        .finally(() => {
+          if (this.folderCards.get(directory) === card)
+            this.folderCards.delete(directory);
+          resolveSettled();
+        });
+    };
+
+    card.outcome = this.showCard(
       gate,
       callId,
       close.signal,
@@ -636,7 +676,6 @@ export class ApprovalFlow {
       seal,
     ).finally(seal);
 
-    const card = {requestId, outcome, waiting: 0, close};
     this.folderCards.set(directory, card);
 
     return card;
@@ -690,8 +729,8 @@ export class ApprovalFlow {
         clearTimeout(timer);
         this.questions.delete(requestId);
         if (!this.waiting.delete(requestId)) return;
-        onSeal?.();
         emit({type: 'approval.resolved', requestId, approved: false});
+        onSeal?.();
         resolve({approved: false, note: 'Cancelled'});
       };
 
@@ -704,13 +743,14 @@ export class ApprovalFlow {
           this.questions.delete(requestId);
           if (!this.waiting.delete(requestId)) return;
           signal?.removeEventListener('abort', onAbort);
-          onSeal?.();
           emit({
             type: 'approval.resolved',
             requestId,
             approved: false,
             expired: true,
           });
+
+          onSeal?.();
 
           resolve({
             approved: false,
@@ -726,8 +766,8 @@ export class ApprovalFlow {
           this.questions.delete(requestId);
           if (!this.waiting.delete(requestId)) return;
           signal?.removeEventListener('abort', onAbort);
-          onSeal?.();
           emit({type: 'approval.resolved', requestId, approved: false});
+          onSeal?.();
           resolve({approved: false, replied: true});
         });
       }
@@ -738,8 +778,8 @@ export class ApprovalFlow {
           clearTimeout(timer);
           signal?.removeEventListener('abort', onAbort);
           this.questions.delete(requestId);
-          onSeal?.();
           const outcome = this.decided(gate, requestId, decision);
+          onSeal?.();
           if (outcome.approved)
             this.onceSaved(outcome, signal).then(resolve, reject);
           else resolve(outcome);

@@ -1535,6 +1535,43 @@ export class ThreadRegistry {
           }
         }
 
+        // If a retained-prefix request was later resolved in droppedEvents solely for a discarded turn (or with no
+        // background recipient at all, `null`), drop that later Allow and close the retained card cleanly so it does
+        // not remain open as a dead approval.
+        const resolvedInCut = new Set(
+          cut.events
+            .filter(
+              (e): e is Extract<CoreEvent, {type: 'approval.resolved'}> =>
+                e.type === 'approval.resolved',
+            )
+            .map(e => e.requestId),
+        );
+
+        const closedRetainedRequests: CoreEvent[] = [];
+        let closingSeq = Math.max(t.minNextSeq ?? -1, prevMaxSeq);
+
+        for (const reqId of Array.from(keptRequestIds)) {
+          if (resolvedInCut.has(reqId) || !resolvedLaunchSeq.has(reqId))
+            continue;
+          const eff = resolvedLaunchSeq.get(reqId);
+
+          if (eff === null || (typeof eff === 'number' && eff > cutSeq)) {
+            keptRequestIds.delete(reqId);
+            closedRetainedRequests.push({
+              type: 'approval.resolved',
+              sessionId: threadId,
+              seq: ++closingSeq,
+              requestId: reqId,
+              approved: false,
+              backgroundLaunchSeq: null,
+            });
+          }
+        }
+
+        if (closedRetainedRequests.length > 0) {
+          t.minNextSeq = Math.max(t.minNextSeq ?? -1, closingSeq);
+        }
+
         for (const ev of droppedEvents) {
           if (ev.type === 'approval.request') {
             const effectiveSeq = resolvedLaunchSeq.has(ev.requestId)
@@ -1548,7 +1585,7 @@ export class ThreadRegistry {
         }
 
         const discardedSeqs = (t.discardedSeqs ??= new Set());
-        const retainedLateEvents: CoreEvent[] = [];
+        const retainedLateEvents: CoreEvent[] = [...closedRetainedRequests];
 
         for (const ev of droppedEvents) {
           const isRetained =

@@ -6116,6 +6116,7 @@ test('shared folder card seals recipients at the answer so a script arriving dur
         '    await new Promise(r => setTimeout(r, 15));\n' +
         '  }\n' +
         '}\n' +
+        'await fs.write(".s0-seal-entering", "1");\n' +
         'try {\n' +
         `  const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
         '  await fs.write("seal0-result.txt", text.trim());\n' +
@@ -6132,6 +6133,28 @@ test('shared folder card seals recipients at the answer so a script arriving dur
 
   const turn1EndSeq = events.find(e => e.type === 'turn.finished')!.seq;
   await s.ctx.threads.flush(thread.id);
+
+  let targetReadEntered = false;
+  const sealSandbox = (
+    s.ctx.threads as unknown as {
+      live: Map<
+        string,
+        {
+          session: {
+            opts: {sandbox: {readFile: (path: string) => Promise<string>}};
+          } | null;
+        }
+      >;
+    }
+  ).live.get(thread.id)!.session!.opts.sandbox;
+
+  const origSealRead = sealSandbox.readFile.bind(sealSandbox);
+
+  sealSandbox.readFile = async filePath => {
+    if (filePath === outsideFile) targetReadEntered = true;
+
+    return origSealRead(filePath);
+  };
 
   let holdTurn2End = false;
   let releaseTurn2End: (() => void) | undefined;
@@ -6256,14 +6279,34 @@ test('shared folder card seals recipients at the answer so a script arriving dur
     await rewindPromise;
     await waitFor(() => resHeld, 'req1 reply write held after rewind');
 
-    // Trigger retained Turn 1 S0 while req1's write is still held: because req1 sealed at the answer,
-    // S0 must open a fresh card req2 and receive NO access from discarded req1.
+    // Trigger retained Turn 1 S0 while req1's write is still held: S0 must wait for req1's save to finish BEFORE
+    // prompting or reading outsideFile, and only open a fresh card req2 after req1's save completes.
     writeFileSync(join(s.folder, '.go-seal0'), '1');
     await waitFor(
-      () =>
-        events.filter(e => e.type === 'approval.request').length === 2 ||
-        existsSync(join(s.folder, 'seal0-result.txt')),
-      'S0 opened fresh card (or wrongly joined req1)',
+      () => existsSync(join(s.folder, '.s0-seal-entering')),
+      'S0 entered authorizeExternal while req1 save held',
+    );
+
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(
+      events.filter(e => e.type === 'approval.request').length,
+      1,
+      'late caller must wait for the sealed card save before opening a fresh prompt',
+    );
+
+    assert.equal(
+      targetReadEntered,
+      false,
+      'late caller must not read outsideFile while the sealed card save is held',
+    );
+
+    // Release req1's reply write: S0 rechecks authorization (one-time Allow left no rule) and opens fresh card req2.
+    releaseRes?.();
+    await sendPromise;
+
+    await waitFor(
+      () => events.filter(e => e.type === 'approval.request').length === 2,
+      'S0 opened fresh card req2 after sealed req1 save completed',
     );
 
     const reqs = events.filter(
@@ -6271,21 +6314,10 @@ test('shared folder card seals recipients at the answer so a script arriving dur
         e.type === 'approval.request',
     );
 
-    assert.equal(
-      reqs.length,
-      2,
-      'script arriving after answer must open a fresh card instead of joining the already-decided card',
-    );
-
     const req2 = reqs[1]!;
     assert.notEqual(req2.requestId, req1.requestId);
-
-    // Release req1's reply write: S0 must still wait on its own card req2 and have NO access from discarded req1.
-    releaseRes?.();
-    await sendPromise;
-
     assert.equal(
-      existsSync(join(s.folder, 'seal0-result.txt')),
+      targetReadEntered,
       false,
       'S0 must not reuse discarded req1 Allow; it must wait on its own card req2',
     );
@@ -6349,20 +6381,14 @@ test('when an earlier background opener cancels leaving only a later foreground 
 
   t.after(unsub);
 
-  // Turn 1: background script S0 opens the shared folder card, then will be cancelled before Allow.
+  // Turn 1: background script S0 opens the shared folder card BEFORE Turn 1 finishes (so approval.request is in
+  // the retained prefix `cut.events`), then will be cancelled before Allow.
   s.model.call = {
     toolName: 'run_script',
     input: {
-      title: 'S0 opener that cancels',
+      title: 'S0 opener emitting in retained prefix then cancelling',
       background: true,
       code:
-        'for (let i = 0; i < 400; i++) {\n' +
-        '  try { await fs.read(".go-fg0"); break; }\n' +
-        '  catch (e) {\n' +
-        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
-        '    await new Promise(r => setTimeout(r, 15));\n' +
-        '  }\n' +
-        '}\n' +
         'try {\n' +
         `  const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
         '  await fs.write("fg0-result.txt", text.trim());\n' +
@@ -6371,25 +6397,56 @@ test('when an earlier background opener cancels leaving only a later foreground 
     },
   };
 
-  await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
-  await waitFor(
-    () => events.filter(e => e.type === 'turn.finished').length === 1,
-    'turn 1 finished',
-  );
+  // Hold Turn 1's second model call until S0 emits reqFolder so reqFolder.seq < turn1EndSeq (retained prefix).
+  const origDoStream = s.model.doStream.bind(s.model);
+  let turn1Calls = 0;
+  let releaseTurn1!: () => void;
+  const turn1Gate = new Promise<void>(resolve => {
+    releaseTurn1 = resolve;
+  });
+
+  s.model.doStream = async opts => {
+    turn1Calls++;
+    if (turn1Calls === 2) await turn1Gate;
+
+    return origDoStream(opts);
+  };
+
+  t.after(() => releaseTurn1());
+
+  try {
+    const turn1Promise = s.ctx.startTurn(thread.id, {
+      text: 'turn 1',
+      attachments: [],
+    });
+
+    await waitFor(
+      () => events.some(e => e.type === 'approval.request'),
+      'S0 opened shared folder card before Turn 1 finished',
+    );
+
+    releaseTurn1();
+    await turn1Promise;
+    await waitFor(
+      () => events.filter(e => e.type === 'turn.finished').length === 1,
+      'turn 1 finished after reqFolder was emitted',
+    );
+  } finally {
+    s.model.doStream = origDoStream;
+    releaseTurn1();
+  }
 
   const turn1EndSeq = events.find(e => e.type === 'turn.finished')!.seq;
-
-  // 1. S0 opens the shared folder card (approval.request has backgroundLaunchSeq <= turn1EndSeq).
-  writeFileSync(join(s.folder, '.go-fg0'), '1');
-  await waitFor(
-    () => events.some(e => e.type === 'approval.request'),
-    'S0 opened shared folder card',
-  );
 
   const reqFolder = events.find(
     (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
       e.type === 'approval.request',
   )!;
+
+  assert.ok(
+    reqFolder.seq < turn1EndSeq,
+    'reqFolder must be inside the retained Turn 1 prefix (seq < turn1EndSeq)',
+  );
 
   assert.ok(
     reqFolder.backgroundLaunchSeq !== undefined &&
@@ -6494,7 +6551,10 @@ test('when an earlier background opener cancels leaving only a later foreground 
   const folded = await s.ctx.store.loadThread(thread.id);
   assert.equal(
     folded.events.some(
-      e => e.type === 'approval.request' && e.requestId === reqFolder.requestId,
+      e =>
+        e.type === 'approval.resolved' &&
+        e.requestId === reqFolder.requestId &&
+        e.approved === true,
     ),
     false,
     'foreground-only shared Allow after opener cancelled must not be carried across rewind(1)',
@@ -6503,10 +6563,12 @@ test('when an earlier background opener cancels leaving only a later foreground 
   assert.equal(
     folded.events.some(
       e =>
-        e.type === 'approval.resolved' && e.requestId === reqFolder.requestId,
+        e.type === 'approval.resolved' &&
+        e.requestId === reqFolder.requestId &&
+        e.approved === false,
     ),
-    false,
-    'foreground-only shared approval.resolved after opener cancelled must not be carried across rewind(1)',
+    true,
+    'retained-prefix approval.request whose opener cancelled must be closed as rejected rather than left as a dead card',
   );
 
   assert.equal(
@@ -6514,6 +6576,226 @@ test('when an earlier background opener cancels leaving only a later foreground 
     false,
     'cancelled S0 must not have written fg0-result.txt',
   );
+});
+
+test('late caller waits for a sealed shared folder card save before using a just-remembered Allow rule', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
+
+  const outsideDir = mkdtempSync(join(tmpdir(), 'boxy-shared-rem-'));
+  t.after(() => rmSync(outsideDir, {recursive: true, force: true}));
+  const outsideFile = join(outsideDir, 'rem.txt');
+  writeFileSync(outsideFile, 'remembered-secret');
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Shared remembered rule waits on save',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.ctx.events.subscribe((name, payload) => {
+    if (name === 'event') {
+      const ev = payload as CoreEvent;
+      if (ev.sessionId === thread.id) events.push(ev);
+    }
+  });
+
+  t.after(unsub);
+
+  // Turn 1: earlier script S0 that asks for outsideFile AFTER req1 is answered with remember: req1.suggest.
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'S0 waiting for remembered rule save',
+      background: true,
+      code:
+        'for (let i = 0; i < 400; i++) {\n' +
+        '  try { await fs.read(".go-rem0"); break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        'await fs.write(".s0-rem-entering", "1");\n' +
+        `const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
+        'await fs.write("rem0-result.txt", text.trim());\n' +
+        'return "rem0-done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 1,
+    'turn 1 finished',
+  );
+
+  // Turn 2: later script S1 that opens req1.
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'S1 opening card for remembered Allow',
+      background: true,
+      code:
+        'for (let i = 0; i < 400; i++) {\n' +
+        '  try { await fs.read(".go-rem1"); break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        `const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
+        'await fs.write("rem1-result.txt", text.trim());\n' +
+        'return "rem1-done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 2,
+    'turn 2 finished',
+  );
+
+  let holdRes = false;
+  let releaseRes: (() => void) | undefined;
+  let resHeld = false;
+  let resCommitted = false;
+  let targetReadEntered = false;
+  let readEnteredBeforeCommit = false;
+
+  const liveMap = (
+    s.ctx.threads as unknown as {
+      live: Map<
+        string,
+        {
+          session: {
+            opts: {sandbox: {readFile: (path: string) => Promise<string>}};
+          } | null;
+        }
+      >;
+    }
+  ).live;
+
+  const remSandbox = liveMap.get(thread.id)!.session!.opts.sandbox;
+  const origRemRead = remSandbox.readFile.bind(remSandbox);
+
+  remSandbox.readFile = async filePath => {
+    if (filePath === outsideFile) {
+      targetReadEntered = true;
+      if (!resCommitted) readEnteredBeforeCommit = true;
+    }
+
+    return origRemRead(filePath);
+  };
+
+  const origAppend = s.ctx.threads.runs.append.bind(s.ctx.threads.runs);
+
+  s.ctx.threads.runs.append = async (id, step) => {
+    const isRes =
+      id === thread.id &&
+      step.entries.some(e =>
+        e.events?.some(ev => ev.type === 'approval.resolved'),
+      );
+
+    if (holdRes && isRes) {
+      holdRes = false;
+      resHeld = true;
+      await new Promise<void>(resolve => {
+        releaseRes = resolve;
+      });
+    }
+
+    const result = await origAppend(id, step);
+    if (isRes) resCommitted = true;
+
+    return result;
+  };
+
+  t.after(() => releaseRes?.());
+
+  try {
+    writeFileSync(join(s.folder, '.go-rem1'), '1');
+    await waitFor(
+      () => events.some(e => e.type === 'approval.request'),
+      'S1 opened req1',
+    );
+
+    const req1 = events.find(
+      (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+        e.type === 'approval.request',
+    )!;
+
+    assert.ok(
+      req1.suggest && req1.suggest.length > 0,
+      'external folder approval must include a remember rule suggestion',
+    );
+
+    holdRes = true;
+    const sendPromise = s.client.invoke('sendToThread', thread.id, {
+      type: 'approval.respond',
+      requestId: req1.requestId,
+      decision: 'approve',
+      remember: req1.suggest,
+    });
+
+    await waitFor(() => resHeld, 'req1 remembered approval.resolved save held');
+
+    // Trigger S0 while req1's save is held: even though remember published the rule in memory, S0 must wait for the
+    // sealed card's save before reading outsideFile.
+    writeFileSync(join(s.folder, '.go-rem0'), '1');
+    await waitFor(
+      () => existsSync(join(s.folder, '.s0-rem-entering')),
+      'S0 entered authorizeExternal while remembered Allow save held',
+    );
+
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(
+      targetReadEntered,
+      false,
+      'late caller must not use a just-remembered Allow rule before the sealed card save completes',
+    );
+
+    assert.equal(
+      events.filter(e => e.type === 'approval.request').length,
+      1,
+      'no duplicate prompt while waiting on sealed remembered Allow save',
+    );
+
+    releaseRes?.();
+    await sendPromise;
+
+    // After save completes, S0 rechecks authorization, uses the remembered rule without prompting again, and finishes.
+    await waitForFileContent(
+      join(s.folder, 'rem0-result.txt'),
+      'remembered-secret',
+      'S0 read outsideFile using remembered rule after commit',
+    );
+
+    await waitForFileContent(
+      join(s.folder, 'rem1-result.txt'),
+      'remembered-secret',
+      'S1 read outsideFile after commit',
+    );
+
+    assert.equal(
+      readEnteredBeforeCommit,
+      false,
+      'sandbox.readFile(outsideFile) must not execute before remembered Allow save commits',
+    );
+
+    assert.equal(
+      events.filter(e => e.type === 'approval.request').length,
+      1,
+      'remembered rule must satisfy S0 after save without opening a second prompt',
+    );
+
+    await waitFor(
+      () => s.ctx.threads.runs.owner(thread.id) === undefined,
+      'lease released',
+    );
+  } finally {
+    releaseRes?.();
+  }
 });
 
 test('forking a thread with an open background approval closes the copied card immediately and after reload while keeping the source card answerable', async t => {
