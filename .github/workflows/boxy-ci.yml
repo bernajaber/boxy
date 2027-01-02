@@ -186,12 +186,39 @@ jobs:
         with:
           workspace: '@n8n-werk/desktop'
       - name: Reproduce the diagnostic before the fix
-        shell: bash
+        shell: pwsh
         env:
           LOOPCTL_STATE_ROOT: ${{ runner.temp }}/boxy-link
         run: |
-          git show origin/main:apps/desktop/src/renderer/src/features/terminal/terminal-links.ts > apps/desktop/src/renderer/src/features/terminal/terminal-links.ts
-          node --import tsx --test apps/desktop/e2e/windows-terminal-link.e2e.ts
+          git show origin/main:apps/desktop/src/renderer/src/features/terminal/terminal-links.ts | Set-Content -Encoding utf8 apps/desktop/src/renderer/src/features/terminal/terminal-links.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $script = Join-Path $env:RUNNER_TEMP 'boxy-link-test.ps1'
+          $log = Join-Path $env:RUNNER_TEMP 'boxy-link-test.log'
+          $pidFile = Join-Path $env:RUNNER_TEMP 'boxy-link-test.pid'
+          $result = Join-Path $env:RUNNER_TEMP 'boxy-link-test.exit'
+          @'
+          Set-Location -LiteralPath $env:GITHUB_WORKSPACE
+          [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'boxy-link-test.pid'), "$PID")
+          node --import tsx --test apps/desktop/e2e/windows-terminal-link.e2e.ts *> (Join-Path $env:RUNNER_TEMP 'boxy-link-test.log')
+          $code = $LASTEXITCODE
+          $result = Join-Path $env:RUNNER_TEMP 'boxy-link-test.exit'
+          [IO.File]::WriteAllText("$result.tmp", "$code")
+          Move-Item -LiteralPath "$result.tmp" -Destination $result
+          exit $code
+          '@ | Set-Content -Encoding utf8 $script
+          $launcher = Start-Process -FilePath "$env:SystemRoot\System32\runas.exe" -ArgumentList "/trustlevel:0x20000 /env `"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script`"" -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\boxy-link-launcher.log" -RedirectStandardError "$env:RUNNER_TEMP\boxy-link-launcher-error.log"
+          $deadline = (Get-Date).AddMinutes(6)
+          while (!(Test-Path $result) -and (Get-Date) -lt $deadline) {
+            if ($launcher.HasExited -and $launcher.ExitCode -ne 0) { break }
+            Start-Sleep -Seconds 1
+          }
+          if (Test-Path $log) { Get-Content $log }
+          if (!(Test-Path $result)) {
+            if (Test-Path $pidFile) { & taskkill /pid (Get-Content $pidFile) /t /f }
+            Get-Content "$env:RUNNER_TEMP\boxy-link-launcher.log", "$env:RUNNER_TEMP\boxy-link-launcher-error.log" -ErrorAction SilentlyContinue
+            throw 'The restricted Windows test did not finish within six minutes.'
+          }
+          exit [int](Get-Content $result)
       - name: Keep what the app showed
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
