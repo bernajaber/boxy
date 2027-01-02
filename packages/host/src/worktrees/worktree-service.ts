@@ -93,7 +93,7 @@ const worktreeResult = (
 const MIN_CLOUD_FREE_KIB = 512 * 1024;
 
 /** Short timeout (ms) for refreshing `origin/<default>` before cutting a new thread's worktree branch. */
-export const NEW_THREAD_FETCH_TIMEOUT_MS = 4_000;
+const NEW_THREAD_FETCH_TIMEOUT_MS = 4_000;
 
 interface WorktreeLifecycleGuards {
   /** In-flight `worktree:create` setup promises keyed by `${workspaceId}:${worktreeId}`. */
@@ -344,14 +344,6 @@ export async function ensureWorktreeReadyForSend(
   }
 
   await awaitWorktreeReady(ctx, workspaceId, worktreeId);
-}
-
-/** Runs and awaits `worktree:create` hooks for a newly created local worktree before the first agent turn begins. */
-export async function runWorktreeCreateHooks(
-  ctx: Pick<AppContext, 'scripts' | 'store'>,
-  place: {workspaceId: string; worktreeId: string; placement: Placement},
-): Promise<void> {
-  await beginWorktreeSetup(ctx, place).run();
 }
 
 const result = worktreeResult;
