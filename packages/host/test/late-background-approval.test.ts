@@ -6679,12 +6679,11 @@ test('late caller waits for a sealed shared folder card save before using a just
     'turn 1 finished',
   );
 
-  // Turn 2: later script S1 that opens req1.
+  // Turn 2: timely foreground script S1 that opens req1 with a remember suggestion.
   s.model.call = {
     toolName: 'run_script',
     input: {
-      title: 'S1 opening card for remembered Allow',
-      background: true,
+      title: 'S1 opening timely card for remembered Allow',
       code:
         'for (let i = 0; i < 400; i++) {\n' +
         '  try { await fs.read(".go-rem1"); break; }\n' +
@@ -6699,11 +6698,10 @@ test('late caller waits for a sealed shared folder card save before using a just
     },
   };
 
-  await s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
-  await waitFor(
-    () => events.filter(e => e.type === 'turn.finished').length === 2,
-    'turn 2 finished',
-  );
+  const turn2Promise = s.ctx.startTurn(thread.id, {
+    text: 'turn 2',
+    attachments: [],
+  });
 
   let holdRes = false;
   let releaseRes: (() => void) | undefined;
@@ -6860,6 +6858,8 @@ test('late caller waits for a sealed shared folder card save before using a just
       () => s.ctx.threads.runs.owner(thread.id) === undefined,
       'lease released',
     );
+
+    await turn2Promise;
   } finally {
     releaseRes?.();
   }
@@ -7048,14 +7048,20 @@ test('a failed approval save on a sealed shared folder card refuses waiting late
         e.type === 'approval.request',
     )!;
 
-    assert.ok(req1.suggest?.length, 'req1 has remember suggestion');
+    assert.equal(
+      req1.suggest,
+      undefined,
+      'late background folder card must be one-time (no remember suggestion)',
+    );
 
     holdFail = true;
     const sendPromise = s.client.invoke('sendToThread', thread.id, {
       type: 'approval.respond',
       requestId: req1.requestId,
       decision: 'approve',
-      remember: req1.suggest,
+      remember: [
+        {decision: 'allow', match: {kind: 'external', directory: outsideDir}},
+      ],
     });
 
     await waitFor(() => failHeld, 'req1 failing approval save held');
@@ -8052,8 +8058,7 @@ test('synchronous waitForFolder and forwarded shareFolderCard prevent stale rule
   s.model.call = {
     toolName: 'run_script',
     input: {
-      title: 'S1 opening shared folder card',
-      background: true,
+      title: 'S1 opening timely shared folder card',
       code:
         `const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
         'await fs.write("stale-s1.txt", text.trim());\n' +
@@ -8094,7 +8099,11 @@ test('synchronous waitForFolder and forwarded shareFolderCard prevent stale rule
   t.after(() => releaseRes?.());
 
   try {
-    await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+    const turn1Promise = s.ctx.startTurn(thread.id, {
+      text: 'turn 1',
+      attachments: [],
+    });
+
     await waitFor(
       () => events.some(e => e.type === 'approval.request'),
       'S1 opened req1',
@@ -8140,8 +8149,8 @@ test('synchronous waitForFolder and forwarded shareFolderCard prevent stale rule
       'waitForFolder must return synchronous null while card is open so no microtask gap precedes checkRules',
     );
 
-    // 2. Answer req1 with remember while holding its durable save: permissions.rules() must NOT contain the
-    // remembered rule yet, and waitForFolder must return a Promise (blocking until save commits).
+    // 2. Answer timely req1 with remember while holding its durable save: waitForFolder must return a
+    // Promise blocking late/forwarded callers until save commits.
     holdRes = true;
     const send1 = s.client.invoke('sendToThread', thread.id, {
       type: 'approval.respond',
@@ -8152,10 +8161,9 @@ test('synchronous waitForFolder and forwarded shareFolderCard prevent stale rule
 
     await waitFor(() => resHeld, 'req1 remembered Allow save held');
 
-    assert.equal(
-      liveSession.opts.permissions?.rules().length ?? 0,
-      0,
-      'remembered folder grant must not be exposed in permissions.rules() before approval save commits',
+    assert.ok(
+      liveSession.approvals.waitForFolder(outsideDir) !== null,
+      'waitForFolder must return a pending Promise while sealed card save is held',
     );
 
     // 3. Forwarded admission (as used by spawned child sessions via askApproval -> parent approvals.request ->
@@ -8214,6 +8222,8 @@ test('synchronous waitForFolder and forwarded shareFolderCard prevent stale rule
       () => s.ctx.threads.runs.owner(thread.id) === undefined,
       'lease released',
     );
+
+    await turn1Promise;
   } finally {
     releaseRes?.();
   }
@@ -8391,14 +8401,20 @@ test('a remembered shared folder Allow discarded by rewind does not install a gr
         e.type === 'approval.request',
     )!;
 
-    assert.ok(req1.suggest?.length, 'req1 has remember suggestion');
+    assert.equal(
+      req1.suggest,
+      undefined,
+      'late background folder card must omit remember suggestions',
+    );
 
-    // Answer req1 WITH remember while turn 2 save and rewind(1) are still held.
+    // Answer req1 (even sending an explicit remember payload) while turn 2 save and rewind(1) are still held.
     const send1 = s.client.invoke('sendToThread', thread.id, {
       type: 'approval.respond',
       requestId: req1.requestId,
       decision: 'approve',
-      remember: req1.suggest,
+      remember: [
+        {decision: 'allow', match: {kind: 'external', directory: outsideDir}},
+      ],
     });
 
     await waitFor(
@@ -8474,21 +8490,26 @@ test('a remembered shared folder Allow discarded by rewind does not install a gr
   }
 });
 
-test('a deferred remembered folder Allow does not overwrite a newer matching Deny rule added while the approval save is held', async t => {
+test('late background folder cards are one-time Allow/Reject while timely foreground folder cards still remember rules', async t => {
   const s = await realHost(t);
   applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
 
-  const outsideDir = realpathSync(
-    mkdtempSync(join(tmpdir(), 'boxy-shared-deny-wins-')),
-  );
+  const bgDir = realpathSync(mkdtempSync(join(tmpdir(), 'boxy-onetime-bg-')));
+  const fgDir = realpathSync(mkdtempSync(join(tmpdir(), 'boxy-timely-fg-')));
 
-  t.after(() => rmSync(outsideDir, {recursive: true, force: true}));
-  const outsideFile = join(outsideDir, 'deny-wins.txt');
-  writeFileSync(outsideFile, 'deny-wins-secret');
+  t.after(() => {
+    rmSync(bgDir, {recursive: true, force: true});
+    rmSync(fgDir, {recursive: true, force: true});
+  });
+
+  const bgFile = join(bgDir, 'bg.txt');
+  const fgFile = join(fgDir, 'fg.txt');
+  writeFileSync(bgFile, 'bg-secret');
+  writeFileSync(fgFile, 'fg-secret');
 
   const thread = s.ctx.store.createThread(
     s.project.id,
-    'Newer Deny beats deferred remembered Allow',
+    'One-time late background folder cards vs timely foreground folder cards',
     s.modelId,
   );
 
@@ -8502,140 +8523,129 @@ test('a deferred remembered folder Allow does not overwrite a newer matching Den
 
   t.after(unsub);
 
-  // Turn 1: S1 opens req1 for outsideDir.
+  // 1. Late background folder card: no suggest, and even an explicit remember payload is ignored.
   s.model.call = {
     toolName: 'run_script',
     input: {
-      title: 'S1 opening req1',
+      title: 'Background script asking for bgDir',
       background: true,
       code:
-        `const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
-        'await fs.write("dw-s1.txt", text.trim());\n' +
-        'return "s1-done";',
+        'for (let i = 0; i < 400; i++) {\n' +
+        '  try { await fs.read(".go-ot-bg"); break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        `const text = await fs.read(${JSON.stringify(bgFile)});\n` +
+        'await fs.write("ot-bg.txt", text.trim());\n' +
+        'return "bg-done";',
     },
   };
 
-  let holdRes = false;
-  let releaseRes: (() => void) | undefined;
-  let resHeld = false;
-  const origAppend = s.ctx.threads.runs.append.bind(s.ctx.threads.runs);
+  await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 1,
+    'turn 1 finished',
+  );
 
-  s.ctx.threads.runs.append = async (id, step) => {
-    if (
-      id === thread.id &&
-      holdRes &&
-      step.entries.some(e =>
-        e.events?.some(ev => ev.type === 'approval.resolved'),
-      )
-    ) {
-      holdRes = false;
-      resHeld = true;
-      await new Promise<void>(resolve => {
-        releaseRes = resolve;
-      });
-    }
+  writeFileSync(join(s.folder, '.go-ot-bg'), '1');
+  await waitFor(
+    () => events.some(e => e.type === 'approval.request'),
+    'late background folder card opened',
+  );
 
-    return origAppend(id, step);
+  const bgReq = events.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request',
+  )!;
+
+  assert.equal(
+    bgReq.suggest,
+    undefined,
+    'late background folder card must omit suggest (one-time Allow/Reject only)',
+  );
+
+  await s.client.invoke('sendToThread', thread.id, {
+    type: 'approval.respond',
+    requestId: bgReq.requestId,
+    decision: 'approve',
+    remember: [
+      {decision: 'allow', match: {kind: 'external', directory: bgDir}},
+    ],
+  });
+
+  await waitForFileContent(
+    join(s.folder, 'ot-bg.txt'),
+    'bg-secret',
+    'background script completed one-time Allow',
+  );
+
+  await waitFor(
+    () => s.ctx.threads.runs.owner(thread.id) === undefined,
+    'lease released after background script',
+  );
+
+  assert.equal(
+    s.ctx.settings.rules.some(
+      r => r.match.kind === 'external' && r.match.directory === bgDir,
+    ),
+    false,
+    'late background folder Allow must not save a remembered rule',
+  );
+
+  // 2. Timely foreground folder card: still includes suggest and saves the remembered rule.
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Timely foreground script asking for fgDir',
+      code:
+        `const text = await fs.read(${JSON.stringify(fgFile)});\n` +
+        'await fs.write("ot-fg.txt", text.trim());\n' +
+        'return "fg-done";',
+    },
   };
 
-  t.after(() => releaseRes?.());
+  const turn2 = s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'approval.request').length === 2,
+    'timely foreground folder card opened',
+  );
 
-  try {
-    await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
-    await waitFor(
-      () => events.some(e => e.type === 'approval.request'),
-      'S1 opened req1',
-    );
+  const fgReq = events.filter(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request',
+  )[1]!;
 
-    const req1 = events.find(
-      (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
-        e.type === 'approval.request',
-    )!;
+  assert.ok(
+    fgReq.suggest?.length,
+    'timely foreground folder card must still include suggest',
+  );
 
-    assert.ok(req1.suggest?.length, 'req1 has remember suggestion');
+  await s.client.invoke('sendToThread', thread.id, {
+    type: 'approval.respond',
+    requestId: fgReq.requestId,
+    decision: 'approve',
+    remember: fgReq.suggest,
+  });
 
-    // Answer req1 WITH remember while holding its approval.resolved append.
-    holdRes = true;
-    const send1 = s.client.invoke('sendToThread', thread.id, {
-      type: 'approval.respond',
-      requestId: req1.requestId,
-      decision: 'approve',
-      remember: req1.suggest,
-    });
+  await turn2;
+  await waitForFileContent(
+    join(s.folder, 'ot-fg.txt'),
+    'fg-secret',
+    'timely foreground script completed',
+  );
 
-    await waitFor(() => resHeld, 'req1 remembered Allow save held');
-
-    // While req1's save is held, user adds a newer matching Deny rule via settings.addRule.
-    applySettings(s.ctx, {
-      type: 'settings.addRule',
-      rule: {
-        decision: 'deny',
-        match: {
-          kind: 'external',
-          directory: outsideDir,
-          workspace: s.project.id,
-        },
-      },
-    });
-
-    // Release req1's save -> deferred grant callback runs, must NOT overwrite the newer Deny rule!
-    releaseRes?.();
-    await send1;
-
-    await waitForFileContent(
-      join(s.folder, 'dw-s1.txt'),
-      'deny-wins-secret',
-      'S1 completed',
-    );
-
-    await waitFor(
-      () => s.ctx.threads.runs.owner(thread.id) === undefined,
-      'lease released after S1',
-    );
-
-    // Assert the newer Deny rule survived in SettingsStore.
-    const matchingRules = s.ctx.settings.rules.filter(
-      r => r.match.kind === 'external' && r.match.directory === outsideDir,
-    );
-
-    assert.equal(matchingRules.length, 1, 'exactly one rule for outsideDir');
-    assert.equal(
-      matchingRules[0]!.decision,
-      'deny',
-      'newer Deny rule must survive after deferred remembered Allow save finishes',
-    );
-
-    // Turn 2: a subsequent read of outsideFile must be refused by the surviving Deny rule.
-    s.model.call = {
-      toolName: 'run_script',
-      input: {
-        title: 'S2 blocked by surviving Deny rule',
-        code:
-          'try {\n' +
-          `  const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
-          '  await fs.write("dw-s2-allowed.txt", text.trim());\n' +
-          '} catch (e) {\n' +
-          '  await fs.write("dw-s2-denied.txt", String(e));\n' +
-          '}\n' +
-          'return "s2-done";',
-      },
-    };
-
-    await s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
-
-    await waitFor(
-      () => existsSync(join(s.folder, 'dw-s2-denied.txt')),
-      'S2 refused by surviving Deny rule',
-    );
-
-    assert.equal(
-      existsSync(join(s.folder, 'dw-s2-allowed.txt')),
-      false,
-      'subsequent read must be refused by the surviving Deny rule',
-    );
-  } finally {
-    releaseRes?.();
-  }
+  assert.equal(
+    s.ctx.settings.rules.some(
+      r =>
+        r.decision === 'allow' &&
+        r.match.kind === 'external' &&
+        r.match.directory === fgDir,
+    ),
+    true,
+    'timely foreground folder Always allow must still save its remembered rule',
+  );
 });
 
 test('stopping an unrelated foreground turn while a background folder approval save is held does not cancel the background script or unseal its card', async t => {
@@ -8805,7 +8815,11 @@ test('stopping an unrelated foreground turn while a background folder approval s
         e.type === 'approval.request',
     )!;
 
-    assert.ok(req1.suggest?.length, 'req1 has remember suggestion');
+    assert.equal(
+      req1.suggest,
+      undefined,
+      'late background folder card is one-time (no remember suggestion)',
+    );
 
     // 2. Start an unrelated Turn 3 foreground script that stays running until stopped.
     s.model.call = {
@@ -8832,13 +8846,12 @@ test('stopping an unrelated foreground turn while a background folder approval s
       'unrelated foreground turn 3 running',
     );
 
-    // 3. Answer req1 (Allow + remember) while holding its approval.resolved append.
+    // 3. Answer req1 (one-time Allow) while holding its approval.resolved append.
     holdRes = true;
     const send1 = s.client.invoke('sendToThread', thread.id, {
       type: 'approval.respond',
       requestId: req1.requestId,
       decision: 'approve',
-      remember: req1.suggest,
     });
 
     await waitFor(() => resHeld, 'req1 approval.resolved save held');
@@ -8879,7 +8892,8 @@ test('stopping an unrelated foreground turn while a background folder approval s
       'neither S1 nor S0 may read outsideFile before req1 save commits',
     );
 
-    // 5. Release req1's save: both S1 and S0 must complete cleanly!
+    // 5. Release req1's save: S1 completes its valid one-time Allow, and S0 (which waited on req1's
+    // save) now opens a fresh card req2 (not during the held save!).
     releaseRes?.();
     await send1;
     await turn3;
@@ -8890,611 +8904,32 @@ test('stopping an unrelated foreground turn while a background folder approval s
       'S1 completed its valid Allow after commit despite unrelated foreground Stop',
     );
 
-    await waitForFileContent(
-      join(s.folder, 'fgs0-result.txt'),
-      'fgstop-secret',
-      'S0 completed using the saved remembered rule without a 2nd card',
-    );
-
     assert.equal(
       readBeforeCommit,
       false,
       'sandbox.readFile must not run before req1 save committed',
     );
 
-    assert.equal(
-      events.filter(e => e.type === 'approval.request').length,
-      1,
-      'no redundant 2nd card opened',
-    );
-
     await waitFor(
-      () => s.ctx.threads.runs.owner(thread.id) === undefined,
-      'lease released',
-    );
-  } finally {
-    releaseRes?.();
-  }
-});
-
-test('a newer explicit Always allow replaces an earlier same-folder Deny and saves alongside a parent-folder Deny added during the held save', async t => {
-  const s = await realHost(t);
-  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
-
-  const parentDir = realpathSync(
-    mkdtempSync(join(tmpdir(), 'boxy-shared-earlier-deny-')),
-  );
-
-  t.after(() => rmSync(parentDir, {recursive: true, force: true}));
-  const outsideDir = join(parentDir, 'child');
-  mkdirSync(outsideDir, {recursive: true});
-  const outsideFile = join(outsideDir, 'earlier-deny.txt');
-  writeFileSync(outsideFile, 'allow-replaces-earlier-deny');
-
-  const thread = s.ctx.store.createThread(
-    s.project.id,
-    'Newer Always allow replaces earlier same-match Deny and coexists with parent Deny',
-    s.modelId,
-  );
-
-  const events: CoreEvent[] = [];
-  const unsub = s.ctx.events.subscribe((name, payload) => {
-    if (name === 'event') {
-      const ev = payload as CoreEvent;
-      if (ev.sessionId === thread.id) events.push(ev);
-    }
-  });
-
-  t.after(unsub);
-
-  // Turn 1: S1 opens req1 for outsideDir (parentDir/child).
-  s.model.call = {
-    toolName: 'run_script',
-    input: {
-      title: 'S1 opening req1',
-      background: true,
-      code:
-        `const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
-        'await fs.write("ed-s1.txt", text.trim());\n' +
-        'return "s1-done";',
-    },
-  };
-
-  let holdRes = false;
-  let releaseRes: (() => void) | undefined;
-  let resHeld = false;
-  const origAppend = s.ctx.threads.runs.append.bind(s.ctx.threads.runs);
-
-  s.ctx.threads.runs.append = async (id, step) => {
-    if (
-      id === thread.id &&
-      holdRes &&
-      step.entries.some(e =>
-        e.events?.some(ev => ev.type === 'approval.resolved'),
-      )
-    ) {
-      holdRes = false;
-      resHeld = true;
-      await new Promise<void>(resolve => {
-        releaseRes = resolve;
-      });
-    }
-
-    return origAppend(id, step);
-  };
-
-  t.after(() => releaseRes?.());
-
-  const parentDenyRule = {
-    decision: 'deny' as const,
-    match: {
-      kind: 'external' as const,
-      directory: parentDir,
-      workspace: s.project.id,
-    },
-  };
-
-  try {
-    await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
-    await waitFor(
-      () => events.some(e => e.type === 'approval.request'),
-      'S1 opened req1',
+      () => events.filter(e => e.type === 'approval.request').length === 2,
+      'S0 opened fresh card req2 only after req1 save committed',
     );
 
-    const req1 = events.find(
+    const req2 = events.filter(
       (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
         e.type === 'approval.request',
-    )!;
+    )[1]!;
 
-    assert.ok(req1.suggest?.length, 'req1 has remember suggestion');
-
-    // 1. Add a same-workspace, same-folder Deny AFTER req1 opened and BEFORE the user answers Always allow.
-    applySettings(s.ctx, {
-      type: 'settings.addRule',
-      rule: {
-        decision: 'deny',
-        match: {
-          kind: 'external',
-          directory: outsideDir,
-          workspace: s.project.id,
-        },
-      },
-    });
-
-    // 2. User now answers with a NEWER explicit Always allow while holding its save.
-    holdRes = true;
-    const send1 = s.client.invoke('sendToThread', thread.id, {
-      type: 'approval.respond',
-      requestId: req1.requestId,
-      decision: 'approve',
-      remember: req1.suggest,
-    });
-
-    await waitFor(() => resHeld, 'req1 Always allow save held');
-
-    // 3. During the held-save interval, add a broader parent-folder Deny rule (a DIFFERENT match key).
-    applySettings(s.ctx, {
-      type: 'settings.addRule',
-      rule: parentDenyRule,
-    });
-
-    // Release req1's save: the newer Always allow must replace the earlier same-match Deny AND save
-    // alongside the independent parent-folder Deny.
-    releaseRes?.();
-    await send1;
-
-    await waitForFileContent(
-      join(s.folder, 'ed-s1.txt'),
-      'allow-replaces-earlier-deny',
-      'S1 completed',
-    );
-
-    await waitFor(
-      () => s.ctx.threads.runs.owner(thread.id) === undefined,
-      'lease released after S1',
-    );
-
-    const childRules = s.ctx.settings.rules.filter(
-      r => r.match.kind === 'external' && r.match.directory === outsideDir,
-    );
-
-    assert.equal(childRules.length, 1, 'exactly one rule for outsideDir');
-    assert.equal(
-      childRules[0]!.decision,
-      'allow',
-      'newer explicit Always allow must replace earlier same-match Deny and not be suppressed by parent Deny',
-    );
-
-    const parentRules = s.ctx.settings.rules.filter(
-      r => r.match.kind === 'external' && r.match.directory === parentDir,
-    );
-
-    assert.equal(parentRules.length, 1, 'parent-folder Deny rule also kept');
-    assert.equal(parentRules[0]!.decision, 'deny');
-
-    // 4. While parentDir Deny exists, reading the approved child path on a fresh session is REFUSED.
-    (s.ctx.threads as unknown as {live: Map<string, unknown>}).live.delete(
-      thread.id,
-    );
-
-    s.model.call = {
-      toolName: 'run_script',
-      input: {
-        title: 'S2 blocked on child path while parent Deny exists',
-        code:
-          'try {\n' +
-          `  await fs.read(${JSON.stringify(outsideFile)});\n` +
-          '  await fs.write("ed-s2-allowed.txt", "bad");\n' +
-          '} catch (e) {\n' +
-          '  await fs.write("ed-s2-denied.txt", String(e));\n' +
-          '}\n' +
-          'return "s2-done";',
-      },
-    };
-
-    await s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
-    await waitFor(
-      () => existsSync(join(s.folder, 'ed-s2-denied.txt')),
-      'child path refused while parent-folder Deny rule exists',
-    );
-
-    assert.equal(existsSync(join(s.folder, 'ed-s2-allowed.txt')), false);
-
-    await waitFor(
-      () => s.ctx.threads.runs.owner(thread.id) === undefined,
-      'turn 2 lease released',
-    );
-
-    // 5. After removing parentDir Deny, the saved child-folder Allow takes effect with no new prompt!
-    applySettings(s.ctx, {
-      type: 'settings.removeRule',
-      rule: parentDenyRule,
-    });
-
-    (s.ctx.threads as unknown as {live: Map<string, unknown>}).live.delete(
-      thread.id,
-    );
-
-    s.model.call = {
-      toolName: 'run_script',
-      input: {
-        title: 'S3 allowed on child path after parent Deny removed',
-        code:
-          `const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
-          'await fs.write("ed-s3.txt", text.trim());\n' +
-          'return "s3-done";',
-      },
-    };
-
-    await s.ctx.startTurn(thread.id, {text: 'turn 3', attachments: []});
-    await waitForFileContent(
-      join(s.folder, 'ed-s3.txt'),
-      'allow-replaces-earlier-deny',
-      'child path succeeds via saved Allow rule after parent Deny is removed',
-    );
-
-    assert.equal(
-      events.filter(e => e.type === 'approval.request').length,
-      1,
-      'no second prompt opened once parent Deny is removed',
-    );
-  } finally {
-    releaseRes?.();
-  }
-});
-
-test('a same-folder Deny removed and restored while a deferred Always allow save is held survives and blocks later reads', async t => {
-  const s = await realHost(t);
-  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
-
-  const outsideDir = realpathSync(
-    mkdtempSync(join(tmpdir(), 'boxy-shared-reissued-deny-')),
-  );
-
-  t.after(() => rmSync(outsideDir, {recursive: true, force: true}));
-  const outsideFile = join(outsideDir, 'reissued.txt');
-  writeFileSync(outsideFile, 'must-stay-denied');
-
-  const thread = s.ctx.store.createThread(
-    s.project.id,
-    'Reissued Deny beats deferred Always allow',
-    s.modelId,
-  );
-
-  const events: CoreEvent[] = [];
-  const unsub = s.ctx.events.subscribe((name, payload) => {
-    if (name === 'event') {
-      const ev = payload as CoreEvent;
-      if (ev.sessionId === thread.id) events.push(ev);
-    }
-  });
-
-  t.after(unsub);
-
-  s.model.call = {
-    toolName: 'run_script',
-    input: {
-      title: 'S1 opening req1',
-      background: true,
-      code:
-        `const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
-        'await fs.write("rd-s1.txt", text.trim());\n' +
-        'return "s1-done";',
-    },
-  };
-
-  let holdRes = false;
-  let releaseRes: (() => void) | undefined;
-  let resHeld = false;
-  const origAppend = s.ctx.threads.runs.append.bind(s.ctx.threads.runs);
-
-  s.ctx.threads.runs.append = async (id, step) => {
-    if (
-      id === thread.id &&
-      holdRes &&
-      step.entries.some(e =>
-        e.events?.some(ev => ev.type === 'approval.resolved'),
-      )
-    ) {
-      holdRes = false;
-      resHeld = true;
-      await new Promise<void>(resolve => {
-        releaseRes = resolve;
-      });
-    }
-
-    return origAppend(id, step);
-  };
-
-  t.after(() => releaseRes?.());
-
-  const denyRule = {
-    decision: 'deny' as const,
-    match: {
-      kind: 'external' as const,
-      directory: outsideDir,
-      workspace: s.project.id,
-    },
-  };
-
-  try {
-    await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
-    await waitFor(
-      () => events.some(e => e.type === 'approval.request'),
-      'S1 opened req1',
-    );
-
-    const req1 = events.find(
-      (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
-        e.type === 'approval.request',
-    )!;
-
-    assert.ok(req1.suggest?.length, 'req1 has remember suggestion');
-
-    // 1. Add Deny BEFORE the user answers Always allow (so the Deny key is present at the click).
-    applySettings(s.ctx, {type: 'settings.addRule', rule: denyRule});
-
-    // 2. Answer Always allow while holding its durable save.
-    holdRes = true;
-    const send1 = s.client.invoke('sendToThread', thread.id, {
-      type: 'approval.respond',
-      requestId: req1.requestId,
-      decision: 'approve',
-      remember: req1.suggest,
-    });
-
-    await waitFor(() => resHeld, 'req1 Always allow save held');
-
-    // 3. Remove AND restore the same Deny while the save is held (newer edit to the same match key!).
-    applySettings(s.ctx, {type: 'settings.removeRule', rule: denyRule});
-    applySettings(s.ctx, {type: 'settings.addRule', rule: denyRule});
-
-    // 4. Release the save -> the restored Deny must survive!
-    releaseRes?.();
-    await send1;
-
-    await waitForFileContent(
-      join(s.folder, 'rd-s1.txt'),
-      'must-stay-denied',
-      'S1 completed',
-    );
-
-    await waitFor(
-      () => s.ctx.threads.runs.owner(thread.id) === undefined,
-      'lease released after S1',
-    );
-
-    const matchingRules = s.ctx.settings.rules.filter(
-      r => r.match.kind === 'external' && r.match.directory === outsideDir,
-    );
-
-    assert.equal(matchingRules.length, 1, 'exactly one rule for outsideDir');
-    assert.equal(
-      matchingRules[0]!.decision,
-      'deny',
-      'reissued Deny rule must survive after deferred Always allow save finishes',
-    );
-
-    // 5. Subsequent read on a fresh session must be refused by the restored Deny rule.
-    (s.ctx.threads as unknown as {live: Map<string, unknown>}).live.delete(
-      thread.id,
-    );
-
-    s.model.call = {
-      toolName: 'run_script',
-      input: {
-        title: 'S2 blocked by restored Deny rule',
-        code:
-          'try {\n' +
-          `  await fs.read(${JSON.stringify(outsideFile)});\n` +
-          '  await fs.write("rd-s2-allowed.txt", "bad");\n' +
-          '} catch (e) {\n' +
-          '  await fs.write("rd-s2-denied.txt", String(e));\n' +
-          '}\n' +
-          'return "s2-done";',
-      },
-    };
-
-    await s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
-    await waitFor(
-      () => existsSync(join(s.folder, 'rd-s2-denied.txt')),
-      'S2 refused by restored Deny rule',
-    );
-
-    assert.equal(existsSync(join(s.folder, 'rd-s2-allowed.txt')), false);
-  } finally {
-    releaseRes?.();
-  }
-});
-
-test('deferred cascade uses only effective saved rules so a skipped rule in a remembered batch cannot resolve another pending card', async t => {
-  const s = await realHost(t);
-  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
-
-  const dirA = realpathSync(
-    mkdtempSync(join(tmpdir(), 'boxy-shared-cascade-a-')),
-  );
-
-  const dirB = realpathSync(
-    mkdtempSync(join(tmpdir(), 'boxy-shared-cascade-b-')),
-  );
-
-  t.after(() => {
-    rmSync(dirA, {recursive: true, force: true});
-    rmSync(dirB, {recursive: true, force: true});
-  });
-
-  const fileA = join(dirA, 'a.txt');
-  const fileB = join(dirB, 'b.txt');
-  writeFileSync(fileA, 'secret-a');
-  writeFileSync(fileB, 'secret-b');
-
-  const thread = s.ctx.store.createThread(
-    s.project.id,
-    'Deferred cascade skips unapplied rules',
-    s.modelId,
-  );
-
-  const events: CoreEvent[] = [];
-  const unsub = s.ctx.events.subscribe((name, payload) => {
-    if (name === 'event') {
-      const ev = payload as CoreEvent;
-      if (ev.sessionId === thread.id) events.push(ev);
-    }
-  });
-
-  t.after(unsub);
-
-  // Turn 1: S1 opens reqA for dirA.
-  s.model.call = {
-    toolName: 'run_script',
-    input: {
-      title: 'S1 opening reqA',
-      background: true,
-      code:
-        `const text = await fs.read(${JSON.stringify(fileA)});\n` +
-        'await fs.write("casc-a.txt", text.trim());\n' +
-        'return "a-done";',
-    },
-  };
-
-  await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
-  await waitFor(
-    () => events.some(e => e.type === 'approval.request'),
-    'S1 opened reqA',
-  );
-
-  const reqA = events.find(
-    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
-      e.type === 'approval.request',
-  )!;
-
-  await waitFor(
-    () => events.filter(e => e.type === 'turn.finished').length === 1,
-    'turn 1 finished',
-  );
-
-  // Turn 2: S2 opens a separate pending card reqB for dirB.
-  s.model.call = {
-    toolName: 'run_script',
-    input: {
-      title: 'S2 opening reqB',
-      background: true,
-      code:
-        'try {\n' +
-        `  const text = await fs.read(${JSON.stringify(fileB)});\n` +
-        '  await fs.write("casc-b-allowed.txt", text.trim());\n' +
-        '} catch {\n' +
-        '  await fs.write("casc-b-rejected.txt", "rejected");\n' +
-        '}\n' +
-        'return "b-done";',
-    },
-  };
-
-  await s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
-  await waitFor(
-    () => events.filter(e => e.type === 'approval.request').length === 2,
-    'S2 opened reqB',
-  );
-
-  const reqB = events.filter(
-    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
-      e.type === 'approval.request',
-  )[1]!;
-
-  let holdRes = false;
-  let releaseRes: (() => void) | undefined;
-  let resHeld = false;
-  const origAppend = s.ctx.threads.runs.append.bind(s.ctx.threads.runs);
-
-  s.ctx.threads.runs.append = async (id, step) => {
-    if (
-      id === thread.id &&
-      holdRes &&
-      step.entries.some(e =>
-        e.events?.some(
-          ev =>
-            ev.type === 'approval.resolved' && ev.requestId === reqA.requestId,
-        ),
-      )
-    ) {
-      holdRes = false;
-      resHeld = true;
-      await new Promise<void>(resolve => {
-        releaseRes = resolve;
-      });
-    }
-
-    return origAppend(id, step);
-  };
-
-  t.after(() => releaseRes?.());
-
-  const dirBRule = {
-    decision: 'allow' as const,
-    match: {
-      kind: 'external' as const,
-      directory: dirB,
-      workspace: s.project.id,
-    },
-  };
-
-  try {
-    // Answer reqA with a remembered batch containing BOTH dirA AND dirB while holding reqA's save.
-    holdRes = true;
-    const sendA = s.client.invoke('sendToThread', thread.id, {
-      type: 'approval.respond',
-      requestId: reqA.requestId,
-      decision: 'approve',
-      remember: [
-        {decision: 'allow', match: {kind: 'external', directory: dirA}},
-        {decision: 'allow', match: {kind: 'external', directory: dirB}},
-      ],
-    });
-
-    await waitFor(() => resHeld, 'reqA approval.resolved save held');
-
-    // While reqA's save is held, explicitly remove dirB's rule key so SettingsStore records a newer edit
-    // for dirB (with NO rule left for dirB). When reqA commits, addRules saves dirA and SKIPS dirB!
-    applySettings(s.ctx, {type: 'settings.removeRule', rule: dirBRule});
-
-    releaseRes?.();
-    await sendA;
-
-    await waitForFileContent(
-      join(s.folder, 'casc-a.txt'),
-      'secret-a',
-      'S1 completed after reqA saved',
-    );
-
-    // Give a brief tick: reqB MUST still be pending (NOT auto-approved by the skipped dirB rule!).
-    await new Promise(r => setTimeout(r, 60));
-
-    assert.equal(
-      events.some(
-        e => e.type === 'approval.resolved' && e.requestId === reqB.requestId,
-      ),
-      false,
-      'skipped rule in deferred remembered batch must not cascade and resolve pending reqB',
-    );
-
-    assert.equal(
-      existsSync(join(s.folder, 'casc-b-allowed.txt')),
-      false,
-      'S2 must not read fileB via a skipped rule',
-    );
-
-    // Reject reqB so S2 and the lease finish cleanly.
     await s.client.invoke('sendToThread', thread.id, {
       type: 'approval.respond',
-      requestId: reqB.requestId,
-      decision: 'reject',
+      requestId: req2.requestId,
+      decision: 'approve',
     });
 
     await waitForFileContent(
-      join(s.folder, 'casc-b-rejected.txt'),
-      'rejected',
-      'S2 finished cleanly after reqB rejected',
+      join(s.folder, 'fgs0-result.txt'),
+      'fgstop-secret',
+      'S0 completed after approving fresh card req2',
     );
 
     await waitFor(

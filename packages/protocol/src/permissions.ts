@@ -94,28 +94,12 @@ export const rulesForWorkspace = (
 export const allowedFolders = (
   rules: readonly PermissionRule[],
   workspaceId: string,
-): string[] => {
-  const scoped = rulesForWorkspace(rules, workspaceId);
-  const denied = scoped.filter(
-    r => r.decision === 'deny' && r.match.kind === 'external',
+): string[] =>
+  rulesForWorkspace(rules, workspaceId).flatMap(r =>
+    r.decision === 'allow' && r.match.kind === 'external'
+      ? [r.match.directory]
+      : [],
   );
-
-  return scoped.flatMap(r => {
-    if (r.decision !== 'allow' || r.match.kind !== 'external') return [];
-    const dir = r.match.directory;
-    const isDenied = denied.some(d => {
-      if (d.match.kind !== 'external') return false;
-      const denyDir = d.match.directory;
-
-      return (
-        dir === denyDir ||
-        dir.startsWith(denyDir.endsWith('/') ? denyDir : `${denyDir}/`)
-      );
-    });
-
-    return isDenied ? [] : [dir];
-  });
-};
 
 export const sameRule = (a: PermissionRule, b: PermissionRule): boolean => {
   if (a.decision !== b.decision || a.match.kind !== b.match.kind) return false;

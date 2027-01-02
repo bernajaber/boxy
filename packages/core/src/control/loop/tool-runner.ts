@@ -468,8 +468,13 @@ export class ToolRunner {
       ...(onBgScript && {onBgScript}),
       ...(this.host.approvals.parentPolicy && {subagent: true}),
       askApproval: async (gate, opts) => {
+        const effectiveGate =
+          activeBgStop && gate.action.kind === 'external'
+            ? {...gate, noRemember: true}
+            : gate;
+
         const decision = await this.host.approvals.request(
-          gate,
+          effectiveGate,
           toolCallId,
           opts?.signal ?? signal,
           false,
@@ -493,6 +498,7 @@ export class ToolRunner {
           },
           true,
           wrapWait(opts?.onWait),
+          Boolean(activeBgStop),
         ),
       approvalScope: this.host.opts.approvalScope ?? this.host.id,
       steered: () => this.host.steered(),

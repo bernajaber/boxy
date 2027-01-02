@@ -291,6 +291,8 @@ export class ApprovalFlow {
     /** The call comes from inside a running one, such as a script, which can't be left and come back to. */
     nested = false,
     onWait?: <T>(wait: () => Promise<T>) => Promise<T>,
+    /** Background script folder approvals are one-time Allow/Reject (no remembered grant). */
+    noRememberExternal = false,
   ): Promise<Authorization> {
     const {opts} = this.host;
     // Deciding never touches the sandbox's write side.
@@ -316,6 +318,7 @@ export class ApprovalFlow {
       !nested,
       requestSignal,
       onWait,
+      noRememberExternal,
     );
 
     if (refused) return {refused};
@@ -491,6 +494,7 @@ export class ApprovalFlow {
     own: boolean,
     signal?: AbortSignal,
     onWait?: <T>(wait: () => Promise<T>) => Promise<T>,
+    noRememberExternal = false,
   ): Promise<Refusal | null> {
     const {opts} = this.host;
 
@@ -544,7 +548,11 @@ export class ApprovalFlow {
 
       if (asks || asked?.answer || asked?.resolved) {
         const decision = await this.request(
-          {decision: 'ask', action},
+          {
+            decision: 'ask',
+            action,
+            ...(noRememberExternal && {noRemember: true}),
+          },
           callId,
           signal,
           own,
@@ -736,24 +744,12 @@ export class ApprovalFlow {
       close,
     };
 
-    const seal = (remembered?: PermissionRule[]) => {
+    const seal = () => {
       if (card.sealed) return;
       card.sealed = true;
-      const checkId = remembered?.length ? requestId : undefined;
-      const revAtAnswer = remembered?.length
-        ? this.host.opts.permissions?.revision?.()
-        : undefined;
 
-      Promise.resolve(this.host.saved?.(checkId)).then(
-        committed => {
-          if (committed !== false && remembered?.length) {
-            // Preserve the destination store's per-match edit order: skip only rules whose exact match was
-            // edited after the user answered, while keeping independent child/parent rules intact, and
-            // cascade using only the effective saved rules (never re-merging rules the store skipped).
-            this.host.opts.permissions?.remember?.(remembered, revAtAnswer);
-            this.cascadeRememberedRules([]);
-          }
-
+      Promise.resolve(this.host.saved?.()).then(
+        () => {
           if (this.folderCards.get(directory) === card)
             this.folderCards.delete(directory);
           resolveSettled(true);
@@ -773,7 +769,7 @@ export class ApprovalFlow {
       false,
       requestId,
       seal,
-    ).finally(() => seal());
+    ).finally(seal);
 
     this.folderCards.set(directory, card);
 
@@ -787,7 +783,7 @@ export class ApprovalFlow {
     signal: AbortSignal | undefined,
     own = false,
     requestId = randomUUID(),
-    onSeal?: (remembered?: PermissionRule[]) => void,
+    onSeal?: () => void,
   ): Promise<ApprovalOutcome> {
     const {opts} = this.host;
     // The user already wrote to the agent, which hasn't read it yet: that comes before anything it would ask.
@@ -877,14 +873,8 @@ export class ApprovalFlow {
           clearTimeout(timer);
           signal?.removeEventListener('abort', onAbort);
           this.questions.delete(requestId);
-          const {outcome, remembered} = this.decided(
-            gate,
-            requestId,
-            decision,
-            Boolean(onSeal),
-          );
-
-          onSeal?.(remembered);
+          const outcome = this.decided(gate, requestId, decision);
+          onSeal?.();
           if (outcome.approved)
             this.onceSaved(outcome, signal, requestId).then(resolve, reject);
           else resolve(outcome);
@@ -962,7 +952,7 @@ export class ApprovalFlow {
           };
 
     if (answer) {
-      const {outcome} = this.decided(gate, requestId, answer);
+      const outcome = this.decided(gate, requestId, answer);
       known.resolved = {
         approved: outcome.approved,
         ...(outcome.approved
@@ -1004,8 +994,7 @@ export class ApprovalFlow {
     gate: Gate,
     requestId: string,
     {approved, note, revised, remember, expired}: ApprovalDecision,
-    deferRemember = false,
-  ): {outcome: ApprovalOutcome; remembered?: PermissionRule[]} {
+  ): ApprovalOutcome {
     const resolved = (rest: {
       approved: boolean;
       action?: PendingAction;
@@ -1015,7 +1004,7 @@ export class ApprovalFlow {
     if (!approved) {
       resolved({approved, ...(expired && {expired})});
 
-      return {outcome: {approved, note, ...(expired && {expired})}};
+      return {approved, note, ...(expired && {expired})};
     }
 
     let action = gate.action;
@@ -1027,10 +1016,8 @@ export class ApprovalFlow {
         resolved({approved: false});
 
         return {
-          outcome: {
-            approved: false,
-            note: `The changed request was invalid: ${errorMessage(err)}`,
-          },
+          approved: false,
+          note: `The changed request was invalid: ${errorMessage(err)}`,
         };
       }
     }
@@ -1038,12 +1025,11 @@ export class ApprovalFlow {
     const remembered =
       !gate.noRemember && remember?.length ? remember : undefined;
 
-    if (remembered && !deferRemember)
-      this.host.opts.permissions?.remember?.(remembered);
+    if (remembered) this.host.opts.permissions?.remember?.(remembered);
     resolved({approved, ...(action !== gate.action && {action})});
-    if (remembered && !deferRemember) this.cascadeRememberedRules(remembered);
+    if (remembered) this.cascadeRememberedRules(remembered);
 
-    return {outcome: {approved, action}, remembered};
+    return {approved, action};
   }
 
   /**
