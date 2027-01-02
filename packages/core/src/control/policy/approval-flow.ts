@@ -115,6 +115,8 @@ interface ApprovalOptions {
     signal?: AbortSignal,
     noRemember?: boolean,
   ) => Promise<Refusal | null> | null;
+  /** Notifies the host when this flow's active folder cards set transitions between empty and non-empty. */
+  onFolderCardsChange?: (active: boolean) => void;
   /** Stops the turn at a question about one of its own calls, for `resume` to go on with once it's answered. */
   pauses?: boolean;
 }
@@ -894,19 +896,27 @@ export class ApprovalFlow {
       if (card.sealed) return;
       card.sealed = true;
 
+      const finish = (saved: boolean) => {
+        if (this.folderCards.get(directory) === card) {
+          this.folderCards.delete(directory);
+
+          if (this.folderCards.size === 0) {
+            this.host.opts.onFolderCardsChange?.(false);
+          }
+        }
+
+        resolveSettled(saved);
+      };
+
       Promise.resolve(this.host.saved?.()).then(
-        () => {
-          if (this.folderCards.get(directory) === card)
-            this.folderCards.delete(directory);
-          resolveSettled(true);
-        },
-        () => {
-          if (this.folderCards.get(directory) === card)
-            this.folderCards.delete(directory);
-          resolveSettled(false);
-        },
+        () => finish(true),
+        () => finish(false),
       );
     };
+
+    const wasEmpty = this.folderCards.size === 0;
+    this.folderCards.set(directory, card);
+    if (wasEmpty) this.host.opts.onFolderCardsChange?.(true);
 
     card.outcome = this.showCard(
       gate,
@@ -917,8 +927,6 @@ export class ApprovalFlow {
       seal,
       () => card.bgWaiting > 0,
     ).finally(seal);
-
-    this.folderCards.set(directory, card);
 
     return card;
   }

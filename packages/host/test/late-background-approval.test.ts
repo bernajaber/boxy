@@ -10061,6 +10061,7 @@ test('a benign settings rebuild serializes folder prompts across session generat
           } | null;
           approvalSessions: Map<string, unknown>;
           activeBgScripts: Map<() => void, unknown>;
+          folderCardSessions?: Set<unknown>;
         }
       >;
     }
@@ -10075,6 +10076,7 @@ test('a benign settings rebuild serializes folder prompts across session generat
   // newcomer arriving AFTER Session 1 disappears from both approvalSessions and activeBgScripts!
   let holdRes = false;
   let resHeld = false;
+  let resCommitted = false;
   let releaseRes: (() => void) | undefined;
   const origAppend = s.ctx.threads.runs.append.bind(s.ctx.threads.runs);
 
@@ -10094,6 +10096,11 @@ test('a benign settings rebuild serializes folder prompts across session generat
       await new Promise<void>(resolve => {
         releaseRes = resolve;
       });
+
+      const result = await origAppend(id, step);
+      resCommitted = true;
+
+      return result;
     }
 
     return origAppend(id, step);
@@ -10144,6 +10151,7 @@ test('a benign settings rebuild serializes folder prompts across session generat
     session2Ref = session2;
     origWait2 = session2.approvals.waitForFolder.bind(session2.approvals);
     let s2BlockedCount = 0;
+    let s2Settled = false;
     let s2ReleasedBeforeCommit = false;
 
     session2.approvals.waitForFolder = (
@@ -10157,7 +10165,8 @@ test('a benign settings rebuild serializes folder prompts across session generat
         s2BlockedCount++;
 
         return res.then(r => {
-          if (resHeld) s2ReleasedBeforeCommit = true;
+          s2Settled = true;
+          if (!resCommitted) s2ReleasedBeforeCommit = true;
 
           return r;
         });
@@ -10193,11 +10202,41 @@ test('a benign settings rebuild serializes folder prompts across session generat
     );
 
     // A fresh newcomer on Session 2 arriving NOW (after Session 1 left both maps) must STILL see the sealed
-    // folder card and wait until the save completes!
+    // folder card and stay blocked until the actual storage append completes!
     const newcomerWait = origWait2(outsideDir, undefined, false);
     assert.ok(
       newcomerWait !== null,
       'newcomer on Session 2 must still block on Session 1 sealed folder card after Session 1 left approvalSessions and activeBgScripts',
+    );
+
+    let newcomerSettled = false;
+    let newcomerReleasedBeforeCommit = false;
+    const trackedNewcomer = newcomerWait.then(r => {
+      newcomerSettled = true;
+      if (!resCommitted) newcomerReleasedBeforeCommit = true;
+
+      return r;
+    });
+
+    // Yield while the save gate is still held to prove neither Session 2 nor the newcomer wakes early.
+    await new Promise(r => setTimeout(r, 25));
+
+    assert.equal(
+      resCommitted,
+      false,
+      'card1 approval.resolved append must still be uncommitted while gate is held',
+    );
+
+    assert.equal(
+      s2Settled,
+      false,
+      'Session 2 must stay blocked while card1 approval.resolved append is held',
+    );
+
+    assert.equal(
+      newcomerSettled,
+      false,
+      'newcomer on Session 2 must stay blocked while card1 approval.resolved append is held',
     );
 
     assert.equal(
@@ -10207,14 +10246,37 @@ test('a benign settings rebuild serializes folder prompts across session generat
     );
 
     assert.equal(
+      newcomerReleasedBeforeCommit,
+      false,
+      'newcomer on Session 2 must not wake before Session 1 sealed save commits',
+    );
+
+    assert.equal(
       approvals().length,
       1,
       'Session 2 must stay waiting while Session 1 card1 save is held',
     );
 
-    resHeld = false;
     releaseRes?.();
-    await newcomerWait;
+    await trackedNewcomer;
+
+    assert.equal(
+      resCommitted,
+      true,
+      'card1 approval.resolved append must have committed before waits settled',
+    );
+
+    assert.equal(
+      s2ReleasedBeforeCommit,
+      false,
+      'Session 2 must not have settled before origAppend completed',
+    );
+
+    assert.equal(
+      newcomerReleasedBeforeCommit,
+      false,
+      'newcomer on Session 2 must not have settled before origAppend completed',
+    );
 
     await waitFor(
       () => approvals().length === 2,
@@ -10245,8 +10307,13 @@ test('a benign settings rebuild serializes folder prompts across session generat
       () => s.ctx.threads.runs.owner(thread.id) === undefined,
       'lease released',
     );
+
+    assert.equal(
+      liveMap.get(thread.id)?.folderCardSessions?.size ?? 0,
+      0,
+      'folderCardSessions must drop settled sessions without requiring another folder authorization',
+    );
   } finally {
-    resHeld = false;
     releaseRes?.();
     s.ctx.threads.runs.append = origAppend;
     if (session2Ref && origWait2)
@@ -10800,6 +10867,22 @@ test('host shutdown explicitly stops open background approval scripts instead of
     }
   ).live;
 
+  const initialStored = await s.ctx.store.loadThread(thread.id);
+  const toolMsg = initialStored.history.find(m => m.role === 'tool');
+  const toolPart =
+    toolMsg && Array.isArray(toolMsg.content)
+      ? toolMsg.content.find(p => p.type === 'tool-result')
+      : undefined;
+
+  const toolValue =
+    toolPart && 'output' in toolPart && typeof toolPart.output === 'object'
+      ? (toolPart.output as {value?: string}).value
+      : undefined;
+
+  assert.ok(toolValue, 'background script tool result must be stored');
+  const {logFile} = JSON.parse(toolValue) as {logFile?: string};
+  assert.ok(logFile, 'background script logFile must be recorded');
+
   const live = liveMap.get(thread.id)!;
   assert.equal(
     live.activeBgScripts.size,
@@ -10820,5 +10903,120 @@ test('host shutdown explicitly stops open background approval scripts instead of
       live.session.approvals.waiting.size === 0 &&
       !live.session.hasActiveFolderCards(),
     'open background approval card and suspended script settled cleanly on host shutdown',
+  );
+
+  await waitForScriptDone(logFile);
+  const finalLog = JSON.parse(readFileSync(logFile, 'utf8')) as {
+    status?: string;
+  };
+
+  assert.equal(
+    finalLog.status,
+    'stopped',
+    'background script must reach terminal stopped completion on host shutdown (closing only the card is insufficient)',
+  );
+});
+
+test('retired session drops from folderCardSessions as soon as its last folder card settles without another folder authorization', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
+
+  const outsideDir = realpathSync(
+    mkdtempSync(join(tmpdir(), 'boxy-folder-index-drop-')),
+  );
+
+  t.after(() => rmSync(outsideDir, {recursive: true, force: true}));
+  const outsideFile = join(outsideDir, 'drop.txt');
+  writeFileSync(outsideFile, 'drop-secret');
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Retired session drops from folderCardSessions on settlement',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.ctx.events.subscribe((name, payload) => {
+    if (name === 'event') {
+      const ev = payload as CoreEvent;
+      if (ev.sessionId === thread.id) events.push(ev);
+    }
+  });
+
+  t.after(unsub);
+
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'Retired session folder script',
+      background: true,
+      code:
+        'for (let i = 0; i < 400; i++) {\n' +
+        '  try { await fs.read(".go-drop"); break; }\n' +
+        '  catch (e) {\n' +
+        '    if (!/ENOENT|not found|no such file/i.test(String(e))) throw e;\n' +
+        '    await new Promise(r => setTimeout(r, 15));\n' +
+        '  }\n' +
+        '}\n' +
+        `await fs.read(${JSON.stringify(outsideFile)});\n` +
+        'return "drop-done";',
+    },
+  };
+
+  await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+  await waitFor(
+    () => events.filter(e => e.type === 'turn.finished').length === 1,
+    'turn 1 finished',
+  );
+
+  writeFileSync(join(s.folder, '.go-drop'), '1');
+  await waitFor(
+    () => events.some(e => e.type === 'approval.request'),
+    'Session 1 opened folder card',
+  );
+
+  const req = events.find(
+    (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+      e.type === 'approval.request',
+  )!;
+
+  const liveMap = (
+    s.ctx.threads as unknown as {
+      live: Map<
+        string,
+        {
+          session: unknown;
+          folderCardSessions?: Set<unknown>;
+        }
+      >;
+    }
+  ).live;
+
+  const session1 = liveMap.get(thread.id)!.session;
+  assert.equal(
+    liveMap.get(thread.id)!.folderCardSessions?.has(session1),
+    true,
+    'Session 1 is indexed in folderCardSessions while its folder card is open',
+  );
+
+  // Benign settings rebuild retires Session 1 without starting any new folder authorization.
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
+
+  // Settle Session 1's folder card (Reject) with NO subsequent folder authorization on any session.
+  await s.client.invoke('sendToThread', thread.id, {
+    type: 'approval.respond',
+    requestId: req.requestId,
+    decision: 'reject',
+  });
+
+  await waitFor(
+    () => s.ctx.threads.runs.owner(thread.id) === undefined,
+    'lease released after retired session card settled',
+  );
+
+  assert.equal(
+    liveMap.get(thread.id)?.folderCardSessions?.has(session1) ?? false,
+    false,
+    'retired Session 1 must be removed from folderCardSessions immediately on settlement without a later folder authorization',
   );
 });

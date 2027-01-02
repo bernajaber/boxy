@@ -291,6 +291,11 @@ export interface Transcript {
   runtime?: TurnRuntime;
   /** `job.updated` events whose starting tool call lives in an omitted earlier page, replayed on `prepend`. */
   pendingJobUpdates?: Extract<CoreEvent, {type: 'job.updated'}>[];
+  /** `approval.resolved` events whose `approval.request` lives in an omitted earlier page, replayed on `prepend`. */
+  pendingApprovalResolutions?: Extract<
+    CoreEvent,
+    {type: 'approval.resolved'}
+  >[];
 }
 
 export type Action =
@@ -690,16 +695,30 @@ export function reduce(state: Transcript, action: Action): Transcript {
             : state.steps,
       };
 
-      // Replay any `job.updated` events from newer pages whose tool call just arrived in this prefix.
-      const pending = [
+      // Replay any `job.updated` and `approval.resolved` events from newer pages whose tool call or
+      // approval card just arrived in this prefix.
+      const pendingJobs = [
         ...(prefix.pendingJobUpdates ?? []),
         ...(state.pendingJobUpdates ?? []),
       ];
 
-      if (pending.length > 0) {
-        next = {...next, pendingJobUpdates: undefined};
+      const pendingApprovals = [
+        ...(prefix.pendingApprovalResolutions ?? []),
+        ...(state.pendingApprovalResolutions ?? []),
+      ];
 
-        for (const ev of pending) {
+      if (pendingJobs.length > 0 || pendingApprovals.length > 0) {
+        next = {
+          ...next,
+          pendingJobUpdates: undefined,
+          pendingApprovalResolutions: undefined,
+        };
+
+        for (const ev of pendingJobs) {
+          next = applyEvent(next, ev);
+        }
+
+        for (const ev of pendingApprovals) {
           next = applyEvent(next, ev);
         }
 
@@ -1245,7 +1264,17 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
           )
         : state;
 
-    case 'approval.resolved':
+    case 'approval.resolved': {
+      if (!indexFor(state.items).byId.has(e.requestId)) {
+        return {
+          ...state,
+          pendingApprovalResolutions: [
+            ...(state.pendingApprovalResolutions ?? []),
+            e,
+          ],
+        };
+      }
+
       return withDirtySnapshots(
         state.items,
         update(state, e.requestId, item =>
@@ -1260,6 +1289,7 @@ function applyEvent(state: Transcript, e: CoreEvent): Transcript {
         ),
         e.approved ? ['approvals', 'proposals'] : ['approvals'],
       );
+    }
 
     case 'agent.started':
       return update(state, e.callId, item =>

@@ -304,3 +304,153 @@ test('turn.finished with retainedApprovals preserves a foreground-opened shared 
   assert.equal(ordinaryApproval?.kind, 'approval');
   assert.equal(ordinaryApproval.status, 'rejected');
 });
+
+test('prepending an older page with a retained shared approval reconciles later approval.resolved from the tail (and keeps still-open cards pending)', () => {
+  const suggest = [
+    {
+      decision: 'allow' as const,
+      match: {kind: 'external' as const, directory: '/tmp/paged-shared'},
+    },
+  ];
+
+  const page1: CoreEvent[] = [
+    {
+      type: 'turn.started',
+      sessionId: 't-paged-retained',
+      seq: 1,
+      text: 'turn 1',
+    },
+    {
+      type: 'tool.started',
+      sessionId: 't-paged-retained',
+      seq: 2,
+      callId: 'call-fg-opener',
+      tool: 'run_script',
+      input: {
+        title: 'fg opener',
+        code: 'await fs.read("/tmp/paged-shared/a.txt")',
+      },
+    },
+    {
+      type: 'approval.request',
+      sessionId: 't-paged-retained',
+      seq: 3,
+      requestId: 'req-shared-resolved',
+      callId: 'call-fg-opener',
+      action: {
+        kind: 'external',
+        path: '/tmp/paged-shared/a.txt',
+        directory: '/tmp/paged-shared',
+      },
+      suggest,
+    },
+    {
+      type: 'approval.request',
+      sessionId: 't-paged-retained',
+      seq: 4,
+      requestId: 'req-shared-still-open',
+      callId: 'call-fg-opener',
+      action: {
+        kind: 'external',
+        path: '/tmp/paged-shared/b.txt',
+        directory: '/tmp/paged-shared',
+      },
+      suggest,
+    },
+    {
+      type: 'turn.finished',
+      sessionId: 't-paged-retained',
+      seq: 5,
+      status: 'cancelled',
+      retainedApprovals: ['req-shared-resolved', 'req-shared-still-open'],
+      usage: {inputTokens: 1, outputTokens: 1},
+    },
+  ];
+
+  const page2: CoreEvent[] = [
+    {
+      type: 'turn.started',
+      sessionId: 't-paged-retained',
+      seq: 6,
+      text: 'turn 2',
+    },
+    {
+      type: 'turn.finished',
+      sessionId: 't-paged-retained',
+      seq: 7,
+      status: 'completed',
+      usage: {inputTokens: 1, outputTokens: 1},
+    },
+  ];
+
+  const page3: CoreEvent[] = [
+    {
+      type: 'turn.started',
+      sessionId: 't-paged-retained',
+      seq: 8,
+      text: 'turn 3',
+    },
+    {
+      type: 'approval.resolved',
+      sessionId: 't-paged-retained',
+      seq: 9,
+      requestId: 'req-shared-resolved',
+      approved: true,
+    },
+    {
+      type: 'turn.finished',
+      sessionId: 't-paged-retained',
+      seq: 10,
+      status: 'completed',
+      usage: {inputTokens: 1, outputTokens: 1},
+    },
+  ];
+
+  // Full replay baseline
+  const full = reduce(emptyTranscript, {
+    type: 'load',
+    events: [...page1, ...page2, ...page3],
+  });
+
+  // Paged reload: load tail (page3), prepend intermediate page2, then prepend page1.
+  let paged = reduce(emptyTranscript, {type: 'load', events: page3});
+  paged = reduce(paged, {type: 'prepend', events: page2});
+  paged = reduce(paged, {type: 'prepend', events: page1});
+
+  const fullResolved = full.items.find(
+    i => i.kind === 'approval' && i.id === 'req-shared-resolved',
+  );
+
+  const pagedResolved = paged.items.find(
+    i => i.kind === 'approval' && i.id === 'req-shared-resolved',
+  );
+
+  const fullOpen = full.items.find(
+    i => i.kind === 'approval' && i.id === 'req-shared-still-open',
+  );
+
+  const pagedOpen = paged.items.find(
+    i => i.kind === 'approval' && i.id === 'req-shared-still-open',
+  );
+
+  assert.equal(fullResolved?.kind, 'approval');
+  assert.equal(fullResolved.status, 'approved');
+  assert.equal(pagedResolved?.kind, 'approval');
+  assert.equal(
+    pagedResolved.status,
+    'approved',
+    'prepended retained card must reconcile with later approval.resolved from tail instead of reopening as pending',
+  );
+
+  assert.equal(fullOpen?.kind, 'approval');
+  assert.equal(fullOpen.status, 'pending');
+  assert.equal(pagedOpen?.kind, 'approval');
+  assert.equal(
+    pagedOpen.status,
+    'pending',
+    'still-open retained card must stay pending and actionable after prepend',
+  );
+
+  assert.deepEqual(pagedOpen.suggest, suggest);
+  assert.equal(paged.pendingApprovalResolutions, undefined);
+});

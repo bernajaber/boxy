@@ -1993,6 +1993,16 @@ export class ThreadRegistry {
           signal,
           noRemember,
         ),
+      onFolderCardsChange: active => {
+        if (active) {
+          if (this.live.get(threadId) !== t) return;
+          (t.folderCardSessions ??= new Set()).add(created);
+        } else {
+          t.folderCardSessions?.delete(created);
+          if (t.folderCardSessions?.size === 0)
+            t.folderCardSessions = undefined;
+        }
+      },
       onCheckpoint: checkpoint =>
         this.append(threadId, t, kindOf(checkpoint), {checkpoint}),
       saved: requestId => this.saved(threadId, t, requestId),
@@ -2328,14 +2338,9 @@ export class ThreadRegistry {
     // legitimate foreground questions of a newer open turn.
     const liveAsking = this.live.get(threadId)?.asking;
     const resolved = new Set<string>();
-    const retainedByTurnFinish = new Set<string>();
 
     for (const e of events) {
       if (e.type === 'approval.resolved') resolved.add(e.requestId);
-      else if (e.type === 'turn.finished' && e.retainedApprovals) {
-        for (const reqId of e.retainedApprovals)
-          retainedByTurnFinish.add(reqId);
-      }
     }
 
     const lastStart = events.findLastIndex(e => e.type === 'turn.started');
@@ -2355,7 +2360,6 @@ export class ThreadRegistry {
         !turnOpen ||
         i < lastStart ||
         e.background === true ||
-        retainedByTurnFinish.has(e.requestId) ||
         (e.callId !== undefined && lostCallIds.has(e.callId));
 
       if (!belongsToLostOrClosed) continue;
@@ -2877,14 +2881,6 @@ export class ThreadRegistry {
       }
 
       if (retained.length > 0) retainedApprovals = retained;
-    }
-
-    if (
-      seqAdjusted.type === 'approval.request' &&
-      seqAdjusted.action.kind === 'external' &&
-      session
-    ) {
-      (t.folderCardSessions ??= new Set()).add(session);
     }
 
     const event: CoreEvent =

@@ -63,6 +63,11 @@ export interface SessionOptions {
     noRemember?: boolean,
   ) => Promise<{summary: string; reason: string} | null> | null;
   /**
+   * Notifies the host when this session transitions between having no active (open or sealed) shared folder approval
+   * cards and having at least one, so cross-session folder indexing can drop settled sessions immediately.
+   */
+  onFolderCardsChange?: (active: boolean) => void;
+  /**
    * The thread's background commands, kept by the host across the sessions it builds for the thread. Without it (or on
    * a sandbox that isn't `longRunning`), commands end with their call. Read-only subagents never get it; full subagents
    * get their own child-scoped `Jobs`, stopped when they finish.
