@@ -1316,6 +1316,11 @@ export class AppContext {
           );
         }
       },
+      onTurnStopped: threadId => {
+        // A queued message interrupting the turn to send now is a continuation, not a stop.
+        if (this.queue.list(threadId).some(m => m.interrupting)) return;
+        this.loopEvents.turnFinished(threadId);
+      },
       onTurnCancelled: threadId => {
         // Only release pending board stage-bot reviews on Stop; general thread.finished observers stay untouched.
         if (this.bots.ofThread(threadId)) {
