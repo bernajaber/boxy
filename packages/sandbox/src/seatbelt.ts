@@ -46,6 +46,9 @@ function networkRules(network: NetworkMode): string[] {
     '(deny network*)',
     '(allow network* (local unix-socket))',
     '(allow network* (remote unix-socket))',
+    '(allow network-bind (local ip "localhost:*"))',
+    '(allow network-inbound (local ip "localhost:*"))',
+    '(allow network-outbound (remote ip "localhost:*"))',
   ];
 
   if (network === 'git') {

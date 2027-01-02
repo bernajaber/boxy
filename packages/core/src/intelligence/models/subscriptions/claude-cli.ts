@@ -1234,10 +1234,37 @@ async function assertMinimumVersion(
   }
 }
 
+const DEFAULT_CLAUDE_REFRESH_RETRY_DELAYS_MS = [250, 750] as const;
+
+function waitBeforeRetry(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+
+  if (signal?.aborted) {
+    return Promise.reject(new Error('Claude refresh was canceled.'));
+  }
+
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+
+    timer.unref();
+
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('Claude refresh was canceled.'));
+    };
+
+    signal?.addEventListener('abort', onAbort, {once: true});
+  });
+}
+
 export async function claudeCliRefresh(
   credential: ClaudeCliAuth,
   signal?: AbortSignal,
   commandOverride?: string,
+  options?: {retryDelaysMs?: readonly number[]},
 ): Promise<ClaudeCliAuth> {
   const command =
     commandOverride ??
@@ -1245,7 +1272,20 @@ export async function claudeCliRefresh(
 
   if (!command) throw new ClaudeCliError('missing', claudeInstallHint());
   await assertMinimumVersion(command, signal);
-  const status = await readAuthStatus(command, credential.configDir, signal);
+
+  const retryDelays =
+    options?.retryDelaysMs ?? DEFAULT_CLAUDE_REFRESH_RETRY_DELAYS_MS;
+
+  let status: AuthStatus | undefined;
+
+  for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+    status = await readAuthStatus(command, credential.configDir, signal);
+    if (status || signal?.aborted) break;
+
+    const delay = retryDelays[attempt];
+    if (delay === undefined) break;
+    await waitBeforeRetry(delay, signal);
+  }
 
   if (!status) {
     throw new ClaudeCliError(

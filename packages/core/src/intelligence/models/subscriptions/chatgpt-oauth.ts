@@ -1126,42 +1126,140 @@ export async function chatgptSignIn(input: {
   }
 }
 
+const DEFAULT_REFRESH_RETRY_DELAYS_MS = [250, 750] as const;
+
+const TRANSIENT_REFRESH_HTTP_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
+
+const TRANSIENT_NETWORK_CODES = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'EAI_AGAIN',
+  'ENOTFOUND',
+  'EPIPE',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_SOCKET',
+]);
+
+function isTransientRefreshError(
+  error: unknown,
+  callerSignal?: AbortSignal,
+): boolean {
+  if (callerSignal?.aborted) return false;
+
+  if (error instanceof TokenRejected) {
+    return TRANSIENT_REFRESH_HTTP_STATUSES.has(error.statusCode);
+  }
+
+  if (!(error instanceof Error)) return false;
+
+  if (error.name === 'AbortError' || error.name === 'TimeoutError') {
+    return true;
+  }
+
+  if (error instanceof TypeError && /fetch/i.test(error.message)) {
+    return true;
+  }
+
+  let current: unknown = error;
+
+  for (let depth = 0; depth < 5 && current instanceof Error; depth++) {
+    const code = (current as NodeJS.ErrnoException).code;
+
+    if (typeof code === 'string' && TRANSIENT_NETWORK_CODES.has(code)) {
+      return true;
+    }
+
+    current = current.cause;
+  }
+
+  return false;
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+
+  if (signal?.aborted) {
+    return Promise.reject(
+      signal.reason instanceof Error
+        ? signal.reason
+        : new DOMException('Aborted', 'AbortError'),
+    );
+  }
+
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+
+    timer.unref();
+
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(
+        signal?.reason instanceof Error
+          ? signal.reason
+          : new DOMException('Aborted', 'AbortError'),
+      );
+    };
+
+    signal?.addEventListener('abort', onAbort, {once: true});
+  });
+}
+
 export async function chatgptRefresh(
   current: ChatGptOAuth,
   signal?: AbortSignal,
+  options?: {retryDelaysMs?: readonly number[]},
 ): Promise<ChatGptOAuth> {
-  try {
-    const timeout = AbortSignal.timeout(15_000);
-    const token = await exchangeTokens(
-      {
-        grant_type: 'refresh_token',
-        client_id: current.clientId,
-        refresh_token: current.refresh,
-      },
-      signal ? AbortSignal.any([signal, timeout]) : timeout,
-      {requireScope: false},
-    );
+  const retryDelays = options?.retryDelaysMs ?? DEFAULT_REFRESH_RETRY_DELAYS_MS;
 
-    return {
-      ...current,
-      access: token.access_token,
-      refresh: token.refresh_token ?? current.refresh,
-      expires: Date.now() + token.expires_in * 1000,
-      ...(token.id_token ? {idToken: token.id_token} : {}),
-    };
-  } catch (error) {
-    if (
-      error instanceof TokenRejected &&
-      [400, 401, 403].includes(error.statusCode)
-    ) {
-      throw new Error(
-        'Reconnect your ChatGPT subscription in Settings → Models.',
+  for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+    try {
+      const timeout = AbortSignal.timeout(15_000);
+      const token = await exchangeTokens(
+        {
+          grant_type: 'refresh_token',
+          client_id: current.clientId,
+          refresh_token: current.refresh,
+        },
+        signal ? AbortSignal.any([signal, timeout]) : timeout,
+        {requireScope: false},
       );
-    }
 
-    if (error instanceof Error) throw error;
-    throw new Error('ChatGPT is temporarily unavailable. Try again.');
+      return {
+        ...current,
+        access: token.access_token,
+        refresh: token.refresh_token ?? current.refresh,
+        expires: Date.now() + token.expires_in * 1000,
+        ...(token.id_token ? {idToken: token.id_token} : {}),
+      };
+    } catch (error) {
+      if (
+        error instanceof TokenRejected &&
+        [400, 401, 403].includes(error.statusCode)
+      ) {
+        throw new Error(
+          'Reconnect your ChatGPT subscription in Settings → Models.',
+        );
+      }
+
+      const delay = retryDelays[attempt];
+
+      if (delay !== undefined && isTransientRefreshError(error, signal)) {
+        await sleepWithAbort(delay, signal);
+        continue;
+      }
+
+      if (error instanceof Error) throw error;
+      throw new Error('ChatGPT is temporarily unavailable. Try again.');
+    }
   }
+
+  throw new Error('ChatGPT is temporarily unavailable. Try again.');
 }
 
 const CLIENT_STREAM_ERROR_CODES = new Set([

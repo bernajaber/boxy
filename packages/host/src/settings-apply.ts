@@ -437,10 +437,6 @@ export function startCredentialCheck(
   settings.setCredentialCheck(id, 'checking');
 
   if (probe.keys.subscription?.kind === 'claude-cli') {
-    const stored = claudeCliAuthSchema.safeParse(
-      settings.subscriptionSecret(id),
-    ).data;
-
     void (async () => {
       let fingerprint = probe.fingerprint;
       let discoveredModels:
@@ -448,6 +444,11 @@ export function startCredentialCheck(
         | undefined;
 
       try {
+        await settings.refresh();
+        const stored = claudeCliAuthSchema.safeParse(
+          settings.subscriptionSecret(id),
+        ).data;
+
         if (stored) {
           const refreshed = await claudeCliRefresh(stored);
           const nextFingerprint = settings.refreshSubscriptionMetadata(

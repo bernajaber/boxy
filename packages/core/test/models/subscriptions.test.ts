@@ -2921,3 +2921,136 @@ test('meteringMiddleware preserves defaults.subscription across nested withUsage
   assert.equal(recorded[0]?.feature, 'connection-test');
   assert.equal(recorded[0]?.subscription, true);
 });
+
+test('chatgptRefresh retries transient network and 5xx failures and fails fast on 401', async () => {
+  const originalFetch = globalThis.fetch;
+  const base: ChatGptOAuth = {
+    type: 'chatgpt_oauth',
+    access: 'old-access',
+    refresh: 'old-refresh',
+    expires: Date.now() - 1_000,
+    accountId: 'acc_retry',
+    clientId: 'app_test',
+    idToken: 'eyJ.id.retry',
+  };
+
+  try {
+    let attempts = 0;
+    globalThis.fetch = (async () => {
+      attempts++;
+
+      if (attempts === 1) {
+        const err = new TypeError('fetch failed');
+        (err as {cause?: unknown}).cause = Object.assign(
+          new Error('socket hang up'),
+          {code: 'ECONNRESET'},
+        );
+
+        throw err;
+      }
+
+      if (attempts === 2) {
+        return new Response(
+          JSON.stringify({error: 'temporarily_unavailable'}),
+          {
+            status: 503,
+            headers: {'content-type': 'application/json'},
+          },
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          access_token: 'new-access',
+          refresh_token: 'new-refresh',
+          expires_in: 3600,
+        }),
+        {status: 200, headers: {'content-type': 'application/json'}},
+      );
+    }) as typeof fetch;
+
+    const refreshed = await chatgptRefresh(base);
+    assert.equal(attempts, 3);
+    assert.equal(refreshed.access, 'new-access');
+    assert.equal(refreshed.refresh, 'new-refresh');
+
+    let authAttempts = 0;
+    globalThis.fetch = (async () => {
+      authAttempts++;
+
+      return new Response(JSON.stringify({error: 'invalid_grant'}), {
+        status: 401,
+        headers: {'content-type': 'application/json'},
+      });
+    }) as typeof fetch;
+
+    await assert.rejects(() => chatgptRefresh(base), /reconnect/i);
+    assert.equal(authAttempts, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('claudeCliRefresh retries transient auth status failures and fails fast on wrong-account', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'loop-claude-retry-'));
+  const counterFile = join(dir, 'attempts.txt');
+  const script = join(dir, 'claude-stub.mjs');
+  writeFileSync(
+    script,
+    [
+      '#!/usr/bin/env node',
+      "import {existsSync, readFileSync, writeFileSync} from 'node:fs';",
+      'const args = process.argv.slice(2);',
+      'if (args[0] === "--version") { console.log("2.1.300 (Claude Code)"); process.exit(0); }',
+      'if (args[0] === "auth" && args[1] === "status") {',
+      `  const file = ${JSON.stringify(counterFile)};`,
+      '  const n = existsSync(file) ? Number(readFileSync(file, "utf8")) + 1 : 1;',
+      '  writeFileSync(file, String(n));',
+      '  if (process.env.CLAUDE_TEST_MODE === "wrong-account") {',
+      '    console.log(JSON.stringify({loggedIn: true, authMethod: "claude.ai", email: "other@example.com", orgId: "other-org", subscriptionType: "max"}));',
+      '    process.exit(0);',
+      '  }',
+      '  if (n < 3) { console.error("ECONNRESET"); process.exit(1); }',
+      '  console.log(JSON.stringify({loggedIn: true, authMethod: "claude.ai", email: "user@example.com", orgId: "org-1", subscriptionType: "max"}));',
+      '  process.exit(0);',
+      '}',
+      'process.exit(1);',
+    ].join('\n'),
+  );
+
+  chmodSync(script, 0o755);
+
+  try {
+    const base = {
+      type: 'claude_cli' as const,
+      accountId: createHash('sha256')
+        .update('user@example.com')
+        .digest('hex')
+        .slice(0, 32),
+      email: 'user@example.com',
+      plan: 'pro',
+      configDir: dir,
+      checkedAt: Date.now() - 10_000,
+    };
+
+    const refreshed = await claudeCliRefresh(base, undefined, script);
+    assert.equal(refreshed.plan, 'max');
+    assert.equal(Number(readFileSync(counterFile, 'utf8')), 3);
+
+    writeFileSync(counterFile, '0');
+    process.env.CLAUDE_TEST_MODE = 'wrong-account';
+
+    try {
+      await assert.rejects(
+        () => claudeCliRefresh(base, undefined, script),
+        /different account/i,
+      );
+
+      assert.equal(Number(readFileSync(counterFile, 'utf8')), 1);
+    } finally {
+      delete process.env.CLAUDE_TEST_MODE;
+    }
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});

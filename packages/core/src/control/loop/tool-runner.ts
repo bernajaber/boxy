@@ -64,6 +64,7 @@ export interface ToolRunnerHost {
   jobs(): Jobs | undefined;
   history?(): HistoryAccess | undefined;
   scriptState?(): Record<string, unknown> | undefined;
+  bgScripts?(): SpawnContext['bgScripts'];
   bgSignal?(): AbortSignal | undefined;
   /** The active foreground turn's abort signal, or undefined when no turn is running. */
   turnSignal?(): AbortSignal | undefined;
@@ -426,6 +427,7 @@ export class ToolRunner {
     const jobs = this.host.jobs();
     const history = this.host.history?.();
     const scriptState = this.host.scriptState?.();
+    const bgScripts = this.host.bgScripts?.();
     const bgSignal = this.host.bgSignal?.();
     let activeBgStop: (() => void) | undefined;
     const onBgScript = this.host.onBgScript
@@ -459,6 +461,7 @@ export class ToolRunner {
       ...(jobs && {jobs}),
       ...(history && {history}),
       ...(scriptState && {scriptState}),
+      ...(bgScripts && {bgScripts}),
       ...(bgSignal && {bgSignal}),
       ...(onBgScript && {onBgScript}),
       ...(this.host.approvals.parentPolicy && {subagent: true}),

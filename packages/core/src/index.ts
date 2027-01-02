@@ -237,6 +237,7 @@ export {
 export {
   decideExec,
   decideMcp,
+  isDangerous,
   isSafe,
 } from './control/policy/approval-policy.ts';
 export {

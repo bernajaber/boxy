@@ -935,6 +935,95 @@ test('E2E #16: Session.reloadTools() preserves run_script state via ctx.scriptSt
   }
 });
 
+test('E2E #16b: Session.reloadTools() preserves background scripts across tool reloads', async () => {
+  const {dir, sandbox} = tempSandbox();
+
+  try {
+    let reloads = 0;
+    let startedId = '';
+    const steps = [
+      callsStep([
+        'run_script',
+        {
+          title: 'start background job',
+          background: true,
+          code: "await new Promise(r => setTimeout(r, 40)); return {done: 'survived-reload'};",
+        },
+        'c1',
+      ]),
+      textStep('Started background script'),
+      callsStep([
+        'run_script',
+        {
+          title: 'inspect background job after reload',
+          code: [
+            'const listed = await bg.list();',
+            'const first = listed.find(item => item.id.startsWith("scr_"));',
+            'if (!first) return {listed, found: false};',
+            'const waited = await bg.wait(first.id, 5000);',
+            'return {found: true, id: first.id, status: waited.status, result: waited.result};',
+          ].join('\n'),
+        },
+        'c2',
+      ]),
+      textStep('Checked background script'),
+    ];
+
+    let stepIdx = 0;
+    const model = new MockLanguageModelV4({
+      doStream: async () => steps[stepIdx++] ?? textStep('done'),
+    });
+
+    const outputs: string[] = [];
+    const session = new Session({
+      model,
+      sandbox,
+      policy: 'yolo',
+      watchWorkspace: false,
+      onEvent: ev => {
+        if (ev.type === 'tool.finished' && ev.output) {
+          outputs.push(ev.output);
+          const match = /"scriptId":"(scr_[^"]+)"/.exec(ev.output);
+          if (match?.[1]) startedId = match[1];
+        }
+      },
+      loadTools: async () => {
+        reloads++;
+
+        return {tools: {run_script: runScriptTool()}};
+      },
+    });
+
+    await session.handle({type: 'session.message', text: 'turn 1'});
+    await session.settled();
+    assert.ok(
+      startedId,
+      `expected background scriptId, got: ${outputs.join(' | ')}`,
+    );
+
+    session.reloadTools();
+
+    await session.handle({type: 'session.message', text: 'turn 2'});
+    await session.settled();
+    assert.ok(
+      reloads >= 2,
+      `expected reloadTools to recreate run_script, got ${reloads}`,
+    );
+
+    assert.ok(
+      outputs.some(
+        o =>
+          o.includes('"found":true') &&
+          o.includes(startedId) &&
+          o.includes('survived-reload'),
+      ),
+      `bgScripts lost after reloadTools: ${outputs.join(' | ')}`,
+    );
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
 test('E2E #17: formatBudgetedScriptOutput bounds failedEdits, backgroundJobs, and logs strictly within INLINE_OUTPUT_BUDGET', () => {
   const hugeFailedEdits = Array.from({length: 120}, (_, i) => ({
     path: `src/file-${i}.ts`,

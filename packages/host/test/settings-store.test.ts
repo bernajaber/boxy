@@ -3083,3 +3083,105 @@ test('archived threads are kept unless the user sets a time, and older versions 
   const reopened = await SettingsStore.open(testEnv(dataDir));
   assert.equal(reopened.archiveRetentionDays, 7);
 });
+
+test('chatgpt-subscription getAccessToken re-reads storage before concurrent refresh to avoid reusing rotated refresh tokens', async () => {
+  const {SettingsStore, catalog} = await load();
+  const tmp = mkdtempSync(path.join(tmpdir(), 'loop-chatgpt-reread-'));
+  const originalFetch = globalThis.fetch;
+
+  try {
+    const storeA = await SettingsStore.open(testEnv(tmp));
+    const credId = storeA.saveSubscriptionCredential({
+      providerId: 'openai',
+      authKind: 'chatgpt-subscription',
+      accountEmail: 'chat@example.com',
+      secretJson: JSON.stringify({
+        type: 'chatgpt_oauth',
+        access: 'stale-access',
+        refresh: 'stale-refresh',
+        expires: Date.now() - 5_000,
+        accountId: 'sub-1',
+        clientId: 'client-1',
+        idToken: 'eyJ.id.stale',
+      }),
+    });
+
+    const modelId = storeA.addModels(
+      [
+        {
+          kind: 'custom',
+          name: 'ChatGPT Refresh Test',
+          modelId: 'gpt-5',
+          credentialId: credId,
+          contextWindow: 128_000,
+          reasoning: [],
+        },
+      ],
+      catalog,
+    )[0]!;
+
+    await storeA.flush();
+
+    // Another process opens the same data dir and saves a freshly rotated token to disk.
+    const storeB = await SettingsStore.open(testEnv(tmp));
+    storeB.saveSubscriptionCredential({
+      providerId: 'openai',
+      authKind: 'chatgpt-subscription',
+      accountEmail: 'chat@example.com',
+      secretJson: JSON.stringify({
+        type: 'chatgpt_oauth',
+        access: 'fresh-from-disk-access',
+        refresh: 'fresh-from-disk-refresh',
+        expires: Date.now() + 3_600_000,
+        accountId: 'sub-1',
+        clientId: 'client-1',
+        idToken: 'eyJ.id.fresh',
+      }),
+      credentialId: credId,
+    });
+
+    await storeB.flush();
+
+    let networkCalls = 0;
+    globalThis.fetch = (async () => {
+      networkCalls++;
+
+      return new Response(JSON.stringify({error: 'invalid_grant'}), {
+        status: 401,
+        headers: {'content-type': 'application/json'},
+      });
+    }) as typeof fetch;
+
+    const conn = storeA.connection(modelId);
+    assert.equal(conn?.keys.subscription?.kind, 'chatgpt-oauth');
+    const token = await conn.keys.subscription.getAccessToken(false);
+    assert.equal(token, 'fresh-from-disk-access');
+    assert.equal(networkCalls, 0);
+
+    // Also covers forceRefresh=true (401 path) when another process rotated the token on disk.
+    storeB.saveSubscriptionCredential({
+      providerId: 'openai',
+      authKind: 'chatgpt-subscription',
+      accountEmail: 'chat@example.com',
+      secretJson: JSON.stringify({
+        type: 'chatgpt_oauth',
+        access: 'fresh-after-401-access',
+        refresh: 'fresh-after-401-refresh',
+        expires: Date.now() + 3_600_000,
+        accountId: 'sub-1',
+        clientId: 'client-1',
+        idToken: 'eyJ.id.fresh2',
+      }),
+      credentialId: credId,
+    });
+
+    await storeB.flush();
+
+    const forced = await conn.keys.subscription.getAccessToken(true);
+    assert.equal(forced, 'fresh-after-401-access');
+    assert.equal(networkCalls, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+    rmSync(tmp, {recursive: true, force: true});
+  }
+});

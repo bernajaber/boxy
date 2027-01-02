@@ -15,6 +15,7 @@ import {
   bifrostEndpointForAdapter,
   type Catalog,
   type CatalogModel,
+  type ChatGptOAuth,
   chatGptOAuthSchema,
   chatgptRefresh,
   claudeCliAuthSchema,
@@ -1785,7 +1786,66 @@ export class SettingsStore {
           if (inflight) return inflight;
 
           const pending = (async () => {
-            const refreshed = await chatgptRefresh(current);
+            // Re-read storage before refreshing so a token already rotated by another
+            // running copy of the app is reused instead of re-sending a stale refresh token.
+            await this.refresh();
+
+            const stillPresentBefore = this.data.credentials.find(
+              c =>
+                c.id === credentialId && c.authKind === 'chatgpt-subscription',
+            );
+
+            if (!stillPresentBefore) {
+              throw new Error(
+                'Reconnect your ChatGPT subscription in Settings → Models.',
+              );
+            }
+
+            const latestBefore = chatGptOAuthSchema.safeParse(
+              this.subscriptionSecret(credentialId),
+            ).data;
+
+            if (!latestBefore) {
+              throw new Error(
+                'Reconnect your ChatGPT subscription in Settings → Models.',
+              );
+            }
+
+            const freshEnough = Date.now() < latestBefore.expires - 60_000;
+
+            if (
+              (!forceRefresh && freshEnough) ||
+              (forceRefresh &&
+                freshEnough &&
+                latestBefore.access !== current.access)
+            ) {
+              return latestBefore.access;
+            }
+
+            let refreshed: ChatGptOAuth;
+
+            try {
+              refreshed = await chatgptRefresh(latestBefore);
+            } catch (err) {
+              // Another process may have rotated the refresh token while our request was in flight.
+              await this.refresh();
+              const latestAfterError = chatGptOAuthSchema.safeParse(
+                this.subscriptionSecret(credentialId),
+              ).data;
+
+              if (
+                latestAfterError &&
+                latestAfterError.access !== latestBefore.access &&
+                Date.now() < latestAfterError.expires - 60_000
+              ) {
+                return latestAfterError.access;
+              }
+
+              throw err;
+            }
+
+            await this.refresh();
+
             const stillPresent = this.data.credentials.find(
               c =>
                 c.id === credentialId && c.authKind === 'chatgpt-subscription',
@@ -1803,9 +1863,9 @@ export class SettingsStore {
 
             if (
               !latest ||
-              latest.refresh !== current.refresh ||
-              latest.accountId !== current.accountId ||
-              latest.clientId !== current.clientId
+              latest.refresh !== latestBefore.refresh ||
+              latest.accountId !== latestBefore.accountId ||
+              latest.clientId !== latestBefore.clientId
             ) {
               return latest?.access ?? refreshed.access;
             }

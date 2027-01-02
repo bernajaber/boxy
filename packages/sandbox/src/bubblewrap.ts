@@ -74,10 +74,21 @@ function marker(file: string): string {
   }
 }
 
+export interface WorktreeWritableMetadata {
+  readonly common: string;
+  readonly worktreeDir: string;
+  /** Safe subdirectories inside `.git` that Git writes to during add/commit/branch/stash. */
+  readonly writableDirs: readonly string[];
+  /** Sensitive metadata files inside `worktreeDir` that must remain read-only. */
+  readonly readOnlyFiles: readonly string[];
+}
+
 // A repository-controlled gitdir must never grant access by itself. Only expose
 // the `.git` of a linked worktree whose record there points back, and never what
 // that record's `commondir` names: a sandboxed command can change it.
-export function worktreeMetadata(root: string): string | undefined {
+export function worktreeWritableMetadata(
+  root: string,
+): WorktreeWritableMetadata | undefined {
   try {
     const file = path.join(root, '.git');
     const ref = /^gitdir: (.+)$/.exec(marker(file));
@@ -90,12 +101,35 @@ export function worktreeMetadata(root: string): string | undefined {
     )
       return;
     const back = marker(path.join(dir, 'gitdir'));
-    if (back && path.resolve(dir, back) === file) return common;
+    if (!back || path.resolve(dir, back) !== file) return;
+
+    const writableDirs: string[] = [];
+
+    for (const sub of ['objects', 'refs', 'logs']) {
+      const candidate = path.join(common, sub);
+      const stat = lstatSync(candidate, {throwIfNoEntry: false});
+      if (stat?.isDirectory()) writableDirs.push(candidate);
+    }
+
+    writableDirs.push(dir);
+
+    const readOnlyFiles = [
+      'commondir',
+      'gitdir',
+      'config.worktree',
+      'config.worktree.lock',
+    ].map(name => path.join(dir, name));
+
+    return {common, worktreeDir: dir, writableDirs, readOnlyFiles};
   } catch {
     // Ordinary folders and unrecognized Git layouts get no additional mounts.
   }
 
   return;
+}
+
+export function worktreeMetadata(root: string): string | undefined {
+  return worktreeWritableMetadata(root)?.common;
 }
 
 type IsWritable = (dir: string) => boolean;
@@ -323,6 +357,36 @@ function bindFile(args: string[], fds: number[], file: string) {
   args.push('--ro-bind-fd', String(2 + fds.length), file);
 }
 
+// Bind a verified safe subdirectory inside a read-only `.git` (such as objects,
+// refs, logs, or the active worktree's own metadata dir) without creating a
+// `.git` stand-in inside it.
+function bindWritableSubdir(args: string[], fds: number[], dir: string) {
+  let fd: number;
+
+  try {
+    fd = openSync(
+      dir,
+      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+    );
+  } catch (err) {
+    if (
+      isMissingDirError(err) ||
+      (err as NodeJS.ErrnoException).code === 'ELOOP'
+    )
+      return;
+    throw err;
+  }
+
+  if (readlinkSync('/proc/self/fd/' + fd) !== dir) {
+    closeSync(fd);
+
+    return;
+  }
+
+  fds.push(fd);
+  args.push('--bind-fd', String(2 + fds.length), dir);
+}
+
 /** What to bind besides the writable folders, so that commands in them can't change what git on the host reads. */
 function gitBinds(
   writable: ReadonlySet<string>,
@@ -417,6 +481,32 @@ function mountFolders(
     const extra = readOnly.has(dir);
     const locked = extra || gitDirs.has(dir) || !!folders.noWrites || !traced;
     bindDir(args, fds, madeUp, dir, locked, extra);
+  }
+
+  // Allow safe Git metadata writes for active linked worktrees while keeping
+  // `.git` itself, `config`, `hooks`, and worktree pointers (`commondir`,
+  // `gitdir`, `config.worktree`) read-only.
+  if (!folders.noWrites && traced) {
+    const seenDirs = new Set<string>();
+    const seenFiles = new Set<string>();
+
+    for (const root of writable) {
+      if (gitDirs.has(root)) continue;
+      const meta = worktreeWritableMetadata(root);
+      if (!meta || readOnly.has(meta.common)) continue;
+
+      for (const dir of meta.writableDirs) {
+        if (seenDirs.has(dir)) continue;
+        seenDirs.add(dir);
+        bindWritableSubdir(args, fds, dir);
+      }
+
+      for (const file of meta.readOnlyFiles) {
+        if (seenFiles.has(file)) continue;
+        seenFiles.add(file);
+        bindFile(args, fds, file);
+      }
+    }
   }
 
   bindFile(args, fds, path.join(homedir(), '.rustup/settings.toml'));
