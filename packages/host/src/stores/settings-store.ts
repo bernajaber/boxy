@@ -637,26 +637,45 @@ export class SettingsStore {
     });
   }
 
+  private ruleEditSeq = 0;
+  private readonly ruleEditedAt = new Map<string, number>();
+
+  /** Monotonic revision incremented whenever a permission rule is added or removed. */
+  get ruleRevision(): number {
+    return this.ruleEditSeq;
+  }
+
   /** Saves rules, skipping ones already saved. A new rule replaces one with the same match and the other decision. */
-  addRules(rules: readonly PermissionRule[]): void {
+  addRules(rules: readonly PermissionRule[], ifUnchangedSince?: number): void {
     let saved = this.rules;
+    let changed = false;
 
     for (const rule of rules) {
       const valid = PermissionRule.parse(rule);
+      const key = JSON.stringify(valid.match);
 
-      saved = saved.filter(
-        r => JSON.stringify(r.match) !== JSON.stringify(valid.match),
-      );
+      if (
+        ifUnchangedSince !== undefined &&
+        (this.ruleEditedAt.get(key) ?? 0) > ifUnchangedSince
+      ) {
+        continue;
+      }
 
+      saved = saved.filter(r => JSON.stringify(r.match) !== key);
       saved.push(valid);
+      this.ruleEditedAt.set(key, ++this.ruleEditSeq);
+      changed = true;
     }
 
+    if (!changed) return;
     this.data.rules = saved;
     this.save();
   }
 
   removeRule(rule: PermissionRule): void {
+    const key = JSON.stringify(rule.match);
     this.data.rules = this.rules.filter(r => !sameRule(r, rule));
+    this.ruleEditedAt.set(key, ++this.ruleEditSeq);
     this.save();
   }
 

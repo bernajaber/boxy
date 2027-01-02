@@ -251,7 +251,8 @@ export interface ThreadRegistryDeps {
     threadId: string,
   ): {
     rules(): PermissionRule[];
-    remember(rules: PermissionRule[]): void;
+    revision?(): number;
+    remember(rules: PermissionRule[], ifUnchangedSince?: number): void;
   } | null;
   /** Extra checks on the thread's tool calls, e.g. a bot's limits on its apps. */
   middleware?(workspaceId: string, threadId: string): Middleware[];
@@ -1943,16 +1944,19 @@ export class ThreadRegistry {
           ...(ownRules()?.rules() ?? []),
           ...rulesForWorkspace(this.deps.settings.rules, meta.workspaceId),
         ],
+        revision: () =>
+          ownRules()?.revision?.() ?? this.deps.settings.ruleRevision,
         // A folder outside the workspace is allowed for this workspace, not every workspace.
-        remember: rules => {
+        remember: (rules, ifUnchangedSince) => {
           const own = ownRules();
-          if (own) return own.remember(rules);
+          if (own) return own.remember(rules, ifUnchangedSince);
           this.deps.settings.addRules(
             rules.map(r =>
               r.match.kind === 'external'
                 ? {...r, match: {...r.match, workspace: meta.workspaceId}}
                 : r,
             ),
+            ifUnchangedSince,
           );
         },
       },

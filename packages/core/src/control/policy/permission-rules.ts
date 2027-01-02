@@ -16,8 +16,10 @@ import {shellWords} from './shell-scan.ts';
 /** Saved rules, read on every check so a rule saved in one thread applies in the others at once. */
 export interface Permissions {
   rules(): readonly PermissionRule[];
+  /** Monotonic revision incremented on rule edits; pass to `remember` so deferred grants never overwrite newer edits to the same match. */
+  revision?(): number;
   /** Saves rules the user chose with an approval ("don't ask again"). */
-  remember?(rules: PermissionRule[]): void;
+  remember?(rules: PermissionRule[], ifUnchangedSince?: number): void;
 }
 
 /**

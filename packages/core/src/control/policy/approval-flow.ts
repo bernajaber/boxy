@@ -740,28 +740,23 @@ export class ApprovalFlow {
       if (card.sealed) return;
       card.sealed = true;
       const checkId = remembered?.length ? requestId : undefined;
-      const denyKeysAtAnswer = remembered?.length
-        ? new Set(
-            (this.host.opts.permissions?.rules() ?? [])
-              .filter(r => r.decision === 'deny')
-              .map(r => JSON.stringify(r.match)),
-          )
+      const revAtAnswer = remembered?.length
+        ? this.host.opts.permissions?.revision?.()
         : undefined;
 
       Promise.resolve(this.host.saved?.(checkId)).then(
         committed => {
           if (committed !== false && remembered?.length) {
-            const current = this.host.opts.permissions?.rules() ?? [];
-            const newerDeny = current.filter(
-              r =>
-                r.decision === 'deny' &&
-                !denyKeysAtAnswer?.has(JSON.stringify(r.match)),
-            );
+            // Preserve the destination store's per-match edit order: skip only rules whose exact match was
+            // edited after the user answered, while keeping independent child/parent rules intact.
+            this.host.opts.permissions?.remember?.(remembered, revAtAnswer);
 
-            // Preserve a newer matching Deny rule added while this approval was saving, while still
-            // letting an explicit Always allow replace an older same-match Deny that predated the answer.
-            if (checkRules(newerDeny, gate.action) !== 'deny') {
-              this.host.opts.permissions?.remember?.(remembered);
+            if (
+              checkRules(
+                this.host.opts.permissions?.rules() ?? [],
+                gate.action,
+              ) === 'allow'
+            ) {
               this.cascadeRememberedRules(remembered);
             }
           }

@@ -8825,6 +8825,7 @@ test('stopping an unrelated foreground turn while a background folder approval s
       text: 'turn 3 fg',
       attachments: [],
     });
+
     await waitForFileContent(
       join(s.folder, 'fg3-started.txt'),
       '1',
@@ -8916,7 +8917,7 @@ test('stopping an unrelated foreground turn while a background folder approval s
   }
 });
 
-test('a newer explicit Always allow replaces an earlier same-folder Deny added before the user answered, while preserving a different parent-folder Deny', async t => {
+test('a newer explicit Always allow replaces an earlier same-folder Deny and saves alongside a parent-folder Deny added during the held save', async t => {
   const s = await realHost(t);
   applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
 
@@ -8932,7 +8933,7 @@ test('a newer explicit Always allow replaces an earlier same-folder Deny added b
 
   const thread = s.ctx.store.createThread(
     s.project.id,
-    'Newer Always allow replaces earlier same-match Deny',
+    'Newer Always allow replaces earlier same-match Deny and coexists with parent Deny',
     s.modelId,
   );
 
@@ -8946,7 +8947,7 @@ test('a newer explicit Always allow replaces an earlier same-folder Deny added b
 
   t.after(unsub);
 
-  // Turn 1: S1 opens req1 for outsideDir.
+  // Turn 1: S1 opens req1 for outsideDir (parentDir/child).
   s.model.call = {
     toolName: 'run_script',
     input: {
@@ -8984,6 +8985,15 @@ test('a newer explicit Always allow replaces an earlier same-folder Deny added b
 
   t.after(() => releaseRes?.());
 
+  const parentDenyRule = {
+    decision: 'deny' as const,
+    match: {
+      kind: 'external' as const,
+      directory: parentDir,
+      workspace: s.project.id,
+    },
+  };
+
   try {
     await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
     await waitFor(
@@ -8998,7 +9008,7 @@ test('a newer explicit Always allow replaces an earlier same-folder Deny added b
 
     assert.ok(req1.suggest?.length, 'req1 has remember suggestion');
 
-    // Add a same-workspace, same-folder Deny AFTER req1 opened and BEFORE the user answers Always allow.
+    // 1. Add a same-workspace, same-folder Deny AFTER req1 opened and BEFORE the user answers Always allow.
     applySettings(s.ctx, {
       type: 'settings.addRule',
       rule: {
@@ -9011,7 +9021,7 @@ test('a newer explicit Always allow replaces an earlier same-folder Deny added b
       },
     });
 
-    // User now answers with a NEWER explicit Always allow while holding its save.
+    // 2. User now answers with a NEWER explicit Always allow while holding its save.
     holdRes = true;
     const send1 = s.client.invoke('sendToThread', thread.id, {
       type: 'approval.respond',
@@ -9021,6 +9031,15 @@ test('a newer explicit Always allow replaces an earlier same-folder Deny added b
     });
 
     await waitFor(() => resHeld, 'req1 Always allow save held');
+
+    // 3. During the held-save interval, add a broader parent-folder Deny rule (a DIFFERENT match key).
+    applySettings(s.ctx, {
+      type: 'settings.addRule',
+      rule: parentDenyRule,
+    });
+
+    // Release req1's save: the newer Always allow must replace the earlier same-match Deny AND save
+    // alongside the independent parent-folder Deny.
     releaseRes?.();
     await send1;
 
@@ -9035,7 +9054,216 @@ test('a newer explicit Always allow replaces an earlier same-folder Deny added b
       'lease released after S1',
     );
 
-    // The newer explicit Always allow must replace the earlier same-match Deny rule.
+    const childRules = s.ctx.settings.rules.filter(
+      r => r.match.kind === 'external' && r.match.directory === outsideDir,
+    );
+
+    assert.equal(childRules.length, 1, 'exactly one rule for outsideDir');
+    assert.equal(
+      childRules[0]!.decision,
+      'allow',
+      'newer explicit Always allow must replace earlier same-match Deny and not be suppressed by parent Deny',
+    );
+
+    const parentRules = s.ctx.settings.rules.filter(
+      r => r.match.kind === 'external' && r.match.directory === parentDir,
+    );
+
+    assert.equal(parentRules.length, 1, 'parent-folder Deny rule also kept');
+    assert.equal(parentRules[0]!.decision, 'deny');
+
+    // 4. While parentDir Deny exists, reading the approved child path on a fresh session is REFUSED.
+    (s.ctx.threads as unknown as {live: Map<string, unknown>}).live.delete(
+      thread.id,
+    );
+
+    s.model.call = {
+      toolName: 'run_script',
+      input: {
+        title: 'S2 blocked on child path while parent Deny exists',
+        code:
+          'try {\n' +
+          `  await fs.read(${JSON.stringify(outsideFile)});\n` +
+          '  await fs.write("ed-s2-allowed.txt", "bad");\n' +
+          '} catch (e) {\n' +
+          '  await fs.write("ed-s2-denied.txt", String(e));\n' +
+          '}\n' +
+          'return "s2-done";',
+      },
+    };
+
+    await s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
+    await waitFor(
+      () => existsSync(join(s.folder, 'ed-s2-denied.txt')),
+      'child path refused while parent-folder Deny rule exists',
+    );
+
+    assert.equal(existsSync(join(s.folder, 'ed-s2-allowed.txt')), false);
+
+    await waitFor(
+      () => s.ctx.threads.runs.owner(thread.id) === undefined,
+      'turn 2 lease released',
+    );
+
+    // 5. After removing parentDir Deny, the saved child-folder Allow takes effect with no new prompt!
+    applySettings(s.ctx, {
+      type: 'settings.removeRule',
+      rule: parentDenyRule,
+    });
+
+    (s.ctx.threads as unknown as {live: Map<string, unknown>}).live.delete(
+      thread.id,
+    );
+
+    s.model.call = {
+      toolName: 'run_script',
+      input: {
+        title: 'S3 allowed on child path after parent Deny removed',
+        code:
+          `const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
+          'await fs.write("ed-s3.txt", text.trim());\n' +
+          'return "s3-done";',
+      },
+    };
+
+    await s.ctx.startTurn(thread.id, {text: 'turn 3', attachments: []});
+    await waitForFileContent(
+      join(s.folder, 'ed-s3.txt'),
+      'allow-replaces-earlier-deny',
+      'child path succeeds via saved Allow rule after parent Deny is removed',
+    );
+
+    assert.equal(
+      events.filter(e => e.type === 'approval.request').length,
+      1,
+      'no second prompt opened once parent Deny is removed',
+    );
+  } finally {
+    releaseRes?.();
+  }
+});
+
+test('a same-folder Deny removed and restored while a deferred Always allow save is held survives and blocks later reads', async t => {
+  const s = await realHost(t);
+  applySettings(s.ctx, {type: 'settings.setPolicy', policy: 'auto'});
+
+  const outsideDir = realpathSync(
+    mkdtempSync(join(tmpdir(), 'boxy-shared-reissued-deny-')),
+  );
+
+  t.after(() => rmSync(outsideDir, {recursive: true, force: true}));
+  const outsideFile = join(outsideDir, 'reissued.txt');
+  writeFileSync(outsideFile, 'must-stay-denied');
+
+  const thread = s.ctx.store.createThread(
+    s.project.id,
+    'Reissued Deny beats deferred Always allow',
+    s.modelId,
+  );
+
+  const events: CoreEvent[] = [];
+  const unsub = s.ctx.events.subscribe((name, payload) => {
+    if (name === 'event') {
+      const ev = payload as CoreEvent;
+      if (ev.sessionId === thread.id) events.push(ev);
+    }
+  });
+
+  t.after(unsub);
+
+  s.model.call = {
+    toolName: 'run_script',
+    input: {
+      title: 'S1 opening req1',
+      background: true,
+      code:
+        `const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
+        'await fs.write("rd-s1.txt", text.trim());\n' +
+        'return "s1-done";',
+    },
+  };
+
+  let holdRes = false;
+  let releaseRes: (() => void) | undefined;
+  let resHeld = false;
+  const origAppend = s.ctx.threads.runs.append.bind(s.ctx.threads.runs);
+
+  s.ctx.threads.runs.append = async (id, step) => {
+    if (
+      id === thread.id &&
+      holdRes &&
+      step.entries.some(e =>
+        e.events?.some(ev => ev.type === 'approval.resolved'),
+      )
+    ) {
+      holdRes = false;
+      resHeld = true;
+      await new Promise<void>(resolve => {
+        releaseRes = resolve;
+      });
+    }
+
+    return origAppend(id, step);
+  };
+
+  t.after(() => releaseRes?.());
+
+  const denyRule = {
+    decision: 'deny' as const,
+    match: {
+      kind: 'external' as const,
+      directory: outsideDir,
+      workspace: s.project.id,
+    },
+  };
+
+  try {
+    await s.ctx.startTurn(thread.id, {text: 'turn 1', attachments: []});
+    await waitFor(
+      () => events.some(e => e.type === 'approval.request'),
+      'S1 opened req1',
+    );
+
+    const req1 = events.find(
+      (e): e is Extract<CoreEvent, {type: 'approval.request'}> =>
+        e.type === 'approval.request',
+    )!;
+
+    assert.ok(req1.suggest?.length, 'req1 has remember suggestion');
+
+    // 1. Add Deny BEFORE the user answers Always allow (so the Deny key is present at the click).
+    applySettings(s.ctx, {type: 'settings.addRule', rule: denyRule});
+
+    // 2. Answer Always allow while holding its durable save.
+    holdRes = true;
+    const send1 = s.client.invoke('sendToThread', thread.id, {
+      type: 'approval.respond',
+      requestId: req1.requestId,
+      decision: 'approve',
+      remember: req1.suggest,
+    });
+
+    await waitFor(() => resHeld, 'req1 Always allow save held');
+
+    // 3. Remove AND restore the same Deny while the save is held (newer edit to the same match key!).
+    applySettings(s.ctx, {type: 'settings.removeRule', rule: denyRule});
+    applySettings(s.ctx, {type: 'settings.addRule', rule: denyRule});
+
+    // 4. Release the save -> the restored Deny must survive!
+    releaseRes?.();
+    await send1;
+
+    await waitForFileContent(
+      join(s.folder, 'rd-s1.txt'),
+      'must-stay-denied',
+      'S1 completed',
+    );
+
+    await waitFor(
+      () => s.ctx.threads.runs.owner(thread.id) === undefined,
+      'lease released after S1',
+    );
+
     const matchingRules = s.ctx.settings.rules.filter(
       r => r.match.kind === 'external' && r.match.directory === outsideDir,
     );
@@ -9043,80 +9271,37 @@ test('a newer explicit Always allow replaces an earlier same-folder Deny added b
     assert.equal(matchingRules.length, 1, 'exactly one rule for outsideDir');
     assert.equal(
       matchingRules[0]!.decision,
-      'allow',
-      'newer explicit Always allow must replace earlier same-match Deny rule',
+      'deny',
+      'reissued Deny rule must survive after deferred Always allow save finishes',
     );
 
-    // Turn 2: subsequent read succeeds using the saved Allow without opening a 2nd card.
+    // 5. Subsequent read on a fresh session must be refused by the restored Deny rule.
+    (s.ctx.threads as unknown as {live: Map<string, unknown>}).live.delete(
+      thread.id,
+    );
+
     s.model.call = {
       toolName: 'run_script',
       input: {
-        title: 'S2 allowed by replaced rule',
+        title: 'S2 blocked by restored Deny rule',
         code:
-          `const text = await fs.read(${JSON.stringify(outsideFile)});\n` +
-          'await fs.write("ed-s2.txt", text.trim());\n' +
+          'try {\n' +
+          `  await fs.read(${JSON.stringify(outsideFile)});\n` +
+          '  await fs.write("rd-s2-allowed.txt", "bad");\n' +
+          '} catch (e) {\n' +
+          '  await fs.write("rd-s2-denied.txt", String(e));\n' +
+          '}\n' +
           'return "s2-done";',
       },
     };
 
     await s.ctx.startTurn(thread.id, {text: 'turn 2', attachments: []});
-    await waitForFileContent(
-      join(s.folder, 'ed-s2.txt'),
-      'allow-replaces-earlier-deny',
-      'S2 read outsideFile via the newer saved Allow rule',
-    );
-
-    assert.equal(
-      events.filter(e => e.type === 'approval.request').length,
-      1,
-      'no second prompt opened after newer Always allow replaced earlier Deny',
-    );
-
     await waitFor(
-      () => s.ctx.threads.runs.owner(thread.id) === undefined,
-      'turn 2 lease released before turn 3',
+      () => existsSync(join(s.folder, 'rd-s2-denied.txt')),
+      'S2 refused by restored Deny rule',
     );
 
-    // A different matching Deny rule (parentDir) still retains deny precedence over the child-folder Allow.
-    applySettings(s.ctx, {
-      type: 'settings.addRule',
-      rule: {
-        decision: 'deny',
-        match: {
-          kind: 'external',
-          directory: parentDir,
-          workspace: s.project.id,
-        },
-      },
-    });
-
-    const siblingDir = join(parentDir, 'sibling');
-    mkdirSync(siblingDir, {recursive: true});
-    const siblingFile = join(siblingDir, 'blocked.txt');
-    writeFileSync(siblingFile, 'blocked-by-parent');
-
-    s.model.call = {
-      toolName: 'run_script',
-      input: {
-        title: 'S3 blocked by parentDir Deny',
-        code:
-          'try {\n' +
-          `  await fs.read(${JSON.stringify(siblingFile)});\n` +
-          '  await fs.write("ed-s3-allowed.txt", "bad");\n' +
-          '} catch (e) {\n' +
-          '  await fs.write("ed-s3-denied.txt", String(e));\n' +
-          '}\n' +
-          'return "s3-done";',
-      },
-    };
-
-    await s.ctx.startTurn(thread.id, {text: 'turn 3', attachments: []});
-    await waitFor(
-      () => existsSync(join(s.folder, 'ed-s3-denied.txt')),
-      'parent-folder Deny rule still takes precedence',
-    );
-
-    assert.equal(existsSync(join(s.folder, 'ed-s3-allowed.txt')), false);
+    assert.equal(existsSync(join(s.folder, 'rd-s2-allowed.txt')), false);
   } finally {
     releaseRes?.();
   }
